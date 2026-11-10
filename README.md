@@ -319,8 +319,9 @@ On the `orchestrator` branch only, while it is tested. One main agent takes any 
 
 - Turn it on in the menu. The app copies the orchestrator skills to `~/.claude/skills/` and its agents to `~/.claude/agents/`, so every Claude Code session has them. Turn it off and the app takes out the copies it made.
 - A skill or agent of the same name that you put there yourself is left alone, and the log says so, once. It says so again only when the list of skipped names changes.
-- The org skills (`mt-*`, `bom-folder-check`, `onshape-asana-update`) come from the Claude app as `anthropic-skills:<name>`. Specialty routing to them works only in Code tab sessions, not in a `claude` session started in Terminal.
+- The org skills (`mt-*`, `bom-folder-check`) come from the Claude app as `anthropic-skills:<name>`. Specialty routing to them works only in Code tab sessions, not in a `claude` session started in Terminal.
 - **Specialty routing.** The orchestrator has a Route step between Decompose and Delegate. For each unit it matches the skill descriptions in its session and picks, in order: a named specialist agent, the general `specialist` agent with the skill name in the brief, or a core agent. Org skills work only in Code tab sessions. In Terminal they are skipped.
+- **Asana sync.** The kit skill `asana-sync` replaces the org skill `onshape-asana-update`. It takes an OnShape day file (`otr-asana-<day>.json`) or a day log, and can propose new subtasks and top-level tasks. After an approved sync of a day log it sets `asana-synced: yes` with `claude-daylog synced YYYY-MM-DD`. Retire the org skill by hand.
 - **Two passes.** A skill that needs approval mid-task runs twice. Pass 1 never writes, sends, deletes or pays. It returns a PROPOSAL, and you answer it as a real question. Pass 2 is a new agent that does only the approved changes and reports each as done or failed. Asana writes stay off unless you approve a pass 2.
 
 | Agent | Skill | Two passes |
@@ -329,7 +330,7 @@ On the `orchestrator` branch only, while it is tested. One main agent takes any 
 | `hvac-specialist` | `mt-hvac-load-spec` (browser lock applies) | no |
 | `onshape-cleanup-specialist` | `mt-onshape-cleanup` | yes |
 | `supplier-specialist` | `mt-china-supplier-sourcing` | yes |
-| `asana-update-specialist` | `onshape-asana-update` | yes |
+| `asana-update-specialist` | `asana-sync` (kit skill) | yes |
 | `strategy-specialist` | `mt-strategy-reconciliation` | yes |
 | `specialist` | any skill the brief names | when the skill writes |
 

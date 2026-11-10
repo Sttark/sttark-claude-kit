@@ -35,6 +35,9 @@ Commands (exit 0 with one line; errors go to stderr with exit 1; --repo defaults
   claude-daylog path [--create]                    today's file (--create makes it, with carried-forward Open items)
   claude-daylog show [--repo R] [--open]           the file, one repo's section, or only that repo's Open items
                                                    (--open without --repo uses the working folder's repo)
+  claude-daylog synced YYYY-MM-DD                  sets `asana-synced: yes` for that day only (the day's file must exist).
+                                                   It means the Claude Code work of that day is in Asana. OnShape days
+                                                   are tracked by the tracker's own run record, not by this flag.
   claude-daylog state-path --repo R                KIT/orchestrator/state/<repo>.md
 
 State file (one per repo, KIT/orchestrator/state/<repo>.md): the orchestrator overwrites it, never appends, with
@@ -259,6 +262,17 @@ def cmd_show(a):
         print(render(day, asana, repos).rstrip('\n'))
 
 
+def cmd_synced(a):
+    if not re.match(r'^\d{4}-\d\d-\d\d$', a.day):
+        raise Fail('the day must look like YYYY-MM-DD')
+    if not os.path.exists(day_path(a.day)):
+        raise Fail('no day log for %s' % a.day)
+    with locked_day(a.day) as m:
+        m[0] = 'yes'
+    log('synced %s' % a.day)
+    print('Marked %s as synced to Asana: %s' % (a.day, day_path(a.day)))
+
+
 def cmd_state_path(a):
     os.makedirs(STATE_FILES, exist_ok=True)
     print(state_path(a.repo or repo_of()))
@@ -290,6 +304,9 @@ def cli(argv):
     s.add_argument('--repo')
     s.add_argument('--open', action='store_true')
     s.set_defaults(fn=cmd_show)
+    s = sub.add_parser('synced')
+    s.add_argument('day')
+    s.set_defaults(fn=cmd_synced)
     s = sub.add_parser('state-path')
     s.add_argument('--repo')
     s.set_defaults(fn=cmd_state_path)
