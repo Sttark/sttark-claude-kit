@@ -24,3 +24,7 @@ The original Q3, Q5 and Q6 text was lost to /clear on 2026-11-10. These decision
 - D4 (answered). The skill also lists the other days whose day log says `asana-synced: no`, for information only.
 - D5 (answered). After the approved pass 2 writes for a day succeed, the skill sets `asana-synced: yes` for that day only, with `claude-daylog synced YYYY-MM-DD`.
 - D6 (answered). Two records stay apart. The day log flag means Claude Code work for that day is synced. OnShape days keep the tracker's `previousRuns` and the `otr-asana-run` record.
+
+## Decisions made by the orchestrator (for Cole to review)
+- `claude-daylog add --kind done` on a day that says `asana-synced: yes` sets it back to `no`. Reason: work done after a sync would never be listed (D4). Other add kinds keep the flag.
+- If a new subtask has no parent, the skill asks which task it goes under. It offers a top-level task only as a second option in that question.

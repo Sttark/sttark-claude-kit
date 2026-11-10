@@ -29,7 +29,7 @@ Asana is reached only through the Sttark Workrouter tools. OnShape is never cont
 ## Safety rules (always)
 
 1. **Read-only until approval.** Steps 0 to 6 use only `asana_whoami`, `asana_search_tasks`, `asana_get_task`, `asana_get_task_stories` and `asana_get_time_entries`.
-2. **Writes happen only in step 7**, and only after the user replies with an explicit approval of the plan shown in step 6, such as "approve", "post it" or "go". Corrections are not approval: show the revised plan and ask again.
+2. **Writes happen only in step 7 (and the day log flag in step 9)**, and only after the user replies with an explicit approval of the plan shown in step 6, such as "approve", "post it" or "go". Corrections are not approval: show the revised plan and ask again.
 3. The only write tools are `asana_add_comment`, `asana_log_time`, and `asana_create_task` for a new subtask or a new top-level task the person approved in the plan (step 5, items 6 and 7). Never update, move, complete, reassign or delete a task, and never delete a comment. The one other write is the day log flag (step 9), after the Asana writes of that day succeed.
 4. **Dry runs.** If the user says "dry run", "test" or "don't post", do steps 0 to 6, show what step 7 would do (including any subtasks and top-level tasks it would create), and stop. Do not set the day log flag.
 5. **Never log** unattributed, ambiguous or `mainPending` time (`payload.rules.neverLog`). Those appear in the plan for information only. Main's leftover time (looking around, waiting on Onshape) is already included in the buckets' figures; there is nothing to add.
@@ -112,7 +112,7 @@ Work through every document under the umbrella. Its buckets are matched against 
 5. **A linked leaf task.** If the user linked the umbrella to a task with no subtasks, that task is the default target for buckets that matched nothing above. Mark these "default". Likewise, if exactly one `you`/`kept` guide task has no subtasks, it is the default for what's still unmatched; mark these "guide".
 6. **Propose a new subtask.** If the bucket still has no target, but its time is properly allocated, and a main task exists, propose creating a subtask for it somewhere inside the umbrella's main task:
    - **Properly allocated** means both: the bucket is a folder, subassembly or assembly (`kind` is not `tab`), and it has at least 1 logged minute (`loggedSec` ≥ 60). Inferred time doesn't block it; if most of it is inferred, say "(mostly inferred)" next to the proposal.
-   - **Main task:** the umbrella's linked task from `umbrella.tasks`, else the `main` guide task that matches it (step 3). If several qualify, ask which. If none does, go to item 7 (a top-level task). A subtask always has a parent.
+   - **Main task:** the umbrella's linked task from `umbrella.tasks`, else the `main` guide task that matches it (step 3). If several qualify, ask which. If none does, ask the person which task it should go under. Offer a new top-level task (item 7) as a second option in the same pass 1 question. Propose one only when the person says no main task fits. A subtask always has a parent.
    - **Parent: anywhere in that main task's tree** (step 4), never outside it. Pick the open task where it fits best, by how the tree is already organised:
      - If an open subtask groups similar work (its children are other folders, machine sections or the same kind of job, or its name is a category the bucket falls in, e.g. "Design Work" or "Machine Covers"), put it there, at the depth its siblings sit.
      - Look at the bucket's `path` and the document's name: if a subtask matches a parent folder (bucket `Doors/Left Door` → subtask "Doors"), go under that one.
@@ -120,18 +120,18 @@ Work through every document under the umbrella. Its buckets are matched against 
      - Never put it under a completed task.
      - If two places fit about equally, show the best one and name the other in *Needs you*.
      - Show the full path in the plan, e.g. `NEW Atlas CAD Punchlist › Design Work › Doors`.
-   - **Name:** the bucket's `name`, e.g. "Doors" or "Assembly cleanup". For a document under another umbrella, prefix the document's name: "Nip Rollers - Drive Side".
+   - **Name:** the bucket's `name`, e.g. "Doors" or "Assembly cleanup". For a document under another umbrella, prefix the document's name: "Nip Rollers – Drive Side".
    - **Description:** `Created from Onshape time: <documentName> › <path>`.
    - **Assignee:** none. Don't set a due date or projects.
    - If several buckets would get the same new name under the same parent, propose one subtask for all of them.
    - The user may move it anywhere in the plan; a parent outside the main task needs their explicit say-so.
-7. **Propose a new top-level task.** Only when no main task fits. That means: no linked task, no guide main task and no task found in step 3 can hold the bucket, so item 6 has no parent to use. Rules:
+7. **Propose a new top-level task.** Only when no main task fits. That means: the person said no main task fits. Do not propose it before you asked (item 6). Rules:
    - Pass 1 names the **project** and the **section** the task goes in. Ask the person if you cannot tell. Never guess a project.
-   - **Name:** the bucket's `name`, with the document's name in front when it is not the umbrella. **Description:** `Created from Onshape time: <documentName> › <path>`.
+   - **Name:** the bucket's `name`, with the document's name in front when it is not the umbrella (`"Nip Rollers – Drive Side"`). **Description:** `Created from Onshape time: <documentName> › <path>`. For day log work: `Created from Claude Code work: <repo> · <day>`.
    - **Assignee:** the person (the gid from `asana_whoami`). No due date.
    - It needs approval in pass 1 like every other write. Show it as `NEW TOP-LEVEL <project> › <section> › <name>`.
    - Several buckets with the same new name go to one task.
-   - Check the `asana_create_task` tool schema at run time. If it accepts no project or section parameter, still propose the task with the project and section named, and tell the person that Claude cannot place it. They create it or place it by hand. Then ask where the comment and time go.
+   - Check the `asana_create_task` tool schema at run time. If it lacks the project parameter or the section parameter (either one), only propose the task with the project and section named, and do not create it. Tell the person that Claude cannot place it. They create it or place it by hand. Then ask where the comment and time go.
 8. **Otherwise the bucket is unmatched.** Show its minutes and ask where it goes.
 
 If more than half of an entry's minutes are `inferred`, add "(mostly inferred)" after its minutes so the user can move them.
@@ -193,7 +193,7 @@ Write it the way an engineer would tell a colleague what they did. Rules:
 For each approved target, in order:
 
 0. **New subtask:** call `asana_create_task(name, parent = <chosen parent gid>, notes = <description>)`, with no assignee, due date or projects. Use the returned gid for the steps below. Create each approved new subtask once, even if several buckets go to it.
-   **New top-level task:** call `asana_create_task` with the name, the notes, the approved project and section (only if the tool schema has those parameters) and the person's gid as assignee. No parent. If the schema has no project or section parameter, do not create it. Tell the person, and write nothing for that task.
+   **New top-level task:** call `asana_create_task` with the name, the notes, the approved project and section (only if the tool schema has those parameters) and the person's gid as assignee. No parent. If the schema lacks the project parameter or the section parameter (either one), do not create it. Tell the person, and write nothing for that task.
 1. Call `asana_get_time_entries(gid)`. If the user already has an entry on `payload.day` with the same minutes, skip logging it and say so. This guards against a double post after an interruption.
 2. Call `asana_add_comment(task_gid, text)` with exactly the approved text.
 3. If minutes ≥ 1, call `asana_log_time(task_gid, minutes, entered_on = payload.day)`. Pass `project_gid` only if the tool asks for it.
@@ -217,8 +217,8 @@ Give the user this JSON as a file, `otr-asana-run-<day>.json` (not inline), with
 }
 ```
 
-- `pairings`: every bucket whose target was approved, including name matches the user accepted and new subtasks you created (with the new task's URL and name), so next time they match directly. Use the document `did` and bucket `id` exactly as given in the payload.
-- `tasks`: the main task(s) used per umbrella, keyed by the umbrella's `did`, so the extension learns them if they weren't linked.
+- `pairings`: every bucket whose target was approved, including name matches the user accepted, new subtasks you created and new top-level tasks you created (with the new task's URL and name), so next time they match directly. Use the document `did` and bucket `id` exactly as given in the payload.
+- `tasks`: the main task(s) used per umbrella, keyed by the umbrella's `did`, so the extension learns them if they weren't linked. A new top-level task is its own main task: add it under its umbrella's `did` too.
 - In a dry run, emit the record with `"posted": []` and say it is for testing the import only.
 
 ## 9. Day log flag
@@ -227,7 +227,7 @@ Only for a Claude Code day log sync (see below), never for an OnShape file. Afte
 
 `claude-daylog synced YYYY-MM-DD`
 
-If you have no Bash tool (the asana-update-specialist has none), do not set it. Put the exact command in your report, so the caller runs it. If any write failed, was skipped or was a dry run, do not set the flag. An OnShape file sync never sets it.
+If you have no Bash tool (the asana-update-specialist has none), do not set it. Put the exact command in your report, so the caller runs it. If any write failed, was skipped or was a dry run, do not set the flag. An OnShape file sync never sets it. New work logged for that day later sets the flag back to no, so the day shows again as not synced.
 
 ## Day log input
 
@@ -236,7 +236,7 @@ Use this when the person asks to sync a day and gives no OnShape file.
 1. **Scope.** The day the person names. The default is the day of the request. Other days only when asked. List the other unsynced days for information, as in step 0.
 2. **Read** `~/Library/Application Support/SttarkClaudeKit/daylog/YYYY-MM-DD.md`. If it is missing, say so and stop. If it says `asana-synced: yes`, say the day is already synced and stop, unless the person asks for more.
 3. **Map the work.** Each `## <repo>` section is one repo. Its **Done** lines are the work to report (`HH:MM | item | kind | PASS | evidence | pr: <url> | asana: <task or none>`). Use **Decisions** only for context. Do not report Kicked back, Dropped or Open lines as done work.
-4. **Find the task.** An `asana:` field with a task URL or gid is the target. Otherwise search with `asana_search_tasks` (same rules as step 3: assignee is the person, not completed) using the repo name and the item words. One clear task: use it. Several or none: list them and ask. **The day log holds no task link and no time, so it often cannot map work to a task.** When that is so, say it plainly, write the comment anyway, and ask the person to point at the task. Never guess. For no task at all, propose a top-level task by step 5, item 7.
+4. **Find the task.** Use the `asana:` field when it has a task URL or gid. Today nothing fills it, so usually it says `none`. Then search with `asana_search_tasks` (same rules as step 3: assignee is the person, not completed) using the repo name and the item words. One clear task: use it. Several or none: list them and ask. **The day log holds no time and usually no task link, so it often cannot map work to a task.** When that is so, say it plainly, write the comment anyway, and ask the person to point at the task. Never guess. If the person says no task fits, propose a top-level task by step 5, item 7.
 5. **Propose, per repo, one comment per task.** Use the plan shape of step 6. A repo with several Done lines gets one comment that sums them up. Comment first line: `Claude Code · <Mon Nov 9> · <repo>`. Second line: one or two plain sentences on what was done, in the style of the step 6 rules (high level, no ids, describe changes, do not claim them). Add the PR link when there is one. **Log no time.** The day log holds none. Ask the person for minutes if they want time logged.
 6. **Pass 2** after explicit approval, with the step 7 rules for comments (and new tasks): `asana_get_task_stories` first, to skip a comment that is already there. Then set the flag by step 9.
 7. There is no `otr-asana-run` record for a day log sync (step 8 is for OnShape files only).
