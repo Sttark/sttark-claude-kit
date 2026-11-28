@@ -180,7 +180,27 @@
         },
         "alerts": { "type": "boolean", "description": "The session's alerts. true: the person turned them on for this session, so it reaches them the Reach me by ways. false: off, as every session starts and stays until the person turns them on, so nothing about it goes out and its messages stay in the Kit app on the Mac. Optional: a Kit from before the switch sends none, and the phone reads that as true, since such a Kit has no switch." },
         "archived": { "const": true, "description": "Optional: the session waits on someone else and is archived, so its page offers Unarchive, which sends it nothing. None for every other row." },
-        "folder": { "type": "string", "minLength": 1, "maxLength": 80, "pattern": "^[^/\\\\~]*$", "description": "Optional: the folder the session works in, its own name only (for example src), as an archived session's goes up; the phone's search finds a session by it, and its page shows it. A slash, a backslash or a tilde means a path, which never leaves the Mac. None when the Mac does not know the folder, or it is the home folder." }
+        "folder": { "type": "string", "minLength": 1, "maxLength": 80, "pattern": "^[^/\\\\~]*$", "description": "Optional: the folder the session works in, its own name only (for example src), as an archived session's goes up; the phone's search finds a session by it, and its page shows it. A slash, a backslash or a tilde means a path, which never leaves the Mac. None when the Mac does not know the folder, or it is the home folder." },
+        "agents": {
+          "type": "array",
+          "maxItems": 30,
+          "description": "Optional: the agents the session started, as the Mac window lists them under its row: running ones first (longest running first), then finished ones, newest first. At most 30. Sent only when there is one; a Kit from before it sends none.",
+          "items": { "$ref": "#/$defs/agent" }
+        }
+      }
+    },
+    "agent": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "type", "task", "level", "state", "started", "done"],
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[A-Za-z0-9_-]+$", "description": "The Agent call's tool_use_id, else the agent's own id." },
+        "type": { "type": "string", "minLength": 1, "maxLength": 60, "description": "As the window shows it: Fork for a fork, Agent when Claude Code gave none, else Claude Code's own name (Explore, general-purpose)." },
+        "task": { "$ref": "#/$defs/label", "description": "What it does, the Agent call's description. Empty when it had none; the page then shows its type." },
+        "level": { "oneOf": [{ "$ref": "#/$defs/level" }, { "type": "null" }], "description": "The effort it runs at, or null when the Kit has none." },
+        "state": { "enum": ["running", "done", "ended"], "description": "running: no end yet. done: it finished at done. ended: the Kit saw no end and the session stopped its work more than 30 minutes ago; no time." },
+        "started": { "$ref": "#/$defs/time" },
+        "done": { "$ref": "#/$defs/time_or_null", "description": "When it finished; null while running and when ended." }
       }
     },
     "message": {
