@@ -11,6 +11,10 @@ import {
   LEVELS,
   REACH_WAYS,
   STATE_WORD,
+  agentCounts,
+  agentRuns,
+  agentsListed,
+  agentsOnRow,
   alertsOn,
   archivedOf,
   awayMacs,
@@ -32,6 +36,7 @@ import {
   tzOf,
   usageBlocks,
   waitsInWords,
+  type Agent,
   type Kit,
   type MacInfo,
   type Notices,
@@ -46,7 +51,7 @@ import {
   type UsageView,
   type Wait,
 } from './model.ts';
-import { clock, dayKey, dayLabel, dayWords, span, until, when, whenFull } from './time.ts';
+import { ago, clock, dayKey, dayLabel, dayWords, span, until, when, whenFull } from './time.ts';
 import { humanNote, peopleWords, personWords } from './human.ts';
 
 export type View =
@@ -172,6 +177,73 @@ const checkinAge = (at: number, now: number) => (now - at < 60 ? 'Check-in just 
  *  through it, with its words for screen readers. */
 const ALERTS_OFF = `<span class="alerts-off">${ic('bell-off')}<span class="vh">Alerts off</span></span>`;
 
+// ---------- agents ----------
+// A session's agents, as the Mac window lists them under its row: one step
+// in, behind a thin line; a running one with a blue dot, in ink; a finished
+// one with a check, in steel.
+
+/** An agent's time, as the Mac window says it: long ("running 6 min",
+ *  "done 12 min ago", "ended") and short for a phone's narrow line ("6 min",
+ *  "12 min ago"), where the dot or the check says which. */
+export function agentTime(a: Agent, now: number): { long: string; short: string } {
+  if (a.state === 'ended') return { long: 'ended', short: 'ended' };
+  if (a.state === 'running') {
+    const w = ago(now - a.started);
+    return w === 'just now' ? { long: 'started just now', short: w } : { long: `running ${w}`, short: w };
+  }
+  if (a.done == null) return { long: 'done', short: 'done' };
+  const w = ago(now - a.done);
+  return w === 'just now' ? { long: 'done just now', short: w } : { long: `done ${w} ago`, short: `${w} ago` };
+}
+
+/** One agent: its mark, what it does (its type when it had no task), its
+ *  type in steel (on a phone only a fork's: the task needs the room), its
+ *  effort as the session rows show theirs, and its time. */
+function agentLine(a: Agent, now: number): string {
+  const runs = agentRuns(a);
+  const t = agentTime(a, now);
+  const fork = a.type.toLowerCase() === 'fork';
+  return (
+    `<li class="ag${runs ? '' : ' fin'}"><span class="ag-mark">${runs ? '<span class="dot"></span>' : ic('check')}<span class="vh">${runs ? 'Running' : 'Finished'}:</span></span>` +
+    `<span class="ag-task">${esc(a.task || a.type)}</span>` +
+    (a.task ? `<span class="ag-type${fork ? ' fork' : ''}">${esc(a.type)}</span>` : '') +
+    (a.level ? `<span class="lvl">${esc(levelLabel(a.level))}</span>` : '') +
+    `<span class="ag-time"><span class="long">${esc(t.long)}</span><span class="short">${esc(t.short)}</span></span></li>`
+  );
+}
+
+/** Under a row on Sessions: only what runs now (its page lists the finished
+ *  ones), at most AGENTS_ON_ROW lines and how many more. */
+function rowAgents(row: Row, now: number): string {
+  const { shown, more } = agentsOnRow(row.agents);
+  if (!shown.length) return '';
+  return (
+    `<ul class="ag-lines" aria-label="Agents running">${shown.map((a) => agentLine(a, now)).join('')}` +
+    (more ? `<li class="ag more">${more} more running</li>` : '') +
+    `</ul>`
+  );
+}
+
+/** On the session's page: every agent, running first; more than
+ *  AGENTS_INLINE finished fold into one line, "8 finished agents", that
+ *  opens them in place. */
+function agentsHtml(row: Row, now: number, ui: Ui): string {
+  const all = row.agents ?? [];
+  if (!all.length) return '';
+  const open = ui.agentsOpen;
+  const l = agentsListed(all);
+  const lines = (list: Agent[], attrs = '') => `<ul class="ag-list"${attrs}>${list.map((a) => agentLine(a, now)).join('')}</ul>`;
+  let body = l.running.length ? lines(l.running) : '';
+  if (l.fold !== null) {
+    body += `<button type="button" class="ag-fold" data-act="agents" data-k="agents" aria-expanded="${open}" aria-controls="ag-fin">${ic(open ? 'chevron-down' : 'chevron-right')}${l.fold} finished agents</button>`;
+  }
+  if (l.finished.length) body += lines(l.finished, l.fold === null ? '' : ` id="ag-fin"${open ? '' : ' hidden'}`);
+  return (
+    `<section class="sec" aria-labelledby="ag-h"><div class="sub-h"><h2 class="l" id="ag-h">Agents</h2><span class="ag-n">${esc(agentCounts(all))}</span></div>` +
+    `<div class="ag-lines">${body}</div></section>`
+  );
+}
+
 function sessionRow(k: Kit, p: Placed, from: string, stale: boolean): string {
   const { row, snap } = p;
   const now = stale ? snap.at : k.now;
@@ -185,6 +257,8 @@ function sessionRow(k: Kit, p: Placed, from: string, stale: boolean): string {
     `</div><span class="time${row.late && !stale ? ' late' : ''}">${esc(rowTime(row, now, snap.mac.tz))}</span>` +
     // under the name and the time, the row's whole width, so more of the note shows
     (ck ? `<div class="ck">${ic('message-square-text')}<span class="ck-text"><span class="ck-age">${esc(checkinAge(ck.at, now))}:</span> ${esc(ck.note)}</span></div>` : '') +
+    // what runs now under it, one step in, as in the Mac window
+    rowAgents(row, now) +
     `</a>` +
     `${openLink(row.url, '', false)}</li>`
   );
@@ -272,7 +346,7 @@ function searchList(k: Kit, ui: Ui): string {
   const waiting = k.macs.filter((m) => isLive(m) && !k.archived[m.id] && (k.snaps[m.id]?.archived_count ?? 0) > 0);
   const note = waiting.length ? `<p class="quiet">Getting the archived sessions from ${esc(waiting.map((m) => m.name).join(' and '))}...</p>` : '';
   if (!f.rows.length && !f.archived.length) {
-    return note + emptyHtml('search', `No session matches “${q}”`, 'Search looks at each session’s name, folder, waits, last check-in and messages, archived sessions too.');
+    return note + emptyHtml('search', `No session matches “${q}”`, 'Search looks at each session’s name, folder, waits, agents, last check-in and messages, archived sessions too.');
   }
   let html = note + groupsHtml(k, f.rows, 'search', 'mixed');
   if (f.archived.length) {
@@ -506,6 +580,9 @@ function pageSession(k: Kit, cse: string, from: string, ui: Ui): Drawn {
       (h.agents ? `<div class="f"><span>Agents</span><span>${h.agents} ${h.agents === 1 ? 'agent holds' : 'agents hold'} too</span></div>` : '') +
       `</div><p class="why">It uses no credits while it holds. To let it go on now, set At the usage limit to Always use credits.</p></div>`;
   }
+
+  // Its agents: what each one does and how long it runs or since it finished.
+  html += agentsHtml(row, now, ui);
 
   // Effort.
   if (row.session) {

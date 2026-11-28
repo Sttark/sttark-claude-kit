@@ -75,7 +75,18 @@
         }
       ],
       "alerts": true,
-      "folder": "order-site"
+      "folder": "order-site",
+      "agents": [
+        {
+          "id": "toolu_01SampleOrderA1",
+          "type": "Explore",
+          "task": "Find the login error in the logs",
+          "level": "medium",
+          "state": "done",
+          "started": 1794585600,
+          "done": 1794586020
+        }
+      ]
     },
     {
       "id": "session_01SamplePressColor",
@@ -145,7 +156,72 @@
         "mode": "follow",
         "at": null
       },
-      "alerts": false
+      "alerts": false,
+      "agents": [
+        {
+          "id": "toolu_01SampleHvacA1",
+          "type": "Explore",
+          "task": "Sort the B unit head photos",
+          "level": "medium",
+          "state": "running",
+          "started": 1794586860,
+          "done": null
+        },
+        {
+          "id": "toolu_01SampleHvacA2",
+          "type": "general-purpose",
+          "task": "Match each head to the line diagram",
+          "level": "high",
+          "state": "running",
+          "started": 1794587040,
+          "done": null
+        },
+        {
+          "id": "toolu_01SampleHvacA3",
+          "type": "Explore",
+          "task": "Find the B unit service manual",
+          "level": "low",
+          "state": "done",
+          "started": 1794585900,
+          "done": 1794586680
+        },
+        {
+          "id": "toolu_01SampleHvacA4",
+          "type": "general-purpose",
+          "task": "Read the last service report",
+          "level": "medium",
+          "state": "done",
+          "started": 1794585000,
+          "done": 1794585900
+        },
+        {
+          "id": "toolu_01SampleHvacA5",
+          "type": "Fork",
+          "task": "Check the filter change dates",
+          "level": "medium",
+          "state": "done",
+          "started": 1794583500,
+          "done": 1794583800
+        },
+        {
+          "id": "toolu_01SampleHvacA6",
+          "type": "Explore",
+          "task": "",
+          "level": null,
+          "state": "done",
+          "started": 1794582000,
+          "done": 1794582600
+        },
+        {
+          "id": "toolu_01SampleHvacA7",
+          "type": "general-purpose",
+          "task": "Count the open service tasks",
+          "level": "medium",
+          "state": "ended",
+          "started": 1794578400,
+          "done": null
+        }
+      ]
     },
     {
       "id": "session_01SampleKitDesign",
@@ -175,7 +251,27 @@
         "mode": "follow",
         "at": null
       },
-      "alerts": false
+      "alerts": false,
+      "agents": [
+        {
+          "id": "toolu_01SampleKitA1",
+          "type": "Fork",
+          "task": "Test the menu bar update",
+          "level": "xhigh",
+          "state": "running",
+          "started": 1794587100,
+          "done": null
+        },
+        {
+          "id": "toolu_01SampleKitA2",
+          "type": "Agent",
+          "task": "",
+          "level": "medium",
+          "state": "done",
+          "started": 1794586800,
+          "done": 1794587280
+        }
+      ]
     },
     {
       "id": "session_01SampleUsageRetry",
@@ -353,7 +449,18 @@
         "mode": "hold",
         "at": 80
       },
-      "alerts": false
+      "alerts": false,
+      "agents": [
+        {
+          "id": "toolu_01SampleSiteA1",
+          "type": "Explore",
+          "task": "Trace the dock doors on the plan",
+          "level": "high",
+          "state": "running",
+          "started": 1794585000,
+          "done": null
+        }
+      ]
     },
     {
       "id": "session_01SampleInventoryPhotos",

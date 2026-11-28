@@ -404,6 +404,11 @@ function run(kit: Kit, view: View, ui: Ui, root: HTMLElement) {
         ui.result = null;
         drawAll();
         return;
+      case 'agents':
+        // the finished agents open or close in place; nothing is sent
+        ui.agentsOpen = !ui.agentsOpen;
+        drawAll();
+        return;
       case 'stop':
         if (row) act(`stop:${el.dataset.wait}`, 'waits', 'stop_waits', { waits: [el.dataset.wait] });
         return;

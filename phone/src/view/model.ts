@@ -96,6 +96,38 @@ export type Agent = {
   done: number | null;
 };
 
+/** A session's finished agents that show as lines of their own on its
+ *  page; more than this fold into one line, "8 finished agents", that opens
+ *  them (Agents.inline in the Kit). */
+export const AGENTS_INLINE = 2;
+/** At most this many running agents show under a row on Sessions; the
+ *  rest are one line, "2 more running". */
+export const AGENTS_ON_ROW = 3;
+export const agentRuns = (a: Agent) => a.state === 'running';
+/** A session's agents as its page lists them: the running ones, then the
+ *  finished ones; fold: their count when there are more than AGENTS_INLINE,
+ *  so they fold into one line that opens them (null: each shows as a line of
+ *  its own). The same rule as the Mac window (Agents.listed). */
+export function agentsListed(agents: Agent[]): { running: Agent[]; finished: Agent[]; fold: number | null } {
+  const running = agents.filter(agentRuns);
+  const finished = agents.filter((a) => !agentRuns(a));
+  return { running, finished, fold: finished.length > AGENTS_INLINE ? finished.length : null };
+}
+/** The running agents a row on Sessions shows: all of them when they fit,
+ *  else the first AGENTS_ON_ROW and how many more run. A "1 more" line never
+ *  stands where the agent itself fits. */
+export function agentsOnRow(agents: Agent[] | undefined): { shown: Agent[]; more: number } {
+  const running = (agents ?? []).filter(agentRuns);
+  if (running.length <= AGENTS_ON_ROW + 1) return { shown: running, more: 0 };
+  return { shown: running.slice(0, AGENTS_ON_ROW), more: running.length - AGENTS_ON_ROW };
+}
+/** "2 running · 8 finished", "3 running", "1 finished". */
+export function agentCounts(agents: Agent[]): string {
+  const r = agents.filter(agentRuns).length;
+  const f = agents.length - r;
+  return [r ? `${r} running` : '', f ? `${f} finished` : ''].filter(Boolean).join(' · ');
+}
+
 /** A session's alerts, as its Mac says them (on for a Kit that sends none). */
 export const alertsOn = (row: Row) => row.alerts !== false;
 
@@ -250,12 +282,14 @@ export type Ui = {
   /** Usage: when the page asked the Macs for their list (Unix seconds); a
    *  live Mac that has not answered in 15 seconds is said so. */
   usageAsked?: number | null;
+  /** One session: its finished agents are open under the fold line. */
+  agentsOpen: boolean;
 };
 
 export type Reason = 'ok' | 'gone' | 'not_now' | 'not_here' | 'bad' | 'offline' | 'timeout' | 'denied';
 export type Result = { scope: string; sec: 'top' | 'waits' | 'effort' | 'limit' | 'alerts'; reason: Reason; words: string };
 
-export const emptyUi = (): Ui => ({ notes: [], sending: null, result: null, confirm: null, q: '', find: false, notices: null });
+export const emptyUi = (): Ui => ({ notes: [], sending: null, result: null, confirm: null, q: '', find: false, notices: null, agentsOpen: false });
 
 /** Menu's notices before the page checked its browser: what the server knows
  *  of this sign-in. */
@@ -320,8 +354,9 @@ export function findRow(k: Kit, cse: string): Placed | null {
 // has: the rows of the live Macs and every Mac's archived sessions. Each word
 // must be in what the phone knows of a session, with case and accents
 // ignored: its name, the words on its row, its folder, its Mac's name, what
-// each wait is for, why then and from whom, its last check-in and its kept
-// messages; for an archived session, its name, its folder and its Mac's name.
+// each wait is for, why then and from whom, what each of its agents does,
+// its last check-in and its kept messages; for an archived session, its
+// name, its folder and its Mac's name.
 // The window's search does the same over what the Mac has (Sources/Search.swift).
 
 /** Case and accents ignored: "Café" and "cafe" are the same word. */
@@ -334,6 +369,7 @@ export function searchText(p: Placed): string {
   const parts = [row.title, row.sub, row.sub_strong, row.sub_warn, row.folder, mac.name, row.session?.reason, row.session?.why, row.background?.what, row.checkin?.note];
   for (const w of row.waits) parts.push(w.what, w.why, w.from);
   for (const m of row.messages ?? []) parts.push(m.subject, m.text);
+  for (const a of row.agents ?? []) parts.push(a.task);
   return fold(parts.filter(Boolean).join('\n'));
 }
 /** What an archived session is found by, folded. */

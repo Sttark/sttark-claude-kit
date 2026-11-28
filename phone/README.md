@@ -13,8 +13,8 @@ What it serves (under `BASE_PATH`, Environment below):
 
 | Path | What |
 |---|---|
-| `/` | **Sessions**, the first of three tabs: the four groups (Needs you first; a working row shows its last progress check-in under it; a bell with a line through it after the name of a session whose alerts are off, as each session starts until the person turns them on), Idle with a message, Macs away, the usage strip. `?find=1` shows the search field (the top bar's Search); `?q=` searches every session, archived ones too: the groups with their counts, a Mac that is away in gray, then Archived (DESIGN.md, section 15) |
-| `/s/<cse>` | **One session**: what it does (with its last progress check-in while it works), Open in Claude, the messages the Kit kept for it while alerts are off (one the person answered themselves says "You replied" and the time), its waits (Stop, Stop watching, and Unarchive when the session is archived; an email reply whose thread the person replied in says so, and that it still waits for their reply), effort and Auto, At the usage limit, its Alerts switch, its changes from the phone, and the folder it works in (its own name), under the title. `?from=usage`, `archived`, `search` or `mac:<id>` sets the way back |
+| `/` | **Sessions**, the first of three tabs: the four groups (Needs you first; a working row shows its last progress check-in under it; a row shows the agents that run now under it, one step in, at most 3 and how many more; a bell with a line through it after the name of a session whose alerts are off, as each session starts until the person turns them on), Idle with a message, Macs away, the usage strip. `?find=1` shows the search field (the top bar's Search); `?q=` searches every session, archived ones too: the groups with their counts, a Mac that is away in gray, then Archived (DESIGN.md, section 15) |
+| `/s/<cse>` | **One session**: what it does (with its last progress check-in while it works), its agents (Agents, below), Open in Claude, the messages the Kit kept for it while alerts are off (one the person answered themselves says "You replied" and the time), its waits (Stop, Stop watching, and Unarchive when the session is archived; an email reply whose thread the person replied in says so, and that it still waits for their reply), effort and Auto, At the usage limit, its Alerts switch, its changes from the phone, and the folder it works in (its own name), under the title. `?from=usage`, `archived`, `search` or `mac:<id>` sets the way back |
 | `/archived` | **Archived**, grouped by day. It has no search of its own: the top bar's Search finds archived sessions with every other one |
 | `/archived/<cse>` | One archived session, with **Unarchive**. `?from=search` sets the way back to the search |
 | `/usage` | **Usage**: the 5-hour and weekly limits, the sessions held at them, the Use credits setting, and **By session** (The pages, below): `?p=today`, `7d` (the default), `30d` or `custom` with `from` and `to` (days, `2026-11-02`); `?all=1` shows every row |
@@ -54,6 +54,22 @@ layout, words and behavior. Each page is drawn twice by the same code
    so nothing moves under their hand. After 4 seconds without the server it
    says "Not connected" over the page, and connects again (1, 2, 4 ... 30
    seconds; at once when the page shows again).
+
+**Agents.** A session's agents (`rows[].agents`) show as the Mac window
+shows them under its row: one step in, behind a thin line, one line each. A
+running one has a blue dot and is in ink; a finished one has a check and is
+in steel. Each line has the task (the type when it has none), the type in
+steel (on a phone only Fork, so the task has room), the effort level as the
+session rows show theirs (xhigh as Extra), and the time: "running 6 min",
+"done 12 min ago" or "ended" (on a phone "6 min", "12 min ago": the dot or
+the check says which). Times move on with the page's clock. The session's
+page lists every agent under **Agents**, with "2 running · 5 finished",
+after what the session does and before Effort; more than 2 finished fold
+into one line, "5 finished agents", that opens them in place. A row on
+Sessions shows only the agents that run now, at most 3 and "2 more
+running" (all of them when there are 4); on a phone without their level,
+which the page shows. Search finds a session by what its agents do. A Kit
+from before sends none, and the pages show none.
 
 **By session** on Usage lists each session's share of the person's Claude
 Code use on each Mac in a period, and the part its agents did: Today, 7 days,
@@ -462,7 +478,11 @@ Neue. A deploy runs `npm run fonts` before `npm run build`.
   (Idle with a message after Held), a session's kept messages and why they
   were not sent, "You replied" and its time on a message and a wait the
   person answered themselves (and first on their rows), the waits note and
-  Menu's line with alerts off, a Mac
+  Menu's line with alerts off, a session's agents (running first, the
+  fold past 2 finished and what it opens, a missing task, Extra, the long
+  and short times and their clock, only the running ones on a row and how
+  many more, a Kit before them, an away Mac's as of its time, search by a
+  task), a Mac
   that is away, Mac names only with several Macs, search, every answer,
   `BASE_PATH` in every link, a Mac's state from the database, and Remove.
   Usage by session: under the limits, biggest share first, the note, the
