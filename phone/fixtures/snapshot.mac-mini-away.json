@@ -61,7 +61,27 @@
         "mode": "follow",
         "at": null
       },
-      "folder": "press-tools"
+      "folder": "press-tools",
+      "agents": [
+        {
+          "id": "toolu_01SampleNozzleA1",
+          "type": "Explore",
+          "task": "Compare the nozzle rows",
+          "level": "medium",
+          "state": "running",
+          "started": 1794524520,
+          "done": null
+        },
+        {
+          "id": "toolu_01SampleNozzleA2",
+          "type": "Explore",
+          "task": "Find the last head cleaning",
+          "level": "low",
+          "state": "done",
+          "started": 1794523920,
+          "done": 1794524220
+        }
+      ]
     },
     {
       "id": "session_01SampleBinLabels",

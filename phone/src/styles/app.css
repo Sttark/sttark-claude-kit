@@ -497,12 +497,12 @@ main:has(.strip) {
   padding: 0 0 0 12px;
   border-left: 2px solid var(--line);
 }
-.rows li {
+.rows > li {
   display: flex;
   align-items: center;
   gap: 8px;
 }
-.rows li + li {
+.rows > li + li {
   border-top: 1px solid var(--line);
 }
 .row {
@@ -658,6 +658,149 @@ main:has(.strip) {
 .stale .grp-h,
 .stale .grp-h svg.i {
   color: var(--steel);
+}
+
+/* A session's agents, as the Mac window draws them: one step in, behind a
+   thin line; each one line: a blue dot while it runs (in ink), a check once
+   it finished (in steel), what it does, its type, its effort and its time.
+   Under a row on Sessions only the running ones; on its page every one,
+   the finished ones folded into one line when there are more than 2. */
+.ag-lines {
+  min-width: 0;
+  margin: 0;
+  padding: 0 0 0 12px;
+  border-left: 1px solid var(--gray);
+  list-style: none;
+}
+.row .ag-lines {
+  grid-column: 1 / -1;
+  margin: -4px 0 0 4px;
+}
+.sec > .ag-lines {
+  margin-left: 8px;
+}
+.ag-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.ag {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  min-height: 28px;
+  font-size: 14px;
+  line-height: 20px;
+}
+.ag-mark {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 14px;
+  height: 14px;
+  color: var(--steel);
+}
+.ag-mark .dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--info-mark);
+}
+.ag-mark svg.i {
+  width: 14px;
+  height: 14px;
+}
+.ag-task {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--ink);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ag-type {
+  flex: none;
+  color: var(--steel);
+  white-space: nowrap;
+}
+.ag .lvl {
+  line-height: 18px;
+}
+.ag-time {
+  flex: none;
+  margin-left: auto;
+  padding-left: 4px;
+  color: var(--steel);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.ag-time .short {
+  display: none;
+}
+.ag.fin .ag-task,
+.ag.fin .lvl,
+.ag.more {
+  color: var(--steel);
+}
+.ag.more {
+  padding-left: 22px;
+}
+.ag-n {
+  color: var(--steel);
+  font-size: 14px;
+  font-weight: 400;
+}
+/* "8 finished agents": opens and closes them in place. */
+.ag-fold {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-height: 44px;
+  /* 8 px from the words of the lines above and below it */
+  margin: 4px 0;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius);
+  background: none;
+  color: var(--steel);
+  font: inherit;
+  font-size: 15px;
+  font-weight: 600;
+  text-align: left;
+  cursor: pointer;
+}
+.ag-fold:hover {
+  color: var(--ink);
+}
+.ag-fold svg.i {
+  flex: none;
+  width: 14px;
+  height: 14px;
+}
+.stale .ag-task,
+.stale .ag .lvl {
+  color: var(--steel);
+}
+.stale .ag-mark .dot {
+  background: var(--steel);
+}
+.row .ag {
+  min-height: 24px;
+}
+@media (max-width: 760px) {
+  /* a narrow line: the task needs the room. Fork stays, as in the window;
+     the dot or the check says running or done. Under a row, beside its ↗,
+     the level waits for the session's page, which shows it. */
+  .ag-type:not(.fork),
+  .ag-time .long,
+  .row .ag .lvl {
+    display: none;
+  }
+  .ag-time .short {
+    display: inline;
+  }
 }
 
 /* Search on a list: a field like every field (the input itself is the

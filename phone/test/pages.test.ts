@@ -4,9 +4,9 @@
 // the data from the database (lib/state.ts), with Remove for a Mac.
 import { describe, it, expect, beforeEach } from 'vitest';
 import { readFileSync } from 'node:fs';
-import { draw, resultHtml, type View } from '../src/view/render.ts';
+import { agentTime, draw, resultHtml, type View } from '../src/view/render.ts';
 import { emptyUi, periodOf, usageQuery, usageView, type Kit, type MacInfo, type Snapshot, type UsageView } from '../src/view/model.ts';
-import { span, until, when } from '../src/view/time.ts';
+import { ago, span, until, when } from '../src/view/time.ts';
 import { db, resetDbForTests } from '../src/lib/db.ts';
 import { loadKit, kitJson } from '../src/lib/state.ts';
 import { macState, removeOwnMac } from '../src/lib/macs.ts';
@@ -95,7 +95,7 @@ describe('Sessions', () => {
     expect(find('blind_control')).toContain('>Blinds Wi-Fi watchdog<'); // an archived session's folder
     expect(find('powdér')).toContain('>Powder watch<'); // accents ignored
     // what it looks at, when nothing matches
-    expect(find('zzz')).toContain('Search looks at each session’s name, folder, waits, last check-in and messages, archived sessions too.');
+    expect(find('zzz')).toContain('Search looks at each session’s name, folder, waits, agents, last check-in and messages, archived sessions too.');
   });
   it('finds the sessions of a Mac that is away, in gray as of its last list', () => {
     const h = html({ page: 'sessions' }, kit(), { ...emptyUi(), q: 'label printer' });
@@ -239,6 +239,148 @@ describe('One session', () => {
     const h = html({ page: 'session', cse: 'session_01SampleNozzleCheck', from: `mac:${MINI}` });
     expect(h).not.toContain('data-act="alerts"');
     expect(h).toMatch(/id="al-h">Alerts<\/h2><div class="card readout"><span>On</);
+  });
+});
+
+describe('Agents', () => {
+  const HVAC = 'session_01SampleHvacUpdates';
+  const page = (cse = HVAC, k = one(), ui = emptyUi()) => html({ page: 'session', cse, from: 'sessions' }, k, ui);
+  /** The words of each agent line, in order: its task, type, level and time. */
+  const lines = (h: string) =>
+    [...h.matchAll(/<li class="ag( fin)?">(.*?)<\/li>/g)].map((m) => ({
+      fin: !!m[1],
+      words: m[2]
+        .replace(/<span class="short">.*?<\/span>/g, '')
+        .replace(/<span class="vh">.*?<\/span>/g, '')
+        .replace(/<svg.*?<\/svg>/g, '')
+        .replace(/<[^>]+>/g, '|')
+        .split('|')
+        .filter(Boolean)
+        .join(' · '),
+    }));
+
+  it('lists them on the session page, running first with a dot, then one line that opens the finished ones', () => {
+    const h = page();
+    expect(h).toContain('<h2 class="l" id="ag-h">Agents</h2><span class="ag-n">2 running · 5 finished</span>');
+    expect(lines(h).filter((l) => !l.fin)).toEqual([
+      { fin: false, words: 'Sort the B unit head photos · Explore · Medium · running 9 min' },
+      { fin: false, words: 'Match each head to the line diagram · general-purpose · High · running 6 min' },
+    ]);
+    expect(h).toContain('<span class="ag-mark"><span class="dot"></span><span class="vh">Running:</span></span>');
+    // more than 2 finished: one line, closed, that names its list; the list is there, hidden
+    expect(h).toMatch(/<button type="button" class="ag-fold" data-act="agents" data-k="agents" aria-expanded="false" aria-controls="ag-fin"><svg[^>]*>.*?<\/svg>5 finished agents<\/button><ul class="ag-list" id="ag-fin" hidden>/);
+    // the running ones come before it, the finished ones after it
+    expect(h.indexOf('Match each head')).toBeLessThan(h.indexOf('class="ag-fold"'));
+    expect(h.indexOf('class="ag-fold"')).toBeLessThan(h.indexOf('Find the B unit service manual'));
+    // where it sits: after the work it does, before Effort
+    expect(h.indexOf('id="ag-h"')).toBeGreaterThan(h.indexOf('Still runs'));
+    expect(h.indexOf('id="ag-h"')).toBeLessThan(h.indexOf('id="eff-h"'));
+  });
+  it('opens the finished ones in place, newest first, each with a check in steel; the type stands for a missing task', () => {
+    const h = page(HVAC, one(), { ...emptyUi(), agentsOpen: true });
+    expect(h).toContain('aria-expanded="true" aria-controls="ag-fin"');
+    expect(h).toContain('<ul class="ag-list" id="ag-fin">');
+    expect(lines(h).filter((l) => l.fin).map((l) => l.words)).toEqual([
+      'Find the B unit service manual · Explore · Low · done 12 min ago',
+      'Read the last service report · general-purpose · Medium · done 25 min ago',
+      'Check the filter change dates · Fork · Medium · done 1 hr ago',
+      // no task: its type is its name, said once; no level, no chip
+      'Explore · done 1 hr ago',
+      // the Kit saw no end: no time
+      'Count the open service tasks · general-purpose · Medium · ended',
+    ]);
+    expect(h).toContain('<li class="ag fin"><span class="ag-mark"><svg');
+    expect(h).toContain('<span class="vh">Finished:</span>');
+    // a fork's type is marked, so a phone's narrow line keeps it
+    expect(h).toContain('<span class="ag-type fork">Fork</span>');
+  });
+  it('shows 2 finished or fewer as lines of their own, with no fold; Extra for xhigh', () => {
+    const h = page('session_01SampleKitDesign');
+    expect(h).not.toContain('ag-fold');
+    expect(lines(h)).toEqual([
+      { fin: false, words: 'Test the menu bar update · Fork · Extra · running 5 min' },
+      { fin: true, words: 'Agent · Medium · done 2 min ago' },
+    ]);
+    expect(h).toContain('<span class="ag-n">1 running · 1 finished</span>');
+    // only finished ones: they show, with their count
+    const o = page('session_01SampleOrderLogin');
+    expect(o).toContain('<span class="ag-n">1 finished</span>');
+    expect(lines(o)).toEqual([{ fin: true, words: 'Find the login error in the logs · Explore · Medium · done 23 min ago' }]);
+  });
+  it('has a short time for a phone’s narrow line beside the long one', () => {
+    const h = page(HVAC, one(), { ...emptyUi(), agentsOpen: true });
+    expect(h).toContain('<span class="ag-time"><span class="long">running 9 min</span><span class="short">9 min</span></span>');
+    expect(h).toContain('<span class="long">done 12 min ago</span><span class="short">12 min ago</span>');
+    expect(h).toContain('<span class="long">ended</span><span class="short">ended</span>');
+  });
+  it('says the times as the window does, and they move on with the clock', () => {
+    const a = { id: 'a', type: 'Explore', task: 'x', level: null, state: 'running' as const, started: AT, done: null };
+    expect(agentTime(a, AT + 30)).toEqual({ long: 'started just now', short: 'just now' });
+    expect(agentTime(a, AT + 6 * 60)).toEqual({ long: 'running 6 min', short: '6 min' });
+    expect(agentTime(a, AT + 3 * 3600 + 50 * 60)).toEqual({ long: 'running 3 hr', short: '3 hr' });
+    expect(agentTime({ ...a, state: 'done', done: AT }, AT + 20)).toEqual({ long: 'done just now', short: 'just now' });
+    expect(agentTime({ ...a, state: 'done', done: AT }, AT + 3 * 86400)).toEqual({ long: 'done 3 days ago', short: '3 days ago' });
+    expect(agentTime({ ...a, state: 'ended' }, AT + 99999)).toEqual({ long: 'ended', short: 'ended' });
+    // the page draws them from its clock, as every other time on it
+    const later = one();
+    later.now = AT + 10 * 60;
+    expect(page(HVAC, later)).toContain('<span class="long">running 19 min</span>');
+  });
+  it('shows only the running ones under a row on Sessions, and how many more past 4', () => {
+    const h = html({ page: 'sessions' }, one());
+    // a row: from its name to its ↗
+    const row = (title: string) => h.slice(h.indexOf(`>${title}<`), h.indexOf('<a class="open-btn"', h.indexOf(`>${title}<`)));
+    const hvac = row('HVAC updates');
+    expect(hvac).toContain('<ul class="ag-lines" aria-label="Agents running">');
+    expect(lines(hvac).map((l) => l.words)).toEqual([
+      'Sort the B unit head photos · Explore · Medium · running 9 min',
+      'Match each head to the line diagram · general-purpose · High · running 6 min',
+    ]);
+    // inside the row's link, so a tap opens the page with all of them
+    expect(hvac.endsWith('</ul></a>')).toBe(true);
+    expect(hvac).not.toContain('Find the B unit service manual');
+    expect(hvac).not.toContain('ag-fold');
+    // a held session's agent holds with it; a row with only finished ones has no lines
+    expect(lines(row('Site map plan')).map((l) => l.words)).toEqual(['Trace the dock doors on the plan · Explore · High · running 40 min']);
+    expect(row('Order page login')).not.toContain('ag-lines');
+    // 6 running: the first 3, then one line for the rest; 4 running: all 4
+    const k = one();
+    const r = k.snaps[PRO].rows.find((x) => x.cse === HVAC)!;
+    const run = r.agents!.find((a) => a.state === 'running')!;
+    r.agents = [1, 2, 3, 4, 5, 6].map((n) => ({ ...run, id: `run${n}`, task: `Task ${n}` }));
+    const six = html({ page: 'sessions' }, k);
+    expect(six).toContain('>Task 3<');
+    expect(six).not.toContain('>Task 4<');
+    expect(six).toContain('<li class="ag more">3 more running</li>');
+    r.agents = r.agents.slice(0, 4);
+    const four = html({ page: 'sessions' }, k);
+    expect(four).toContain('>Task 4<');
+    expect(four).not.toContain('more running');
+  });
+  it('draws nothing for a Kit before agents, or a session with none', () => {
+    const k = one();
+    for (const r of k.snaps[PRO].rows) delete r.agents;
+    expect(html({ page: 'sessions' }, k)).not.toContain('ag-lines');
+    expect(page(HVAC, k)).not.toContain('id="ag-h"');
+    expect(page('session_01SamplePressColor')).not.toContain('id="ag-h"');
+    // the Still runs line stays as it was
+    expect(page(HVAC, k)).toContain('<span>Still runs</span><span>2 agents: photos of the B unit heads</span>');
+  });
+  it('shows a Mac that is away as of its time, in gray', () => {
+    const h = html({ page: 'mac', id: MINI });
+    expect(h).toMatch(/<li class="stale"><a class="row"[^>]*>.*?>Nozzle check page<.*?<ul class="ag-lines"/);
+    // its time is as of the snapshot, not now
+    expect(h).toContain('<span class="long">running 10 min</span>');
+    const p = html({ page: 'session', cse: 'session_01SampleNozzleCheck', from: `mac:${MINI}` });
+    expect(lines(p).map((l) => l.words)).toEqual(['Compare the nozzle rows · Explore · Medium · running 10 min', 'Find the last head cleaning · Explore · Low · done 15 min ago']);
+  });
+  it('finds a session by what its agents do, and escapes every word', () => {
+    expect(html({ page: 'sessions' }, one(), { ...emptyUi(), q: 'service manual' })).toContain('>HVAC updates<');
+    const k = one();
+    k.snaps[PRO].rows.find((x) => x.cse === HVAC)!.agents![0].task = '<b>bold</b>';
+    const h = page(HVAC, k);
+    expect(h).not.toContain('<b>bold</b>');
+    expect(h).toContain('&lt;b&gt;bold&lt;/b&gt;');
   });
 });
 
@@ -632,6 +774,14 @@ describe('times', () => {
     expect(when(AT, AT, 'America/New_York')).toMatch(/^\d+:\d\d [AP]M$/);
     expect(when(AT + 3 * 86400, AT, 'America/New_York')).toMatch(/^[A-Z][a-z]{2} \d+:\d\d [AP]M$/);
     expect(when(AT + 40 * 86400, AT, 'America/New_York')).toMatch(/^[A-Z][a-z]{2} \d+$/);
+  });
+  it('says an agent’s span in whole units, as the window does', () => {
+    expect(ago(59)).toBe('just now');
+    expect(ago(-5)).toBe('just now');
+    expect(ago(6 * 60 + 59)).toBe('6 min');
+    expect(ago(65 * 60)).toBe('1 hr');
+    expect(ago(47 * 3600)).toBe('47 hr');
+    expect(ago(3 * 86400)).toBe('3 days');
   });
 });
 
