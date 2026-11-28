@@ -76,6 +76,24 @@ export type Row = {
   folder?: string;
   /** The session waits on someone else and is archived: its page offers Unarchive. */
   archived?: boolean;
+  /** The agents it started, as the Mac window lists them: running first,
+   *  then finished, newest first. At most 30; only when there is one. A Kit
+   *  from before it sends none. */
+  agents?: Agent[];
+};
+
+/** One agent under its session (schema $defs/agent). */
+export type Agent = {
+  id: string;
+  /** As the window shows it: Fork, Agent, or Claude Code's name (Explore). */
+  type: string;
+  /** What it does; empty when it had no description (show the type). */
+  task: string;
+  level: Level | null;
+  state: 'running' | 'done' | 'ended';
+  started: number;
+  /** When it finished; null while running and when ended. */
+  done: number | null;
 };
 
 /** A session's alerts, as its Mac says them (on for a Kit that sends none). */
