@@ -160,6 +160,8 @@ enum Phone {
         if let b = r.background {
             x["background"] = ["agents": clamp(b.agents, 0, 100), "bash": clamp(b.bash, 0, 100), "what": cut(b.what), "since": time(b.since)] as [String: Any]
         }
+        let agents = self.agents(r.agents)
+        if !agents.isEmpty { x["agents"] = agents }   // optional: only a row with agents; a Kit from before it sends none
         // the latest progress check-in of its work (Claude working only): the Kit's short note, never transcript text
         if let n = r.checkin, !cut(n.text, 400).isEmpty, let at = time(n.at) as? Int {
             x["checkin"] = ["note": cut(n.text, 400), "at": at] as [String: Any]
@@ -183,6 +185,19 @@ enum Phone {
         case .hold(let n): x["limit_mode"] = ["mode": "hold", "at": clamp(n, 1, 100)] as [String: Any]
         }
         return x
+    }
+
+    /// A row's agents as the phone gets them, in the window's order (`Agents.listed`, every one): running first, the
+    /// longest running first, then finished, the newest first. At most 30. An agent whose id or start time the schema
+    /// does not take is left out, never the snapshot.
+    static func agents(_ items: [Agents.Item]) -> [[String: Any]] {
+        Agents.listed(items, open: true).rows.compactMap { a -> [String: Any]? in
+            guard let aid = id(a.id, max: 64, chars: agentIdChars), let started = time(a.started) as? Int else { return nil }
+            return ["id": aid, "type": cut(a.typeName, 60).nilIfEmpty ?? "Agent", "task": cut(a.desc),
+                    "level": levels.contains(a.level) ? a.level : NSNull(),
+                    "state": a.running ? "running" : a.lost ? "ended" : "done",
+                    "started": started, "done": a.running || a.lost ? NSNull() : time(a.done)] as [String: Any]
+        }.prefix(30).map { $0 }
     }
 
     /// A session's folder as the phone gets it: its own name only (`src` for /Users/name/src), cut to 80. None for the
@@ -513,6 +528,7 @@ enum Phone {
     static func clamp(_ n: Int, _ lo: Int, _ hi: Int) -> Int { min(hi, max(lo, n)) }
 
     static let idChars = Set("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_.:-")
+    static let agentIdChars = Set("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-")
     static let sidChars = Set("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-")
     static let hexDigits = Set("0123456789abcdef")
     static let urlChars = Set("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_./?=&%-")
