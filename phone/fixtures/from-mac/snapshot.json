@@ -147,6 +147,44 @@
       "waits": []
     },
     {
+      "agents": [
+        {
+          "done": null,
+          "id": "toolu_01PhoneHvacA",
+          "level": "medium",
+          "started": 1794586500,
+          "state": "running",
+          "task": "Photos of the A unit heads",
+          "type": "general-purpose"
+        },
+        {
+          "done": null,
+          "id": "toolu_01PhoneHvacB",
+          "level": "low",
+          "started": 1794586860,
+          "state": "running",
+          "task": "Photos of the B unit heads",
+          "type": "Explore"
+        },
+        {
+          "done": 1794587100,
+          "id": "toolu_01PhoneHvacNew",
+          "level": "xhigh",
+          "started": 1794586700,
+          "state": "done",
+          "task": "",
+          "type": "Agent"
+        },
+        {
+          "done": 1794586200,
+          "id": "toolu_01PhoneHvacOld",
+          "level": null,
+          "started": 1794585900,
+          "state": "done",
+          "task": "Read the service notes",
+          "type": "Fork"
+        }
+      ],
       "alerts": false,
       "background": {
         "agents": 2,
@@ -330,6 +368,17 @@
       ]
     },
     {
+      "agents": [
+        {
+          "done": null,
+          "id": "toolu_01PhoneRetryLost",
+          "level": "low",
+          "started": 1794583400,
+          "state": "ended",
+          "task": "Find the usage rows",
+          "type": "Explore"
+        }
+      ],
       "alerts": false,
       "background": null,
       "checkin": null,

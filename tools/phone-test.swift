@@ -1,6 +1,7 @@
 // Tests what the Kit sends to the phone (Sources/Phone.swift) on a temporary STTARK_KIT_DIR and log, never the real
 // ones. The sample state has every group the phone shows, waits of each kind, three holds (one with an agent), two
-// agents in the background, idle and On this Mac only sessions (which stay on the Mac), archived sessions, and
+// agents in the background, the agents under rows (running, done, ended, and one with an id the schema does not take),
+// idle and On this Mac only sessions (which stay on the Mac), archived sessions, and
 // the Usage by session list of each period (from a made-up usage/by-session.json, as usage-scan.py writes it).
 // Marker words are planted in transcripts, prompts, replies, file and folder paths, wait targets, check scripts and
 // their output, check-prompt questions, the log and the Reach me by settings; the test fails if any shows in a payload.
@@ -99,6 +100,24 @@ import Foundation
         check("two agents in the background: counted, with the newest one's task and since when",
               int(bg["agents"]) == 2 && int(bg["bash"]) == 0 && bg["what"] as? String == "Photos of the B unit heads" && int(bg["since"]) == now - 540
               && hvac["sub"] as? String == "2 agents working · Photos of the B unit heads" && int(hvac["time_at"]) == now - 540)
+        let hvacAgents = list(hvac["agents"])
+        check("a row's agents in the window's order: running, the longest first, then finished, the newest first",
+              hvacAgents.map { $0["id"] as? String ?? "" } == ["toolu_01PhoneHvacA", "toolu_01PhoneHvacB", "toolu_01PhoneHvacNew", "toolu_01PhoneHvacOld"])
+        check("an agent whose id the schema does not take is left out, and the row stays",
+              !hvacAgents.contains { ($0["id"] as? String ?? "").contains("bad") } && hvacAgents.count == 4)
+        let runA = hvacAgents.first ?? [:], newA = hvacAgents.count > 2 ? hvacAgents[2] : [:], forkA = hvacAgents.last ?? [:]
+        check("a running agent: its type, task, level and start; no done time",
+              runA["type"] as? String == "general-purpose" && runA["task"] as? String == "Photos of the A unit heads" && runA["level"] as? String == "medium"
+              && runA["state"] as? String == "running" && int(runA["started"]) == now - 900 && isNull(runA["done"]))
+        check("a finished agent: done and when; Agent for no type, an empty task, Extra as xhigh",
+              newA["type"] as? String == "Agent" && newA["task"] as? String == "" && newA["level"] as? String == "xhigh"
+              && newA["state"] as? String == "done" && int(newA["done"]) == now - 300)
+        check("a finished fork: Fork, and null for no level", forkA["type"] as? String == "Fork" && isNull(forkA["level"])
+              && forkA["state"] as? String == "done" && int(forkA["done"]) == now - 1200)
+        let lostA = list(row("cse_01PhoneRetry")["agents"]).first ?? [:]
+        check("an agent whose end the Kit never saw, in a session stopped over 30 min ago: ended, with no done time",
+              lostA["state"] as? String == "ended" && isNull(lostA["done"]) && int(lostA["started"]) == now - 4000)
+        check("no agents key on a row with no agents", design["agents"] == nil && ci["agents"] == nil)
         check("a background command", int(obj(ci["background"])["bash"]) == 1 && ci["sub"] as? String == "1 background command · Watch the release build")
         check("the latest progress check-in of the work that runs: its note and when it was written",
               obj(hvac["checkin"])["note"] as? String == "It read the photos of the A unit heads and found two blocked nozzles. Next it reads the B unit photos."
@@ -684,7 +703,7 @@ import Foundation
 
     /// The snapshot with each time moved back by `shift` seconds: the fixture reads the same on every run.
     static func moved(_ v: Any, by shift: Int, key: String = "") -> Any {
-        let times: Set<String> = ["at", "resets", "until", "time_at", "waiting_since", "turn_at", "since", "by", "failing_since", "replied"]
+        let times: Set<String> = ["at", "resets", "until", "time_at", "waiting_since", "turn_at", "since", "by", "failing_since", "replied", "started", "done"]
         if let d = v as? [String: Any] { return d.reduce(into: [String: Any]()) { $0[$1.key] = moved($1.value, by: shift, key: $1.key) } }
         if let a = v as? [Any] { return a.map { moved($0, by: shift) } }
         if times.contains(key), let n = v as? NSNumber, !(v is Bool), n.intValue >= 1_000_000_000 { return n.intValue - shift }
@@ -788,7 +807,7 @@ enum Sample {
         let planted: [String: Any] = ["prompt": "PROMPTMARK what the person typed", "last_reply": "REPLYMARK what Claude said",
                                       "cwd": "/Users/sample/PATHMARK/src", "output": "OUTPUTMARK"]
         func session(_ cse: String, sid: String, _ title: String, _ level: String, ago: Int, reason: String = "", manual: Bool = false,
-                     app: [String: Any] = [:], turn: Int? = nil) -> (String, [String: Any]) {
+                     app: [String: Any] = [:], turn: Int? = nil, agents: [[String: Any]] = []) -> (String, [String: Any]) {
             var a: [String: Any] = ["url": "https://claude.ai/code/session_" + cse.dropFirst(4), "working": false, "archived": false,
                                     "checked": now - 2, "unread": false, "seen": true]
             a.merge(app) { $1 }
@@ -796,7 +815,13 @@ enum Sample {
                                     "transcript": tp(sid, cse), "app": a]
             x.merge(planted) { a, _ in a }
             if let turn { x["turn_at"] = now - turn }
+            if !agents.isEmpty { x["agents"] = agents }
             return (cse, x)
+        }
+        // one entry of a session's `agents` list, as the hooks write it; times are seconds ago
+        func agent(_ id: String, _ type: String, _ desc: String, _ level: String, started: Int, done: Int? = nil) -> [String: Any] {
+            ["tool_use_id": id, "agent_id": NSNull(), "type": type, "desc": desc, "level": level, "set_by": "kit", "reason": "",
+             "started_at": now - started, "done_at": done.map { now - $0 } as Any? ?? NSNull()]
         }
         let longTitle = "Rework the label press color profiles for the new matte stock, then compare each run against the reference prints and write up which settings changed and why they did"
         let list: [(String, [String: Any])] = [
@@ -807,7 +832,12 @@ enum Sample {
             session("cse_01PhoneKitDesign", sid: "7d2e4f6a-3f9c-4e33-9a4d-5c8b0f2e3a43", "Sttark Claude Kit", "xhigh", ago: 30,
                     reason: "Design question on a full app window", app: ["working": true], turn: 360),
             session("cse_01PhoneHvac", sid: "8e3f5a7b-4a0d-4f44-8b5e-6d9c1a3f4b54", "HVAC updates", "medium", ago: 60, reason: "Reads photos and compares them",
-                    app: ["background": ["agents": 2, "bash": 0, "what": "Photos of the B unit heads", "since": now - 540]]),
+                    app: ["background": ["agents": 2, "bash": 0, "what": "Photos of the B unit heads", "since": now - 540]],
+                    agents: [agent("toolu_01PhoneHvacA", "general-purpose", "Photos of the A unit heads", "medium", started: 900),
+                             agent("toolu_01PhoneHvacB", "Explore", "Photos of the B unit heads", "low", started: 540),
+                             agent("toolu_01PhoneHvacOld", "fork", "Read the service notes", "", started: 1500, done: 1200),
+                             agent("toolu_01PhoneHvacNew", "", "", "extra", started: 700, done: 300),
+                             agent("toolu bad/PATHMARK", "Explore", "PATHMARK an agent with an id the schema does not take", "low", started: 600)]),
             session("cse_01PhonePressColor", sid: "9f4a6b8c-5b1e-4a55-9c6f-7e0d2b4a5c65", "Press color", "high", ago: 20, manual: true,
                     app: ["working": true], turn: 840),
             session("cse_01PhoneCiWatch", sid: "0a5b7c9d-6c2f-4b66-8d7a-8f1e3c5b6d76", longTitle, "low", ago: 90, reason: "Waits for the build",
@@ -818,7 +848,8 @@ enum Sample {
             session("cse_01PhoneIdle", sid: "4e9f1a3b-0a6d-4faa-8b1e-2d5c7a9f0b1a", "IDLEMARK quarterly notes", "low", ago: 7200, reason: "IDLEMARK a short task"),
             session("cse_01PhoneUnseen", sid: "5f0a2b4c-1b7e-4abb-9c2f-3e6d8b0a1c2b", "IDLEMARK unread reply", "low", ago: 1800,
                     app: ["unseen": true, "unread": true, "seen": false, "last_event_at": iso(now - 1800)]),
-            session("cse_01PhoneRetry", sid: "6a1b3c5d-2c8f-4bcc-8d3a-4f7e9c1b2d3c", "Usage report retry", "medium", ago: 3600, reason: "Small fix"),
+            session("cse_01PhoneRetry", sid: "6a1b3c5d-2c8f-4bcc-8d3a-4f7e9c1b2d3c", "Usage report retry", "medium", ago: 3600, reason: "Small fix",
+                    agents: [agent("toolu_01PhoneRetryLost", "Explore", "Find the usage rows", "low", started: 4000)]),
         ]
         var sessions: [String: Any] = [:]
         for (k, v) in list { sessions[k] = v }
