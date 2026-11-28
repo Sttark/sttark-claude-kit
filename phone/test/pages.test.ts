@@ -247,7 +247,7 @@ describe('Agents', () => {
   const page = (cse = HVAC, k = one(), ui = emptyUi()) => html({ page: 'session', cse, from: 'sessions' }, k, ui);
   /** The words of each agent line, in order: its task, type, level and time. */
   const lines = (h: string) =>
-    [...h.matchAll(/<li class="ag( fin)?">(.*?)<\/li>/g)].map((m) => ({
+    [...h.matchAll(/<li class="agl( fin)?">(.*?)<\/li>/g)].map((m) => ({
       fin: !!m[1],
       words: m[2]
         .replace(/<span class="short">.*?<\/span>/g, '')
@@ -289,7 +289,7 @@ describe('Agents', () => {
       // the Kit saw no end: no time
       'Count the open service tasks · general-purpose · Medium · ended',
     ]);
-    expect(h).toContain('<li class="ag fin"><span class="ag-mark"><svg');
+    expect(h).toContain('<li class="agl fin"><span class="ag-mark"><svg');
     expect(h).toContain('<span class="vh">Finished:</span>');
     // a fork's type is marked, so a phone's narrow line keeps it
     expect(h).toContain('<span class="ag-type fork">Fork</span>');
@@ -351,7 +351,7 @@ describe('Agents', () => {
     const six = html({ page: 'sessions' }, k);
     expect(six).toContain('>Task 3<');
     expect(six).not.toContain('>Task 4<');
-    expect(six).toContain('<li class="ag more">3 more running</li>');
+    expect(six).toContain('<li class="agl more">3 more running</li>');
     r.agents = r.agents.slice(0, 4);
     const four = html({ page: 'sessions' }, k);
     expect(four).toContain('>Task 4<');
@@ -824,5 +824,14 @@ describe('the data from the database', () => {
     expect(db().prepare("SELECT who, action, mac_name FROM records WHERE action = 'remove_mac'").get()).toEqual({ who: 'avery.stone@sttark.com', action: 'remove_mac', mac_name: 'Mac mini' });
     expect(db().prepare('SELECT COUNT(*) AS n FROM snapshots WHERE mac_id = ?').get(MINI)).toEqual({ n: 0 });
     expect(db().prepare('SELECT COUNT(*) AS n FROM usage_lists WHERE mac_id = ?').get(MINI)).toEqual({ n: 0 });
+  });
+});
+
+describe('Usage bars', () => {
+  it('keep the class .ag to themselves: no other rule in app.css styles it', () => {
+    // The agent lines once used .ag too, and stretched every bar to 28 px.
+    const css = readFileSync(new URL('../src/styles/app.css', import.meta.url), 'utf8');
+    const rules = css.split('\n').filter((l) => /\.ag(?![\w-])/.test(l));
+    expect(rules.every((l) => l.includes('.bys-'))).toBe(true);
   });
 });
