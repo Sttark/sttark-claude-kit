@@ -204,7 +204,7 @@ function agentLine(a: Agent, now: number): string {
   const t = agentTime(a, now);
   const fork = a.type.toLowerCase() === 'fork';
   return (
-    `<li class="ag${runs ? '' : ' fin'}"><span class="ag-mark">${runs ? '<span class="dot"></span>' : ic('check')}<span class="vh">${runs ? 'Running' : 'Finished'}:</span></span>` +
+    `<li class="agl${runs ? '' : ' fin'}"><span class="ag-mark">${runs ? '<span class="dot"></span>' : ic('check')}<span class="vh">${runs ? 'Running' : 'Finished'}:</span></span>` +
     `<span class="ag-task">${esc(a.task || a.type)}</span>` +
     (a.task ? `<span class="ag-type${fork ? ' fork' : ''}">${esc(a.type)}</span>` : '') +
     (a.level ? `<span class="lvl">${esc(levelLabel(a.level))}</span>` : '') +
@@ -219,7 +219,7 @@ function rowAgents(row: Row, now: number): string {
   if (!shown.length) return '';
   return (
     `<ul class="ag-lines" aria-label="Agents running">${shown.map((a) => agentLine(a, now)).join('')}` +
-    (more ? `<li class="ag more">${more} more running</li>` : '') +
+    (more ? `<li class="agl more">${more} more running</li>` : '') +
     `</ul>`
   );
 }

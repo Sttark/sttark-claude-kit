@@ -684,7 +684,7 @@ main:has(.strip) {
   padding: 0;
   list-style: none;
 }
-.ag {
+.agl {
   display: flex;
   align-items: center;
   gap: 8px;
@@ -724,7 +724,7 @@ main:has(.strip) {
   color: var(--steel);
   white-space: nowrap;
 }
-.ag .lvl {
+.agl .lvl {
   line-height: 18px;
 }
 .ag-time {
@@ -738,12 +738,12 @@ main:has(.strip) {
 .ag-time .short {
   display: none;
 }
-.ag.fin .ag-task,
-.ag.fin .lvl,
-.ag.more {
+.agl.fin .ag-task,
+.agl.fin .lvl,
+.agl.more {
   color: var(--steel);
 }
-.ag.more {
+.agl.more {
   padding-left: 22px;
 }
 .ag-n {
@@ -780,13 +780,13 @@ main:has(.strip) {
   height: 14px;
 }
 .stale .ag-task,
-.stale .ag .lvl {
+.stale .agl .lvl {
   color: var(--steel);
 }
 .stale .ag-mark .dot {
   background: var(--steel);
 }
-.row .ag {
+.row .agl {
   min-height: 24px;
 }
 @media (max-width: 760px) {
@@ -795,7 +795,7 @@ main:has(.strip) {
      the level waits for the session's page, which shows it. */
   .ag-type:not(.fork),
   .ag-time .long,
-  .row .ag .lvl {
+  .row .agl .lvl {
     display: none;
   }
   .ag-time .short {
