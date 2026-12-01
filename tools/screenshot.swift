@@ -253,6 +253,9 @@ import SwiftUI
             Shot.redraw(w)
             Shot.capture(w, to: folder + "/window-settings.png")
             ShotWindow.key = false
+            // the effort-range note's picture: the Effort box, with Levels Claude can pick narrowed to Medium to Extra
+            Shot.crop(folder + "/window-settings.png", NSRect(x: 245, y: 64, width: 440, height: 262),
+                      to: "whats-new/effort-range" + (look ? "-dark" : "") + ".png")
             model.page = .news
             Shot.redraw(w)
             Shot.capture(w, to: folder + "/window-news.png")
@@ -448,7 +451,7 @@ import SwiftUI
             let alerts = "/tmp/kit-shot-\(getpid())-alerts-settings\(look ? "-dark" : "").png"
             Shot.capture(w, to: alerts)
             ShotWindow.key = false
-            Shot.crop(alerts, NSRect(x: 245, y: 356, width: 440, height: 280),
+            Shot.crop(alerts, NSRect(x: 245, y: 456, width: 440, height: 280),
                       to: "whats-new/alerts-off" + (look ? "-dark" : "") + ".png")
             model.page = .sessions
             model.reload()
@@ -695,6 +698,7 @@ enum Sample {
         f.whatsNewUnseen = 3
         f.models = [("claude-sonnet-5-5", "Sonnet 5.5"), ("claude-haiku-5-5", "Haiku 5.5")]
         f.model = "claude-sonnet-5-5"
+        (f.effortMin, f.effortMax) = ("medium", "xhigh")   // Levels Claude can pick, narrowed as the sample state has it
         f.loginEnds = Date().addingTimeInterval(20 * 86400)
         f.lastCheck = Date().addingTimeInterval(-6 * 60)
         return f
@@ -908,7 +912,7 @@ enum Sample {
             "cse_01Sample10": ["on": true, "at": now - 5 * 3600, "by": "window", "title": "Core supplier quote"],
             "cse_01Sample1": ["on": true, "at": now - 3 * 3600, "by": "phone", "title": "Order page login"],
         ]
-        let state: [String: Any] = [
+        var state: [String: Any] = [
             "paused": false, "limit_credits_all": false, "limit_modes": modes, "limit_pauses": pauses, "sessions": sessions,
             "alerts": alerts,
             "waits": waits, "reach": ["ways": ["chat"], "email": "name@sttark.com", "chat": "https://chat.googleapis.com/v1/spaces/sample"],
@@ -919,6 +923,7 @@ enum Sample {
             "extra_usage": ["is_enabled": true],
             "limits": [["kind": "session", "percent": 100, "resets_at": iso(fiveHour), "is_active": true],
                        ["kind": "weekly_all", "percent": 64, "resets_at": iso(weekly), "is_active": false]]]]
+        state["effort_range"] = ["min": "medium", "max": "xhigh"]   // Levels Claude can pick, narrowed
         try! JSONSerialization.data(withJSONObject: state).write(to: dir.appendingPathComponent("state.json"))
         // the progress check-ins (checkin.py): the latest note of the blade change's work, which runs 31 min
         let checkins: [String: Any] = ["sessions": [
@@ -929,12 +934,13 @@ enum Sample {
         try! JSONSerialization.data(withJSONObject: checkins).write(to: dir.appendingPathComponent("checkins.json"))
         try! JSONSerialization.data(withJSONObject: usage).write(to: dir.appendingPathComponent("usage.json"))
         // sessions that run only on this Mac, as migrate.py --scan lists them
-        let local: [String: Any] = ["at": now, "sessions": [
+        let localSessions: [[String: Any]] = [
             ["id": "5f1c2e7a-sample-local-1", "title": "Box label sizes", "cwd": NSHomeDirectory() + "/src/shipping", "where": "terminal",
              "last": now - 35 * 60, "transcript": "/sample/5f1c2e7a.jsonl", "model": "claude-opus-5-5", "pending": false],
             ["id": "9a3d4b8c-sample-local-2", "title": "Weekly plan", "cwd": NSHomeDirectory() + "/Documents/plans", "where": "desktop",
              "last": now - 3 * 3600, "transcript": "/sample/9a3d4b8c.jsonl", "model": "claude-opus-5-5", "pid": pid, "busy": false, "pending": false],
-        ]]
+        ]
+        let local: [String: Any] = ["at": now, "sessions": localSessions]
         try! JSONSerialization.data(withJSONObject: local).write(to: dir.appendingPathComponent("local-sessions.json"))
         // archived sessions this Mac can bring back, as effort-hook.py archived() writes them; the Core supplier quote
         // has a Kit wait, so the page leaves it out (it shows under Waiting on someone else)
