@@ -125,7 +125,7 @@ import SwiftUI
                 GroupHeader(group: .working, count: model.snap.rows(.working).count)
                 ForEach(Array(withAgents.enumerated()), id: \.element.id) { i, r in
                     if i > 0 { Color.clear.frame(height: 1) }
-                    RowView(row: r, selected: r.title == builds, alerts: model.snap.alerts(r), reach: model.snap.reach)
+                    RowView(row: r, selected: r.title == builds, alerts: model.snap.alerts(r), reach: model.snap.reach).underHeading()
                 }
                 Spacer(minLength: 0)
             }.padding(.horizontal, 14).frame(width: 440, height: 280, alignment: .top).background(K.card).font(K.font(13)).foregroundColor(K.ink))
@@ -421,9 +421,9 @@ import SwiftUI
                 aw.contentView = NSHostingView(rootView: VStack(alignment: .leading, spacing: 0) {
                     GroupHeader(group: .waits, count: waitRows.count)
                     ForEach(Array(waitRows.enumerated()), id: \.element.id) { i, r in
-                        if i > 0 && r.id != off.id && waitRows[i - 1].id != off.id { Hairline().padding(.horizontal, 10) }
+                        if i > 0 && r.id != off.id && waitRows[i - 1].id != off.id { Hairline().padding(.horizontal, 10).underHeading() }
                         else if i > 0 { Color.clear.frame(height: 1) }
-                        RowView(row: r, selected: r.id == off.id, alerts: model.snap.alerts(r), reach: model.snap.reach)
+                        RowView(row: r, selected: r.id == off.id, alerts: model.snap.alerts(r), reach: model.snap.reach).underHeading()
                     }
                     DetailView(model: model, row: off).alerts(false).padding(.horizontal, 10)
                     Spacer(minLength: 0)
@@ -478,9 +478,9 @@ import SwiftUI
                 ow.isReleasedWhenClosed = false
                 ow.contentView = NSHostingView(rootView: VStack(alignment: .leading, spacing: 0) {
                     GroupHeader(group: .waits, count: 1)
-                    RowView(row: waitRow, selected: false, alerts: model.snap.alerts(waitRow), reach: model.snap.reach)
+                    RowView(row: waitRow, selected: false, alerts: model.snap.alerts(waitRow), reach: model.snap.reach).underHeading()
                     GroupHeader(group: .idle, count: 1)
-                    RowView(row: idleRow, selected: true, alerts: model.snap.alerts(idleRow), reach: model.snap.reach)
+                    RowView(row: idleRow, selected: true, alerts: model.snap.alerts(idleRow), reach: model.snap.reach).underHeading()
                     DetailView(model: model, row: idleRow).messages.padding(.horizontal, 10).padding(.top, -10)
                     Spacer(minLength: 0)
                 }.padding(.horizontal, 14).frame(width: 440, height: 280, alignment: .top).background(K.card).font(K.font(13)).foregroundColor(K.ink))
@@ -541,11 +541,11 @@ import SwiftUI
             .padding(.leading, 8)
             ForEach(f.groups, id: \.group) { g in
                 GroupHeader(group: g.group, count: g.rows.count)
-                ForEach(g.rows) { r in RowView(row: r, selected: false, alerts: model.snap.alerts(r), reach: model.snap.reach) }
+                ForEach(g.rows) { r in RowView(row: r, selected: false, alerts: model.snap.alerts(r), reach: model.snap.reach).underHeading() }
             }
             if !f.archived.isEmpty {
                 ListHeader(icon: "archivebox", title: "Archived", count: f.archived.count, column: "Last active", trailing: RowView.afterTime)
-                ForEach(f.archived) { x in ArchivedRow(item: x, selected: false, inSearch: true) }
+                ForEach(f.archived) { x in ArchivedRow(item: x, selected: false, inSearch: true).underHeading() }
             }
             Spacer(minLength: 0)
         }.padding(.horizontal, 14).padding(.top, 12).frame(width: 440, height: 280, alignment: .top).background(K.card).font(K.font(13)).foregroundColor(K.ink))
