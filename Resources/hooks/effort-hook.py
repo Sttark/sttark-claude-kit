@@ -292,6 +292,58 @@ def model():
     return peek().get('model') or DEFAULT_MODEL
 
 
+RANGE_LOGGED = []  # an effort_range that is not a range of levels: logged once in each run of the hook
+
+
+def level_range(st=None):
+    """The levels Auto effort may pick: (lo, hi), from `effort_range` in the state file ({"min", "max"}, the app's
+    Settings row "Levels Claude can pick"). No key, a field missing, a word that is not a level, or a min over the
+    max: every level, low to max. It limits only the Kit's own picks (at a prompt, at 10, 25 and 50 steps, for an
+    agent, for a prompt the Kit types in); a level the person picks can still be any level."""
+    st = peek() if st is None else st
+    r = st.get('effort_range')
+    if isinstance(r, dict) and r.get('min') in LEVELS and r.get('max') in LEVELS \
+            and LEVELS.index(r['min']) <= LEVELS.index(r['max']):
+        return r['min'], r['max']
+    if r is not None and not RANGE_LOGGED:
+        RANGE_LOGGED.append(r)
+        log(f'error  Levels Claude can pick: effort_range {json.dumps(r)[:120]} is not a range of levels, '
+            f'so Auto effort uses every level')
+    return LEVELS[0], LEVELS[-1]
+
+
+def clamp(level, st=None):
+    """An Auto pick moved into the person's range (level_range()): under it, the lowest level of the range; over
+    it, the highest. A word that is not a level stays as it is."""
+    if level not in LEVELS:
+        return level
+    lo, hi = level_range(st)
+    return LEVELS[min(max(LEVELS.index(level), LEVELS.index(lo)), LEVELS.index(hi))]
+
+
+def ranged_rules(system, st=None):
+    """The model's instructions for an effort pick (RULES, RECHECK): the same text at the full range, so the model
+    test still holds; with a narrower range, one more line that names the levels it may pick."""
+    lo, hi = level_range(st)
+    if (lo, hi) == (LEVELS[0], LEVELS[-1]):
+        return system
+    allowed = LEVELS[LEVELS.index(lo):LEVELS.index(hi) + 1]
+    return system + (f'\n\nThe person lets you pick only these levels: {", ".join(allowed)}. '
+                     f'Never answer with a level that is not in this list.')
+
+
+def ranged(level, answer, st=None):
+    """The model's pick and its answer, moved into the person's range (clamp()). When the range changed the pick,
+    the answer's reason says from which level, e.g. 'medium - Simple lookup [low->medium (range medium-xhigh)]',
+    so the stored reason and the log line show both. (level, answer)."""
+    to = clamp(level, st)
+    if to == level:
+        return level, answer
+    lo, hi = level_range(st)
+    why = answer.split(' - ', 1)[1].strip() if ' - ' in answer else ''
+    return to, f'{to} - {why + " " if why else ""}[{level}->{to} (range {lo}-{hi})]'
+
+
 def list_models():
     """The two newest Haiku and two newest Sonnet models the API offers, newest first.
     New ones show up here without an update. Saved to the state for the app's menu."""
@@ -2409,7 +2461,7 @@ def on_prompt(data, sid):
         context = recent(data.get('transcript_path', ''), prompt)
         level, answer = judge(f'Recent conversation:\n{context or "(none)"}\n\n'
                               f'Current effort: {current or "unknown"}\n\n'
-                              f'Latest user message:\n{prompt[:4000]}\n\nEffort level?')
+                              f'Latest user message:\n{prompt[:4000]}\n\nEffort level?', ranged_rules(RULES, st))
     except Exception as e:  # never block the prompt
         log(f'error  {sid} judge failed: {e!r} | {snippet}')
         return
@@ -2420,6 +2472,7 @@ def on_prompt(data, sid):
     if not level:
         log(f'error  {sid} unreadable answer {answer!r} | {snippet}')
         return
+    level, answer = ranged(level, answer, st)  # into the person's range before the compare, so a session out of it moves in
     reason = answer.split(' - ', 1)[-1]
     if level == current:
         remember(sid, level=level, reason=reason)
@@ -2483,12 +2536,13 @@ def on_tool(data, sid):
     if typed_waits(sid):  # no change can go out now, so no check
         log(f'steady {sid} {current or "?"} at {calls} steps - not checked now: {HOLD_WHY} | {snippet}')
         return
+    st = peek()  # the person's range (level_range())
     t0 = time.time()
     try:
         level, answer = judge(f'User request:\n{prompt[:3000]}\n\n'
                               f'Work so far ({calls} tool calls, {errors} failed):\n{work}\n\n'
                               f'Current effort: {current or "unknown"}\n\nEffort level for the rest?',
-                              RECHECK)
+                              ranged_rules(RECHECK, st))
     except Exception as e:
         log(f'error  {sid} recheck at {calls} failed: {e!r} | {snippet}')
         return
@@ -2498,6 +2552,7 @@ def on_tool(data, sid):
     if not level:
         log(f'error  {sid} recheck unreadable {answer!r} | {snippet}')
         return
+    level, answer = ranged(level, answer, st)  # into the person's range before the compare, so a session out of it moves in
     reason = answer.split(' - ', 1)[-1]
     if level == current:
         remember(sid, reason=reason)
@@ -2857,7 +2912,8 @@ def on_agent(data, sid):
                                        'permissionDecisionReason': FORK_STOP}}
     t0 = time.time()
     try:
-        level, answer = judge(AGENT_ASK.format(typ=typ, desc=desc or '(none)', brief=(ti.get('prompt') or '')[:4000]))
+        level, answer = judge(AGENT_ASK.format(typ=typ, desc=desc or '(none)', brief=(ti.get('prompt') or '')[:4000]),
+                              ranged_rules(RULES, st))
     except Exception as e:  # never block the agent
         log(f'error  {who} agent judge failed: {e!r} | {desc}')
         entry(start, 'session', 'The check of the Kit failed.')
@@ -2869,6 +2925,7 @@ def on_agent(data, sid):
         entry(start, 'session', 'Not checked at the usage limit.' if answer == AT_LIMIT
               else 'The Kit could not read the answer of its check.')
         return None
+    level, answer = ranged(level, answer, st)  # into the person's range
     reason = answer.split(' - ', 1)[-1]
     if own:
         log(f'agent  {who} {typ} replaced {own} ({src}) with {level} ({secs:.1f}s) {level} - {reason} | {desc}')

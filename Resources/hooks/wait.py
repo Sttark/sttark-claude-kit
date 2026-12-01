@@ -709,11 +709,15 @@ def pick_level(e, cse, tp, prompt):
     with the same question as at a prompt), so the copy starts at that level (--effort) and the hook sends no change
     through the server while the copy answers it (effort-hook.py typed_waits()). (level, reason); ('', '') when Auto
     effort is off, at the usage limit, or when the check fails: the copy then starts at Claude Code's own level. A
-    session on Manual starts at its own level. STTARK_WAIT_LEVEL stands in for the check in tests, and a test folder
-    (STTARK_KIT_DIR) never calls the model."""
+    session on Manual starts at its own level. The pick goes into the person's range (effort-hook.py ranged()); a
+    level on Manual does not. STTARK_WAIT_LEVEL stands in for the check in tests, and a test folder (STTARK_KIT_DIR)
+    never calls the model."""
     stub = os.environ.get('STTARK_WAIT_LEVEL')
     if stub is not None:
-        return (stub, 'a test level') if stub in e.LEVELS else ('', '')
+        if stub not in e.LEVELS:
+            return '', ''
+        level, answer = e.ranged(stub, stub + ' - a test level')
+        return level, answer.split(' - ', 1)[-1]
     if os.environ.get('STTARK_KIT_DIR'):
         return '', ''
     st = peek()
@@ -726,11 +730,14 @@ def pick_level(e, cse, tp, prompt):
         e.limit_for(os.path.basename(tp)[:-len('.jsonl')], tp, cse)
         level, answer = e.judge(f'Recent conversation:\n{e.recent(tp, prompt) or "(none)"}\n\n'
                                 f'Current effort: {x.get("level") or "unknown"}\n\n'
-                                f'Latest user message:\n{prompt[:4000]}\n\nEffort level?')
+                                f'Latest user message:\n{prompt[:4000]}\n\nEffort level?', e.ranged_rules(e.RULES, st))
     except Exception as err:
         e.log(f'error  {cse} judge failed before the Kit typed a prompt in: {err!r}'[:300])
         return '', ''
-    return (level, answer.split(' - ', 1)[-1]) if level else ('', '')
+    if not level:
+        return '', ''
+    level, answer = e.ranged(level, answer, st)  # into the person's range
+    return level, answer.split(' - ', 1)[-1]
 
 
 def typed_in(e, w, cse, tp, prompt, now, level, reason, again):
