@@ -42,6 +42,9 @@ struct MenuFacts {
     var creditsAll = false
     var models: [(id: String, label: String)] = []
     var model = ""
+    /// The levels Auto effort and agents may get (state.effort_range); the full range when not set.
+    var effortMin = "low"
+    var effortMax = "max"
     var loginEnds: Date? = nil
     var signedIn = true
     var lastCheck: Date? = nil
@@ -83,6 +86,7 @@ struct MenuFacts {
         f.creditsAll = Limit.creditsAll
         f.models = State.models
         f.model = State.model ?? f.models.first(where: { $0.id.contains("sonnet") })?.id ?? f.models.first?.id ?? ""
+        (f.effortMin, f.effortMax) = State.effortRange
         if let i = Login.read() { f.loginEnds = i.ends; f.signedIn = i.signedIn }
         f.lastCheck = u.lastCheck == .distantPast ? nil : u.lastCheck
         return f

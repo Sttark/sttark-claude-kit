@@ -148,6 +148,36 @@ enum State {
         note("model set to \(id)")
     }
 
+    /// The levels Auto effort and agents may get, lowest first ("low" … "max"): state.effort_range {"min", "max"}. No key,
+    /// a level the Kit doesn't know, or a min above the max reads as the full range. The effort hook reads the same key.
+    static var effortRange: (min: String, max: String) {
+        let r = read()["effort_range"] as? [String: Any]
+        let lo = r?["min"] as? String ?? "", hi = r?["max"] as? String ?? ""
+        guard let a = K.levels.firstIndex(of: lo), let b = K.levels.firstIndex(of: hi), a <= b else { return ("low", "max") }
+        return (lo, hi)
+    }
+
+    /// The range after one end is picked in Settings: an end picked past the other end moves the other end with it,
+    /// so the lowest level is never above the highest.
+    static func effortRange(_ now: (min: String, max: String), from: String? = nil, to: String? = nil) -> (min: String, max: String) {
+        let i = { (l: String) in K.levels.firstIndex(of: l) ?? 0 }
+        var lo = from ?? now.min, hi = to ?? now.max
+        if i(lo) > i(hi) { if from != nil { hi = lo } else { lo = hi } }
+        return (lo, hi)
+    }
+
+    /// Saves the range; the full range removes the key, so a Mac that never narrowed it has the state it had before.
+    static func setEffortRange(_ min: String, _ max: String, by origin: KitActions.Origin = .window) {
+        guard K.levels.contains(min), K.levels.contains(max) else { return }
+        let before = effortRange
+        guard before != (min, max) else { return }
+        change { s in
+            if min == K.levels.first! && max == K.levels.last! { s.removeValue(forKey: "effort_range") }
+            else { s["effort_range"] = ["min": min, "max": max] }
+        }
+        note("effort range \(min)-\(max) (\(origin.rawValue))")
+    }
+
     /// Asks the hook for the current list of models. Runs off the main thread; it calls the API.
     static func refreshModels(done: @escaping () -> Void = {}) {
         DispatchQueue.global().async {

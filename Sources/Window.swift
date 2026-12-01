@@ -1908,11 +1908,52 @@ struct SettingsPage: View {
                     .labelsHidden().pickerStyle(.menu).frame(width: 150)
                 }
             }
+            Hairline()
+            levelRange
             if !f.claudeFound {
                 Hairline()
                 SettingRow(title: "Claude Code isn't installed", desc: "Sttark Claude Kit needs it at ~/.local/bin/claude.", warn: true) { EmptyView() }
             }
         }
+    }
+
+    /// Levels Claude can pick: the lowest and highest level Auto effort and agents may get. An end picked past the
+    /// other end moves the other end with it (State.effortRange(_:from:to:)).
+    var levelRange: some View {
+        let now = (min: f.effortMin, max: f.effortMax)
+        func pick(from: String? = nil, to: String? = nil) {
+            // from the state, not the facts: they load off the main thread, and a quick second pick would undo the first
+            let r = State.effortRange(State.effortRange, from: from, to: to)
+            State.setEffortRange(r.min, r.max)
+            model.changed()
+        }
+        func menu(_ name: String, _ value: String, _ set: @escaping (String) -> Void) -> some View {
+            Picker(name, selection: Binding(get: { value }, set: set)) {
+                ForEach(K.levels, id: \.self) { Text(levelNames[$0]!).tag($0) }
+            }
+            .labelsHidden().pickerStyle(.menu).fixedSize()
+        }
+        // as a SettingRow, with the two menus on a line of their own under the words: beside them the words had no room
+        return VStack(alignment: .leading, spacing: 2) {
+            Text("Levels Claude can pick").font(K.font(13))
+            Text("Auto effort and agents pick only levels in this range. A level you pick yourself can be any level.")
+                .font(K.font(12)).foregroundColor(K.steel).fixedSize(horizontal: false, vertical: true)
+            HStack(spacing: 8) {
+                Text("From").foregroundColor(K.steel)
+                menu("From", now.min) { pick(from: $0) }
+                    .help("The lowest level Claude can pick. Pick one above the highest level and the highest level moves up too.")
+                Text("to").foregroundColor(K.steel).padding(.leading, 4)
+                menu("To", now.max) { pick(to: $0) }
+                    .help("The highest level Claude can pick. Pick one below the lowest level and the lowest level moves down too.")
+                Spacer()
+            }
+            .font(K.font(13))
+            .controlSize(K.control)
+            .padding(.top, 6)
+        }
+        .padding(.horizontal, K.z(12))
+        .padding(.vertical, K.z(9))
+        .fixedSize(horizontal: false, vertical: true)
     }
 
     @ViewBuilder var usage: some View {
