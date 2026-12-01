@@ -783,15 +783,18 @@ struct SessionsPage: View {
                     }
                     ForEach(groups, id: \.self) { g in
                         GroupHeader(group: g, count: model.rows(g).count)
-                        ForEach(Array(model.rows(g).enumerated()), id: \.element.id) { i, r in
-                            if i > 0 && r.id != model.selected && model.rows(g)[i - 1].id != model.selected {
-                                Hairline().padding(.horizontal, 10)
-                            } else if i > 0 { Color.clear.frame(height: 1) }
-                            RowView(row: r, selected: r.id == model.selected, alerts: model.snap.alerts(r),
-                                    reach: model.snap.reach, setAlerts: { on in model.setAlerts(r, on: on) },
-                                    agentsOpen: model.agentsOpen.contains(r.id), toggleAgents: { model.toggleAgents(r.id) })
-                                .onTapGesture { model.selected = r.id }
+                        VStack(alignment: .leading, spacing: 0) {
+                            ForEach(Array(model.rows(g).enumerated()), id: \.element.id) { i, r in
+                                if i > 0 && r.id != model.selected && model.rows(g)[i - 1].id != model.selected {
+                                    Hairline().padding(.horizontal, 10)
+                                } else if i > 0 { Color.clear.frame(height: 1) }
+                                RowView(row: r, selected: r.id == model.selected, alerts: model.snap.alerts(r),
+                                        reach: model.snap.reach, setAlerts: { on in model.setAlerts(r, on: on) },
+                                        agentsOpen: model.agentsOpen.contains(r.id), toggleAgents: { model.toggleAgents(r.id) })
+                                    .onTapGesture { model.selected = r.id }
+                            }
                         }
+                        .underHeading()
                     }
                 }
                 .padding(.horizontal, 16)
@@ -865,7 +868,8 @@ struct GroupHeader: View {
 
 /// A list's group heading: its icon, its name and count, and the time column's name on the right. `trailing`: how far
 /// the rows' time ends from their right edge when they have a column after it (the Sessions page's alerts bell), so the
-/// name stays over the time.
+/// name stays over the time. The icon has a column of its own, so every heading's name starts at the same place, and
+/// the group's rows sit one step in (`underHeading()`), their names under the heading's name.
 struct ListHeader: View {
     let icon: String
     let title: String
@@ -876,6 +880,7 @@ struct ListHeader: View {
     var body: some View {
         HStack(spacing: 6) {
             Image(systemName: icon).font(.system(size: 12 * K.zoom, weight: .medium)).foregroundColor(color)
+                .frame(width: ListHeader.iconColumn)
             Text(title).font(K.font(12, true))
             Text("\(count)").font(K.font(12))
             Spacer()
@@ -883,10 +888,22 @@ struct ListHeader: View {
             if trailing > 14 { Color.clear.frame(width: trailing - 14, height: 1) }   // less this row's padding and spacing
         }
         .foregroundColor(K.steel)
-        .padding(.horizontal, 8)
+        .padding(.horizontal, ListHeader.edge)
         .padding(.top, 14)
         .padding(.bottom, 4)
     }
+
+    static var iconColumn: CGFloat { K.z(16) }
+    static let edge: CGFloat = 8
+    /// How far a group's rows sit in from its heading: a row's name (after the row's own padding, `RowView.lead`) starts
+    /// under the heading's name, past its icon.
+    static var indent: CGFloat { edge + iconColumn + 6 - RowView.lead }
+}
+
+extension View {
+    /// A group's rows, one step in from its heading (ListHeader.indent); the right edge stays, so the time column
+    /// stays under the heading's column name.
+    func underHeading() -> some View { padding(.leading, ListHeader.indent) }
 }
 
 struct LevelChip: View {
@@ -930,6 +947,8 @@ struct RowView: View {
     static var bellGap: CGFloat { K.z(4) }
     static var edge: CGFloat { K.z(4) }
     static var afterTime: CGFloat { bellGap + bellColumn + edge }
+    /// The row's padding before its name (ArchivedRow's too).
+    static var lead: CGFloat { K.z(10) }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 2) {
@@ -975,7 +994,7 @@ struct RowView: View {
             // its agents, one step in, behind a thin line
             if !row.agents.isEmpty { AgentLines(agents: row.agents, open: agentsOpen, toggle: toggleAgents) }
         }
-        .padding(.leading, K.z(10))
+        .padding(.leading, RowView.lead)
         .padding(.trailing, RowView.edge)
         .padding(.vertical, K.z(6))
         .frame(minHeight: K.z(44))
@@ -1652,12 +1671,14 @@ struct SearchPage: View {
                     ForEach(f.groups, id: \.group) { g in
                         GroupHeader(group: g.group, count: g.rows.count)
                         ForEach(Array(g.rows.enumerated()), id: \.element.id) { i, r in
+                            // each line one step in on its own (underHeading), so the list stays lazy
                             if i > 0 && r.id != pick && g.rows[i - 1].id != pick {
-                                Hairline().padding(.horizontal, 10)
+                                Hairline().padding(.horizontal, 10).underHeading()
                             } else if i > 0 { Color.clear.frame(height: 1) }
                             RowView(row: r, selected: r.id == pick, alerts: model.snap.alerts(r),
                                     reach: model.snap.reach, setAlerts: { on in model.setAlerts(r, on: on) },
                                     agentsOpen: model.agentsOpen.contains(r.id), toggleAgents: { model.toggleAgents(r.id) })
+                                .underHeading()
                                 .onTapGesture { model.searchPick = r.id }
                         }
                     }
@@ -1666,9 +1687,10 @@ struct SearchPage: View {
                         ForEach(Array(f.archived.enumerated()), id: \.element.id) { i, x in
                             let key = "archived:" + x.id
                             if i > 0 && key != pick && "archived:" + f.archived[i - 1].id != pick {
-                                Hairline().padding(.horizontal, 10)
+                                Hairline().padding(.horizontal, 10).underHeading()
                             } else if i > 0 { Color.clear.frame(height: 1) }
                             ArchivedRow(item: x, selected: key == pick, inSearch: true)
+                                .underHeading()
                                 .onTapGesture { model.searchPick = key }
                         }
                     }
@@ -1710,12 +1732,15 @@ struct ArchivedPage: View {
                     }
                     ForEach(days, id: \.day) { d in
                         ListHeader(icon: "calendar", title: d.day, count: d.items.count, column: "Last active")
-                        ForEach(Array(d.items.enumerated()), id: \.element.id) { i, x in
-                            if i > 0 && x.id != model.archivedSelected && d.items[i - 1].id != model.archivedSelected {
-                                Hairline().padding(.horizontal, 10)
-                            } else if i > 0 { Color.clear.frame(height: 1) }
-                            ArchivedRow(item: x, selected: x.id == model.archivedSelected).onTapGesture { model.archivedSelected = x.id }
+                        VStack(alignment: .leading, spacing: 0) {
+                            ForEach(Array(d.items.enumerated()), id: \.element.id) { i, x in
+                                if i > 0 && x.id != model.archivedSelected && d.items[i - 1].id != model.archivedSelected {
+                                    Hairline().padding(.horizontal, 10)
+                                } else if i > 0 { Color.clear.frame(height: 1) }
+                                ArchivedRow(item: x, selected: x.id == model.archivedSelected).onTapGesture { model.archivedSelected = x.id }
+                            }
                         }
+                        .underHeading()
                     }
                     if model.archived.at != nil {
                         Text("A session from another computer or the cloud is not here: its conversation is not on this Mac. The Claude app's archive has it.")
@@ -1762,7 +1787,7 @@ struct ArchivedRow: View {
             }
             if inSearch { Color.clear.frame(width: RowView.bellColumn, height: 1) }
         }
-        .padding(.leading, K.z(10))
+        .padding(.leading, RowView.lead)
         .padding(.trailing, inSearch ? RowView.edge : K.z(10))
         .padding(.vertical, K.z(6))
         .frame(minHeight: K.z(44))
