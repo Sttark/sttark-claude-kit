@@ -70,5 +70,48 @@ check('the note from the last reply\'s check goes once, after the last part',
       last.endswith('From the check of your last reply: Use "begin", not "commence".') and 'From the check' not in first)
 check('and stays under 10,000 characters there', len(last) < 10000, len(last))
 
+
+def orchestrator(on):
+    json.dump({'orchestrator': on}, open(os.path.join(tmp, 'state.json'), 'w'))
+
+
+# With Orchestrator on, OPEN.md takes the place of the asks table and of the end of turn rule (README item 44)
+SWAPPED = ('- Before building,', '- Work like a manager,', '- When a prompt holds more than one ask,', '- End of turn:')
+orchestrator(False)
+check('Orchestrator off: the rules are exactly RULES, with the asks table and the end of turn rule in them',
+      w.rules() == w.rules(False) == w.RULES and 'give a table with each ask and its status' in w.RULES
+      and '- End of turn: where we stand, what is left, what you need from the person.' in w.RULES)
+orchestrator(True)
+orch = w.rules()
+orules = [l for l in orch.split('\n') if l.startswith('- ')]
+check('Orchestrator on: w.rules() and w.rules(True) are the same text', orch == w.rules(True))
+check('Orchestrator on: the asks table rule is gone (no number the asks, no table of each ask and its status)',
+      'number the asks' not in orch and 'give a table with each ask' not in orch and 'Nothing may go missing without' not in orch)
+check('Orchestrator on: the old end of turn rule is gone', 'End of turn: where we stand' not in orch)
+keep = [r for r in rules if not r.startswith(SWAPPED)]
+check('Orchestrator on: every other rule is the same as in RULES (%d rules)' % len(keep), all(r in orules for r in keep))
+open_rule = [r for r in orules if r.startswith('- Keep each open question')]
+check('Orchestrator on: one rule keeps each question, action for the person and piece of work in OPEN.md with claude-open',
+      len(open_rule) == 1 and all(s in open_rule[0] for s in ('OPEN.md', 'claude-open ask', '--why', '--rec', 'claude-open todo', 'claude-open work',
+                                                              '--status', 'claude-open edit', 'ID', 'background')), open_rule)
+check('Orchestrator on: that rule says never to print a table of asks, and to end each message with the line claude-open link prints',
+      len(open_rule) == 1 and 'Never print a table of asks' in open_rule[0] and 'End each message with the line that claude-open link prints' in open_rule[0])
+end_rule = [r for r in orules if r.startswith('- End of turn:')]
+check('Orchestrator on: the end of turn rule says the answer, then the OPEN.md link, and that what is left and needed goes in OPEN.md',
+      len(end_rule) == 1 and 'the answer' in end_rule[0] and 'claude-open link' in end_rule[0] and 'OPEN.md' in end_rule[0]
+      and 'what you need from the person' in end_rule[0].lower() and 'where we stand' not in end_rule[0], end_rule)
+check('no em-dash or double hyphen in the orchestrator rules', '\u2014' not in orch and ' -- ' not in orch)
+opieces = w.parts()
+check('Orchestrator on: the rules still fit in the parts (%d of %d), each at most %d characters (%s)' % (len(opieces), w.PARTS, w.SIZE, ', '.join(str(len(p)) for p in opieces)),
+      len(opieces) <= w.PARTS and all(len(p) <= w.SIZE for p in opieces))
+olines = [l for p in opieces for l in p.split('\n') if l.startswith('- ')]
+check('Orchestrator on: every rule is in exactly one part, in order', olines == orules)
+out = [run(str(i)) for i in range(1, w.PARTS + 1)]
+check('Orchestrator on: the hook prints the new rules', any('claude-open link' in json.loads(o)['hookSpecificOutput']['additionalContext'] for o in out if o))
+orchestrator(False)
+check('Orchestrator off again: the hook prints the rules with the asks table', any('give a table with each ask' in json.loads(o)['hookSpecificOutput']['additionalContext']
+                                                                                   for o in [run(str(i)) for i in range(1, w.PARTS + 1)] if o))
+
+
 print('ok' if not fails else '%d failed' % len(fails))
 sys.exit(1 if fails else 0)

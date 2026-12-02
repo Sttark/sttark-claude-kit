@@ -8,7 +8,7 @@ often on their phone, where a file path opens nothing. With "Links to files" on 
 
 Each link gets its own unguessable folder in Application Support (links/<token>/<name>, a link to the real
 file), so the server shows only what a session chose to share, and the link shows the file as it is now.
-Links older than 30 days are removed.
+Links older than 30 days are removed. A .md file (the OPEN.md of claude-open) is served as text, so a phone shows it.
 
     file-links.py --serve               the server itself, run at login by the LaunchAgent com.sttark.claude-file-links
 """
@@ -23,7 +23,8 @@ import time
 import urllib.parse
 
 PORT = 8732
-ROOT = os.path.expanduser('~/Library/Application Support/SttarkClaudeKit/links')
+# STTARK_KIT_DIR names another Kit folder, for tests
+ROOT = os.path.join(os.environ.get('STTARK_KIT_DIR') or os.path.expanduser('~/Library/Application Support/SttarkClaudeKit'), 'links')
 KEEP_DAYS = 30
 
 
@@ -33,17 +34,26 @@ def host():
     return f'{name}.local' if name else 'localhost'
 
 
-def link(path):
+def make_link(path):
+    """The link for a file or folder, with its own token folder; None when it is not there. (claude-open uses this
+    to keep one link for each OPEN.md.)"""
     path = os.path.abspath(os.path.expanduser(path))
     if not os.path.exists(path):
-        print(f'claude-link: no such file: {path}', file=sys.stderr)
-        return False
+        return None
     token = secrets.token_urlsafe(12)
     name = os.path.basename(path.rstrip('/')) or 'file'
     os.makedirs(os.path.join(ROOT, token))
     os.symlink(path, os.path.join(ROOT, token, name))
     tail = urllib.parse.quote(name) + ('/' if os.path.isdir(path) else '')
-    print(f'http://{host()}:{PORT}/{token}/{tail}')
+    return f'http://{host()}:{PORT}/{token}/{tail}'
+
+
+def link(path):
+    url = make_link(path)
+    if url is None:
+        print(f'claude-link: no such file: {os.path.abspath(os.path.expanduser(path))}', file=sys.stderr)
+        return False
+    print(url)
     return True
 
 
@@ -66,6 +76,12 @@ class Handler(http.server.SimpleHTTPRequestHandler):
             self.send_error(404)
             return None
         return super().send_head()
+
+    def guess_type(self, path):
+        # a .md file (OPEN.md) shows as text in a phone browser, which would download it as an unknown type
+        if str(path).lower().endswith('.md'):
+            return 'text/plain; charset=utf-8'
+        return super().guess_type(path)
 
     def end_headers(self):
         self.send_header('Cache-Control', 'no-store')  # the link shows the file as it is now

@@ -1,0 +1,821 @@
+"""Tests the open items file (README item 44): the `claude-open` command (Resources/hooks/open-items.py), the
+OPEN.md it writes, its link line, the answers found in a prompt, the Stop hook's two blocks, AskUserQuestion into
+the history, the restore at every start, and the `.md` type of the link server (Resources/hooks/file-links.py), on
+copies only: a temp kit folder, a temp log, a temp HOME, temp git repos and worktrees. No model calls, nothing real
+is read or written, no app is brought to the front.
+The test people are made up. Run: /usr/bin/python3 tools/open-items-test.py"""
+import contextlib, importlib.util, io, json, os, re, shutil, subprocess, sys, tempfile, threading, urllib.request
+
+REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+HOOKS = os.environ.get('OPEN_ITEMS_TEST_HOOKS') or os.path.join(REPO, 'Resources', 'hooks')   # a copy, for mutation runs
+OI = os.path.join(HOOKS, 'open-items.py')
+DL = os.path.join(HOOKS, 'daylog.py')
+FL = os.path.join(HOOKS, 'file-links.py')
+passed, failed = [], []
+
+
+def check(name, ok, detail=''):
+    (passed if ok else failed).append(name)
+    print(('PASS  ' if ok else 'FAIL  ') + name + ('' if ok or detail == '' else '\n        ' + str(detail)[:700]))
+
+
+tmp = tempfile.mkdtemp(prefix='open-items-test-')
+KIT = os.path.join(tmp, 'kit')
+LOG = os.path.join(tmp, 'kit.log')
+HOME = os.path.join(tmp, 'home')
+os.makedirs(KIT)
+os.makedirs(HOME)
+STATES = os.path.join(KIT, 'orchestrator', 'state')
+# A fixed clock, a temp HOME and Trash, and no session of the real Claude Code: CLAUDE_PID=1 stops the walk up the
+# process tree that looks for a session id.
+ENV = {k: v for k, v in os.environ.items() if not k.startswith(('CLAUDE_CODE_', 'CLAUDECODE', 'CLAUDE_PID', 'STTARK_'))}
+ENV.update(STTARK_KIT_DIR=KIT, STTARK_KIT_LOG=LOG, STTARK_DAYLOG_DATE='2026-12-02', STTARK_OPEN_NOW='2026-12-02 13:05:00',
+           STTARK_TRASH_DIR=os.path.join(tmp, 'trash'), HOME=HOME, CLAUDE_PID='1')
+G = dict(GIT_AUTHOR_NAME='t', GIT_AUTHOR_EMAIL='t@t', GIT_COMMITTER_NAME='t', GIT_COMMITTER_EMAIL='t@t')
+
+
+def at(hhmm, **more):
+    return dict(ENV, STTARK_OPEN_NOW='2026-12-02 %s:00' % hhmm, **more)
+
+
+def state(**kw):
+    p = os.path.join(KIT, 'state.json')
+    try:
+        st = json.load(open(p))
+    except (OSError, ValueError):
+        st = {}
+    st.update(kw)
+    json.dump(st, open(p, 'w'))
+
+
+state(orchestrator=True)
+
+
+def git(*a, cwd):
+    return subprocess.run(['git', '-C', cwd] + list(a), check=True, capture_output=True, text=True, env=dict(os.environ, **G)).stdout
+
+
+def repo(name, commit=False):
+    p = os.path.join(tmp, name)
+    os.makedirs(p)
+    git('init', '-q', cwd=p)
+    if commit:
+        git('commit', '--allow-empty', '-q', '-m', 'x', cwd=p)
+    return p
+
+
+def oi(*args, cwd=None, env=None):
+    r = subprocess.run([sys.executable, OI] + [str(a) for a in args], cwd=cwd or BINS, env=env or ENV,
+                       capture_output=True, text=True)
+    return r.returncode, r.stdout.strip(), r.stderr.strip()
+
+
+def ask(q, why='The sheet says 14 days. Purchasing asks for 30.', rec='Use 30 days.', cwd=None, env=None):
+    return oi('ask', q, '--why', why, '--rec', rec, cwd=cwd, env=env)[1]
+
+
+def todo(text, cwd=None, env=None):
+    return oi('todo', text, cwd=cwd, env=env)[1]
+
+
+def work(text, status, cwd=None, env=None):
+    return oi('work', text, '--status', status, cwd=cwd, env=env)[1]
+
+
+def data(name):
+    try:
+        return json.load(open(os.path.join(STATES, name + '.open.json')))
+    except (OSError, ValueError):
+        return {}
+
+
+def items(name):
+    return {i['id']: i for i in data(name).get('items', [])}
+
+
+def md(top):
+    try:
+        return open(os.path.join(top, 'OPEN.md'), encoding='utf-8').read()
+    except OSError:
+        return ''
+
+
+def log():
+    try:
+        return open(LOG).read().splitlines()
+    except OSError:
+        return []
+
+
+def pending(name):
+    p = os.path.join(STATES, name + '.pending.md')
+    return open(p).read() if os.path.exists(p) else ''
+
+
+rcs = []   # the exit code of every hook run
+
+
+def hook(d, env=None):
+    r = subprocess.run([sys.executable, DL, '--hook'], input=json.dumps(d), capture_output=True, text=True, env=env or ENV)
+    rcs.append(r.returncode)
+    try:
+        return json.loads(r.stdout) if r.stdout.strip() else None
+    except ValueError:
+        return {'unreadable': r.stdout}
+
+
+def prompt(text, cwd=None, env=None, sid='s1'):
+    return hook(dict(hook_event_name='UserPromptSubmit', session_id=sid, cwd=cwd or BINS, prompt=text), env)
+
+
+def context(out):
+    return ((out or {}).get('hookSpecificOutput') or {}).get('additionalContext') or ''
+
+
+def stop(reply, cwd=None, active=False, sid='s1', env=None, **more):
+    return hook(dict(hook_event_name='Stop', session_id=sid, cwd=cwd or BINS, stop_hook_active=active,
+                     last_assistant_message=reply, **more), env)
+
+
+def transcript(name, text):
+    p = os.path.join(tmp, name)
+    with open(p, 'w') as f:
+        f.write(json.dumps({'type': 'assistant', 'message': {'role': 'assistant', 'content': [{'type': 'text', 'text': text}]}}) + '\n')
+    return p
+
+
+SIDS = iter(range(1, 100000))
+
+
+def start(source, cwd, env=None):
+    # a new session id each time: the same session, source and text twice count as one start (two hook entries)
+    return hook(dict(hook_event_name='SessionStart', session_id='n%d' % next(SIDS), source=source, cwd=cwd), env)
+
+
+BINS = repo('bins')
+os.makedirs(os.path.join(BINS, 'sub', 'dir'))
+Q_DAYS = 'How many days should a supplier quote stay open?'
+Q_PRINTER = 'Which printer does the press room use?'
+
+# ---- 1. the command and the IDs ----
+rc, out, err = oi('ask', Q_DAYS, '--why', 'The sheet says 14 days. Purchasing asks for 30.', '--rec', 'Use 30 days.')
+check('ask prints the new ID and exits 0: Q1', (rc, out) == (0, 'Q1'), (rc, out, err))
+check('a second ask prints Q2', ask(Q_PRINTER, why='Two printers are on the list.', rec='Use the Zebra.') == 'Q2')
+check('todo prints A1 (each kind counts on its own)', todo('Sign the maintenance form for press 3') == 'A1')
+check('work prints W1', work('Update the supplier quote page', 'build running') == 'W1')
+check('the next ask is Q3, not Q1', ask('Order the spare roller now?') == 'Q3')
+oi('close', 'Q3')
+check('after a close the ID is never used again: Q4', ask('Book the press service day?') == 'Q4')
+oi('close', 'Q4')
+oi('close', 'A1')
+check('the highest A closed: the next todo is A2, not A1', todo('Call the die supplier') == 'A2')
+oi('close', 'W1')
+check('the highest W closed: the next work is W2', work('Check the die drawings', 'with the agent') == 'W2')
+OTHER = repo('other')
+check('another repo counts from Q1 again', ask('Is the quote page live?', cwd=OTHER) == 'Q1')
+q1 = items('bins').get('Q1', {})
+check('an item stores its kind, text, why, rec, status, session and times',
+      q1.get('kind') == 'ask' and q1.get('text') == Q_DAYS and q1.get('why') == 'The sheet says 14 days. Purchasing asks for 30.'
+      and q1.get('rec') == 'Use 30 days.' and q1.get('status') == '' and q1.get('session') == ''
+      and re.match(r'^2026-12-02 13:05', q1.get('added', '')) and not q1.get('closed'), q1)
+w1 = items('bins').get('W1', {})
+a1 = items('bins').get('A1', {})
+check('a work item stores its status; a closed item stores when, its answer (none) and who closed it',
+      w1.get('status') == 'build running' and w1.get('kind') == 'work' and re.match(r'^2026-12-02 13:05', w1.get('closed', ''))
+      and w1.get('closed_by') == 'agent' and a1.get('kind') == 'todo' and a1.get('answer') == '', (w1, a1))
+check('the data is KIT/orchestrator/state/<repo>.open.json', os.path.isfile(os.path.join(STATES, 'bins.open.json')))
+
+# ---- 2. input that is refused ----
+n0 = len(items('bins'))
+rc, out, err = oi('ask', 'A question with no background?', '--rec', 'Yes.')
+check('ask without --why exits 1 and makes no item', rc == 1 and out == '' and len(items('bins')) == n0, (rc, out, err))
+rc, out, err = oi('ask', 'A question with no rec?', '--why', 'It is short.')
+check('ask without --rec exits 1', rc == 1 and out == '', (rc, out, err))
+rc, out, err = oi('ask', 'Empty background?', '--why', '  ', '--rec', 'Yes.')
+check('an empty --why is refused, and the message names it', rc == 1 and '--why' in err, (rc, err))
+rc, out, err = oi('ask', 'Empty rec?', '--why', 'It is short.', '--rec', '')
+check('an empty --rec is refused', rc == 1 and '--rec' in err, (rc, err))
+rc, out, err = oi('ask', '', '--why', 'It is short.', '--rec', 'Yes.')
+check('an empty question is refused', rc == 1, (rc, err))
+rc, out, err = oi('ask', 'Too long a background?', '--why', 'The press is slow. The die is old. The crew waits.', '--rec', 'Wait.')
+check('a --why of 3 sentences is refused, with a clear message', rc == 1 and out == '' and '--why' in err and 'sentence' in err and '3' in err, (rc, err))
+rc, out, err = oi('ask', 'Costs?', '--why', 'It costs $2.50. Time is short! Is it urgent?', '--rec', 'Yes.')
+check('three sentences that end in . ! ? are three', rc == 1, (rc, err))
+check('a refused ask does not use an ID: the next one is the next number', ask('One more question?') == 'Q5')
+check('2 sentences are fine', ask('Two sentences?', why='The press is slow. The crew waits.') == 'Q6')
+check('1 sentence with e.g. and a decimal is fine',
+      ask('One sentence?', why='Purchasing wants longer quotes, e.g. 30 days, or 2.5 weeks.') == 'Q7')
+check('2 sentences with e.g. before a capital word are fine',
+      ask('Two with abbreviations?', why='Purchasing wants longer quotes, e.g. Zebra labels at 2.5 weeks. The sheet says 14 days.') == 'Q8')
+check('a digit after a period does not start a sentence: "Fig. 3" is not a third sentence',
+      ask('Two with a figure?', why='It costs 5 USD. See Fig. 3 for the die.') == 'Q9')
+rc, out, err = oi('todo', '')
+check('an empty todo is refused', rc == 1, (rc, err))
+rc, out, err = oi('work', 'Build the page', '--status', '')
+check('work with an empty --status is refused', rc == 1, (rc, err))
+rc, out, err = oi('work', 'Build the page')
+check('work without --status is refused', rc == 1, (rc, err))
+rc, out, err = oi('nonsense')
+check('an unknown command exits 1', rc == 1, (rc, err))
+rc, out, err = oi('--help')
+check('--help lists the commands for a session to read', rc == 0 and all(w in out for w in ('ask', 'todo', 'work', 'edit', 'close', 'show', 'link')), (rc, out[:200]))
+
+# ---- 3. edit, close, show ----
+rc, out, err = oi('edit', 'Q1', '--rec', 'Use 45 days.', '--why', 'The sheet says 14 days. Purchasing asks for 45.')
+q1 = items('bins').get('Q1', {})
+check('edit changes the rec and the why of a question', rc == 0 and q1.get('rec') == 'Use 45 days.' and q1.get('why', '').endswith('asks for 45.'), (rc, err, q1))
+oi('edit', 'Q1', '--text', 'How many days should a quote stay open?')
+check('edit changes the text', items('bins').get('Q1', {}).get('text') == 'How many days should a quote stay open?')
+oi('edit', 'W2', '--status', 'with the validator', '--text', 'Check the die drawings twice')
+w2 = items('bins').get('W2', {})
+check('edit changes the status and the text of work', w2.get('status') == 'with the validator' and w2.get('text') == 'Check the die drawings twice')
+oi('edit', 'A2', '--text', 'Call the die supplier today')
+check('edit changes the text of a todo', items('bins').get('A2', {}).get('text') == 'Call the die supplier today')
+check('edit does not change the ID or the time added', items('bins').get('Q1', {}).get('id') == 'Q1'
+      and items('bins').get('Q1', {}).get('added', '').startswith('2026-12-02 13:05'))
+for bad, why_ in ((('edit', 'Q99', '--text', 'x'), 'an unknown ID'), (('edit', 'Q3', '--text', 'x'), 'a closed item'),
+                  (('edit', 'Q1'), 'no field'), (('edit', 'A2', '--status', 'x'), 'a status on a todo'),
+                  (('edit', 'Q1', '--status', 'x'), 'a status on a question'), (('edit', 'W2', '--rec', 'x'), 'a rec on work'),
+                  (('edit', 'Q1', '--why', 'One. Two. Three.'), 'a why of 3 sentences'), (('edit', 'Q1', '--rec', ''), 'an empty rec'),
+                  (('edit', 'W2', '--status', ' '), 'an empty status')):
+    rc, out, err = oi(*bad)
+    check('edit refused with exit 1: %s' % why_, rc == 1 and bool(err), (rc, out, err))
+check('a refused edit changed nothing', items('bins').get('Q1', {}).get('rec') == 'Use 45 days.'
+      and items('bins').get('W2', {}).get('status') == 'with the validator')
+oi('edit', 'q1', '--rec', 'Use 30 days.')
+check('an ID in lower case is found by the command', items('bins').get('Q1', {}).get('rec') == 'Use 30 days.')
+rc, out, err = oi('close', 'Q2', '--answer', 'Zebra', env=at('13:41'))
+q2 = items('bins').get('Q2', {})
+check('close with --answer stores the answer, the time and that the agent closed it',
+      rc == 0 and q2.get('answer') == 'Zebra' and q2.get('closed', '').startswith('2026-12-02 13:41') and q2.get('closed_by') == 'agent', (rc, err, q2))
+rc, out, err = oi('close', 'Q99')
+check('close of an unknown ID exits 1', rc == 1 and bool(err), (rc, err))
+before = json.dumps(items('bins').get('Q2', {}), sort_keys=True)
+rc, out, err = oi('close', 'Q2', '--answer', 'Epson')
+check('close of a closed item exits 0 and changes nothing', rc == 0 and json.dumps(items('bins').get('Q2', {}), sort_keys=True) == before, (rc, err))
+rc, out, err = oi('show')
+check('show gives the open items as plain text: questions with background and Rec, for you, work',
+      rc == 0 and 'Q1. How many days should a quote stay open?' in out and 'Why: The sheet says 14 days. Purchasing asks for 45.' in out
+      and 'Rec: Use 30 days.' in out and 'A2. Call the die supplier today' in out and 'W2. Check the die drawings twice: with the validator' in out, out)
+check('show leaves out the closed items and has no markdown table or heading', 'Which printer' not in out and '|' not in out and '###' not in out, out)
+rc, out, err = oi('show', cwd=OTHER)
+check('show of another repo lists that repo only', 'Is the quote page live?' in out and 'Q1. How many' not in out, out)
+EMPTY = repo('empty')
+rc, out, err = oi('show', cwd=EMPTY)
+check('show with no items says None. in each of the 3 sections', rc == 0 and out.count('None.') == 3, (rc, out))
+check('show writes nothing: no data, no OPEN.md', not os.path.exists(os.path.join(STATES, 'empty.open.json')) and not os.path.exists(os.path.join(EMPTY, 'OPEN.md')))
+
+# ---- 4. OPEN.md ----
+PLANT = repo('plant')
+state(sessions={'cse_01PressRoom': {'title': 'Press room labels'}})
+oi('ask', Q_DAYS, '--why', 'The sheet says 14 days. Purchasing asks for 30.', '--rec', 'Use 30 days.', cwd=PLANT, env=at('13:05'))
+oi('ask', Q_PRINTER, '--why', 'Two printers are on the list.', '--rec', 'Use the Zebra.', cwd=PLANT,
+   env=at('13:06', CLAUDE_CODE_BRIDGE_SESSION_ID='session_01PressRoom'))
+oi('todo', 'Sign the maintenance form for press 3', cwd=PLANT, env=at('13:07'))
+oi('work', 'Update the supplier quote page', '--status', 'build running', cwd=PLANT, env=at('13:08'))
+text = md(PLANT)
+check('OPEN.md is at the top folder of the repo', os.path.isfile(os.path.join(PLANT, 'OPEN.md')))
+check('the session of an item is its claude.ai id, and its name when the Kit knows it',
+      items('plant').get('Q2', {}).get('session') == 'cse_01PressRoom' and items('plant').get('Q2', {}).get('session_name') == 'Press room labels'
+      and items('plant').get('Q1', {}).get('session') == '', items('plant').get('Q2'))
+check('OPEN.md: a question has a small italic line with the session and the time, and only the time with no session',
+      '*Press room labels, 13:06*\n' in text and '\n*13:05*\n' in text, text)
+oi('close', 'Q2', '--answer', 'Zebra', cwd=PLANT, env=at('13:41'))
+GOLDEN = '\n'.join([
+    '# Open items: plant', '',
+    'Updated 13:41', '',
+    '## Questions for you (1)', '',
+    '### Q1. How many days should a supplier quote stay open?', '',
+    'The sheet says 14 days. Purchasing asks for 30.', '',
+    '**Rec:** Use 30 days.', '',
+    '*13:05*', '',
+    '## For you to do (1)', '',
+    '- **A1.** Sign the maintenance form for press 3', '',
+    '## Work in progress (1)', '',
+    '- **W1.** Update the supplier quote page: build running', '',
+    '## Closed (last 10)', '',
+    '- **Q2.** Which printer does the press room use?: Zebra (agent, 13:41)', ''])
+check('OPEN.md: the whole layout, markdown only', md(PLANT) == GOLDEN, md(PLANT))
+check('OPEN.md has no table', not re.search(r'^\s*\|', md(PLANT), re.M))
+oi('close', 'A1', cwd=PLANT, env=at('13:42'))
+oi('close', 'W1', '--answer', 'live', cwd=PLANT, env=at('13:43'))
+oi('close', 'Q1', '--answer', '30 days', cwd=PLANT, env=at('13:44'))
+t = md(PLANT)
+check('OPEN.md: an empty section says None. with count 0, and Updated shows the last change',
+      '## Questions for you (0)\n\nNone.\n' in t and '## For you to do (0)\n\nNone.\n' in t and '## Work in progress (0)\n\nNone.\n' in t
+      and 'Updated 13:44' in t, t)
+closed = t.split('## Closed (last 10)')[-1]
+check('OPEN.md: Closed lists the newest first, each with the answer, who closed it and the time',
+      0 <= closed.find('**Q1.**') < closed.find('**W1.**') < closed.find('**A1.**') < closed.find('**Q2.**')
+      and '- **W1.** Update the supplier quote page: live (agent, 13:43)' in closed
+      and '- **A1.** Sign the maintenance form for press 3 (agent, 13:42)' in closed, closed)
+MANY = repo('many')
+for i in range(1, 13):
+    ask('Question number %d?' % i, cwd=MANY)
+for i in range(1, 13):
+    oi('close', 'Q%d' % i, '--answer', 'answer %d' % i, cwd=MANY, env=at('13:%02d' % (20 + i)))
+t = md(MANY)
+closed_ids = re.findall(r'^- \*\*(Q\d+)\.\*\*', t, re.M)
+check('OPEN.md: Closed shows the last 10, the newest first', closed_ids == ['Q%d' % i for i in range(12, 2, -1)], closed_ids)
+check('the data keeps more closed items than OPEN.md shows', len([i for i in items('many').values() if i.get('closed')]) == 12)
+oi('ask', 'Line one\nline   two?', '--why', 'It has\nnewlines.', '--rec', ' Yes\t ', cwd=MANY)
+t = md(MANY)
+check('OPEN.md: text with new lines and runs of spaces is one line each, so the layout holds',
+      '### Q13. Line one line two?\n\nIt has newlines.\n\n**Rec:** Yes\n' in t, t)
+LOOSE = os.path.join(tmp, 'loose folder')
+os.makedirs(LOOSE)
+rc, out, err = oi('ask', 'Is a folder with no repo fine?', '--why', 'There is no git here.', '--rec', 'Yes.', cwd=LOOSE)
+check('outside a repo: OPEN.md is in the folder, the data is named for the folder, no git needed',
+      (rc, out) == (0, 'Q1') and os.path.isfile(os.path.join(LOOSE, 'OPEN.md')) and 'Open items: loose folder' in md(LOOSE)
+      and os.path.isfile(os.path.join(STATES, 'loose folder.open.json')) and not os.path.exists(os.path.join(LOOSE, '.git')), (rc, err))
+oi('ask', 'From a subfolder?', '--why', 'It is deep.', '--rec', 'Yes.', cwd=os.path.join(BINS, 'sub', 'dir'))
+check('from a subfolder: OPEN.md is at the top of the repo, not in the subfolder',
+      'From a subfolder?' in md(BINS) and not os.path.exists(os.path.join(BINS, 'sub', 'dir', 'OPEN.md')))
+MINE = repo('mine')
+open(os.path.join(MINE, 'OPEN.md'), 'w').write('My own notes.\n')
+rc, out, err = oi('ask', 'Does it keep my file?', '--why', 'A file with that name is there.', '--rec', 'Yes.', cwd=MINE)
+check('an OPEN.md that claude-open did not make is never overwritten: exit 1, nothing saved, the message says why',
+      rc == 1 and 'OPEN.md' in err and open(os.path.join(MINE, 'OPEN.md')).read() == 'My own notes.\n' and items('mine') == {}, (rc, err))
+os.rename(os.path.join(MINE, 'OPEN.md'), os.path.join(MINE, 'my-notes.md'))
+check('and it works once that file is moved', ask('Does it work now?', cwd=MINE) == 'Q1' and md(MINE).startswith('# Open items: mine'))
+
+# ---- 5. the exclude line, and two worktrees ----
+EX = lambda top: open(os.path.join(top, '.git', 'info', 'exclude')).read() if os.path.exists(os.path.join(top, '.git', 'info', 'exclude')) else ''
+check('the exclude line /OPEN.md is in the repo\'s info/exclude, once, after many commands', EX(MANY).splitlines().count('/OPEN.md') == 1, EX(MANY))
+check('git does not list OPEN.md', 'OPEN.md' not in git('status', '--porcelain', '--untracked-files=all', cwd=MANY))
+NONL = repo('nonl')
+os.makedirs(os.path.join(NONL, '.git', 'info'), exist_ok=True)
+open(os.path.join(NONL, '.git', 'info', 'exclude'), 'w').write('*.log')
+ask('A repo whose exclude has no end of line?', cwd=NONL)
+ask('And a second one?', cwd=NONL)
+check('an exclude file with no end of line gets the line on its own line, once', EX(NONL) == '*.log\n/OPEN.md\n', EX(NONL))
+NOEX = repo('noexclude')
+shutil.rmtree(os.path.join(NOEX, '.git', 'info'), ignore_errors=True)
+ask('A repo with no info folder?', cwd=NOEX)
+ask('And again?', cwd=NOEX)
+check('a repo with no info folder gets the folder and the line, once', EX(NOEX) == '/OPEN.md\n', EX(NOEX))
+check('the exclude line is logged once', sum(1 for l in log() if ' open ' in l and 'exclude' in l and 'noexclude' in l) == 1, [l for l in log() if 'exclude' in l])
+MAIN = repo('press', commit=True)
+WT = os.path.join(tmp, 'press-feature')
+git('worktree', 'add', '-q', '-b', 'feature', WT, cwd=MAIN)
+ask('From the main folder?', cwd=MAIN)
+todo('From the worktree', cwd=WT)
+check('a worktree uses the main repo\'s name for the data', os.path.isfile(os.path.join(STATES, 'press.open.json'))
+      and not os.path.exists(os.path.join(STATES, 'press-feature.open.json')))
+check('two worktrees: both OPEN.md files are written, with the same items',
+      'From the main folder?' in md(MAIN) and 'From the worktree' in md(MAIN) and md(MAIN) == md(WT) and md(WT) != '', (md(MAIN)[:200], md(WT)[:200]))
+check('the data keeps the top folders it wrote from', sorted(os.path.realpath(t) for t in data('press').get('tops', []))
+      == sorted([os.path.realpath(MAIN), os.path.realpath(WT)]), data('press').get('tops'))
+check('the exclude line is in the common git folder, once, for both folders', EX(MAIN).splitlines().count('/OPEN.md') == 1
+      and os.path.isfile(os.path.join(WT, '.git')) and 'OPEN.md' not in git('status', '--porcelain', '--untracked-files=all', cwd=WT))
+shutil.rmtree(WT)
+rc, out, err = oi('ask', 'After the worktree went away?', '--why', 'Its folder is gone.', '--rec', 'Skip it.', cwd=MAIN)
+check('a top folder that is gone is skipped: exit 0, the others are written, the folder is not made again',
+      rc == 0 and 'After the worktree went away?' in md(MAIN) and not os.path.exists(WT), (rc, err))
+check('and it is taken out of the list', [os.path.realpath(t) for t in data('press').get('tops', [])] == [os.path.realpath(MAIN)], data('press').get('tops'))
+
+# ---- 6. the link line ----
+LINKY = repo('linky')
+os.makedirs(os.path.join(LINKY, 'sub', 'dir'))
+state(file_links=False)
+rc, out, err = oi('link', cwd=LINKY)
+check('link with no items: [Open items: none](OPEN.md), one line', (rc, out) == (0, '[Open items: none](OPEN.md)'), (rc, out, err))
+check('link makes OPEN.md when it is not there yet, so the link opens something',
+      md(LINKY).startswith('# Open items: linky') and md(LINKY).count('None.') == 4 and os.path.isfile(os.path.join(STATES, 'linky.open.json')), md(LINKY))
+ask('First question?', cwd=LINKY)
+ask('Second question?', cwd=LINKY)
+todo('Sign the form', cwd=LINKY)
+for s in ('first', 'second', 'third'):
+    work('Part %s' % s, 'running', cwd=LINKY)
+check('link: the counts, only the parts that are not zero', oi('link', cwd=LINKY)[1] == '[Open items: 2 questions, 1 for you, 3 in progress](OPEN.md)', oi('link', cwd=LINKY))
+oi('close', 'Q1', cwd=LINKY)
+check('link: one question is not plural', oi('link', cwd=LINKY)[1] == '[Open items: 1 question, 1 for you, 3 in progress](OPEN.md)')
+oi('close', 'Q2', cwd=LINKY)
+oi('close', 'A1', cwd=LINKY)
+check('link: only work left', oi('link', cwd=LINKY)[1] == '[Open items: 3 in progress](OPEN.md)')
+for i in (1, 2, 3):
+    oi('close', 'W%d' % i, cwd=LINKY)
+check('link: all closed says none', oi('link', cwd=LINKY)[1] == '[Open items: none](OPEN.md)')
+todo('Only a todo', cwd=LINKY)
+check('link: only a todo', oi('link', cwd=LINKY)[1] == '[Open items: 1 for you](OPEN.md)')
+check('link from a subfolder: the path is relative to it', oi('link', cwd=os.path.join(LINKY, 'sub', 'dir'))[1] == '[Open items: 1 for you](../../OPEN.md)')
+check('link outside a repo: the path is OPEN.md', oi('link', cwd=LOOSE)[1].endswith('](OPEN.md)'))
+state(file_links=True)
+rc, out, err = oi('link', cwd=LINKY)
+m = re.match(r'^\[Open items: 1 for you\]\(OPEN\.md\) · \[phone\]\((http://[^/]+:8732/([A-Za-z0-9_-]+)/OPEN\.md)\)$', out)
+check('link with the claude-link server in use: the phone link is added, a claude-link URL to OPEN.md', rc == 0 and bool(m), (rc, out, err))
+url, token = (m.group(1), m.group(2)) if m else ('', '')
+tokdir = os.path.join(KIT, 'links', token, 'OPEN.md')
+check('the URL is a token folder in the Kit\'s links folder that points at OPEN.md',
+      bool(token) and os.path.islink(tokdir) and os.path.realpath(tokdir) == os.path.realpath(os.path.join(LINKY, 'OPEN.md')), tokdir)
+ask('A change that must not make a new URL?', cwd=LINKY)
+rc, out2, err = oi('link', cwd=LINKY)
+check('the phone URL is stable: the same URL after a change and on every call', out2.endswith('(%s)' % url) and 'OPEN.md) · [phone]' in out2, (out, out2))
+check('the URL is kept in the data', url in json.dumps(data('linky').get('urls')), data('linky').get('urls'))
+tokens = os.listdir(os.path.join(KIT, 'links')) if os.path.isdir(os.path.join(KIT, 'links')) else []
+check('no second token folder was made', len(tokens) == 1, tokens)
+if token and os.path.isdir(os.path.join(KIT, 'links', token)):
+    shutil.rmtree(os.path.join(KIT, 'links', token))
+rc, out3, err = oi('link', cwd=LINKY)
+m3 = re.search(r'\((http://[^/]+:8732/([A-Za-z0-9_-]+)/OPEN\.md)\)$', out3)
+check('a new URL only when the token folder is gone', bool(m3) and m3.group(2) != token and os.path.islink(os.path.join(KIT, 'links', m3.group(2), 'OPEN.md')), (rc, out3, err))
+check('and it is stable again', oi('link', cwd=LINKY)[1].endswith('(%s)' % (m3.group(1) if m3 else '?')))
+state(file_links=False)
+check('the switch off: no phone part again', ' · ' not in oi('link', cwd=LINKY)[1])
+state(file_links=True)
+
+# ---- 7. the link server shows .md as text ----
+os.environ['STTARK_KIT_DIR'] = KIT   # file-links.py reads it when it loads: its links folder is the test's
+spec = importlib.util.spec_from_file_location('file_links_under_test', FL)
+fl = importlib.util.module_from_spec(spec)
+try:
+    spec.loader.exec_module(fl)
+    check('file-links.py: with STTARK_KIT_DIR set, its links folder is in the Kit folder', fl.ROOT == os.path.join(KIT, 'links'), fl.ROOT)
+    srv = fl.Server(('127.0.0.1', 0), fl.Handler)
+    port = srv.server_address[1]
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    svg = os.path.join(tmp, 'chart.svg')
+    open(svg, 'w').write('<svg xmlns="http://www.w3.org/2000/svg"/>\n')
+    page = os.path.join(tmp, 'page.html')
+    open(page, 'w').write('<p>hi</p>\n')
+
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))   # no proxy for the local server
+
+    def get(u):
+        u = re.sub(r'^http://[^/]+', 'http://127.0.0.1:%d' % port, u)
+        with opener.open(u, timeout=10) as r:
+            return r.headers.get('Content-Type'), r.read().decode('utf-8')
+
+    cur = re.search(r'\((http://[^)]+)\)$', oi('link', cwd=LINKY)[1])
+    ctype, body = get(cur.group(1) if cur else url)
+    check('a phone browser gets OPEN.md as text/plain; charset=utf-8, so it shows and does not download', ctype == 'text/plain; charset=utf-8', ctype)
+    check('and the text is the file as it is now', body == md(LINKY) and 'Open items: linky' in body)
+    outs = []
+    for f in (svg, page):
+        r = subprocess.run([sys.executable, FL, f], env=ENV, capture_output=True, text=True)
+        outs.append((r.returncode, r.stdout.strip()))
+    check('claude-link still prints a link for any file and exits 0', all(rc_ == 0 and re.match(r'^http://[^/]+:8732/[A-Za-z0-9_-]+/\S+$', o) for rc_, o in outs), outs)
+    check('other types are not changed: .svg and .html', get(outs[0][1])[0] == 'image/svg+xml' and get(outs[1][1])[0].startswith('text/html'),
+          (get(outs[0][1])[0], get(outs[1][1])[0]))
+    r = subprocess.run([sys.executable, FL, os.path.join(tmp, 'no-such-file.txt')], env=ENV, capture_output=True, text=True)
+    check('claude-link for a file that is not there still exits 1 and says so', r.returncode == 1 and 'no such file' in r.stderr, (r.returncode, r.stderr))
+    srv.shutdown()
+except Exception as e:   # no port, no Python 3.9 features: say it in the result
+    check('the link server test ran', False, '%s: %s' % (type(e).__name__, e))
+finally:
+    os.environ.pop('STTARK_KIT_DIR', None)
+
+# ---- 8. answers in the chat: UserPromptSubmit ----
+ANS = repo('answers')
+for i in range(1, 13):
+    ask('Answer me %d?' % i, cwd=ANS)
+todo('Sign the form', cwd=ANS)
+todo('Pay the invoice', cwd=ANS)
+work('Build the page', 'running', cwd=ANS)
+T = at('13:41')
+out = prompt('Q1: 30 days', cwd=ANS, env=T)
+q = items('answers').get('Q1', {})
+check('a line that starts with an ID closes it: "Q1: 30 days"', q.get('closed', '').startswith('2026-12-02 13:41') and q.get('answer') == '30 days'
+      and q.get('closed_by') == 'you', q)
+check('the hook adds the context, with no person named, and the item is closed in OPEN.md',
+      context(out) == 'The person answered Q1: 30 days. It is closed in OPEN.md.'
+      and out['hookSpecificOutput']['hookEventName'] == 'UserPromptSubmit', out)
+check('OPEN.md shows it closed, by you, with the time', '- **Q1.** Answer me 1?: 30 days (you, 13:41)' in md(ANS) and '### Q1.' not in md(ANS))
+out = prompt('Q2 yes', cwd=ANS, env=T)
+check('"Q2 yes": an ID, a space, an answer', items('answers').get('Q2', {}).get('answer') == 'yes' and context(out) == 'The person answered Q2: yes. It is closed in OPEN.md.')
+out = prompt('2. A1 done', cwd=ANS, env=T)
+check('"2. A1 done": after a list number, an A item closes too',
+      items('answers').get('A1', {}).get('answer') == 'done' and items('answers').get('A1', {}).get('closed_by') == 'you'
+      and context(out) == 'The person answered A1: done. It is closed in OPEN.md.', out)
+for text_, id_, want in (('Q3 - maybe', 'Q3', 'maybe'), ('Q4:no', 'Q4', 'no'), ('3) Q5: use the old one', 'Q5', 'use the old one'),
+                         ('- Q6: ok', 'Q6', 'ok'), ('  Q7 :  spaces around', 'Q7', 'spaces around')):
+    prompt(text_, cwd=ANS, env=T)
+    check('the line "%s" closes %s with "%s"' % (text_, id_, want), items('answers').get(id_, {}).get('answer') == want, items('answers').get(id_))
+before = json.dumps(data('answers'), sort_keys=True)
+for text_, why_ in (('Q8 what does that mean?', 'a line that ends in ? asks about the item'), ('Q8: 30 days?', 'an answer that ends in ?'),
+                    ('Q99: x', 'an unknown ID'), ('Q1: again', 'a closed ID'), ('W1: done', 'a W item (only the agent closes work)'),
+                    ('I think Q8: yes', 'an ID that is not at the start of a line'), ('q8: yes', 'an ID in lower case'),
+                    ('Q8', 'an ID with no answer'), ('Q8:', 'an ID with a colon and no answer'), ('Q80 yes', 'a longer number that is not an open ID'),
+                    ('QQ8 yes', 'not an ID'), ('hello there', 'no ID at all'), ('/clear', 'a slash command'),
+                    ('<task-notification>\nQ8: yes\n</task-notification>', 'a machine message with an ID line'),
+                    ('Another Claude session sent a message:\nQ8: yes', 'a message from another session'), ('', 'an empty prompt')):
+    out = prompt(text_, cwd=ANS, env=T)
+    check('nothing closes for %s' % why_, json.dumps(data('answers'), sort_keys=True) == before and out is None, (text_, out))
+out = prompt('Q8: 30 days Q9: yes\nsome words in between\n1) A2 - signed, A3 nope', cwd=ANS, env=T)
+check('an answer ends at the next ID of the same line; several lines close several items',
+      items('answers').get('Q8', {}).get('answer') == '30 days' and items('answers').get('Q9', {}).get('answer') == 'yes'
+      and items('answers').get('A2', {}).get('answer') == 'signed', [(k, v.get('answer')) for k, v in items('answers').items() if v.get('closed')])
+check('one line of context for each item closed', context(out).splitlines() == [
+    'The person answered Q8: 30 days. It is closed in OPEN.md.', 'The person answered Q9: yes. It is closed in OPEN.md.',
+    'The person answered A2: signed. It is closed in OPEN.md.'], context(out))
+check('an unknown ID in the same prompt is ignored', 'A3' not in context(out))
+prompt('Q10: ' + 'x' * 400, cwd=ANS, env=T)
+check('the answer is at most 300 characters', items('answers').get('Q10', {}).get('answer') == 'x' * 300, len(items('answers').get('Q10', {}).get('answer', '')))
+out = prompt('Q11: 30 days.', cwd=ANS, env=T)
+check('an answer that ends in a period does not make two periods', context(out) == 'The person answered Q11: 30 days. It is closed in OPEN.md.', context(out))
+state(orchestrator=False)
+before = json.dumps(data('answers'), sort_keys=True)
+out = prompt('Q12: with the switch off', cwd=ANS, env=T)
+check('Orchestrator off: nothing closes and nothing is added', json.dumps(data('answers'), sort_keys=True) == before and out is None)
+state(orchestrator=True)
+mtime = lambda f: os.path.getmtime(f) if os.path.exists(f) else None
+before_mtime = mtime(os.path.join(STATES, 'answers.open.json'))
+out = prompt('hello, no ID here', cwd=ANS, env=T)
+check('a prompt with no ID does not rewrite the data', before_mtime is not None and mtime(os.path.join(STATES, 'answers.open.json')) == before_mtime)
+NODATA = repo('nodata')
+prompt('Q1: nothing is open here', cwd=NODATA, env=T)
+check('a prompt with an ID in a repo with no open items makes no data and no file', not os.path.exists(os.path.join(STATES, 'nodata.open.json'))
+      and not os.path.exists(os.path.join(NODATA, 'OPEN.md')) and not os.path.exists(os.path.join(STATES, 'nodata.open.json.lock')))
+
+# ---- 9. the Stop hook ----
+STOPR = repo('stopper')
+ask('Should the filter round down?', cwd=STOPR)
+ask('Is the old form still used?', cwd=STOPR)
+oi('close', 'Q2', cwd=STOPR)
+ASK_REASON = 'Put each question in OPEN.md with claude-open ask (question, --why, --rec), then end the message with the line from claude-open link.'
+LINK = '[Open items: 1 question](OPEN.md)'
+out = stop('I built the filter.\nShould the filter round down?\n\n' + LINK, cwd=STOPR)
+check('a reply that asks a question and has no open Q ID is blocked, with the reason', out == {'decision': 'block', 'reason': ASK_REASON}, out)
+check('...and the block is logged', any(' open ' in l and 'stop' in l and 'block' in l for l in log()), [l for l in log() if 'stop' in l][-3:])
+check('never when stop_hook_active is set: it blocks once, never loops',
+      stop('I built the filter.\nShould the filter round down?\n\n' + LINK, cwd=STOPR, active=True) is None)
+check('a reply that names the open question by its ID is not blocked',
+      stop('Q1: Should the filter round down?\n\n' + LINK, cwd=STOPR) is None)
+check('an ID that only starts like an open one does not count (Q10 is not Q1)', stop('Q10: Should the filter round down?\n\n' + LINK, cwd=STOPR) is not None)
+check('a closed question\'s ID does not count', stop('Q2: Is it still used?\n\n' + LINK, cwd=STOPR) == {'decision': 'block', 'reason': ASK_REASON})
+check('an ID that does not exist does not count', stop('Q77: Is it fine?\n\n' + LINK, cwd=STOPR) == {'decision': 'block', 'reason': ASK_REASON})
+out = stop('Built the filter. All tests pass.', cwd=STOPR)
+check('data exists and the reply does not end with the link: blocked, with the claude-open link reason',
+      out and out.get('decision') == 'block' and 'claude-open link' in out.get('reason', '') and 'OPEN.md' in out['reason'], out)
+check('...never when stop_hook_active is set', stop('Built the filter. All tests pass.', cwd=STOPR, active=True) is None)
+for reply, why_ in (('Built the filter.\n\n' + LINK, 'the link at the end'), ('Built it.\n\n' + LINK + '\n\n\n', 'the link and blank lines after it'),
+                    ('Built it.\n\n[Open items: none](../../OPEN.md)', 'a relative path to OPEN.md'),
+                    ('Built it.\n\n' + LINK + ' · [phone](http://Press-Mac.local:8732/k3J9xQ2mV7pL1aTz/OPEN.md)', 'the link and the phone link')):
+    check('not blocked: %s' % why_, stop(reply, cwd=STOPR) is None)
+check('a link in the middle, with text after it, is blocked', stop(LINK + '\nAnd then some more text.', cwd=STOPR) is not None)
+check('a link to another file is not the link to OPEN.md', stop('Done. [notes](NOTES.md)', cwd=STOPR) is not None)
+check('a question and no link: one block, only the question reason (it already says to end with the link)',
+      stop('Should it round down?', cwd=STOPR) == {'decision': 'block', 'reason': ASK_REASON})
+FRESH = repo('fresh')
+check('no OPEN.md data in the repo: a reply with no question and no link is not blocked', stop('Built the filter. All tests pass.', cwd=FRESH) is None)
+check('...but a question with no ID is blocked, also with no data', stop('Should it round down?', cwd=FRESH) == {'decision': 'block', 'reason': ASK_REASON})
+check('a subagent is never blocked (the input has an agent_id)', stop('Should it round down?', cwd=STOPR, agent_id='a1') is None)
+state(orchestrator=False)
+check('Orchestrator off: nothing', stop('Should it round down?', cwd=STOPR) is None)
+state(orchestrator=True)
+tp = transcript('stop-transcript.jsonl', 'I built the filter.\nShould the filter round down?')
+check('the reply is read from the transcript when last_assistant_message is missing',
+      hook(dict(hook_event_name='Stop', session_id='s1', cwd=STOPR, stop_hook_active=False, transcript_path=tp)) == {'decision': 'block', 'reason': ASK_REASON})
+check('no reply text at all: not blocked', hook(dict(hook_event_name='Stop', session_id='s1', cwd=STOPR, transcript_path='/nonexistent/x.jsonl')) is None
+      and stop('', cwd=STOPR) is None and stop('   \n', cwd=STOPR) is None)
+for reply, why_ in (('Done.\n```\nx = a if b else c  # why?\n```\n\n' + LINK, 'a question mark in fenced code'),
+                    ('## Why did it fail?\nBecause of x.\n\n' + LINK, 'a heading'), ('| Q | A |\n| why? | because? |\n\n' + LINK, 'a table row'),
+                    ('> quoted question?\nok\n\n' + LINK, 'a quote'), ('`only code?`\nok\n\n' + LINK, 'a line of inline code'),
+                    ('What I need from you: nothing. All done.\n\n' + LINK, 'What I need from you: nothing')):
+    check('not a question: %s' % why_, stop(reply, cwd=STOPR) is None)
+check('"What I need from you" with items is a question with no ID',
+      stop('Built it.\n\nWhat I need from you:\n- Which printer is the default?\n\n' + LINK, cwd=STOPR) == {'decision': 'block', 'reason': ASK_REASON})
+# the day log's own Stop check and this one give one answer, not two
+hook(dict(hook_event_name='SubagentStop', session_id='sv', agent_id='a9', agent_type='validator', cwd=STOPR,
+          last_assistant_message='Checked.\nVERDICT: PASS | Round down filter | 12 tests'))
+out = stop('Should it round down?', cwd=STOPR, sid='sv')
+check('the day log reason and the open items reason come in one block',
+      out and out.get('decision') == 'block' and 'Write the day log entry for Round down filter' in out.get('reason', '')
+      and ASK_REASON in out['reason'], out)
+BROKEN_HOOKS = os.path.join(tmp, 'broken-hooks')
+shutil.copytree(HOOKS, BROKEN_HOOKS)
+open(os.path.join(BROKEN_HOOKS, 'open-items.py'), 'w').write('def (:\n')
+hook_b = lambda d: subprocess.run([sys.executable, os.path.join(BROKEN_HOOKS, 'daylog.py'), '--hook'], input=json.dumps(d), capture_output=True, text=True, env=ENV)
+hook(dict(hook_event_name='SubagentStop', session_id='sb', agent_id='a9', agent_type='validator', cwd=STOPR,
+          last_assistant_message='Checked.\nVERDICT: PASS | Another filter | 1 test'))
+r = hook_b(dict(hook_event_name='Stop', session_id='sb', cwd=STOPR, stop_hook_active=False, last_assistant_message='Should it round down?'))
+check('a broken open-items.py never stops the day log check: exit 0, the day log block comes', r.returncode == 0
+      and 'Write the day log entry for Another filter' in r.stdout and ASK_REASON not in r.stdout, (r.returncode, r.stdout, r.stderr[-200:]))
+r = hook_b(dict(hook_event_name='UserPromptSubmit', session_id='sb', cwd=STOPR, prompt='Q1: yes'))
+check('...and a prompt with an ID still exits 0', r.returncode == 0 and not r.stdout.strip(), (r.returncode, r.stdout))
+check('...and the error is logged', any(re.search(r' (daylog|open) error', l) for l in log()), log()[-3:])
+
+# ---- 10. AskUserQuestion goes into the data, answered ones into the history ----
+ASKER = repo('asker')
+QL = {'question': 'Should the label count round down or up?', 'header': 'Rounding',
+      'options': [{'label': 'Down (Recommended)', 'description': 'whole labels only'}, {'label': 'Up', 'description': 'never short'}]}
+
+
+def ask_tool(questions, response, event='PostToolUse', cwd=ASKER, sid='s2', env=None):
+    return hook(dict(hook_event_name=event, tool_name='AskUserQuestion', session_id=sid, cwd=cwd,
+                     tool_input={'questions': questions}, tool_response=response), env)
+
+
+ask_tool([QL], {'questions': [QL], 'answers': {QL['question']: 'Down (Recommended)'}}, env=at('13:30'))
+q = items('asker').get('Q1', {})
+check('an answered AskUserQuestion is a Q item, closed at once with the chosen answer, by you (history)',
+      q.get('text') == QL['question'] and q.get('closed', '').startswith('2026-12-02 13:30') and q.get('answer') == 'Down (Recommended)'
+      and q.get('closed_by') == 'you', q)
+check('...it keeps the options', 'whole labels only' in q.get('why', '') and 'never short' in q.get('why', ''), q.get('why'))
+check('...OPEN.md has it under Closed and not under Questions',
+      '- **Q1.** Should the label count round down or up?: Down (Recommended) (you, 13:30)' in md(ASKER) and '### Q1.' not in md(ASKER), md(ASKER))
+QD = {'question': 'Drop the dark mode toggle?', 'options': [{'label': 'Yes'}, {'label': 'No (Recommended)'}]}
+ask_tool([QD], {'questions': [QD], 'answers': {}}, env=at('13:31'))
+q = items('asker').get('Q2', {})
+check('an unanswered AskUserQuestion stays an open Q item, with the options as background and the recommended option as Rec',
+      q.get('text') == QD['question'] and not q.get('closed') and 'Yes' in q.get('why', '') and q.get('rec') == 'No', q)
+check('...and OPEN.md asks it under Questions for you', '### Q2. Drop the dark mode toggle?' in md(ASKER) and '**Rec:** No' in md(ASKER), md(ASKER))
+ask_tool([{'question': 'Rejected one?', 'options': [{'label': 'Y'}]}], None, event='PostToolUseFailure', env=at('13:32'))
+check('a rejected question (PostToolUseFailure) is an open Q item', items('asker').get('Q3', {}).get('text') == 'Rejected one?'
+      and not items('asker').get('Q3', {}).get('closed'))
+Q3_ = {'question': 'String shaped answer?', 'options': [{'label': 'A'}]}
+ask_tool([Q3_], 'User has answered your questions: "String shaped answer?"="A". You can now continue.')
+check('the string form of the answer is read too', items('asker').get('Q4', {}).get('answer') == 'A' and items('asker').get('Q4', {}).get('closed'))
+QB = [{'question': 'QB1 ok?', 'options': []}, {'question': 'QB2 where?', 'options': []}]
+ask_tool(QB, {'answers': {'QB1 ok?': 'yes'}})
+check('two questions in one call: one answered, one open', items('asker').get('Q5', {}).get('answer') == 'yes' and items('asker').get('Q5', {}).get('closed')
+      and not items('asker').get('Q6', {}).get('closed') and items('asker').get('Q6', {}).get('text') == 'QB2 where?')
+check('the IDs are shared with claude-open: the next ask is Q7', ask('An ask after the tool?', cwd=ASKER) == 'Q7')
+out = prompt('Q6: the second place', cwd=ASKER, sid='s2')
+check('an open question from AskUserQuestion is answered by an ID line too', items('asker').get('Q6', {}).get('answer') == 'the second place', out)
+check('the session of a hook item is the session id', items('asker').get('Q1', {}).get('session') == 's2', items('asker').get('Q1'))
+state(sessions={'cse_01PressRoom': {'title': 'Press room labels'},
+                'cse_01DieCall': {'title': 'Die supplier call', 'transcript': '/x/projects/y/sess-die-1234.jsonl'}})
+ask_tool([{'question': 'Named session question?', 'options': []}], {'answers': {}}, sid='sess-die-1234')
+check('for a session the Kit knows (by its transcript), the item has the claude.ai id and the name',
+      items('asker').get('Q8', {}).get('session') == 'cse_01DieCall' and items('asker').get('Q8', {}).get('session_name') == 'Die supplier call', items('asker').get('Q8'))
+check('nothing of it is in pending.md: no entry for AskUserQuestion any more', 'AskUserQuestion' not in pending('asker')
+      and 'Should the label count' not in pending('asker'))
+state(orchestrator=False)
+ask_tool([{'question': 'Switch off question?', 'options': []}], {'answers': {}})
+state(orchestrator=True)
+check('Orchestrator off: nothing saved', 'Switch off question?' not in json.dumps(data('asker')))
+r = subprocess.run([sys.executable, DL, '--hook'], input=json.dumps(dict(hook_event_name='PostToolUse', tool_name='AskUserQuestion',
+                   tool_input='bad', tool_response=None, cwd=ASKER)), capture_output=True, text=True, env=ENV)
+check('bad AskUserQuestion input: exit 0', r.returncode == 0, r)
+
+# ---- 11. the old capture has stopped ----
+OLD = repo('old')
+ask('An open question for the old capture test?', cwd=OLD)
+stop('Plan ready.\n\nWhat I need from you:\n- Which printer is the default?\n- Is Friday the deadline?', cwd=OLD)
+prompt('Use the Zebra. And answer the rest.', cwd=OLD)
+hook(dict(hook_event_name='SubagentStop', session_id='s1', cwd=OLD, agent_type='Explore', last_assistant_message='Looked at the dies.\nThe drawings are old.'))
+p = pending('old')
+check('no "asked in plain text" entry and no "answered in prompt" marking in pending.md', 'plain text' not in p and 'answered in prompt' not in p
+      and 'Which printer is the default?' not in p, p)
+check('the Findings part of pending.md stays: a report from an agent is saved there', '## Findings' in p and 'Explore' in p and 'The drawings are old.' in p, p)
+check('the question stays open: only an ID line, or the agent, closes it', items('old').get('Q1', {}).get('closed') in (None, '', False))
+
+# ---- 12. the restore at every start ----
+RES = repo('restore')
+ask('Which die do we order?', why='Two dies fit the press. One costs more.', rec='Order the cheaper one.', cwd=RES)
+ask('Is the old label stock still needed?', why='There are 40 rolls left.', rec='Keep 10 rolls.', cwd=RES)
+ask('Closed question?', cwd=RES)
+oi('close', 'Q3', '--answer', 'closed already', cwd=RES)
+todo('Sign the maintenance form for press 3', cwd=RES)
+work('Update the supplier quote page', 'build running', cwd=RES)
+hook(dict(hook_event_name='SubagentStop', session_id='s1', cwd=RES, agent_type='Explore', last_assistant_message='Checked the die list.\nTwo dies fit.'))
+for src in ('startup', 'compact', 'resume', 'clear'):
+    o = start(src, RES)
+    c = context(o)
+    check('%s: gives the open questions with background and Rec' % src, 'Q1. Which die do we order?' in c and 'Why: Two dies fit the press. One costs more.' in c
+          and 'Rec: Order the cheaper one.' in c and 'Q2. Is the old label stock still needed?' in c and 'Rec: Keep 10 rolls.' in c, c)
+    check('%s: gives what is for the person and the work in progress' % src, 'A1. Sign the maintenance form for press 3' in c
+          and 'W1. Update the supplier quote page: build running' in c, c)
+    check('%s: questions first, then for you, then work; the closed one is left out' % src,
+          0 <= c.find('Q1.') < c.find('A1.') < c.find('W1.') and 'Closed question?' not in c, c)
+    check('%s: the instruction, the lead line, the findings pointer, and not the old pending questions' % src,
+          'Raise open questions before new work' in c and c.startswith('Restored at session start (%s) (Sttark orchestrator):' % src)
+          and '-Explore.md' in c and 'Pending with' not in c, c)
+    check('%s: each part once' % src, c.count('Q1. Which die') == 1 and c.count('A1. Sign') == 1)
+check('a repo with no open items and no findings: nothing to restore', start('startup', repo('quiet')) is None)
+WTR = os.path.join(tmp, 'restore-feature')
+git('worktree', 'add', '-q', '-b', 'feat-r', WTR, cwd=repo('restore-main', commit=True))
+RM = os.path.join(tmp, 'restore-main')
+ask('Which colour for the worktree?', cwd=RM)
+check('restore in a worktree uses the main repo\'s items', 'Which colour for the worktree?' in context(start('startup', WTR)))
+check('restore in a folder outside a repo uses the folder\'s items', 'Is a folder with no repo fine?' in context(start('startup', LOOSE)))
+BIG = repo('bigrestore')
+for i in range(30):
+    ask('Big restore question %02d? %s' % (i, 'q' * 150), why='w' * 600, rec='r' * 200, cwd=BIG)
+for i in range(10):
+    work('Big work %02d' % i, 'running', cwd=BIG)
+c = context(start('startup', BIG))
+check('the restore stays inside the caps: at most 6,000 characters in all', 0 < len(c) <= 6000, len(c))
+check('...the cut says where the rest is, and the first questions come first', 'Big restore question 00?' in c and 'Big restore question 29?' not in c
+      and 'claude-open show' in c and 'more open items' in c, c[-300:])
+state(orchestrator=False)
+check('Orchestrator off: no restore', start('startup', RES) is None)
+state(orchestrator=True)
+
+# ---- 13. many calls at once ----
+PAR = repo('par')
+procs = [subprocess.Popen([sys.executable, OI, 'ask', 'Parallel question %d?' % i, '--why', 'It is a test.', '--rec', 'Yes.'], cwd=PAR, env=ENV,
+                          stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) for i in range(12)]
+got = [p.communicate()[0].strip() for p in procs]
+check('12 asks at the same time: 12 different IDs, Q1 to Q12', sorted(got, key=lambda s: int(s[1:]) if s[1:].isdigit() else 0) == ['Q%d' % i for i in range(1, 13)], got)
+check('...12 items in the data, and 12 headings in OPEN.md', len(items('par')) == 12 and md(PAR).count('\n### Q') == 12, (len(items('par')), md(PAR).count('\n### Q')))
+procs = [subprocess.Popen([sys.executable, OI] + a, cwd=PAR, env=ENV, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+         for a in ([['todo', 'Todo %d' % i] for i in range(6)] + [['work', 'Work %d' % i, '--status', 's'] for i in range(6)])]
+got = sorted(p.communicate()[0].strip() for p in procs)
+check('todo and work at the same time: A1 to A6 and W1 to W6', got == sorted(['A%d' % i for i in range(1, 7)] + ['W%d' % i for i in range(1, 7)]), got)
+check('...and the data holds all 24 items with no ID twice', len(data('par').get('items', [])) == 24 and len(items('par')) == 24)
+check('the data file is written whole: it is valid JSON, no temp files left', not [f for f in os.listdir(STATES) if '.tmp' in f], os.listdir(STATES))
+
+# ---- 14. bad input, and a data file that cannot be read ----
+for raw in ('', 'not json', '[]', '"x"', '5', 'null', '{'):
+    r = subprocess.run([sys.executable, DL, '--hook'], input=raw, capture_output=True, text=True, env=ENV)
+    check('hook input %r: exit 0, no output' % raw, r.returncode == 0 and not r.stdout.strip(), (r.returncode, r.stdout, r.stderr[-200:]))
+for d_ in (dict(hook_event_name='UserPromptSubmit', prompt=5, cwd=BINS), dict(hook_event_name='UserPromptSubmit', prompt='Q1: x', cwd=7),
+           dict(hook_event_name='UserPromptSubmit', prompt='Q1: x', cwd='/no/such/folder'), dict(hook_event_name='Stop', last_assistant_message=5, cwd=BINS),
+           dict(hook_event_name='Stop', last_assistant_message='Should it?', cwd='/no/such/folder'),
+           dict(hook_event_name='PostToolUse', tool_name='AskUserQuestion', tool_input={'questions': ['x', 5, None]}, tool_response=[], cwd=BINS),
+           dict(hook_event_name='PostToolUse', tool_name='AskUserQuestion', tool_input={'questions': [{'question': 5, 'options': 'x'}]}, tool_response='y', cwd=BINS),
+           dict(hook_event_name='SessionStart', cwd=None, source=5), dict(hook_event_name='SessionStart', cwd='/no/such/folder')):
+    r = subprocess.run([sys.executable, DL, '--hook'], input=json.dumps(d_), capture_output=True, text=True, env=ENV)
+    check('odd hook input %s: exit 0' % json.dumps(d_)[:70], r.returncode == 0, (r.returncode, r.stderr[-200:]))
+check('every hook run so far exited 0', all(c_ == 0 for c_ in rcs), [c_ for c_ in rcs if c_ != 0])
+BADR = repo('badjson')
+ask('A good one?', cwd=BADR)
+bad_path = os.path.join(STATES, 'badjson.open.json')
+open(bad_path, 'w').write('{broken')
+rc, out, err = oi('ask', 'Does it overwrite?', '--why', 'It is broken.', '--rec', 'No.', cwd=BADR)
+check('a data file that cannot be read: the command exits 1 and says so, and leaves the file as it is',
+      rc == 1 and 'cannot be read' in err and open(bad_path).read() == '{broken', (rc, err))
+rc, out, err = oi('show', cwd=BADR)
+check('show and link say it too (exit 1)', rc == 1 and oi('link', cwd=BADR)[0] == 1, (rc, err))
+r = subprocess.run([sys.executable, DL, '--hook'], input=json.dumps(dict(hook_event_name='UserPromptSubmit', session_id='s1', cwd=BADR, prompt='Q1: x')),
+                   capture_output=True, text=True, env=ENV)
+check('the hooks exit 0 on it, leave the file as it is, and log an error',
+      r.returncode == 0 and open(bad_path).read() == '{broken' and any(' open ' in l and 'error' in l for l in log()), (r.returncode, r.stderr[-200:]))
+for e_ in (dict(hook_event_name='Stop', session_id='s1', cwd=BADR, last_assistant_message='Should it?'),
+           dict(hook_event_name='SessionStart', session_id='zz', cwd=BADR, source='startup'),
+           dict(hook_event_name='PostToolUse', tool_name='AskUserQuestion', session_id='s1', cwd=BADR, tool_input={'questions': [{'question': 'x?'}]}, tool_response={})):
+    r = subprocess.run([sys.executable, DL, '--hook'], input=json.dumps(e_), capture_output=True, text=True, env=ENV)
+    check('%s on a data file that cannot be read: exit 0' % e_['hook_event_name'], r.returncode == 0 and open(bad_path).read() == '{broken', (r.returncode, r.stderr[-200:]))
+open(bad_path, 'w').write('[1, 2]')
+check('a data file that is JSON but not an object is not overwritten either', oi('ask', 'x?', '--why', 'y.', '--rec', 'z.', cwd=BADR)[0] == 1 and open(bad_path).read() == '[1, 2]')
+
+# ---- 15. the closed history is capped, the IDs are not ----
+spec = importlib.util.spec_from_file_location('open_items_under_test', OI)
+os.environ.update({k: v for k, v in ENV.items() if k.startswith('STTARK_') or k in ('HOME', 'CLAUDE_PID')})
+for k_ in [k for k in os.environ if k.startswith('CLAUDE_CODE_') or k.startswith('CLAUDECODE')]:
+    os.environ.pop(k_)   # no real session for the items made here
+try:
+    om = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(om)
+    om.KEEP_CLOSED = 5
+    PRUNE = repo('prune')
+    cwd0 = os.getcwd()
+    os.chdir(PRUNE)
+    ids = []
+    for i in range(9):
+        with contextlib.redirect_stdout(io.StringIO()) as buf:
+            om.cli(['ask', 'Pruned question %d?' % i, '--why', 'Test.', '--rec', 'Yes.'])
+        ids.append(buf.getvalue().strip())
+        with contextlib.redirect_stdout(io.StringIO()):
+            om.cli(['close', ids[-1]])
+    os.chdir(cwd0)
+    kept = [i for i in items('prune').values() if i.get('closed')]
+    check('only the last KEEP_CLOSED closed items are kept in the data', len(kept) == 5 and ids == ['Q%d' % i for i in range(1, 10)], (len(kept), ids))
+    check('the counters are kept, so no ID is used again: the next is Q10', ask('After the pruning?', cwd=PRUNE) == 'Q10')
+except Exception as e:
+    check('the pruning test ran', False, '%s: %s' % (type(e).__name__, e))
+finally:
+    os.chdir(REPO)
+
+# ---- 16. the session of an item, from the command ----
+SES = repo('sessions')
+state(sessions={'cse_01Named': {'title': 'Die supplier call', 'transcript': '/x/projects/y/uuid-9999.jsonl'}})
+ask('From a Remote Control session?', cwd=SES, env=at('13:05', CLAUDE_CODE_BRIDGE_SESSION_ID='session_01Named'))
+ask('From a session known only by its Claude Code id?', cwd=SES, env=at('13:05', CLAUDE_CODE_SESSION_ID='uuid-9999'))
+ask('From a session the Kit does not know?', cwd=SES, env=at('13:05', CLAUDE_CODE_SESSION_ID='uuid-0000'))
+ask('From no session?', cwd=SES)
+s = items('sessions')
+check('the command finds its session as claude-wait does: the bridge id gives cse_..., with the name from the state file',
+      s.get('Q1', {}).get('session') == 'cse_01Named' and s.get('Q1', {}).get('session_name') == 'Die supplier call', s.get('Q1'))
+check('...the Claude Code id is mapped to the same session by its transcript', s.get('Q2', {}).get('session') == 'cse_01Named', s.get('Q2'))
+check('...a session the Kit does not know is stored by its id, with no name', s.get('Q3', {}).get('session') == 'uuid-0000' and s.get('Q3', {}).get('session_name') == '', s.get('Q3'))
+check('...no session is blank, and its italic line is only the time', s.get('Q4', {}).get('session') == '' and '\n*13:05*\n' in md(SES), s.get('Q4'))
+
+# ---- 17. the install links the command ----
+ikit = os.path.join(tmp, 'ikit')
+ihome = os.path.join(tmp, 'ihome')
+os.makedirs(os.path.join(ihome, '.claude'))
+shutil.copytree(HOOKS, os.path.join(ikit, 'hooks'))
+IENV = {k: v for k, v in ENV.items() if k not in ('STTARK_KIT_DIR', 'STTARK_KIT_LOG')}
+IENV.update(HOME=ihome, STTARK_KIT_LOG=os.path.join(tmp, 'install.log'))
+link = os.path.join(ihome, '.local', 'bin', 'claude-open')
+
+
+def install(*args):
+    return subprocess.run([sys.executable, os.path.join(ikit, 'hooks', 'install-hooks.py')] + list(args), capture_output=True, text=True, env=IENV)
+
+
+install()
+check('install-hooks.py links ~/.local/bin/claude-open to open-items.py (also with the Orchestrator switch off)',
+      os.path.islink(link) and os.path.realpath(link) == os.path.realpath(os.path.join(ikit, 'hooks', 'open-items.py')), os.path.lexists(link))
+r = (subprocess.run([link, '--help'], capture_output=True, text=True, env=IENV) if os.path.exists(link)
+     else subprocess.CompletedProcess([link], 127, '', 'the command is not linked'))
+check('the linked command runs (it finds its sibling files through the link)', r.returncode == 0 and 'ask' in r.stdout, (r.returncode, r.stderr[-200:]))
+install('--remove')
+check('--remove takes the link out', not os.path.lexists(link))
+
+shutil.rmtree(tmp, ignore_errors=True)
+print('\n%d passed, %d failed' % (len(passed), len(failed)))
+sys.exit(1 if failed else 0)

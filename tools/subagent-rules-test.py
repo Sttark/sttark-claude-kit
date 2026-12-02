@@ -72,7 +72,8 @@ for w in WORKER:
 check('repo-work rule: no pull-latest wording', 'pull latest' not in t)
 check('6 rule lines', len([l for l in t.splitlines() if l.startswith('- ')]) == 6)
 for p in ['Simplified Technical English', 'asks table', 'number the asks', 'two lines plus a step count', 'Answer the person',
-          'Shortest reply', 'End of turn', 'Work like a manager', 'Visuals are better', 'A question is not an instruction']:
+          'Shortest reply', 'End of turn', 'Work like a manager', 'Visuals are better', 'A question is not an instruction',
+          'OPEN.md', 'claude-open', 'table of asks']:   # the open items rules are for the person's chat, not for a subagent
     check('person rule absent: ' + p, p not in t)
 check('lead line', t.startswith('Sttark worker rules (from Sttark Claude Kit), for this subagent:'))
 check('marker line present', 'Sttark context: present.' in t.splitlines())
