@@ -2,7 +2,7 @@
 
 Goal: remove the parts that Claude Code or main already does, and change four parts of the orchestrator.
 Branch: `orchestrator`. Each work item goes to an implementer, tests first, then a validator check.
-Status: draft. The open questions are at the end. Nothing is built yet.
+Status: decided by Cole, except the GitHub secret scanning check (item 1). Nothing is built yet.
 
 ## 1. Production guard: its own switch, a change summary and a secret scan
 
@@ -10,51 +10,47 @@ What it is now:
 - `prod-guard.py` (README item 40) is on whenever the Orchestrator switch is on. It has no switch of its own.
 - It denies a push to main or master, a merge, a deploy and a production migration until the person types `approve <action>`.
 
-Change:
-- **New switch:** "Production guard" in Kit Settings, under Orchestrator. It works only while Orchestrator is on. Default: on.
-- **Guard on:** the same deny as now. When it denies, it also does two more things:
-  - **Secret scan, with no model:** the hook scans the lines that the push or merge adds. It looks for key and token patterns (GitHub, AWS, Slack, Google, Anthropic, private key blocks), high-entropy strings, and files such as `.env`, `*.pem` and `id_rsa`. It uses `gitleaks` if it is installed, and its own patterns if not. Each hit shows file:line, with the value masked.
-  - **Change summary, from an agent:** the deny message tells the orchestrator to start a new read-only agent, `change-summary`. That agent gets only the commit range that the hook wrote, not the orchestrator's own description of the change, so its summary is independent. It returns at most 6 bullets in plain English: what changes for people, the risky parts, and anything that looks unrelated.
-  - **The person sees** the bullets and the scan result together, then approves (`approve push`, `approve merge`) or says no.
-  - **The hook checks that a summary exists** for that exact commit range before it accepts the approval, so the orchestrator cannot skip the summary.
-  - **An approval holds for one commit range only.** A new commit after the approval needs a new approval.
-- **Guard off:** the prod-guard hooks are removed. The orchestrator may pull, push and merge with no approval. The orchestrator working rules say so.
-  - Claude Code's own limits still apply: auto mode blocks force pushes, production deploys and merges of unapproved PRs, and deny rules still apply.
-- Files: `prod-guard.py`, a new `Resources/agents/change-summary.md`, `install-hooks.py` (`--prod on|off`), `Sources/Switches.swift`, `Window.swift`, `Menu.swift`, the orchestrate skill, README item 40, and tests in `tools/prod-guard-test.py`.
+Decided:
+- **New switch:** "Production guard" in Kit Settings, under Orchestrator. Default: on.
+- **Secret scan on every push, always:** a hook with no model, on with the guard on or off. It scans the lines that the push adds for key and token patterns (GitHub, AWS, Slack, Google, Anthropic, private key blocks), high-entropy strings, and files such as `.env`, `*.pem` and `id_rsa`. It uses `gitleaks` if it is installed, and its own patterns if not. A hit stops the push and shows file:line with the value masked. For a false alarm, the person lets the push through with the typed approval phrase.
+- **Guard on:** the same deny as now, plus a change summary:
+  - The deny message tells the orchestrator to start a new read-only agent, `change-summary`, on Sonnet. That agent gets only the commit range that the hook wrote, not the orchestrator's own description, so its summary is independent. It returns at most 6 bullets in plain English: what changes for people, the risky parts, and anything that looks unrelated.
+  - The person sees the bullets and the scan result together, then types `approve <action>` (as now) or says no.
+  - The hook accepts the approval only when a summary exists for that exact commit range. An approval holds for that range only.
+- **Guard off:** the deny hooks are removed. The orchestrator may pull, push and merge with no approval, and the working rules say so. The secret scan still runs. Claude Code's own limits still apply (auto mode, deny rules).
+- **Open:** GitHub has its own secret scanning and push protection. A researcher checks if Sttark uses it. The local hook stays in all cases, because it stops a secret before it leaves the Mac.
+- Files: `prod-guard.py`, a new `secret-scan.py`, a new `Resources/agents/change-summary.md`, `install-hooks.py` (`--prod on|off`), `Sources/Switches.swift`, `Window.swift`, `Menu.swift`, the orchestrate skill, README item 40 and a new README item, and tests.
 
 ## 2. Parallel reminder hook (new)
 
+Decided:
 - **Purpose:** remind the orchestrator to start more agents when it runs fewer than 3 and other work can run at the same time.
 - **Count:** the Kit already sees each agent start and stop (`SubagentStart` and `SubagentStop`, README item 34). The new hook keeps a count of the running agents for each session.
-- **When it fires:** at the end of a main-agent turn (`Stop`), while 1 or 2 agents run and the hook is not snoozed. With 0 agents it stays silent, so that a plain conversation gets no reminder (see question 4).
+- **When it fires:** at the end of a main-agent turn (`Stop`), while 1 or 2 agents run and the hook is not snoozed. With 0 agents it is silent.
 - **What it says:** "You run N agents. If independent items wait in your plan, start an agent for each now. If not, say in one line why not." This is a `Stop` block, so the orchestrator gets one more step to decide.
 - **Snooze:** after the hook fires once, it stays silent until the running count drops to 0 and then at least 2 new agents start. It never fires when `stop_hook_active` is set, so it cannot loop.
 - **Skill:** the orchestrate skill gets a short "Parallel check" section. Keep a list of the independent items. When the reminder comes, start an agent for each item that does not wait on another, or give the reason in one line.
 - Files: a new `parallel-hook.py`, `install-hooks.py`, the orchestrate skill, a new README item, and `tools/parallel-test.py`.
 
-## 3. Rotation hook: leave auto-compact alone, optional limit only
+## 3. No more /clear: remove the rotation hook
 
-What it is now: a reminder at 60% of the compaction point and each 10% after that, plus "Rotation now" at 80%.
+Decided:
+- **Remove the rotation hook** (`rotation-hook.py`, README item 39) and its tests. Auto-compact does the job, as Claude Code sets it. The Kit does not change auto-compact and sets no context limit.
+- **Remove every Kit part that exists only for /clear:** the "ask for /clear" text in the orchestrate skill and the working rules, the rotation steps in the `context-and-state` skill, and `STTARK_CONTEXT_WINDOW` in the docs. Cole removes `STTARK_CONTEXT_WINDOW` from `~/.claude/settings.json`.
+- /clear stays a Claude Code command. If a person types it, the restore in item 4 still runs, because it uses the same hook.
+- Files: `rotation-hook.py` (removed), `tools/rotation-test.py` (removed), `install-hooks.py` (also removes the old hook entry from settings), the orchestrate and context-and-state skills, README item 39 (marked removed).
 
-Change:
-- **Remove** the percentage reminders. Auto-compact works as Claude Code sets it, and the Kit does not change it.
-- **Optional limit:** `STTARK_ROTATE_AT` (tokens, for example `600k`). Set it in the `env` block of `~/.claude/settings.json`, or in a Kit Settings field (see question 6). With no value, the hook does nothing.
-- **When context passes the limit:** one reminder to save state and ask for `/clear`, then one more for each further 100k.
-- **Before compaction:** automatic capture (README item 41) already restores open questions and findings after a compaction. Add a `PreCompact` save only if a test shows that something is lost.
-- **Note:** a limit at or above the compaction point almost never fires, because compaction runs first and makes the context much smaller. The hook writes one log line when the limit is above the compaction point.
-- Files: `rotation-hook.py`, `tools/rotation-test.py`, README item 39. Remove `STTARK_CONTEXT_WINDOW` from the docs and from `~/.claude/settings.json` (by Cole).
+## 4. Saved state for a new chat, and day log clean-up
 
-## 4. Day log: keep, reduce or remove (decision needed)
+What the Kit has now:
+- **Shipped Kit (main):** it saves no task state for a new chat. "src" is only the folder that sessions start in (`~/src`). Claude Code's `--resume` is the only way back to an old chat.
+- **Orchestrator:** capture of questions and findings (README item 41) is given back at a new chat, compaction, resume and /clear. The state file for each repo and the day log's open items are given back only after /clear.
 
-What it does now:
-1. **Day log:** one file for each day, sorted by repo, with Done, Kicked back, Decided and Dropped lines. Hooks write a line for each validator verdict, and the orchestrator writes the rest with `claude-daylog`. The "Open today's log" button opens it.
-2. **Asana sync reads it:** `asana-sync` turns a day log into Asana task updates and time entries. `claude-daylog synced` marks a day as done.
-3. **Automatic capture** (the same `daylog.py --hook` code): it saves open questions and findings, and gives them back after `/clear` or a compaction. This is the fix for the bug where questions and findings were lost.
-
-Options (see question 7):
-- **A. Keep all of it.**
-- **B. Keep capture, drop the day log and asana-sync.** Git history and pull requests already record the work that is done.
-- **C. Keep capture and the day log, with hooks only.** No working rule that asks the orchestrator to write log lines, so it uses fewer turns.
+Decided:
+- **Keep** the capture, the state file for each repo, the day log and Asana sync.
+- **Give back at every start:** the `SessionStart` restore gives the state file and the day log's open items at a new chat, compaction and resume (matcher `startup|clear|compact|resume`), not only after /clear. A new chat in a repo then picks up where the last one stopped.
+- **Day log clean-up:** the Kit deletes day log files and `findings/*.md` reports older than N days (setting `daylog_keep_days`, default 30). It runs at most once a day, from the day log hook. It never deletes the current day, and never a day that is not yet marked as synced to Asana when Asana sync is in use. It moves the files to the Trash, not a hard delete. The `pending.md` file keeps only the open items and the last 50 answered ones.
+- Files: `daylog.py`, `install-hooks.py`, `tools/daylog-test.py`, `tools/capture-test.py`, README items 38 and 41.
 
 ## 5. Not changed
 
@@ -66,17 +62,17 @@ Options (see question 7):
 
 ## Order of work
 
-1. Production guard (item 1) and the parallel hook (item 2), with two implementers at the same time, each in its own worktree.
-2. Rotation (item 3).
-3. Day log (item 4), after Cole decides.
-4. One validator pass on each item, then a merge into `orchestrator`.
+1. At the same time, each in its own worktree: the production guard and secret scan (item 1), the parallel hook (item 2), and the /clear removal with the state restore and clean-up (items 3 and 4 together, because they touch the same files).
+2. One validator pass on each, then a merge into `orchestrator`.
+3. Cole: run the install, then remove `STTARK_CONTEXT_WINDOW` from `~/.claude/settings.json`.
 
-## Open questions for Cole
+## Decisions (Cole, 2026-12-02)
 
-1. **Guard scope:** do the summary and the scan run only for guarded actions (push to main, merge, deploy, production migration), or for every push? Recommended: the scan on every push, also with the guard off, because it uses no model; the summary only on guarded actions.
-2. **Approval:** a typed phrase (`approve push`), as now, or buttons? Recommended: the typed phrase, because the hook can prove that you typed it. Buttons need a test first, to prove that the model cannot fill in the answer itself.
-3. **Summary model:** Haiku (fast) or Sonnet (better on large changes)? Recommended: Sonnet.
-4. **Parallel hook with 0 agents:** stay silent, as planned, or also fire? Recommended: silent.
-5. **Default of the guard switch:** on or off for new installs? Recommended: on.
-6. **Rotation limit:** an env setting in `~/.claude/settings.json`, or a field in Kit Settings? Recommended: a Kit Settings field, because it is easier to find.
-7. **Day log:** option A, B or C? Recommended: A if you will use Asana sync, B if you will not.
+1. Secret scan: on every push, always, as a hook. Decided.
+2. Approval: the typed phrase, as now. Decided.
+3. Summary model: Sonnet. Decided.
+4. Parallel hook with 0 agents: silent. Decided.
+5. Guard switch: on for new installs. Decided.
+6. Rotation: removed; rely on auto-compact. Decided.
+7. Day log: keep, give back at every start, delete after 30 days. Decided.
+8. Open: is GitHub secret scanning on for Sttark repos?
