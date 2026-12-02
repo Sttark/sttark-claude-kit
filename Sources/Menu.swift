@@ -31,6 +31,7 @@ struct MenuFacts {
     var profileLast: String? = nil
     var workingRules = false
     var orchestrator = false
+    var prodGuard = true
     var reach = Reach.Settings(ways: ["email"], email: "name@sttark.com", phone: "", chat: "")
     var checkins = true
     var checkinsChat = true
@@ -78,6 +79,7 @@ struct MenuFacts {
         f.profileLast = ProfileSync.lastResult
         f.workingRules = WorkingRules.on
         f.orchestrator = Orchestrator.on
+        f.prodGuard = ProdGuard.on
         f.reach = Reach.settings()
         f.checkins = Checkins.on
         f.checkinsChat = Checkins.chatOn
@@ -448,6 +450,7 @@ final class Controller: NSObject, NSMenuDelegate {
     @objc func toggleNames() { let on = !Names.on; Names.set(on); KitDefaults.chose("names", on: on) }
     @objc func toggleWorkingRules() { WorkingRules.set(!WorkingRules.on) }
     @objc func toggleOrchestrator() { Orchestrator.set(!Orchestrator.on) }
+    @objc func toggleProdGuard() { ProdGuard.set(!ProdGuard.on) }
     @objc func toggleCheckins() { Checkins.set(!Checkins.on) }
     @objc func toggleCheckinsChat() { Checkins.setChat(!Checkins.chatOn) }
     @objc func toggleSameWork() { SameWork.set(!SameWork.on) }

@@ -1,7 +1,11 @@
 #!/usr/bin/python3
 """Claude Code hook: the production guard. Installed by the Sttark Claude Kit app only while the Orchestrator
-switch is on ("orchestrator": true in the app's state.json), and it does nothing when the switch is off.
-It applies to the main thread and to every subagent. It makes no model calls.
+switch is on ("orchestrator": true in the app's state.json), and it does nothing when that switch is off. The
+Production guard switch ("prod_guard" in the same file; a missing key means on, and only a literal false turns it
+off) covers the git actions alone: a push to main and a merge. With it off, those two pass with no approval, no request
+file and no change summary. A deploy, a production migration and the pass 1 hold follow the Orchestrator switch alone, so
+they are held with the Production guard on or off. A session keeps the hooks it started with, so the hook reads both
+switches on every call. It applies to the main thread and to every subagent. It makes no model calls.
 
 PreToolUse denies these actions (never "ask": the kit's Bypass hook approves ask prompts), each with a name:
   push-main  `git push` that targets main or master (a refspec such as main, HEAD:main, +main, refs/heads/main,
@@ -18,10 +22,29 @@ are looked through.
 UserPromptSubmit: a prompt that is exactly `approve <action>` (push-main, merge, deploy, migrate, pass2) records
 the approval for the session. It covers one denied action within 10 minutes (APPROVAL_SECONDS); using it removes
 it. Subagents share the session id, so the person's approval in the main thread covers an agent's action.
+With the Production guard off, `approve push-main` and `approve merge` record nothing and say nothing (there is
+nothing to approve); `approve deploy`, `approve migrate` and `approve pass2` work as usual.
+`approve push` belongs to secret-scan.py: this hook says nothing about it.
+
+Change summary (push-main and merge only, and only with the Production guard on; deploy, migrate and pass2 keep the
+typed approval alone): when the guard denies a push to main or a merge, it writes a request file,
+orchestrator/state/prod/<id>.json in the app's folder
+(id: 12 hex characters from the action, the session, the repo, and the head or the pull request). The deny message
+tells the orchestrator to start the agent `change-summary` with only that file path, so the summary does not come from
+the orchestrator's own description. The agent reads the request (repo, base and head commits, or the pull request) and
+returns at most 6 bullets with a last line `SUMMARY-FOR: <id> <head or PR number>`. The SubagentStop hook (agent type
+change-summary, and only with the Production guard on) records the bullets in the request file. `approve push-main`
+and `approve merge` are accepted only when
+the session's newest request for that action has a summary and its head has not changed since (a push: each pushed ref
+still has the commit of the request; a merge: gh reports the same head). Otherwise the prompt gets a note that says
+what is missing, and nothing is recorded. A new commit makes a new request: the approval holds for one head only, and
+using it checks the head again (a push). If the request file cannot be written, the guard falls back to the typed
+approval alone and logs the error. push_plan() reads what a `git push` sends; secret-scan.py uses it too.
 
 Pass 1 of the two-pass specialists (TWO_PASS agent types) may not write: an MCP tool is denied until `approve pass2` unless its
 name has a READS word and no STRONG word (fail closed). The first allowed-by-approval write of an agent after that takes the approval and
-records pass2_agent; that agent may write until it stops (SubagentStop frees it).
+records pass2_agent; that agent may write until it stops (SubagentStop frees it). This hold is about writes outside git (Asana
+and the like), so it stays on whenever the Orchestrator is on, with the Production guard on or off.
 
 A denial also saves `prod_wait` on the session in state.json; effort-hook.py --track shows it under "Waiting on
 you" as "Approval needed: <action>" while the session is not being watched. Approving clears it.
@@ -29,17 +52,25 @@ Everything is kept per session in state.json under "approvals" and "pass2_agent"
 Any error is logged (lines start `prod`) and the call is let through. STTARK_KIT_DIR and STTARK_KIT_LOG point it
 at a test folder; STTARK_PROD_NOW sets the clock (tests use it).
 """
-import fcntl, json, os, re, shlex, subprocess, sys, time
+import fcntl, hashlib, importlib.util, json, os, re, shlex, subprocess, sys, time
 from contextlib import contextmanager
 
 DIR = os.environ.get('STTARK_KIT_DIR') or os.path.expanduser('~/Library/Application Support/SttarkClaudeKit')
 STATE = os.path.join(DIR, 'state.json')
 LOG = os.environ.get('STTARK_KIT_LOG') or os.path.expanduser('~/Library/Logs/sttark-claude-kit.log')
 
+PRODDIR = os.path.join(DIR, 'orchestrator', 'state', 'prod')   # the request files (and their summaries)
+
 APPROVAL_SECONDS = 600
 KEEP = 86400
+REQUEST_KEEP = 2 * 86400   # a request file that no denial has touched for this long is deleted
 ACTIONS = ['push-main', 'merge', 'deploy', 'migrate', 'pass2']
+NEEDS_SUMMARY = ('push-main', 'merge')   # the actions that need a change summary before the typed approval counts
+GIT_ACTIONS = NEEDS_SUMMARY              # the actions the Production guard switch covers (the others follow the Orchestrator switch)
 PROTECTED = ('main', 'master')
+EMPTY_TREE = '4b825dc642cb6eb9a060e54bf8d69288fbee4904'   # the base of a push to a remote with nothing in it
+SUMMARY_MAX = 4000   # characters of a summary that the deny message carries
+SUMMARY_RE = re.compile(r'^SUMMARY-FOR:\s*([0-9a-f]{6,64})\s+(\S+)$')
 
 # Deploys: (program, words that must come first among the positional words, flags of which one must be present).
 # Add a line here. A program that wraps another (npx, bundle exec, pnpm dlx) is looked through.
@@ -149,10 +180,21 @@ def state():
 
 
 def switch_on():
+    """The Orchestrator switch. The hook does nothing while it is off."""
     try:
         return json.load(open(STATE)).get('orchestrator') is True
     except (OSError, ValueError, AttributeError):
         return False
+
+
+def git_guard_on():
+    """The Production guard switch, for the git actions (GIT_ACTIONS). A missing prod_guard means on, and only a literal
+    false turns it off (anything else fails toward guarding). It is read on every call, so a change in the app counts
+    at once in a session that is already running."""
+    try:
+        return json.load(open(STATE)).get('prod_guard') is not False
+    except (OSError, ValueError, AttributeError):
+        return True
 
 
 # ---- finding the actions in a Bash command ----
@@ -224,12 +266,8 @@ def git_split(words):
     return cwd, '', []
 
 
-def push_actions(args, cwd):
-    """The actions of one `git push`: {'push-main'} and/or {'deploy'}."""
-    if has_flag(args, ('--dry-run', '-n')):
-        return set()
-    if has_flag(args, ('--all', '--mirror')):
-        return {'push-main'}
+def push_args(args):
+    """(remote or None, the refspec words) of the words after `git push`."""
     pos, i, repo = [], 0, None
     while i < len(args):
         w = args[i]
@@ -247,6 +285,16 @@ def push_actions(args, cwd):
             i += 1
     if repo is None and pos:
         repo, pos = pos[0], pos[1:]
+    return repo, pos
+
+
+def push_actions(args, cwd):
+    """The actions of one `git push`: {'push-main'} and/or {'deploy'}."""
+    if has_flag(args, ('--dry-run', '-n')):
+        return set()
+    if has_flag(args, ('--all', '--mirror')):
+        return {'push-main'}
+    repo, pos = push_args(args)
     if repo and repo.lower() == 'heroku':
         return {'deploy'}
     if not pos:
@@ -262,6 +310,71 @@ def push_actions(args, cwd):
         if dst in PROTECTED:
             return {'push-main'}
     return set()
+
+
+def git_out(cwd, *args):
+    """Standard output of `git -C cwd <args>` with the end trimmed, or None when git fails."""
+    try:
+        r = subprocess.run(['git', '-C', cwd or os.getcwd()] + list(args), capture_output=True, text=True, timeout=5)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return r.stdout.strip() if r.returncode == 0 else None
+
+
+def commit_of(folder, name):
+    """The commit that a ref or rev name points at in the repo of folder, or ''."""
+    return git_out(folder, 'rev-parse', '--verify', '-q', name + '^{commit}') or ''
+
+
+def push_plan(args, cwd, protected=False):
+    """What the `git push` with these words after `push` sends, read from the repo in cwd:
+    {'repo': the repo's folder (or cwd when it is no repo), 'remote': the remote's name, 'refs': [ref, ...]}.
+    A ref: {'local': the name as typed, 'dst': its name on the remote, 'head': the commit it sends or '', 'base': the
+    commit the remote has (the empty tree when it has nothing), 'tracking': the remote-tracking ref or '', 'delete': bool}.
+    Without a tracking ref, base is the parent of the oldest commit that no remote-tracking ref has. A --dry-run sends
+    nothing. protected: only the refs that go to main or master (every branch for --all and --mirror).
+    secret-scan.py reads the same plan, with protected off."""
+    folder = cwd or os.getcwd()
+    top = git_out(folder, 'rev-parse', '--show-toplevel')
+    plan = {'repo': os.path.realpath(top) if top else folder, 'remote': '', 'refs': []}
+    if has_flag(args, ('--dry-run', '-n')):
+        return plan
+    remote, pos = push_args(args)
+    branch = current_branch(folder)
+    plan['remote'] = remote or (git_out(folder, 'config', 'branch.%s.remote' % branch) if branch else None) or 'origin'
+    every, tags, delete = has_flag(args, ('--all', '--mirror')), has_flag(args, ('--tags', '--mirror')), has_flag(args, ('--delete', '-d'))
+    want = []   # (local name, name on the remote, is a delete)
+    if every:
+        want += [(b, b, False) for b in (git_out(folder, 'for-each-ref', '--format=%(refname:short)', 'refs/heads') or '').splitlines()]
+    if tags:
+        want += [('refs/tags/' + t, t, False) for t in (git_out(folder, 'for-each-ref', '--format=%(refname:short)', 'refs/tags') or '').splitlines()]
+    for ref in pos:
+        src, colon, dst = ref.lstrip('+').partition(':')
+        if delete or (colon and not src):
+            want.append(('', dst or src, True))
+            continue
+        dst = dst or src
+        dst = dst[len('refs/heads/'):] if dst.startswith('refs/heads/') else dst
+        want.append((src, branch if dst == 'HEAD' else dst, False))
+    if not pos and not every and not has_flag(args, ('--tags',)) and branch:
+        want.append((branch, branch, False))
+    seen = set()
+    for local, dst, is_delete in want:
+        if not dst or (local, dst) in seen:
+            continue
+        seen.add((local, dst))
+        head = '' if is_delete else commit_of(folder, local)
+        tracking = 'refs/remotes/%s/%s' % (plan['remote'], dst)
+        base = commit_of(folder, tracking)
+        if not base:
+            tracking = ''
+            if head:
+                new = (git_out(folder, 'rev-list', head, '--not', '--remotes') or '').split()
+                base = (git_out(folder, 'rev-parse', '--verify', '-q', new[-1] + '^') or EMPTY_TREE) if new else head
+        plan['refs'].append({'local': local, 'dst': dst, 'head': head, 'base': base, 'tracking': tracking, 'delete': is_delete})
+    if protected and not every:
+        plan['refs'] = [r for r in plan['refs'] if r['dst'] in PROTECTED]
+    return plan
 
 
 def gh_actions(words):
@@ -289,6 +402,76 @@ def gh_actions(words):
         if put and re.search(r'pulls/[^/\s]+/merge\b', text):
             return {'merge'}
     return set()
+
+
+GH_VALUE = {'-b', '--body', '-F', '--body-file', '-t', '--subject', '--match-head-commit', '--author-email'}
+PULL_URL = re.compile(r'https?://[^/\s]+/([^/\s]+)/([^/\s]+)/pull/(\d+)')
+API_MERGE = re.compile(r'(?:repos/([^/\s{]+)/([^/\s{]+)/)?pulls/(\d+)/merge\b')
+NUMBER_KEYS = ('pullNumber', 'pull_number', 'pull_request_number', 'pullRequestNumber', 'number', 'prNumber', 'pr_number', 'pr')
+
+
+def pull_target(sel, slug, folder):
+    """A pull request to merge: {'pr': number or None, 'slug': 'owner/repo' or None, 'sel': what to give `gh pr view`
+    (a number, a URL, a branch, or None for the current branch's pull request), 'repo': the repo's folder}."""
+    pr = None
+    m = PULL_URL.search(sel or '')
+    if m:
+        slug, pr = '%s/%s' % (m.group(1), m.group(2)), int(m.group(3))
+    elif sel and sel.isdigit():
+        pr = int(sel)
+    folder = folder or os.getcwd()
+    top = git_out(folder, 'rev-parse', '--show-toplevel')
+    return {'pr': pr, 'slug': slug, 'sel': sel, 'repo': os.path.realpath(top or folder)}
+
+
+def merge_target(words, folder):
+    """What one `gh` merge command (gh pr merge, gh api ... pulls/N/merge, a GraphQL mergePullRequest) is about."""
+    slug, pos, i = None, [], 1
+    while i < len(words):
+        w = words[i]
+        if w in ('-R', '--repo') and i + 1 < len(words):
+            slug, i = words[i + 1], i + 2
+        elif w.startswith('--repo='):
+            slug, i = w[7:], i + 1
+        elif w in GH_VALUE and i + 1 < len(words):
+            i += 2
+        elif w.startswith('-'):
+            i += 1
+        else:
+            pos.append(w)
+            i += 1
+    sel = None
+    if pos[:2] == ['pr', 'merge'] and len(pos) > 2:
+        sel = pos[2]
+    elif pos[:1] == ['api']:
+        m = API_MERGE.search(' '.join(words))
+        if m:
+            sel = m.group(3)
+            slug = slug or ('%s/%s' % (m.group(1), m.group(2)) if m.group(1) else None)
+    return pull_target(sel, slug, folder)
+
+
+def mcp_merge_target(tool_input, folder):
+    """The same, from the input of an MCP merge tool (owner, repo and a pull request number)."""
+    ti = tool_input if isinstance(tool_input, dict) else {}
+    sel = next((str(ti[k]).strip() for k in NUMBER_KEYS if isinstance(ti.get(k), (int, str)) and str(ti[k]).strip()), None)
+    owner, repo = ti.get('owner'), ti.get('repo')
+    slug = '%s/%s' % (owner, repo) if isinstance(owner, str) and isinstance(repo, str) and owner and repo else None
+    return pull_target(sel, slug, folder)
+
+
+def gh_view(t):
+    """{'number', 'headRefOid', 'baseRefName'} of a pull request target, read with gh, or None when gh cannot."""
+    cmd = ['gh', 'pr', 'view'] + ([t['sel']] if t.get('sel') else [])
+    if t.get('slug') and not PULL_URL.search(t.get('sel') or ''):
+        cmd += ['-R', t['slug']]
+    cmd += ['--json', 'number,headRefOid,baseRefName']
+    try:
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=6, cwd=t.get('repo') or None)
+        v = json.loads(r.stdout) if r.returncode == 0 else None
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return None
+    return v if isinstance(v, dict) else None
 
 
 def part_actions(part, cwd):
@@ -326,17 +509,59 @@ def part_actions(part, cwd):
     return out
 
 
-def command_actions(cmd, cwd):
-    """The set of actions a Bash command line takes."""
-    if not isinstance(cmd, str):
-        return set()
-    out, here = set(), cwd or os.getcwd()
-    for part in SC.commands(cmd, log):
+def iter_parts(cmd, cwd, note=None):
+    """(command part, the folder it runs in) for each command in a Bash command line; a `cd` before it is followed."""
+    here = cwd or os.getcwd()
+    for part in SC.commands(cmd, note or log):
         words = words_of(part)
         if words and words[0] == 'cd' and len(words) > 1:
             here = os.path.join(here, os.path.expanduser(words[1]))
             continue
+        yield part, here
+
+
+def command_actions(cmd, cwd):
+    """The set of actions a Bash command line takes."""
+    if not isinstance(cmd, str):
+        return set()
+    out = set()
+    for part, here in iter_parts(cmd, cwd):
         out |= part_actions(part, here)
+    return out
+
+
+def command_pushes(cmd, cwd, note=None):
+    """(folder, the words after `push`) for each `git push` in a Bash command line. secret-scan.py uses it."""
+    out = []
+    if not isinstance(cmd, str):
+        return out
+    for part, here in iter_parts(cmd, cwd, note):
+        words = unwrap(words_of(part))
+        if words and os.path.basename(words[0]) == 'git':
+            gcwd, sub, args = git_split(words)
+            if sub == 'push':
+                out.append((os.path.join(here, gcwd) if gcwd else here, args))
+    return out
+
+
+def command_items(cmd, cwd):
+    """What the push-main and merge actions of a Bash command line are about:
+    {'push-main': [push plan, ...], 'merge': [merge target, ...]}."""
+    out = {'push-main': [], 'merge': []}
+    if not isinstance(cmd, str):
+        return out
+    for part, here in iter_parts(cmd, cwd):
+        words = unwrap(words_of(part))
+        if not words:
+            continue
+        prog = os.path.basename(words[0])
+        if prog == 'git':
+            gcwd, sub, args = git_split(words)
+            folder = os.path.join(here, gcwd) if gcwd else here
+            if sub == 'push' and 'push-main' in push_actions(args, folder):
+                out['push-main'].append(push_plan(args, folder, protected=True))
+        elif prog == 'gh' and not has_flag(words, ('--dry-run',)) and 'merge' in gh_actions(words):
+            out['merge'].append(merge_target(words, here))
     return out
 
 
@@ -382,6 +607,18 @@ def prune(s):
         if not ap[sid]:
             del ap[sid]
     s['approvals'] = ap
+    for key in ('approval_for', 'classic'):   # what an approval was given for; a push or merge denied with no request file
+        m = s.get(key)
+        if not isinstance(m, dict):
+            s.pop(key, None)
+            continue
+        for sid in list(m):
+            m[sid] = {a: v for a, v in (m[sid] or {}).items()
+                      if a in ap.get(sid, {}) or (key == 'classic' and isinstance(v, (int, float)) and t - v <= KEEP)}
+            if not m[sid]:
+                del m[sid]
+        if not m:
+            del s[key]
     p2 = s.get('pass2_agent') or {}
     for sid in list(p2):
         if not isinstance(p2[sid], dict) or t - p2[sid].get('at', 0) > KEEP:
@@ -395,20 +632,161 @@ def wait_for(s, sid, action):
         x['prod_wait'] = {'action': action, 'at': now()}
 
 
-def deny(data, action, why):
+# ---- the change summary: request files ----
+
+def digest(*parts):
+    return hashlib.sha1(json.dumps(parts, sort_keys=True, default=str).encode()).hexdigest()[:12]
+
+
+def read_request(path):
+    try:
+        r = json.load(open(path))
+    except (OSError, ValueError):
+        return {}
+    return r if isinstance(r, dict) else {}
+
+
+def request_path(req):
+    return os.path.join(PRODDIR, str(req.get('id')) + '.json')
+
+
+def push_request(sid, plans):
+    """The request for the pushes to main of one command: every ref they send, and the first one with new commits as
+    its head. The id comes from the action, the session and each ref's repo, name on the remote and commit, so a new
+    commit is a new request."""
+    refs = [dict(r, repo=plan['repo']) for plan in plans for r in plan['refs']]
+    first = next((r for r in refs if r['head'] and r['head'] != r['base']), refs[0] if refs else None)
+    ident = digest('push-main', sid, sorted((r['repo'], r['dst'], r['head'], r['delete']) for r in refs))
+    return {'id': ident, 'key': ident, 'action': 'push-main', 'session': sid,
+            'repo': first['repo'] if first else (plans[0]['repo'] if plans else ''),
+            'head': first['head'] if first else '', 'base': first['base'] if first else '',
+            'token': first['head'] if first and first['head'] else ident, 'refs': refs, 'pr': None, 'slug': None}
+
+
+def build_requests(data, actions):
+    """{action: request} for the push-main and merge actions of this tool call, with no network and nothing written.
+    A push request is complete. A merge request has its key (the session, the repo and the pull request) and its
+    targets: finish_request() asks gh for the head, which the id and the token need."""
+    sid, tool = data.get('session_id', ''), data.get('tool_name') or ''
+    ti = data.get('tool_input') or {}
+    if tool == 'Bash':
+        items = command_items(ti.get('command'), data.get('cwd'))
+    else:
+        items = {'push-main': [], 'merge': [mcp_merge_target(ti, data.get('cwd'))]}
+    out = {}
+    if 'push-main' in actions and items['push-main']:
+        out['push-main'] = push_request(sid, items['push-main'])
+    if 'merge' in actions and items['merge']:
+        out['merge'] = {'action': 'merge', 'session': sid, 'targets': items['merge'],
+                        'key': digest('merge', sid, [(t['repo'], t['slug'], t['pr']) for t in items['merge']])}
+    return out
+
+
+def finish_request(req):
+    """A merge request gets its head from gh (None of it when gh cannot read the pull request)."""
+    if req['action'] != 'merge' or 'items' in req:
+        return
+    items = []
+    for t in req.pop('targets'):
+        v = gh_view(t) or {}
+        pr = t['pr'] if t['pr'] is not None else (v['number'] if isinstance(v.get('number'), int) else None)
+        items.append({'pr': pr, 'slug': t['slug'], 'sel': t['sel'], 'repo': t['repo'],
+                      'head': v.get('headRefOid') or '', 'base': v.get('baseRefName') or ''})
+    first = items[0]
+    ident = digest('merge', req['session'], [(i['repo'], i['slug'], i['pr'], i['head']) for i in items])
+    req.update(id=ident, items=items, repo=first['repo'], head=first['head'], base=first['base'], pr=first['pr'],
+               slug=first['slug'], refs=[], token=str(first['pr']) if first['pr'] is not None else ident)
+
+
+def save_request(req):
+    """Writes the request file (a summary that is already in it stays) and deletes the old ones. Returns its path."""
+    os.makedirs(PRODDIR, exist_ok=True)
+    path = request_path(req)
+    old = read_request(path)
+    if old.get('action') == req['action'] and old.get('session') == req['session']:
+        req.update({k: old[k] for k in ('summary', 'approved_at', 'created_at') if k in old})
+    req.setdefault('created_at', now())
+    req['denied_at'] = time.time()   # the real clock: it orders the denials, and STTARK_PROD_NOW moves only the approvals
+    tmp = path + '.tmp'
+    with open(tmp, 'w') as f:
+        json.dump(req, f, indent=1)
+    os.replace(tmp, path)
+    for name in os.listdir(PRODDIR):
+        old_path = os.path.join(PRODDIR, name)
+        try:
+            if name.endswith(('.json', '.tmp')) and time.time() - os.path.getmtime(old_path) > REQUEST_KEEP:
+                os.remove(old_path)
+        except OSError:
+            pass
+    return path
+
+
+def short(req):
+    """What the approval holds for, in words: the head's first 7 characters, or the pull request."""
+    if req.get('head'):
+        return 'head ' + req['head'][:7]
+    return 'PR %s' % req['pr'] if req.get('pr') is not None else 'this request'
+
+
+def request_reason(action, req, path):
+    """The deny message for a push to main or a merge that has a request file."""
+    what = short(req)
+    if req.get('summary'):
+        text = ("Production guard: %s needs the person's approval. The change summary for %s is ready (request file %s):\n%s\n"
+                'Show the person these bullets. Then ask them to type `approve %s` in this session, and try again within '
+                '10 minutes. The approval holds for %s only.' % (action, what, path, req['summary'].get('text', ''), action, what))
+    else:
+        text = ("Production guard: %s needs the person's approval, and a change summary comes first. Start the agent "
+                '`change-summary` with only this request file in its brief, and no description of the change: %s\n'
+                'When it returns, show the person its bullets. Then ask them to type `approve %s` in this session, and try '
+                'again within 10 minutes. The approval holds for %s only: a new commit needs a new summary.'
+                % (action, path, action, what))
+    if action == 'merge' and req.get('head'):
+        text += ' When you merge with gh, add --match-head-commit %s, so GitHub refuses if the pull request moves.' % req['head']
+    return text
+
+
+def deny(data, action, why, req=None):
+    """Denies the tool call. A push to main or a merge has a request file to write first; when that fails, the typed
+    approval alone is enough (the old behavior), and the session is marked so that `approve` can say so."""
     sid = data.get('session_id', '')
+    path = None
+    if req is not None:
+        try:
+            finish_request(req)
+            path = save_request(req)
+        except Exception as e:
+            log(f'error  request {type(e).__name__}: {e}')
+            req = None
     if action == 'pass2':
         reason = ('Pass 1 never writes. Return the PROPOSAL; after the person types `approve pass2`, '
                   'a new pass 2 agent does the approved changes.')
+    elif req is not None:
+        reason = request_reason(action, req, path)
     else:
         reason = (f"Production guard: {action} needs the person's approval. Ask them to type `approve {action}` "
                   'in this session, then try again within 10 minutes.')
     with state() as s:
         wait_for(s, sid, action)
+        if action in NEEDS_SUMMARY and req is None:
+            s.setdefault('classic', {}).setdefault(sid, {})[action] = now()
     who = data.get('agent_type') or ('agent' if data.get('agent_id') else 'main')
-    log(f'deny   {sid[:8]} {who} {action}: {why[:80]}')
+    log(f'deny   {sid[:8]} {who} {action}{" " + req["id"] if req else ""}: {why[:80]}')
     print(json.dumps({'hookSpecificOutput': {'hookEventName': 'PreToolUse', 'permissionDecision': 'deny',
                                              'permissionDecisionReason': reason}}))
+
+
+def bound_to(s, sid, action, req):
+    """False when the session's approval of this action was given for another request than the one this call makes."""
+    rec = ((s.get('approval_for') or {}).get(sid) or {}).get(action)
+    return not rec or req is None or rec.get('key') == req.get('key')
+
+
+def drop_approval(s, sid, action):
+    s.get('approvals', {}).get(sid, {}).pop(action, None)
+    s.get('approval_for', {}).get(sid, {}).pop(action, None)
+    if not s.get('approvals', {}).get(sid):
+        s.get('approvals', {}).pop(sid, None)
 
 
 def on_tool(data):
@@ -417,19 +795,29 @@ def on_tool(data):
     why = (data.get('tool_input') or {}).get('command') if tool == 'Bash' else tool
     why = why if isinstance(why, str) else tool
     actions = tool_actions(data)
+    if not git_guard_on():
+        actions -= set(GIT_ACTIONS)   # the Production guard is off: a push to main and a merge pass, and no request file is written
     if actions:
+        reqs = {}
+        if actions & set(NEEDS_SUMMARY):
+            try:
+                reqs = build_requests(data, actions)
+            except Exception as e:   # no request: the typed approval alone decides, as before
+                log(f'error  request {type(e).__name__}: {e}')
         with state() as s:
             prune(s)
+            for a in list(fresh(s.get('approvals') or {}, sid)):
+                if a in reqs and not bound_to(s, sid, a, reqs[a]):
+                    drop_approval(s, sid, a)
+                    log(f'drop   {sid[:8]} {a} approval was given for another request: the head changed')
             have = fresh(s.get('approvals') or {}, sid)
             missing = [a for a in ACTIONS if a in actions and a not in have]
             if not missing:
                 for a in actions:
-                    del s['approvals'][sid][a]
-                if not s['approvals'].get(sid):
-                    s['approvals'].pop(sid, None)
+                    drop_approval(s, sid, a)
                 log(f'use    {sid[:8]} {"+".join(sorted(actions))} (one approval used)')
                 return
-        return deny(data, missing[0], why)
+        return deny(data, missing[0], why, reqs.get(missing[0]))
     if atype in TWO_PASS and agent and is_write(tool):
         with state() as s:
             prune(s)
@@ -446,31 +834,160 @@ def on_tool(data):
         return deny(data, 'pass2', why)
 
 
+def update_request(req, **fields):
+    """Sets fields in the request's file (nothing when the file is gone)."""
+    path = request_path(req)
+    cur = read_request(path)
+    if not cur:
+        return
+    cur.update(fields)
+    tmp = path + '.tmp'
+    with open(tmp, 'w') as f:
+        json.dump(cur, f, indent=1)
+    os.replace(tmp, path)
+
+
+def pending_request(sid, action):
+    """The session's newest request for this action (the order is the real time of the denial), if a denial touched it
+    in the last day; else None."""
+    best = {}
+    try:
+        names = os.listdir(PRODDIR)
+    except OSError:
+        return None
+    for name in names:
+        if not name.endswith('.json'):
+            continue
+        r = read_request(os.path.join(PRODDIR, name))
+        at = r.get('denied_at')
+        if r.get('session') == sid and r.get('action') == action and isinstance(at, (int, float)) \
+                and time.time() - at <= KEEP and at > best.get('denied_at', 0):
+            best = r
+    return best or None
+
+
+def classic(sid, action):
+    """True when a denial of this action in this session could not write a request file: the typed approval alone counts."""
+    try:
+        at = ((json.load(open(STATE)).get('classic') or {}).get(sid) or {}).get(action)
+    except (OSError, ValueError, AttributeError):
+        return False
+    return isinstance(at, (int, float)) and 0 <= now() - at <= KEEP
+
+
+def head_problem(req):
+    """None when the request's head is still the head; 'changed' when it moved; 'read' when gh cannot tell (a merge)."""
+    if req.get('action') == 'merge':
+        for it in req.get('items') or []:
+            if not it.get('head'):
+                continue   # no head was known when the request was written: nothing to compare
+            v = gh_view(it)
+            if v is None:
+                return 'read'
+            if v.get('headRefOid') != it['head']:
+                return 'changed'
+        return None
+    for r in req.get('refs') or []:
+        if not r.get('delete') and commit_of(r.get('repo') or req.get('repo'), r.get('local') or '') != (r.get('head') or ''):
+            return 'changed'
+    return None
+
+
+def gate(sid, action):
+    """What `approve push-main` and `approve merge` need first: (a note that refuses it, or None; the request or None).
+    The session's newest request for the action needs a summary, and its head must not have moved since."""
+    nice = 'push to main' if action == 'push-main' else 'merge'
+    req = pending_request(sid, action)
+    if req is None:
+        if classic(sid, action):
+            return None, None
+        return ('No approval recorded: no %s was stopped in this session, so there is nothing to approve. Run the %s '
+                'first: the guard then writes a request file for the `change-summary` agent.' % (nice, nice)), None
+    if not req.get('summary'):
+        return ('No approval recorded: the change summary is missing for this %s. Start the agent `change-summary` with '
+                'only this request file in its brief, then ask for the approval again: %s' % (nice, request_path(req))), req
+    problem = head_problem(req)
+    if problem == 'read':
+        return ('No approval recorded: gh could not read the pull request, so its head cannot be checked against the '
+                'summary. Try again in a moment.'), req
+    if problem == 'changed':
+        return ('No approval recorded: the %s changed since the summary was written. Run the %s again for a new request '
+                'and a new summary.' % ('pull request head' if action == 'merge' else 'branch', nice)), req
+    return None, req
+
+
 def on_prompt(data):
     text = data.get('prompt')
     if not isinstance(text, str):
         return
     words = text.strip().lower().split()
-    if len(words) != 2 or words[0] != 'approve':
+    if len(words) != 2 or words[0] != 'approve' or words[1] == 'push':   # `approve push` is secret-scan.py's
         return
     sid, action = data.get('session_id', ''), words[1]
     if action not in ACTIONS:
         note = 'No approval recorded: "%s" is not an action. The valid ones are %s.' % (action, ', '.join(ACTIONS))
         log(f'note   {sid[:8]} unknown approve word {action[:20]!r}')
+    elif action in GIT_ACTIONS and not git_guard_on():   # nothing to approve: the Production guard is off
+        return log(f'note   {sid[:8]} approve {action} ignored: the production guard is off')
     else:
-        with state() as s:
-            prune(s)
-            s.setdefault('approvals', {}).setdefault(sid, {})[action] = now()
-            x = (s.get('sessions') or {}).get(sid)
-            if isinstance(x, dict) and (x.get('prod_wait') or {}).get('action') == action:
-                del x['prod_wait']
-        note = f'Approved {action} for one use in the next 10 minutes.'
-        log(f'approve {sid[:8]} {action}')
+        refusal, req = gate(sid, action) if action in NEEDS_SUMMARY else (None, None)
+        if refusal:
+            note = refusal
+            log(f'note   {sid[:8]} approve {action} refused: {refusal[len("No approval recorded: "):][:70]}')
+        else:
+            with state() as s:
+                prune(s)
+                s.setdefault('approvals', {}).setdefault(sid, {})[action] = now()
+                if req:
+                    s.setdefault('approval_for', {}).setdefault(sid, {})[action] = {'id': req['id'], 'key': req['key']}
+                else:
+                    s.get('approval_for', {}).get(sid, {}).pop(action, None)
+                s.get('classic', {}).get(sid, {}).pop(action, None)
+                x = (s.get('sessions') or {}).get(sid)
+                if isinstance(x, dict) and (x.get('prod_wait') or {}).get('action') == action:
+                    del x['prod_wait']
+            if req:
+                update_request(req, approved_at=now())
+            note = f'Approved {action} for one use in the next 10 minutes.'
+            log(f'approve {sid[:8]} {action}')
     print(json.dumps({'hookSpecificOutput': {'hookEventName': 'UserPromptSubmit', 'additionalContext': note}}))
+
+
+def record_summary(data):
+    """SubagentStop of the change-summary agent: the report's last line, `SUMMARY-FOR: <id> <token>`, names the request;
+    the bullets above it go in the request file. It counts only for a request of this session, for a push to main or a
+    merge, and when the token is the request's (a head's first 7 characters will do)."""
+    sid = data.get('session_id', '')
+    try:
+        spec = importlib.util.spec_from_file_location('daylog', os.path.join(os.path.dirname(os.path.abspath(__file__)), 'daylog.py'))
+        dl = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(dl)
+        texts = dl.report_texts(data)
+    except Exception as e:   # the last message alone, when daylog.py cannot be loaded
+        log(f'error  summary: report_texts not loaded: {type(e).__name__}: {e}')
+        texts = [data['last_assistant_message']] if isinstance(data.get('last_assistant_message'), str) else []
+    for t in texts:
+        lines = [l for l in t.splitlines() if l.strip()]
+        m = SUMMARY_RE.match(lines[-1].strip().strip('`*').strip()) if lines else None
+        if not m:
+            continue
+        ident, token = m.groups()
+        req = read_request(os.path.join(PRODDIR, ident + '.json'))
+        want = str(req.get('token') or '')
+        token_ok = token == want or (len(token) >= 7 and len(want) >= 40 and want.startswith(token))
+        body = t.rstrip()
+        bullets = body[:body.rfind('\n')].strip()[:SUMMARY_MAX] if '\n' in body else ''
+        if req.get('id') == ident and req.get('session') == sid and req.get('action') in NEEDS_SUMMARY and token_ok and bullets:
+            update_request(req, summary={'text': bullets, 'at': now(), 'agent': str(data.get('agent_id'))[:8]})
+            log(f'summary {sid[:8]} {ident} recorded ({len(bullets)} characters)')
+            return
+    log(f'note   {sid[:8]} change-summary agent stopped with no summary that matches a request')
 
 
 def on_stop(data):
     sid, agent = data.get('session_id', ''), data.get('agent_id')
+    if data.get('agent_type') == 'change-summary' and git_guard_on():
+        record_summary(data)
     with state() as s:
         cur = (s.get('pass2_agent') or {}).get(sid)
         if isinstance(cur, dict) and cur.get('agent_id') == agent:

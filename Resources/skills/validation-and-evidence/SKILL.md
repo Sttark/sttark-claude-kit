@@ -101,7 +101,7 @@ prompts in delegate-prompts):
   self-repair bounded, re-review.
 - **Hard opus review gate** (proven on a 4-ticket parallel worktree build): before any
   PR/merge, an opus-class adversarial review plus a full test loop must pass. The gate is
-  hard — no green, no merge. Merges stay serial in the orchestrating session, each only after the person types `approve <action>` (the production guard, Phase 8).
+  hard — no green, no merge. Merges stay serial in the orchestrating session. While the production guard is on (your working rules say "Production guard is on"), each one waits for the person to type `approve <action>`, with the change summary first.
 - **Consensus review** (proven on a large real codebase): for the highest stakes, a large
   fan-out of independent reviewers over the same code — a 29-agent consensus review once
   found several HIGH-severity issues a single pass had missed. Findings that multiple

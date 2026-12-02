@@ -1,8 +1,10 @@
 """Test the production guard (Resources/hooks/prod-guard.py), its Waiting on you feed (effort-hook.py --track
-reads prod_wait) and its install (install-hooks.py), on copies only: a temp kit folder, a temp log, temp git
-repos and a temp HOME. No model calls.
+reads prod_wait), its switch and install (install-hooks.py --prod), the change summary that a push to main and a
+merge need before the typed approval counts, the working rules and skill text that follow the switch, and the
+change-summary agent file, on copies only: a temp kit folder, a temp log, temp git repos with a bare stand-in remote,
+a stand-in `gh` and a temp HOME. No model calls, no network.
 Run: /usr/bin/python3 tools/prod-guard-test.py"""
-import json, os, re, shutil, subprocess, sys, tempfile
+import importlib.util, json, os, re, shutil, subprocess, sys, tempfile, time
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 HOOKS = os.path.join(REPO, 'Resources', 'hooks')
@@ -18,10 +20,28 @@ def check(name, ok):
 tmp = tempfile.mkdtemp(prefix='prod-guard-test-')
 KIT = os.path.join(tmp, 'kit')
 LOG = os.path.join(tmp, 'kit.log')
-os.makedirs(KIT)
+GHOME = os.path.join(tmp, 'ghome')
+BIN = os.path.join(tmp, 'bin')             # first on the hooks' PATH: holds the stand-in `gh`
+for d in (KIT, GHOME, BIN):
+    os.makedirs(d)
 STATE = os.path.join(KIT, 'state.json')
-ENV = dict(os.environ, STTARK_KIT_DIR=KIT, STTARK_KIT_LOG=LOG)
+PRODDIR = os.path.join(KIT, 'orchestrator', 'state', 'prod')
+GH_VIEW = os.path.join(tmp, 'gh-view.json')   # what the stand-in `gh pr view` prints; no file: it fails
+GENV = dict(os.environ, HOME=GHOME, GIT_CONFIG_NOSYSTEM='1', GIT_CONFIG_GLOBAL=os.devnull, GIT_TERMINAL_PROMPT='0',
+            GIT_AUTHOR_NAME='Test', GIT_AUTHOR_EMAIL='test@sttark.com', GIT_COMMITTER_NAME='Test',
+            GIT_COMMITTER_EMAIL='test@sttark.com')
+ENV = dict(GENV, STTARK_KIT_DIR=KIT, STTARK_KIT_LOG=LOG, FAKE_GH_VIEW=GH_VIEW, PATH=BIN + ':/usr/bin:/bin')
 ENV.pop('STTARK_PROD_NOW', None)
+open(os.path.join(BIN, 'gh'), 'w').write('''#!/usr/bin/python3
+import os, sys
+a = sys.argv[1:]
+open(os.environ['FAKE_GH_VIEW'] + '.args', 'a').write(' '.join(a) + '\\n')
+if a[:2] == ['pr', 'view'] and os.path.exists(os.environ['FAKE_GH_VIEW']):
+    sys.stdout.write(open(os.environ['FAKE_GH_VIEW']).read())
+    sys.exit(0)
+sys.exit(1)
+''')
+os.chmod(os.path.join(BIN, 'gh'), 0o755)
 
 
 def switch(on, extra=None):
@@ -44,6 +64,33 @@ def git_repo(name, branch):
 
 ON_MAIN, ON_FEAT = git_repo('onmain', 'main'), git_repo('onfeat', 'feature-x')
 ON_MASTER = git_repo('onmaster', 'master')
+
+
+def g(repo, *args):
+    r = subprocess.run(['git', '-C', repo] + list(args), capture_output=True, text=True, env=GENV)
+    if r.returncode:
+        raise RuntimeError('git %s: %s' % (' '.join(args), r.stderr))
+    return r.stdout.strip()
+
+
+def commit(repo, name, text, msg):
+    with open(os.path.join(repo, name), 'w') as f:
+        f.write(text)
+    g(repo, 'add', '-A')
+    g(repo, 'commit', '-q', '-m', msg)
+    return g(repo, 'rev-parse', 'HEAD')
+
+
+def make_work(name):
+    """A clone of a bare stand-in remote: main (one commit) is on the remote; branch feat is one commit ahead."""
+    bare, work = os.path.join(tmp, name + '.git'), os.path.join(tmp, name)
+    subprocess.run(['git', 'init', '-q', '--bare', '--initial-branch=main', bare], check=True, capture_output=True, env=GENV)
+    subprocess.run(['git', '-c', 'init.defaultBranch=main', 'clone', '-q', bare, work], capture_output=True, env=GENV)
+    commit(work, 'README.md', 'hello\n', 'first commit')
+    g(work, 'push', '-q', 'origin', 'main')
+    g(work, 'checkout', '-q', '-b', 'feat')
+    commit(work, 'order.txt', 'order page\n', 'second commit: the order page')
+    return work
 
 
 def run(data, env=None, raw=None):
@@ -74,6 +121,11 @@ def reason(out):
 
 def lines():
     return [l[20:] for l in open(LOG).read().splitlines()] if os.path.exists(LOG) else []
+
+
+def nfiles():
+    """How many request files the guard has written (a push to main or a merge that was denied writes one)."""
+    return len(os.listdir(PRODDIR)) if os.path.isdir(PRODDIR) else 0
 
 
 def blocked(cmd, action, cwd=ON_FEAT):
@@ -192,9 +244,15 @@ for tool in ('mcp__github__pull_request_merge', U + 'github_enable_auto_merge', 
     check('merge denies MCP tool ' + tool, denied(out) and 'merge needs' in reason(out))
 
 # ---- reason, log, agent ----
+n_before = nfiles()
+out, _ = run(pre('npm publish'))
+check('deploy: deny reason is the exact text (the typed approval, no summary)',
+      reason(out) == "Production guard: deploy needs the person's approval. Ask them to type `approve deploy` in this session, then try again within 10 minutes.")
+out, _ = run(pre('prisma migrate deploy'))
+check('migrate: deny reason is the exact text (the typed approval, no summary)',
+      reason(out) == "Production guard: migrate needs the person's approval. Ask them to type `approve migrate` in this session, then try again within 10 minutes.")
+check('deploy and migrate write no request file', nfiles() == n_before)
 out, _ = run(pre('git push origin main'))
-check('deny reason is the exact text',
-      reason(out) == "Production guard: push-main needs the person's approval. Ask them to type `approve push-main` in this session, then try again within 10 minutes.")
 check('deny is never "ask"', out['hookSpecificOutput']['permissionDecision'] == 'deny')
 check('deny is logged with a prod line', any(l.startswith('prod deny') and 'push-main' in l for l in lines()))
 out, _ = run(pre('npm publish', agent='a1', atype='ops'))
@@ -207,7 +265,49 @@ def approve(action, sid='s1', env=None):
     return run(prompt('approve ' + action, sid), env=env)[0]
 
 
-out = approve('push-main')
+def ctx_of(out):
+    return out['hookSpecificOutput']['additionalContext'] if out else ''
+
+
+def req_path(out):
+    m = re.search(r'(/\S+/orchestrator/state/prod/[0-9a-f]+\.json)', reason(out)) if denied(out) else None
+    return m.group(1) if m else None
+
+
+class Req(dict):
+    """A request file's content. A hook that wrote none reads as empty, so each check fails on its own and the run goes on."""
+    def __missing__(self, key):
+        return [] if key == 'refs' else Req() if key == 'summary' else '<missing>'
+
+
+def rjson(path):
+    try:
+        return Req(json.load(open(path)))
+    except (OSError, TypeError, ValueError):
+        return Req()
+
+
+def req_of(out):
+    return rjson(req_path(out))
+
+
+def summarize(req, sid='s1', env=None, text='- Adds the order page.\n- Nothing looks unrelated.', ident=None, token=None,
+              atype='change-summary', agent='cs1', tail=''):
+    """What the change-summary agent's last message looks like when it stops (SubagentStop)."""
+    last = '%s\nSUMMARY-FOR: %s %s%s' % (text, ident or req['id'], token or req['token'], tail)
+    return run(dict(hook_event_name='SubagentStop', session_id=sid, agent_id=agent, agent_type=atype,
+                    last_assistant_message=last), env=env)
+
+
+def ready(cmd, action, cwd=ON_FEAT, sid='s1', env=None):
+    """The whole flow for push-main and merge: the denied command writes its request, the change-summary agent
+    stops with its summary, the person types `approve <action>`. Returns the approval's answer."""
+    out = run(pre(cmd, cwd=cwd, sid=sid), env=env)[0]
+    summarize(req_of(out), sid=sid, env=env)
+    return approve(action, sid, env)
+
+
+out = ready('git push origin main', 'push-main')
 check('approve: context line', out['hookSpecificOutput']['hookEventName'] == 'UserPromptSubmit'
       and out['hookSpecificOutput']['additionalContext'] == 'Approved push-main for one use in the next 10 minutes.')
 check('approve: recorded per session and action', 'push-main' in st()['approvals']['s1'])
@@ -217,27 +317,27 @@ check('approve: exact match only (case-insensitive, trimmed)', run(prompt('  App
 check('use 1: allowed', allowed('git push origin main'))
 check('use 1 removed the approval', 's1' not in st().get('approvals', {}) or 'push-main' not in st()['approvals'].get('s1', {}))
 check('use 2: denied', blocked('git push origin main', 'push-main'))
-approve('merge')
+ready('gh pr merge 5', 'merge')
 check('an approval covers only its own action', blocked('npm publish', 'deploy') and allowed('gh pr merge 5'))
 approve('deploy', sid='other')
 check('an approval of another session does not count', blocked('npm publish', 'deploy'))
 approve('deploy')
 out, _ = run(pre('gh pr merge 5; terraform apply'))
 check('two actions need two approvals', denied(out) and 'merge needs' in reason(out))
-approve('merge')
+ready('gh pr merge 5; terraform apply', 'merge')
 check('both approved: one use takes both', allowed('gh pr merge 5; terraform apply') and blocked('terraform apply', 'deploy'))
 approve('migrate')
 out, _ = run(pre('prisma migrate deploy', agent='a9', atype='implementer'))
 check('approval in the main thread covers a subagent', out is None)
-approve('push-main')
+ready('git push origin main', 'push-main')
 check('dry run does not use an approval', allowed('git push --dry-run origin main') and allowed('git push origin main'))
 # expiry
 T0 = 1_800_000_000
 E0 = dict(ENV, STTARK_PROD_NOW=str(T0))
-approve('push-main', env=E0)
+ready('git push origin main', 'push-main', env=E0)
 check('expiry: 9 min later still valid',
       run(pre('git push origin main'), env=dict(ENV, STTARK_PROD_NOW=str(T0 + 540)))[0] is None)
-approve('push-main', env=E0)
+ready('git push origin main', 'push-main', env=E0)
 out, _ = run(pre('git push origin main'), env=dict(ENV, STTARK_PROD_NOW=str(T0 + 601)))
 check('expiry: 10 min and 1 s later denied', denied(out) and 'push-main needs' in reason(out))
 out = run(prompt('approve deploy'), env=dict(ENV, STTARK_PROD_NOW=str(T0 + 700)))[0]
@@ -248,6 +348,243 @@ ctx = out['hookSpecificOutput']['additionalContext']
 check('unknown approve word: note lists the valid ones, nothing recorded',
       all(a in ctx for a in ('push-main', 'merge', 'deploy', 'migrate', 'pass2')) and 'everything' in ctx
       and 'everything' not in json.dumps(st().get('approvals')))
+check('`approve push` is the secret scan\'s word: this hook says nothing and records nothing',
+      run(prompt('approve push'))[0] is None and 'push' not in json.dumps(st().get('approvals')))
+
+# ---- the change summary: a push to main and a merge need one before the typed approval counts ----
+def approvals_of(sid='s1'):
+    return (st().get('approvals') or {}).get(sid, {})
+
+
+def refused(action='push-main', sid='s1', words=()):
+    out = approve(action, sid)
+    return 'No approval recorded' in ctx_of(out) and action not in approvals_of(sid) and all(w in ctx_of(out) for w in words)
+
+
+APPROVED = 'Approved push-main for one use in the next 10 minutes.'
+WORK = make_work('work')
+switch(True)
+FEAT_HEAD, MAIN_HEAD = g(WORK, 'rev-parse', 'feat'), g(WORK, 'rev-parse', 'origin/main')
+CMD = 'git push origin feat:main'
+out, rc = run(pre(CMD, cwd=WORK))
+rp = req_path(out)
+check('push to main: denied, and the deny names a request file in the kit state folder',
+      denied(out) and rc == 0 and bool(rp) and os.path.dirname(rp) == PRODDIR and os.path.isfile(rp))
+req = req_of(out)
+check('request: id (the file name), action, session, repo, head and base',
+      bool(rp) and req['id'] == os.path.basename(rp)[:-5] and req['action'] == 'push-main' and req['session'] == 's1'
+      and os.path.realpath(req['repo']) == os.path.realpath(WORK) and req['head'] == FEAT_HEAD and req['base'] == MAIN_HEAD
+      and req['token'] == FEAT_HEAD)
+check('request: the refs list holds the pushed ref (local feat to main, with its head and base)',
+      [(r['local'], r['dst'], r['head'], r['base']) for r in req['refs']] == [('feat', 'main', FEAT_HEAD, MAIN_HEAD)])
+text = reason(out)
+check('deny: tells the orchestrator to start the change-summary agent with only the request file',
+      '`change-summary`' in text and rp in text and 'only' in text and text.count(rp) == 1)
+check('deny: still names the action and the typed approval, and the head the approval holds for',
+      'Production guard: push-main needs' in text and '`approve push-main`' in text and FEAT_HEAD[:7] in text)
+check('deny: carries no description of the change, so the summary stays independent',
+      'order page' not in text and 'second commit' not in text and 'order.txt' not in text)
+n_files = nfiles()
+check('the same push denied again: the same request file, no new one',
+      req_path(run(pre(CMD, cwd=WORK))[0]) == rp and nfiles() == n_files)
+check('deny is logged with the request id', any(l.startswith('prod deny') and req['id'] in l for l in lines()))
+
+out = approve('push-main')
+check('approve with no summary: refused, and the note says the summary is missing and names the request file',
+      'No approval recorded' in ctx_of(out) and 'summary' in ctx_of(out) and 'missing' in ctx_of(out) and rp in ctx_of(out))
+check('approve with no summary: nothing is recorded and the push stays denied',
+      'push-main' not in approvals_of() and blocked(CMD, 'push-main', cwd=WORK))
+summarize(req, atype='implementer')
+check('a summary from another agent type does not count', refused())
+summarize(req, ident='0123456789')
+check('a summary for another id does not count', refused())
+summarize(req, token='f' * 40)
+check('a summary for another head does not count', refused())
+summarize(req, tail='\nSee you.')
+check('a summary with text after its SUMMARY-FOR line does not count (the line must be last)', refused())
+summarize(req, sid='other')
+check('a summary from another session does not count', refused())
+summarize(req, ident='../evil')
+check('an id with path characters does not count, and writes nothing', refused() and not os.path.exists(os.path.join(PRODDIR, '..', 'evil.json')))
+run(dict(hook_event_name='SubagentStop', session_id='s1', agent_id='cs1', agent_type='change-summary', last_assistant_message='- Only bullets, no SUMMARY-FOR line.'))
+check('a report with no SUMMARY-FOR line does not count', refused())
+check('none of those was recorded in the request file', 'summary' not in rjson(rp))
+
+summarize(req, token=FEAT_HEAD[:7], text='- Adds the order page.\n- Risk: none.')
+out = approve('push-main')
+check('a matching summary (the 7-character head will do): the approval is accepted, same words as before', ctx_of(out) == APPROVED)
+stored = rjson(rp)
+check('the summary is recorded for the id, without the SUMMARY-FOR line, with the time of the approval',
+      stored['summary']['text'] == '- Adds the order page.\n- Risk: none.' and stored.get('approved_at'))
+check('the approval is recorded as before, per session and action', 'push-main' in approvals_of())
+check('the summary is logged, and the approval too', any(l.startswith('prod summary') and req['id'] in l for l in lines())
+      and any(l.startswith('prod approve') and 'push-main' in l for l in lines()))
+check('the push goes through once, then is denied again', allowed(CMD, cwd=WORK) and blocked(CMD, 'push-main', cwd=WORK))
+out = run(pre(CMD, cwd=WORK))[0]
+check('the same head denied again: the summary is kept and shown, and no new agent is asked for',
+      req_path(out) == rp and '- Adds the order page.' in reason(out) and 'Start the agent' not in reason(out)
+      and '`approve push-main`' in reason(out))
+check('and the typed approval is enough again (same head, same summary)', ctx_of(approve('push-main')) == APPROVED and allowed(CMD, cwd=WORK))
+
+# a new commit after the summary
+out = run(pre(CMD, cwd=WORK))[0]
+req = req_of(out)
+summarize(req)
+NEW = commit(WORK, 'cart.txt', 'cart\n', 'third commit')
+check('a new commit after the summary: the approval is refused, and the note says the branch changed',
+      refused(words=('changed',)))
+out = run(pre(CMD, cwd=WORK))[0]
+req2 = req_of(out)
+check('a push of the new head: denied again with a new request (new id, the new head), and no summary yet',
+      denied(out) and req2['id'] != req['id'] and req2['head'] == NEW and req_path(out) != rp and 'summary' not in req2
+      and 'Start the agent' in reason(out))
+check('the new request has no summary: the approval is refused', refused(words=('missing',)))
+summarize(req2)
+check('with the new summary the approval is accepted', ctx_of(approve('push-main')) == APPROVED)
+NEWER = commit(WORK, 'pay.txt', 'pay\n', 'fourth commit')
+out = run(pre(CMD, cwd=WORK))[0]
+check('approved, then another commit: the push is denied (the approval holds for its head only), with a new request',
+      denied(out) and 'push-main needs' in reason(out) and req_of(out)['head'] == NEWER)
+check('and the approval of the old head is gone', 'push-main' not in approvals_of())
+summarize(req_of(out))
+approve('push-main')
+check('a summary and an approval for the newest head let it through', allowed(CMD, cwd=WORK))
+
+# the wrong action, and no request at all (sessions of their own, so no earlier request can answer)
+run(pre(CMD, cwd=WORK, sid='only-push'))
+check('approve merge while only a push to main waits: refused, the note says no merge was stopped',
+      refused('merge', sid='only-push', words=('no merge was stopped',)))
+check('approve push-main in a session where nothing was stopped: refused, the note says so',
+      refused('push-main', sid='fresh', words=('no push to main was stopped', 'summary')))
+run(pre('gh pr merge 3', cwd=WORK, sid='only-merge'))
+check('approve push-main while only a merge waits: refused', refused('push-main', sid='only-merge', words=('no push to main was stopped',)))
+
+# other shapes of a push to main
+out = run(pre('git push origin feat:master', cwd=WORK))[0]
+rq = req_of(out)
+check('a new remote branch (no tracking ref): the base is the commit before the first one that no remote has',
+      rq['base'] == MAIN_HEAD and rq['refs'][0]['dst'] == 'master' and rq['head'] == g(WORK, 'rev-parse', 'feat'))
+out = run(pre('git push origin feat:main feat:other-branch', cwd=WORK))[0]
+check('a push of two refs: only the one that goes to main is in the request', [r['dst'] for r in req_of(out)['refs']] == ['main'])
+out = run(pre('git push --all origin', cwd=WORK))[0]
+rq = req_of(out)
+check('--all: every local branch is in the request; the head is the first one with new commits',
+      sorted(r['dst'] for r in rq['refs']) == ['feat', 'main'] and rq['head'] == g(WORK, 'rev-parse', 'feat'))
+WORKM = make_work('workm')
+g(WORKM, 'checkout', '-q', 'main')
+MH = commit(WORKM, 'm.txt', 'm\n', 'a commit on main')
+for cmd in ('git push', 'git push origin', 'git push origin HEAD', 'git push -u origin main'):
+    out = run(pre(cmd, cwd=WORKM))[0]
+    rq = req_of(out) if req_path(out) else {}
+    check('on main, %s: request for HEAD to main (head %s)' % (cmd, MH[:7]),
+          rq.get('head') == MH and [r['dst'] for r in rq.get('refs', [])] == ['main'])
+EMPTY_REMOTE = os.path.join(tmp, 'empty.git')
+subprocess.run(['git', 'init', '-q', '--bare', '--initial-branch=main', EMPTY_REMOTE], check=True, capture_output=True, env=GENV)
+FIRST = os.path.join(tmp, 'first')
+os.makedirs(FIRST)
+g(FIRST, 'init', '-q', '-b', 'main')
+g(FIRST, 'remote', 'add', 'origin', EMPTY_REMOTE)
+commit(FIRST, 'a.txt', 'a\n', 'root commit')
+rq = req_of(run(pre('git push origin main', cwd=FIRST))[0])
+check('a remote with nothing yet: the base is the empty tree', rq['base'] == '4b825dc642cb6eb9a060e54bf8d69288fbee4904')
+rq = req_of(run(pre('git push origin main', cwd=ON_FEAT))[0])
+check('a ref git cannot resolve (an empty repo): a request is still written, head empty, the token is the id',
+      rq['head'] == '' and rq['token'] == rq['id'])
+out = run(pre('git push origin main', cwd=os.path.join(tmp, 'no-such-folder')))[0]
+check('a folder that is gone: still denied, still a request', denied(out) and bool(req_path(out)))
+
+# the summary text and the agent's report
+tp = os.path.join(tmp, 'agent-cs.jsonl')
+out = run(pre(CMD, cwd=WORK))[0]
+req = req_of(out)
+open(tp, 'w').write(json.dumps({'message': {'role': 'assistant', 'content': [
+    {'type': 'text', 'text': 'thinking'},
+    {'type': 'tool_use', 'name': 'SubagentHandback',
+     'input': {'message': '- A bullet from the handback.\n**`SUMMARY-FOR: %s %s`**\n' % (req['id'], req['token'])}}]}}) + '\n')
+run(dict(hook_event_name='SubagentStop', session_id='s1', agent_id='cs2', agent_type='change-summary', agent_transcript_path=tp))
+check('the report in a SubagentHandback call counts (Claude Code 2.1.271 and later), also with ` and * around the line',
+      ctx_of(approve('push-main')) == APPROVED and req_of(out)['summary']['text'] == '- A bullet from the handback.')
+allowed(CMD, cwd=WORK)
+out = run(pre(CMD, cwd=WORK))[0]
+summarize(req_of(out), text='- long bullet ' + 'x' * 9000)
+check('a very long summary is cut to a size the deny message can carry', len(req_of(out)['summary']['text']) <= 4000)
+allowed(CMD, cwd=WORK)
+
+# old request files go
+os.makedirs(PRODDIR, exist_ok=True)
+old = os.path.join(PRODDIR, 'deadbeef00.json')
+json.dump({'id': 'deadbeef00', 'created_at': 1}, open(old, 'w'))
+os.utime(old, (1, 1))
+commit(WORK, 'fifth.txt', 'five\n', 'fifth commit')
+run(pre(CMD, cwd=WORK))
+check('a request file older than 2 days is deleted when a new request is written', not os.path.exists(old))
+
+# merge: the PR number, the repo name, the head
+HA, HB = 'a' * 40, 'b' * 40
+for f in (GH_VIEW, GH_VIEW + '.args'):
+    os.path.exists(f) and os.remove(f)
+out = run(pre('gh pr merge 7 -R Sttark/x', cwd=WORK))[0]
+rq = req_of(out)
+check('merge: denied, a request with the PR number and repo name; no head when gh cannot read the PR',
+      rq['action'] == 'merge' and rq['pr'] == 7 and rq['slug'] == 'Sttark/x' and rq['head'] == '' and rq['token'] == '7'
+      and 'Production guard: merge needs' in reason(out) and '`change-summary`' in reason(out) and '`approve merge`' in reason(out))
+check('merge with no head: a summary for the PR number is accepted',
+      (summarize(rq), ctx_of(approve('merge')) == 'Approved merge for one use in the next 10 minutes.')[1] and allowed('gh pr merge 7 -R Sttark/x', cwd=WORK))
+json.dump(dict(number=7, headRefOid=HA, baseRefName='main'), open(GH_VIEW, 'w'))
+out = run(pre('gh pr merge 7 -R Sttark/x', cwd=WORK))[0]
+rq = req_of(out)
+gh_args = open(GH_VIEW + '.args').read() if os.path.exists(GH_VIEW + '.args') else ''
+check('merge: with gh, the request holds the PR head, and gh was asked for that PR in that repo',
+      rq['head'] == HA and rq['token'] == '7' and 'pr view 7' in gh_args and '-R Sttark/x' in gh_args and 'headRefOid' in gh_args)
+check('merge: the deny message gives --match-head-commit with the head', '--match-head-commit %s' % HA in reason(out))
+check('merge: no summary, no approval', refused('merge', words=('summary',)))
+summarize(rq, token='7')
+json.dump(dict(number=7, headRefOid=HB, baseRefName='main'), open(GH_VIEW, 'w'))
+check('merge: the PR head changed after the summary: the approval is refused, and the note says so',
+      refused('merge', words=('changed',)))
+out = run(pre('gh pr merge 7 -R Sttark/x', cwd=WORK))[0]
+rq2 = req_of(out)
+check('merge: the new head gets a new request, with no summary', rq2['head'] == HB and rq2['id'] != rq['id'] and 'summary' not in rq2)
+summarize(rq2)
+os.remove(GH_VIEW)
+check('merge: gh cannot read the PR at approval time: refused (fail closed) when the request has a head',
+      refused('merge', words=('read',)))
+json.dump(dict(number=7, headRefOid=HB, baseRefName='main'), open(GH_VIEW, 'w'))
+check('merge: with the head the same, the approval is accepted, and the merge goes through once',
+      ctx_of(approve('merge')) == 'Approved merge for one use in the next 10 minutes.'
+      and allowed('gh pr merge 7 -R Sttark/x', cwd=WORK) and blocked('gh pr merge 7 -R Sttark/x', 'merge', cwd=WORK))
+json.dump(dict(number=31, headRefOid=HA, baseRefName='main'), open(GH_VIEW, 'w'))
+rq = req_of(run(pre('gh pr merge --squash', cwd=WORK))[0])
+check('merge with no PR named: the number is the current branch\'s PR, read with gh', rq['pr'] == 31 and rq['token'] == '31')
+os.remove(GH_VIEW)
+rq = req_of(run(pre('gh pr merge --squash', cwd=WORK))[0])
+check('merge with no PR named and gh unable to read: the token is the id', rq['pr'] is None and rq['token'] == rq['id'])
+check('merge: that summary is accepted too', (summarize(rq), ctx_of(approve('merge')) == 'Approved merge for one use in the next 10 minutes.')[1])
+allowed('gh pr merge --squash', cwd=WORK)
+rq = req_of(run(pre('gh api -X PUT repos/Sttark/x/pulls/12/merge', cwd=WORK))[0])
+check('merge by gh api: the PR number and repo come from the path', rq['pr'] == 12 and rq['slug'] == 'Sttark/x')
+rq = req_of(run(pre('gh pr merge https://github.com/Sttark/y/pull/44', cwd=WORK))[0])
+check('merge by a PR URL: the number and repo come from the URL', rq['pr'] == 44 and rq['slug'] == 'Sttark/y')
+d = pre(tool='mcp__github__merge_pull_request', cwd=WORK)
+d['tool_input'] = {'owner': 'Sttark', 'repo': 'x', 'pullNumber': 9}
+rq = req_of(run(d)[0])
+check('merge by an MCP tool: the PR number and repo come from the tool input', rq['pr'] == 9 and rq['slug'] == 'Sttark/x')
+d = pre(tool='mcp__github__merge_pull_request', cwd=WORK)
+check('merge by an MCP tool with no input: a request is still written', req_of(run(d)[0])['pr'] is None)
+
+# when the request cannot be written, the classic typed approval still works (fail soft on the file, never on the guard)
+KIT2 = os.path.join(tmp, 'kit2')
+os.makedirs(KIT2)
+open(os.path.join(KIT2, 'orchestrator'), 'w').write('a file where the folder should be')
+json.dump({'orchestrator': True, 'sessions': {'s1': {'at': 1}}}, open(os.path.join(KIT2, 'state.json'), 'w'))
+ENV2 = dict(ENV, STTARK_KIT_DIR=KIT2)
+out, rc = run(pre('git push origin main', cwd=WORK), env=ENV2)
+check('request file cannot be written: the classic deny text, and an error line in the log',
+      denied(out) and rc == 0 and reason(out) == "Production guard: push-main needs the person's approval. Ask them to type `approve push-main` in this session, then try again within 10 minutes."
+      and any(l.startswith('prod error') and 'request' in l for l in lines()))
+check('request file cannot be written: the typed approval alone then counts, once',
+      ctx_of(approve('push-main', env=ENV2)) == APPROVED and run(pre('git push origin main', cwd=WORK), env=ENV2)[0] is None
+      and denied(run(pre('git push origin main', cwd=WORK), env=ENV2)[0]))
 
 # ---- I27: pass 1 never writes ----
 TWO = ('asana-update-specialist', 'strategy-specialist', 'onshape-cleanup-specialist', 'supplier-specialist')
@@ -322,6 +659,73 @@ check('switch off: every action allowed',
 check('switch off: approve records nothing', run(prompt('approve merge'))[0] is None and 'approvals' not in st())
 os.remove(STATE)
 check('no state file: allowed', allowed('git push origin main', cwd=ON_MAIN))
+
+# the guard's own switch, prod_guard: a missing key means on, and only a literal false turns it off. It covers the git
+# actions alone, a push to main and a merge. A deploy, a production migration and pass 1 follow the Orchestrator switch.
+switch(True)
+waiting = req_of(run(pre(CMD, cwd=WORK))[0])
+check('a request waits for its summary (the guard is on)', 'summary' not in waiting)
+N_REQ = nfiles()
+switch(True, {'prod_guard': False})
+check('prod_guard false (the Orchestrator on): a push to main and a merge are allowed, and no request file is written',
+      all(allowed(c, cwd=ON_MAIN) for c in ('git push origin main', 'gh pr merge 1'))
+      and run(pre(CMD, cwd=WORK))[0] is None and run(pre(tool='mcp__github__merge_pull_request'))[0] is None
+      and nfiles() == N_REQ)
+check('prod_guard false: a deploy and a production migration still need their approval',
+      blocked('npm publish', 'deploy', cwd=ON_MAIN) and blocked('prisma migrate deploy', 'migrate', cwd=ON_MAIN))
+out = run(pre('git push origin main && npm publish', cwd=ON_MAIN))[0]
+check('prod_guard false: a push to main with a deploy after it is held for the deploy alone, and writes no request file',
+      denied(out) and 'deploy needs' in reason(out) and 'approve push-main' not in reason(out) and nfiles() == N_REQ)
+out = run(pre('gh pr merge 1 && prisma migrate deploy', cwd=ON_MAIN))[0]
+check('prod_guard false: a merge with a migration after it is held for the migration alone',
+      denied(out) and 'migrate needs' in reason(out) and 'approve merge' not in reason(out) and nfiles() == N_REQ)
+check('prod_guard false: pass 1 of a two-pass specialist may still not write',
+      all(denied(run(pre(tool='mcp__x__create_task', agent='p1', atype=a))[0]) for a in TWO))
+check('prod_guard false: an MCP merge tool in a pass 1 agent is a write, and is held',
+      denied(run(pre(tool='mcp__github__merge_pull_request', agent='p1', atype='supplier-specialist'))[0]))
+check('prod_guard false: the main thread and the other agent types are not held to pass 1',
+      run(pre(tool='mcp__x__create_task'))[0] is None
+      and run(pre(tool='mcp__x__create_task', agent='p1', atype='implementer'))[0] is None)
+switch(True, {'prod_guard': False})
+check('prod_guard false: approve push-main and approve merge say nothing and record nothing',
+      run(prompt('approve push-main'))[0] is None and run(prompt('approve merge'))[0] is None and not approvals_of())
+summarize(waiting)
+check('prod_guard false: a change-summary stop records nothing',
+      'summary' not in rjson(os.path.join(PRODDIR, str(waiting['id']) + '.json')))
+out = approve('deploy')
+check('prod_guard false: approve deploy is recorded, one deploy runs on it, and the next one is held again',
+      ctx_of(out) == 'Approved deploy for one use in the next 10 minutes.' and allowed('npm publish', cwd=ON_MAIN)
+      and blocked('npm publish', 'deploy', cwd=ON_MAIN))
+out = approve('migrate')
+check('prod_guard false: approve migrate is recorded, one migration runs on it, and the next one is held again',
+      ctx_of(out) == 'Approved migrate for one use in the next 10 minutes.' and allowed('prisma migrate deploy', cwd=ON_MAIN)
+      and blocked('prisma migrate deploy', 'migrate', cwd=ON_MAIN))
+out = approve('pass2')
+check('prod_guard false: approve pass2 is recorded', ctx_of(out) == 'Approved pass2 for one use in the next 10 minutes.')
+out, _ = run(pre(tool='mcp__x__create_task', agent='p2', atype='supplier-specialist'))
+check('prod_guard false: after approve pass2 the first write of a pass 2 agent is allowed and takes the approval',
+      out is None and (st().get('pass2_agent') or {}).get('s1', {}).get('agent_id') == 'p2' and 'pass2' not in approvals_of())
+out, _ = run(pre(tool='mcp__x__update_task', agent='p2', atype='supplier-specialist'))
+check('prod_guard false: later writes of that agent are allowed, and another agent is held',
+      out is None and denied(run(pre(tool='mcp__x__update_task', agent='p3', atype='supplier-specialist'))[0]))
+run(dict(hook_event_name='SubagentStop', session_id='s1', agent_id='p2', agent_type='supplier-specialist'))
+check('prod_guard false: SubagentStop frees the pass 2 agent', 's1' not in (st().get('pass2_agent') or {}))
+switch(True, {'prod_guard': True})
+check('prod_guard true: denied', blocked('git push origin main', 'push-main', cwd=ON_MAIN))
+switch(True)
+check('prod_guard missing (a state file from before the switch): the guard is on',
+      blocked('git push origin main', 'push-main', cwd=ON_MAIN) and blocked('gh pr merge 1', 'merge', cwd=ON_MAIN))
+for odd in ('off', 'false', 0, None, []):
+    switch(True, {'prod_guard': odd})
+    check('prod_guard %r (not a boolean): the guard stays on, only a literal false turns it off' % (odd,),
+          blocked('git push origin main', 'push-main', cwd=ON_MAIN))
+switch(False, {'prod_guard': True})
+check('Orchestrator off, prod_guard true: allowed (the Orchestrator switch still comes first)',
+      allowed('git push origin main', cwd=ON_MAIN))
+switch(False, {'prod_guard': False})
+check('Orchestrator off, prod_guard false: every action allowed, and no pass 1 hold',
+      all(allowed(c, cwd=ON_MAIN) for c in ('git push origin main', 'npm publish', 'prisma migrate deploy'))
+      and run(pre(tool='mcp__x__create_task', agent='p1', atype='strategy-specialist'))[0] is None)
 switch(True)
 n = len([l for l in lines() if l.startswith('prod error')])
 out, rc = run(None, raw='not json{')
@@ -435,6 +839,183 @@ install()
 check('launch run brings entries in line with the switch (on)', [len(x) for x in allg()] == [1, 1, 1])
 install('--remove')
 check('--remove removes them', allg() == [[], [], []])
+
+# --prod on|off: the guard's own switch, for the git actions. State key prod_guard (on when the key is missing). It only
+# saves the switch: the prod hooks stay in while the Orchestrator is on, because they read the switch on every call and a
+# deploy, a production migration and pass 1 follow the Orchestrator switch alone. --prod never changes the Orchestrator switch.
+KS = os.path.join(ikit, 'state.json')
+
+
+def kit_state():
+    try:
+        return json.load(open(KS))
+    except (OSError, ValueError):
+        return {}
+
+
+def others_kept():
+    return all(any(h.get('command') == 'other-%s.sh' % e for g in json.load(open(SET))['hooks'][e] for h in g['hooks'])
+               for e in ('PreToolUse', 'UserPromptSubmit', 'SubagentStop'))
+
+
+json.dump({'orchestrator': True}, open(KS, 'w'))
+install()
+check('prod_guard missing, Orchestrator on: the prod hooks are in; --status prod_guard true',
+      [len(x) for x in allg()] == [1, 1, 1] and json.loads(install('--status')).get('prod_guard') is True)
+out = install('--prod', 'off')
+check('--prod off: output "prod_guard off"; state has prod_guard false; the Orchestrator stays on',
+      out == 'prod_guard off' and kit_state().get('prod_guard') is False and kit_state().get('orchestrator') is True)
+check('--prod off: the prod hooks stay in (a deploy, a production migration and pass 1 still need them), the other hooks stay',
+      [len(x) for x in allg()] == [1, 1, 1] and others_kept())
+status = json.loads(install('--status'))
+check('--status after --prod off: prod true (the hooks are in), prod_guard false, orchestrator true',
+      status['prod'] is True and status.get('prod_guard') is False and status['orchestrator'] is True)
+check('a launch run keeps the hooks in whatever prod_guard is, and changes nothing',
+      install() == 'unchanged' and [len(x) for x in allg()] == [1, 1, 1])
+out = install('--orchestrator', 'on')
+check('--orchestrator on while the guard is off: output ends with "prod on", the hooks stay in, the switch stays false',
+      out.endswith('prod on') and [len(x) for x in allg()] == [1, 1, 1] and kit_state().get('prod_guard') is False)
+out = install('--orchestrator', 'off')
+check('--orchestrator off with prod_guard false: the prod hooks are out, output ends with "prod off", the switch is kept',
+      allg() == [[], [], []] and out.endswith('prod off') and kit_state().get('prod_guard') is False and others_kept())
+out = install('--orchestrator', 'on')
+check('--orchestrator on again with prod_guard false: the prod hooks come back in',
+      out.endswith('prod on') and [len(x) for x in allg()] == [1, 1, 1] and kit_state().get('prod_guard') is False)
+install('--orchestrator', 'off')
+out = install('--prod', 'on')
+st_ = json.loads(install('--status'))
+check('--prod on while the Orchestrator is off: output "prod_guard on"; the switch is saved; still no prod hooks',
+      out == 'prod_guard on' and kit_state().get('prod_guard') is True and kit_state().get('orchestrator') is False
+      and allg() == [[], [], []] and st_['prod'] is False and st_.get('prod_guard') is True)
+out = install('--prod', 'off')
+check('--prod off while the Orchestrator is off: output "prod_guard off"; the switch is saved; still no prod hooks',
+      out == 'prod_guard off' and kit_state().get('prod_guard') is False and kit_state().get('orchestrator') is False
+      and allg() == [[], [], []])
+install('--prod', 'on')
+out = install('--orchestrator', 'on')
+check('--orchestrator on with prod_guard true: the prod hooks come in; output ends with "prod on"',
+      out.endswith('prod on') and [len(x) for x in allg()] == [1, 1, 1])
+install('--prod', 'off')
+out = install('--prod', 'on')
+pg, ug, sg = allg()
+check('--prod on (Orchestrator on): output "prod_guard on"; the same one entry of each, the same matcher',
+      out == 'prod_guard on' and [len(x) for x in (pg, ug, sg)] == [1, 1, 1] and pg[0]['matcher'] == '^(Bash|mcp__.*)$'
+      and pg[0]['hooks'][0].get('timeout') == 10 and others_kept())
+install('--prod', 'on')
+check('--prod on twice: still one entry of each', [len(x) for x in allg()] == [1, 1, 1])
+before = json.dumps(kit_state(), sort_keys=True)
+out1, out2 = install('--prod', 'maybe'), install('--prod')
+check('--prod with a word that is not on or off, or with none: nothing changes, and the output says on or off',
+      json.dumps(kit_state(), sort_keys=True) == before and [len(x) for x in allg()] == [1, 1, 1]
+      and 'on or off' in out1 and 'on or off' in out2)
+os.remove(KS)
+install('--prod', 'off')
+check('--prod off with no state file yet: the file is made with prod_guard false only', kit_state() == {'prod_guard': False})
+json.dump({'orchestrator': True}, open(KS, 'w'))
+install()
+json.dump({'orchestrator': True, 'prod_guard': False}, open(KS, 'w'))   # switched off by hand: the hooks are still in
+check('state off, hooks in: the precondition', [len(x) for x in allg()] == [1, 1, 1])
+install()
+check('a launch run keeps the entries in with prod_guard off', [len(x) for x in allg()] == [1, 1, 1] and others_kept())
+json.dump({'orchestrator': True}, open(KS, 'w'))
+install()
+check('a launch run with prod_guard on (key missing): the entries stay in', [len(x) for x in allg()] == [1, 1, 1])
+json.dump({'orchestrator': True, 'prod_guard': False}, open(KS, 'w'))
+install('--remove')
+check('--remove takes the guard out when the hooks are in and the switch is off', allg() == [[], [], []] and others_kept())
+
+# the change-summary agent goes into ~/.claude/agents with the other agents while the Orchestrator is on
+shutil.copytree(os.path.join(REPO, 'Resources', 'agents'), os.path.join(ikit, 'agents'))
+AGENT = os.path.join(REPO, 'Resources', 'agents', 'change-summary.md')
+COPY = os.path.join(home, '.claude', 'agents', 'change-summary.md')
+install('--orchestrator', 'on')
+check('--orchestrator on: change-summary.md is copied into ~/.claude/agents',
+      os.path.isfile(AGENT) and os.path.isfile(COPY) and open(COPY).read() == open(AGENT).read())
+install('--orchestrator', 'off')
+check('--orchestrator off: change-summary.md is taken out again', not os.path.exists(COPY))
+
+# ---- the change-summary agent file ----
+atext = open(AGENT).read() if os.path.isfile(AGENT) else ''
+head, _, body = atext[4:].partition('\n---\n') if atext.startswith('---\n') else ('', '', '')
+fm = dict(l.split(': ', 1) for l in head.splitlines() if re.match(r'^[a-z]+: ', l))
+check('agent file: name change-summary (the name the SubagentStop hook checks), model sonnet, tools Read, Grep, Glob, Bash only',
+      fm.get('name') == 'change-summary' and fm.get('model') == 'sonnet' and fm.get('tools') == 'Read, Grep, Glob, Bash')
+check('agent file: the description says when to start it and that it takes only the request file',
+      'description' in fm and 'request file' in head and 'push to main' in head and 'merge' in head)
+check('agent file: the brief is the request file path and nothing else describes the change',
+      'request file' in body and 'nothing else' in body and 'SUMMARY-FOR' in body)
+check('agent file: read-only, with the five commands it may run named',
+      'read-only' in body.lower() and all(c in body for c in ('git log', 'git diff', 'git show', 'gh pr view', 'gh pr diff')))
+check('agent file: at most 6 bullets in plain English: what changes for people, the risky parts, anything unrelated',
+      'at most 6 bullets' in body and 'plain English' in body and 'changes for people' in body and 'risky' in body
+      and 'unrelated' in body)
+check('agent file: the last line is SUMMARY-FOR with the request id and the token from the request file',
+      re.search(r'SUMMARY-FOR: <id> <token>', body) is not None and 'last line' in body)
+check('agent file: carries the Sttark context rule like the other agents', 'Sttark context' in body)
+
+# ---- B: the working rules and the skills say what the guard switch says ----
+def rules_text():
+    out = []
+    for part in ('1', '2', '3'):
+        r = subprocess.run([sys.executable, os.path.join(HOOKS, 'working-rules-hook.py'), part],
+                           input=json.dumps(dict(hook_event_name='UserPromptSubmit', session_id='s1', prompt='hi')),
+                           capture_output=True, text=True, env=ENV)
+        if r.stdout.strip():
+            out.append(json.loads(r.stdout)['hookSpecificOutput']['additionalContext'])
+    return '\n'.join(out)
+
+
+switch(False)
+t = rules_text()
+check('rules, Orchestrator off: nothing about the production guard', bool(t) and 'Production guard' not in t and 'change-summary' not in t)
+switch(True)
+t = rules_text()
+check('rules, Orchestrator on, guard on (key missing): the line says it is on, names the change-summary agent and each typed approval',
+      'Production guard is on' in t and 'Production guard is off' not in t and '`change-summary`' in t
+      and all('`approve %s`' % a in t for a in ('push-main', 'merge', 'deploy', 'migrate')) and 'with no approval' not in t)
+check('rules, guard on: the secret scan runs on every push; `approve push` is the way past a false alarm',
+      'secret scan' in t and '`approve push`' in t)
+switch(True, {'prod_guard': True})
+check('rules, guard on (key true): the same', 'Production guard is on' in rules_text())
+switch(True, {'prod_guard': False})
+t = rules_text()
+check('rules, Orchestrator on, guard off: the line says it is off and that you may pull, push and merge with no approval',
+      'Production guard is off' in t and 'Production guard is on' not in t and 'pull, push and merge with no approval' in t
+      and '`change-summary`' not in t and '`approve push-main`' not in t and '`approve merge`' not in t)
+check('rules, guard off: a deploy, a production migration and a pass 2 still need their typed approval',
+      all('`approve %s`' % a in t for a in ('deploy', 'migrate', 'pass2')))
+check('rules, guard off: the secret scan still runs, with the way past a false alarm', 'secret scan' in t and '`approve push`' in t)
+check('rules: the guard line follows the switch on every call (no restart)', (switch(True), 'Production guard is on' in rules_text())[1])
+
+SKILLS = os.path.join(REPO, 'Resources', 'skills')
+skill = open(os.path.join(SKILLS, 'orchestrate', 'SKILL.md')).read()
+check('orchestrate skill: names the working rules line that says whether the guard is on or off',
+      'Production guard is on' in skill and 'Production guard is off' in skill)
+check('orchestrate skill, guard on: change-summary with only the request file path, each typed approval, one head per summary',
+      '`change-summary`' in skill and 'only the request file path' in skill and '`approve push-main`' in skill
+      and '`approve merge`' in skill and '`approve deploy`' in skill and '`approve migrate`' in skill and 'new commit' in skill)
+off = skill.partition('**Production guard is off.**')[2].partition('\n\n')[0]
+check('orchestrate skill, guard off: the orchestrator may pull, push and merge with no approval',
+      'pull, push and merge with no approval' in off)
+check('orchestrate skill, guard off: a deploy, a production migration and a pass 2 still need their typed approval',
+      all('`approve %s`' % a in off for a in ('deploy', 'migrate', 'pass2')))
+check('orchestrate skill: the secret scan runs with the guard on or off; `approve push` is the way past a false alarm',
+      'secret scan' in skill and '`approve push`' in skill)
+for rel in (('orchestrator-delegation', 'SKILL.md'), ('validation-and-evidence', 'SKILL.md')):
+    check('%s skill: the typed approval for a merge holds only while the production guard is on' % rel[0],
+          'guard is on' in open(os.path.join(SKILLS, *rel)).read())
+ops = open(os.path.join(REPO, 'Resources', 'agents', 'ops.md')).read()
+check('ops agent: rule 4 (never merge) says the typed approval holds while the production guard is on', 'guard is on' in ops)
+check('ops agent: rule 4 says a deploy and a production migration need their approval with the guard on or off',
+      '`approve deploy`' in ops and '`approve migrate`' in ops and 'with the guard on or off' in ops)
+for n in ('asana-update-specialist', 'strategy-specialist', 'onshape-cleanup-specialist', 'supplier-specialist'):
+    sp = open(os.path.join(REPO, 'Resources', 'agents', n + '.md')).read()
+    check('%s agent: pass 1 never writes until `approve pass2`, with no word about the guard switch' % n,
+          '`approve pass2`' in sp and 'denies write tools in pass 1' in sp and 'guard is off' not in sp and 'guard is on' not in sp)
+sync = open(os.path.join(SKILLS, 'asana-sync', 'SKILL.md')).read()
+check('asana-sync skill: runs only through the asana-update-specialist agent, writes nothing before `approve pass2`',
+      'only through the `asana-update-specialist` agent' in sync and '`approve pass2`' in sync
+      and 'guard is off' not in sync and 'guard is on' not in sync)
 
 shutil.rmtree(tmp, ignore_errors=True)
 print('\n%d passed, %d failed' % (len(passed), len(failed)))

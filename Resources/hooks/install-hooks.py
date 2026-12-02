@@ -32,7 +32,12 @@ UI files and reports no page-check output. So does the day log (daylog.py --hook
 records the validator's verdict, blocks a turn until the day log has the entry, saves questions and agent findings, and restores them and the state after /clear.
 So does the production guard (prod-guard.py: PreToolUse with a matcher for Bash and MCP tools, UserPromptSubmit and
 SubagentStop), which denies pushes to main, merges, deploys and production migrations until the person types
-`approve <action>`.
+`approve <action>`. --prod on|off sets the "Production guard" switch ("prod_guard" in the app's state.json, on when the
+key is missing). The switch covers the push to main and the merge alone, and --prod only saves it: the hook reads it on
+every call. The guard's hooks stay in while the Orchestrator is on, so a deploy, a production migration and the pass 1
+hold stay held with the switch off. --status calls the hooks "prod" and the switch itself "prod_guard".
+The secret scan (secret-scan.py: PreToolUse with the same matcher, and UserPromptSubmit) goes in with the effort hook,
+always: it needs no switch, and it stops a push that sends a key, a token or a secret file (--status calls it "secret_scan").
 Every run without a switch, and --orchestrator on|off, takes out the hook entries of the Orchestrator's old browser
 lock (browser-lock.py, at any path), so a settings.json from an older build loses them. The browser guard took its
 place: it gives each agent a Claude window of its own.
@@ -397,6 +402,58 @@ def set_prod(hooks, on):
             hooks.pop(event, None)
 
 
+def prod_guard_on():
+    """The Production guard switch ("prod_guard" in state.json): on when the key is missing, off only for a literal false."""
+    try:
+        return json.load(open(KIT_STATE)).get('prod_guard') is not False
+    except (OSError, ValueError, AttributeError):
+        return True
+
+
+def set_prod_guard_state(on):
+    """The Production guard switch, in state.json, under the lock the app and the hooks share."""
+    os.makedirs(KIT, exist_ok=True)
+    with open(KIT_STATE + '.lock', 'w') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        try:
+            s = json.load(open(KIT_STATE))
+        except (OSError, ValueError):
+            s = {}
+        if not isinstance(s, dict):
+            s = {}
+        s['prod_guard'] = on
+        tmp = KIT_STATE + '.tmp'
+        with open(tmp, 'w') as f:
+            json.dump(s, f, indent=1)
+        os.replace(tmp, KIT_STATE)
+
+
+SECRET = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'secret-scan.py')
+
+
+def is_secret(cmd):
+    return 'secret-scan.py' in cmd
+
+
+def set_secret_scan(hooks, on):
+    """The secret scan: PreToolUse (Bash and MCP tools) and UserPromptSubmit (`approve push`). No switch of its own:
+    it is in whenever the Kit's hooks are, with the Orchestrator and the Production guard on or off."""
+    for event in ('PreToolUse', 'UserPromptSubmit'):
+        groups = hooks.get(event, [])
+        for g in groups:
+            g['hooks'] = [h for h in g.get('hooks', []) if not is_secret(h.get('command', ''))]
+        groups = [g for g in groups if g.get('hooks')]
+        if on:
+            group = {'hooks': [{'type': 'command', 'command': f'"{SECRET}"', 'timeout': 10}]}
+            if event == 'PreToolUse':
+                group = {'matcher': PROD_MATCH, **group}
+            groups.append(group)
+        if groups:
+            hooks[event] = groups
+        else:
+            hooks.pop(event, None)
+
+
 DAYLOG = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'daylog.py')
 
 
@@ -750,6 +807,8 @@ def main():
                           'rotation': has(s, 'UserPromptSubmit', is_rotation),
                           'prod': has(s, 'PreToolUse', is_prod) and has(s, 'UserPromptSubmit', is_prod)
                                   and has(s, 'SubagentStop', is_prod),
+                          'prod_guard': prod_guard_on(),
+                          'secret_scan': has(s, 'PreToolUse', is_secret) and has(s, 'UserPromptSubmit', is_secret),
                           'same_work': has(s, 'UserPromptSubmit', is_same) and has(s, 'PostToolUse', is_same),
                           'checkin_timer': has(s, 'UserPromptSubmit', is_timer) and has(s, 'PostToolUse', is_timer),
                           'remote_control_at_startup': s.get('remoteControlAtStartup'),
@@ -771,6 +830,15 @@ def main():
         save(s, before, None)
         state_word = 'on' if on else 'off'
         print((word + '; ' if word else '') + f'inline {state_word}, subrules {state_word}, uicheck {state_word}, daylog {state_word}, rotation {state_word}, prod {state_word}')
+        return
+    if '--prod' in sys.argv:
+        i = sys.argv.index('--prod') + 1
+        word = sys.argv[i] if i < len(sys.argv) else ''
+        if word not in ('on', 'off'):
+            print('prod: say on or off')
+            return
+        set_prod_guard_state(word == 'on')   # only the switch: the hooks stay as they are
+        print('prod_guard ' + word)
         return
     remove = '--remove' in sys.argv
     before = json.dumps(s, sort_keys=True)
@@ -854,6 +922,7 @@ def main():
     set_daylog_allow(s, orchestrator_on() and not remove)
     set_rotation(hooks, orchestrator_on() and not remove)
     set_prod(hooks, orchestrator_on() and not remove)
+    set_secret_scan(hooks, not remove)
     set_links(not remove)
     set_working(hooks, not remove and not os.path.exists(WORKING_OFF))
     set_rc_startup(s, not remove)

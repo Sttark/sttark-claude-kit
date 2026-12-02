@@ -143,6 +143,23 @@ showing in the table.""",
 }
 
 
+# With the Orchestrator on, one more rule says whether the Production guard switch is on (the orchestrate skill points at
+# this line: "Production guard is on" or "Production guard is off").
+GUARD_RULES = {
+    True: """\
+- Production guard is on. The Kit stops a push to main or master, a merge, a deploy and a production migration until \
+the person types `approve push-main`, `approve merge`, `approve deploy` or `approve migrate`. For a push to main and a \
+merge, the stop names a request file: start the `change-summary` agent with only that file path, show the person its \
+bullets, then ask for the approval. A new commit needs a new summary. The secret scan checks every push; for a false \
+alarm the person types `approve push`.""",
+    False: """\
+- Production guard is off. You may pull, push and merge with no approval. A deploy, a production migration and a pass 2 \
+still need the person to type `approve deploy`, `approve migrate` or `approve pass2`. The secret scan still checks every \
+push: it stops a push that sends a secret, and for a false alarm the person types `approve push`. Claude Code's own \
+permission limits still apply.""",
+}
+
+
 def orchestrator_on():
     try:
         return json.load(open(os.path.join(KIT, 'state.json'))).get('orchestrator') is True
@@ -150,14 +167,24 @@ def orchestrator_on():
         return False
 
 
+def prod_guard_on():
+    """The Production guard switch in state.json: on when the key is missing, off only for a literal false."""
+    try:
+        return json.load(open(os.path.join(KIT, 'state.json'))).get('prod_guard') is not False
+    except (OSError, ValueError, AttributeError):
+        return True
+
+
 def rules(orchestrator=None):
-    """The rules text: RULES, with the orchestrator's rules in place of the ones they replace when it is on."""
+    """The rules text: RULES, with the orchestrator's rules in place of the ones they replace when it is on, and the
+    Production guard rule before the last rule."""
     if not (orchestrator_on() if orchestrator is None else orchestrator):
         return RULES
     out = []
     for rule in re.split(r'\n(?=- )', RULES):
         swap = next((v for k, v in ORCHESTRATOR_RULES.items() if rule.startswith(k)), None)
         out.append(swap or rule)
+    out.insert(len(out) - 1, GUARD_RULES[prod_guard_on()])
     return '\n'.join(out)
 
 

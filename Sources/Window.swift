@@ -2071,6 +2071,10 @@ struct SettingsPage: View {
                    f.orchestrator) { c?.toggleOrchestrator() }
             if f.orchestrator {
                 Hairline()
+                toggle("Production guard", "The orchestrator waits for your approval before a push to main or a merge. A summary of the change comes first.",
+                       f.prodGuard,
+                       help: "On: a push to main and a merge stop until you type approve push-main or approve merge. A separate agent first writes a short summary of the change, and your approval counts only for that summary and that head. Off: the orchestrator may pull, push and merge with no approval. A deploy, a production migration and the second pass of a specialist still need your approval (approve deploy, approve migrate, approve pass2). The secret scan on every push stays on either way.") { c?.toggleProdGuard() }
+                Hairline()
                 SettingRow(title: "Today's day log", desc: "What was done, kicked back, decided, dropped and still open, per repo.") {
                     Button("Open today's log") { c?.openDayLog() }
                 }
