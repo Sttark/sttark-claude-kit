@@ -63,7 +63,7 @@ def log(line):
 def switch_on():
     try:
         return json.load(open(STATE)).get('orchestrator') is True
-    except (OSError, ValueError, AttributeError):
+    except Exception:   # unreadable, not JSON, not an object, or nested too deep
         return False
 
 
@@ -171,7 +171,7 @@ def on_turn_end(sid, data):
 def main():
     try:
         data = json.load(sys.stdin)
-    except ValueError:
+    except Exception:   # not JSON, not UTF-8, or nested too deep (RecursionError): nothing to do
         return
     if not isinstance(data, dict):
         return

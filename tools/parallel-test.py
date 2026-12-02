@@ -246,6 +246,45 @@ check('12 starts at the same moment: all 12 counted', sorted(saved['agents']) ==
 check('...and no hook of them failed', all(p.returncode == 0 for p in procs))
 reset()
 
+
+# --- A session id that is not safe as a file name: on a start and a stop too (not only on Stop), no file anywhere
+def tree():
+    """Every file under the whole test folder (the kit folder, its parent and the rest), with its size; not the log."""
+    out = {}
+    for d, _, fs in os.walk(tmp):
+        for f in fs:
+            full = os.path.join(d, f)
+            if full != LOG:
+                out[full] = os.path.getsize(full)
+    return out
+
+
+before = tree()
+bad_ids = ['../x', '../../x', 'a/b', '..', '.', '...', '.hidden', '/abs', 'x/../../y', 'a\\b', 'a\x00b', 'x' * 129]
+bad_runs = []
+for sid in bad_ids:
+    for event in ('SubagentStart', 'SubagentStop', 'Stop'):
+        r = raw(json.dumps({'hook_event_name': event, 'session_id': sid, 'agent_id': 'a1', 'stop_hook_active': False}))
+        if r.returncode != 0 or r.stdout.strip():
+            bad_runs.append((event, sid, r.returncode, r.stdout[:40]))
+check('a bad session id on SubagentStart, SubagentStop and Stop: exit 0, no output (%d ids)' % len(bad_ids),
+      not bad_runs)
+after = tree()
+check('...and no file written anywhere in the test folder, inside parallel/ or outside it', after == before)
+if after != before:
+    print('   new or changed:', sorted(set(after.items()) ^ set(before.items()))[:4])
+
+# --- Input too deeply nested for the JSON reader (RecursionError): no output, exit 0
+for name, text in [('arrays', '[' * 200000 + ']' * 200000), ('objects', '{"a":' * 200000 + '1' + '}' * 200000),
+                   ('a field of a Stop', '{"hook_event_name": "Stop", "session_id": "s1", "x": '
+                    + '[' * 200000 + ']' * 200000 + '}')]:
+    r = raw(text)
+    check(f'deeply nested {name}: exit 0, no output, no traceback',
+          r.returncode == 0 and not r.stdout.strip() and 'Traceback' not in r.stderr)
+r = subprocess.run([sys.executable, HOOK], input=b'\xff\xfe not utf-8 \x80', capture_output=True, env=ENV)
+check('input that is not UTF-8: exit 0, no output, no traceback',
+      r.returncode == 0 and not r.stdout.strip() and b'Traceback' not in r.stderr)
+
 # --- Bad or empty input never crashes and never blocks
 start('a1')
 BAD = ['', '   ', '\n', 'not json', '{', '[]', '[1, 2]', '"text"', '42', 'null', 'true', '{}',
