@@ -329,8 +329,9 @@ enum Server {
                        folder: () -> String?) -> AutoStep {
         if installed { return .skip("already on") }
         if elsewhere { return .skip("a server set up another way runs") }
-        if turnedOff { return .skip("turned off in Settings") }
+        // before the turned-off check: the switch is for the server only; Claude Code is what every session needs
         if !claudeFound { return .skip("Claude Code isn't installed") }
+        if turnedOff { return .skip("turned off in Settings") }
         // Remote Control needs the normal sign-in; it refuses a long-lived token from `claude setup-token`
         if !signedIn { return .skip("Claude Code isn't signed in") }
         guard let f = folder() else { return .ask }

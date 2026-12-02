@@ -27,6 +27,9 @@ import Foundation
         check("a server set up another way: left alone", d(elsewhere: true) == .skip("a server set up another way runs") && !looked)
         check("turned off in Settings: never again", d(off: true) == .skip("turned off in Settings") && !looked)
         check("no Claude Code: waits", d(claude: false) == .skip("Claude Code isn't installed") && !looked)
+        check("turned off and no Claude Code: still installs it (the step autoStart installs on)",
+              d(off: true, claude: false) == .skip("Claude Code isn't installed") && !looked)
+        check("turned off, Claude Code there, signed out: stays off, no sign-in", d(off: true, signedIn: false) == .skip("turned off in Settings") && !looked)
         check("signed out, or only a setup-token: waits", d(signedIn: false) == .skip("Claude Code isn't signed in") && !looked)
         
         // srcFolder(): ~/src on every Mac, made when missing
