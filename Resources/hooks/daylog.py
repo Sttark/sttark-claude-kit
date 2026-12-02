@@ -72,8 +72,10 @@ Hooks (`daylog.py --hook`, event from the input; each does nothing while the swi
   state.json): moves to the Trash (a move into ~/.Trash with a name that is not taken, Python only, no Finder;
   STTARK_TRASH_DIR names another folder, for tests) the day log files and KIT/orchestrator/state/<repo>/findings/*.md
   files that are more than `daylog_keep_days` days old (state.json, a whole number, default 30). Never the
-  current day. When Asana sync is in use (any day log is marked synced), never a day log that is not marked
-  synced (every repo with Done entries in `asana-synced:`). The newest earlier day log is first carried into
+  current day. When Asana sync is in use (`asana_sync_used` in state.json, saved by `claude-daylog synced` and by
+  the clean-up when it sees any day log marked synced, so the sign outlives the synced logs), never a day log with
+  Done work that is not marked synced for every repo with Done entries; a day log with no Done entries has nothing
+  for Asana and goes. The newest earlier day log is first carried into
   today's file when it holds Open items and today's file does not exist yet. It also trims every
   <repo>.pending.md: all open items stay, and the last KEEP_ANSWERED answered ones (older go to the archive).
 
@@ -97,6 +99,7 @@ GENERAL = 'General'
 MAX_BLOCKS = 2        # times the Stop hook blocks for one item
 KEEP = 172800         # seconds a pending item is kept
 KEEP_DAYS = 30        # days a day log and a findings report are kept, when state.json has no daylog_keep_days
+SYNC_FLAG = 'asana_sync_used'   # in state.json: Asana sync was used (set by `synced`, and by the clean-up that sees a synced day log)
 STATE_CAP = 1500      # characters of the state file in the restore
 OPEN_CAP = 1000       # characters of today's Open items in the restore
 TOTAL_CAP = 6000      # characters of the whole restore
@@ -324,8 +327,27 @@ def cmd_synced(a):
         if bad or not pick:
             raise Fail('no Done entries on %s for: %s' % (a.day, ', '.join(bad) or 'any repo'))
         m[0] = synced_text(synced_set(m[0], m[1]) | pick, m[1])
+    mark_sync_used()
     log('synced %s %s' % (a.day, ', '.join(sorted(pick)) or 'no repos'))
     print('Marked %s as synced to Asana (%s): %s' % (a.day, ', '.join(sorted(pick)) or 'no repos with Done entries', day_path(a.day)))
+
+
+def mark_sync_used():
+    """Saves `asana_sync_used: true` in the kit state file, so the clean-up keeps guarding unsynced days after the
+    synced day logs are gone. A state file that cannot be read is left as it is (and logged)."""
+    try:
+        try:
+            ok = isinstance(json.load(open(STATE)), dict)
+        except FileNotFoundError:
+            ok = True
+        except (OSError, ValueError):
+            ok = False
+        if not ok:
+            return log('error sync flag: the kit state file cannot be read, not saved')
+        with kit_state() as st:
+            st[SYNC_FLAG] = True
+    except OSError as e:
+        log('error sync flag: %s' % e)
 
 
 def cmd_state_path(a):
@@ -1059,9 +1081,17 @@ def day_fully_synced(asana, repos):
     return asana != 'no' and done_repos(repos) <= synced_set(asana, repos)
 
 
+def sync_used_flag():
+    try:
+        return json.load(open(STATE)).get(SYNC_FLAG) is True
+    except (OSError, ValueError, AttributeError):
+        return False
+
+
 def clean_day_logs(day, keep):
-    """Day logs more than `keep` days old to the Trash. Never today's. When any day log is marked synced (Asana sync
-    is in use), only the ones that are fully synced. Returns how many."""
+    """Day logs more than `keep` days old to the Trash. Never today's. When Asana sync is in use (the saved flag, or
+    any day log marked synced, which also saves the flag before anything moves), only the ones that are fully synced,
+    or have no Done entries in any repo (nothing for Asana). Returns how many."""
     try:
         names = sorted(f for f in os.listdir(DAYLOG) if DAY_FILE_RE.match(f))
     except OSError:
@@ -1076,9 +1106,14 @@ def clean_day_logs(day, keep):
             info[f] = (days_old(f[:-3], day), asana, repos)
         except (OSError, ValueError):
             continue   # unreadable, or not a date: left alone
-    sync_in_use = any(a not in ('', 'no') for _, a, _ in info.values())
+    saved = sync_used_flag()
+    seen_synced = any(a not in ('', 'no') for _, a, _ in info.values())
+    if seen_synced and not saved:
+        mark_sync_used()   # the sign must outlive the synced day logs, which this run moves
+    sync_in_use = saved or seen_synced
     move = [f for f, (age, a, r) in sorted(info.items())
-            if f != day + '.md' and age > keep and (not sync_in_use or day_fully_synced(a, r))]
+            if f != day + '.md' and age > keep
+            and (not sync_in_use or not done_repos(r) or day_fully_synced(a, r))]
     earlier = [f for f in names if f[:-3] < day]
     if move and earlier and earlier[-1] in move and not os.path.exists(day_path(day)) \
             and info[earlier[-1]][2] and any(x.get('Open') for x in info[earlier[-1]][2].values()):

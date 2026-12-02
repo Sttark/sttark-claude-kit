@@ -21,7 +21,10 @@ tmp = tempfile.mkdtemp(prefix='daylog-test-')
 KIT = os.path.join(tmp, 'kit')
 LOG = os.path.join(tmp, 'kit.log')
 os.makedirs(KIT)
-ENV = dict(os.environ, STTARK_KIT_DIR=KIT, STTARK_KIT_LOG=LOG, STTARK_DAYLOG_DATE='2026-11-09')
+# a temp HOME and Trash in the base environment too: a hook run here must never reach the real ~/.Trash
+ENV = dict(os.environ, STTARK_KIT_DIR=KIT, STTARK_KIT_LOG=LOG, STTARK_DAYLOG_DATE='2026-11-09',
+           HOME=os.path.join(tmp, 'envhome'), STTARK_TRASH_DIR=os.path.join(tmp, 'envtrash'))
+os.makedirs(ENV['HOME'])
 
 
 def switch(on):
@@ -338,12 +341,30 @@ o2 = hook(dict(hook_event_name='SessionStart', session_id='dup2', source='resume
 check('two entries, one after the other: the second says nothing', o1 is not None and o2 is None)
 o3 = hook(dict(hook_event_name='SessionStart', session_id='dup2', source='compact', cwd=BINS))
 check('the same session with another source is a new start', o3 is not None)
+o4 = hook(dict(hook_event_name='SessionStart', session_id='exp1', source='startup', cwd=BINS))
+SEEN_FILE = os.path.join(KIT, 'orchestrator', 'restore-seen.json')
+
+
+def age_record(secs):
+    d = json.load(open(SEEN_FILE))
+    json.dump({k: t - secs for k, t in d.items()}, open(SEEN_FILE, 'w'))
+
+
+check('dedupe record: the same start again at once is held back',
+      o4 is not None and hook(dict(hook_event_name='SessionStart', session_id='exp1', source='startup', cwd=BINS)) is None)
+age_record(5)
+check('dedupe record: 5 seconds old, the same start is still held back',
+      hook(dict(hook_event_name='SessionStart', session_id='exp1', source='startup', cwd=BINS)) is None)
+age_record(6)
+o5 = hook(dict(hook_event_name='SessionStart', session_id='exp1', source='startup', cwd=BINS))
+check('dedupe record: 11 seconds old, it has expired and the start is given again', o5 is not None)
+check('dedupe record: the expired record is dropped from the file', len(json.load(open(SEEN_FILE))) <= 2)
 check('one restore holds each part once', o1['hookSpecificOutput']['additionalContext'].count('Orchestrator state: bins') == 1
       and o1['hookSpecificOutput']['additionalContext'].count('next command: start validator') == 1
       and o1['hookSpecificOutput']['additionalContext'].count('- Bulk edit | feature | state: grilling round 2') == 1)
 
 # ---- clean-up of old day logs and findings ----
-import time as _time
+import time as _time, datetime as _dt
 
 
 def stamp_of(d, hour=12):
@@ -492,9 +513,19 @@ ck.day('2026-09-04', synced='no')
 ck.day('2026-09-05', synced='bins', done=['bins'])
 ck.day('2026-11-08', synced='no', done=['bins'])
 ck.run()
-check('sync in use: an old day marked synced goes; an unsynced one, a partly synced one and one with nothing marked stay',
-      ck.days() == ['2026-09-02.md', '2026-09-03.md', '2026-09-04.md', '2026-11-08.md']
-      and ck.trashed() == ['2026-09-01.md', '2026-09-05.md'])
+check('sync in use: an old day marked synced goes; an unsynced one with Done work and a partly synced one stay',
+      ck.days() == ['2026-09-02.md', '2026-09-03.md', '2026-11-08.md']
+      and '2026-09-01.md' in ck.trashed() and '2026-09-05.md' in ck.trashed())
+check('sync in use: an old day with no Done entries in any repo (nothing for Asana) goes too',
+      '2026-09-04.md' in ck.trashed() and '2026-09-04.md' not in ck.days() and len(ck.trashed()) == 3)
+ck = CKit('ck7b')
+ck.day('2026-09-01', synced='yes', done=['bins'])
+ck.day('2026-09-02', synced='no', opens={'bins': ['Only open | feature | state: x']})
+ck.day('2026-09-03', synced='no', text='# Day log 2026-09-03\nasana-synced: no\n\n## bins\n### Decisions\n- 10:00 | D | why: w | by: you\n')
+ck.day('2026-09-04', synced='no', done=['bins'])
+ck.run(cwd=NOREPO)
+check('sync in use: days with only Open items or only Decisions go; a day with Done work stays',
+      ck.days() == ['2026-09-04.md'] and len(ck.trashed()) == 3)
 ck = CKit('ck8')
 ck.day('2026-09-02', synced='no', done=['bins'])
 ck.day('2026-11-08', synced='yes', done=['bins'])
@@ -506,6 +537,72 @@ ck.day('2026-09-04', synced='no')
 ck.day('2026-11-08', synced='no', done=['bins'])
 ck.run()
 check('no sync in use (no day marked): old unsynced days go', ck.days() == ['2026-11-08.md'] and len(ck.trashed()) == 2)
+
+check('base environment: HOME and the Trash are temp folders, never the real ones',
+      ENV['HOME'].startswith(tmp) and ENV['STTARK_TRASH_DIR'].startswith(tmp) and os.path.expanduser('~') != ENV['HOME'])
+
+# the sign that sync is in use lasts: a flag in the kit state file, so moving the synced days does not clear it
+ck = CKit('ck20')
+ck.day('2026-09-01', synced='yes', done=['bins'])
+ck.day('2026-09-10', synced='no', done=['bins'])
+ck.date = '2026-10-12'
+ck.run()
+check('sync flag: 09-01 (synced) goes, 09-10 (unsynced, Done work) stays; the clean-up saves asana_sync_used',
+      ck.days() == ['2026-09-10.md'] and ck.trashed() == ['2026-09-01.md'] and ck.state().get('asana_sync_used') is True)
+for d in ('2026-10-13', '2026-11-09', '2026-12-31', '2027-03-01'):
+    ck.date = d
+    ck.run()
+check('sync flag: on later days, with no synced day left, the unsynced day with Done work still stays',
+      ck.days() == ['2026-09-10.md'] and ck.trashed() == ['2026-09-01.md'] and ck.state().get('asana_sync_used') is True)
+ck = CKit('ck21')
+ck.day('2026-09-01', done=['bins'])
+rc, out, err = cli('synced', '2026-09-01', env=ck.env())
+check('sync flag: `claude-daylog synced` saves asana_sync_used in the kit state file (the other keys stay)',
+      rc == 0 and ck.state().get('asana_sync_used') is True and ck.state().get('orchestrator') is True)
+os.remove(os.path.join(ck.kit, 'daylog', '2026-09-01.md'))
+ck.day('2026-09-02', synced='no', done=['bins'])
+ck.day('2026-09-03', synced='no')
+ck.run()
+check('sync flag: set by the command alone (no synced day left), an old unsynced day with Done work stays; one with none goes',
+      ck.days() == ['2026-09-02.md'] and ck.trashed() == ['2026-09-03.md'])
+ck = CKit('ck22')
+ck.day('2026-09-02', synced='no', done=['bins'])
+ck.run()
+check('sync flag: never set (no day was ever marked), old unsynced days go', ck.days() == [] and ck.state().get('asana_sync_used') is None)
+ck = CKit('ck23')
+ck.day('2026-09-01', done=['bins'])
+open(os.path.join(ck.kit, 'state.json'), 'w').write('{broken')
+rc, out, err = cli('synced', '2026-09-01', env=ck.env())
+check('sync flag: a broken state file is not overwritten by `synced`; the command still works',
+      rc == 0 and open(os.path.join(ck.kit, 'state.json')).read() == '{broken' and 'asana-synced: yes' in rd(os.path.join(ck.kit, 'daylog', '2026-09-01.md')))
+
+# a syncer that is slow: no unsynced day with Done work is ever moved (keep 8 days, sync every 20 days, 45 days run)
+ck = CKit('ck24', state={'daylog_keep_days': 8})
+start_day = _dt.date(2026, 9, 1)
+unsynced, moved_ok = [], True
+for i in range(45):
+    dd = start_day + _dt.timedelta(days=i)
+    ck.date = dd.isoformat()
+    ck.day(ck.date, done=['bins'])
+    unsynced.append(ck.date)
+    if i in (3, 23, 43):   # the syncs: day 4, 24 and 44
+        for u in unsynced:
+            if i == 3:
+                cli('synced', u, env=ck.env())   # the first one by the command: it saves the flag
+            else:
+                ck.day(u, synced='yes', done=['bins'])
+        unsynced = []
+    ck.run(event='Stop')
+    missing = [u for u in unsynced if u + '.md' not in ck.days()]
+    if missing:
+        moved_ok = False
+        print('  slow sync: unsynced day moved on %s: %s' % (ck.date, missing))
+        break
+check('slow sync (45 days): no unsynced day with Done work is moved on any day', moved_ok)
+trashed_text = ''.join(rd(os.path.join(ck.trash, f)) for f in ck.trashed())
+check('slow sync: the synced days did go to the Trash, and no unsynced one is among them',
+      len(ck.trashed()) > 20 and 'asana-synced: no' not in trashed_text)
+check('slow sync: the flag stays saved', ck.state().get('asana_sync_used') is True)
 
 # findings
 ck = CKit('ck10')
