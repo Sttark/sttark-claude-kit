@@ -20,7 +20,11 @@ KIT = os.path.join(tmp, 'kit')
 LOG = os.path.join(tmp, 'kit.log')
 os.makedirs(KIT)
 json.dump({'orchestrator': True}, open(os.path.join(KIT, 'state.json'), 'w'))
-ENV = dict(os.environ, STTARK_KIT_DIR=KIT, STTARK_KIT_LOG=LOG, STTARK_DAYLOG_DATE='2026-11-09')
+ENV = dict(os.environ, STTARK_KIT_DIR=KIT, STTARK_KIT_LOG=LOG, STTARK_DAYLOG_DATE='2026-11-09',
+           HOME=os.path.join(tmp, 'home'))   # a temp HOME and no model variables: the rotation checks use a 200k window
+os.makedirs(ENV['HOME'])
+for _k in ('STTARK_CONTEXT_WINDOW', 'ANTHROPIC_MODEL', 'CLAUDE_CONFIG_DIR'):
+    ENV.pop(_k, None)
 G = dict(GIT_AUTHOR_NAME='t', GIT_AUTHOR_EMAIL='t@t', GIT_COMMITTER_NAME='t', GIT_COMMITTER_EMAIL='t@t')
 
 

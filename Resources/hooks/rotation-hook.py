@@ -6,10 +6,13 @@ snapshot, then /clear. No model calls.
 Two signals:
 - Context: the latest main-thread assistant message in the transcript gives the tokens in the window
   (input + cache read + cache creation). The window is 1,000,000 when a model name has [1m] or the usage is
-  already over 200,000, else 200,000 (STTARK_CONTEXT_WINDOW overrides). The transcript records the base model
-  id without [1m], so the names checked are the transcript's, the hook input's `model` (if Claude Code sends
-  one), ANTHROPIC_MODEL, and "model" in the project's settings.local.json and settings.json and the user's
-  settings.json. These are not per session: a /model switch in the session is not seen.
+  already over 200,000, else 200,000. The transcript records the base model id without [1m], so the 1M choice
+  is read from one configured model: the hook input's `model` (if Claude Code sends one), else ANTHROPIC_MODEL,
+  else "model" in the project's settings.local.json, the project's settings.json, and the user's settings.json
+  ($CLAUDE_CONFIG_DIR or ~/.claude), the order in Claude Code's model-config docs. A 1M model chosen only in the
+  Claude app's model picker or with /model is not seen (no [1m] reaches the hook) until usage passes 200,000;
+  for that case set STTARK_CONTEXT_WINDOW=1000000 in the `env` of ~/.claude/settings.json. STTARK_CONTEXT_WINDOW
+  always wins.
 - Topic: the name hook (name-hook.py) renames a session it named when the work moves to another topic. The new
   name arrives as `session_title`; a change from the last name seen here, to a name the name hook chose
   (state.json "auto_names"), is a rename.
@@ -73,9 +76,12 @@ def usage(path):
     return None
 
 
-def configured_models(cwd):
-    """The model names the person set: ANTHROPIC_MODEL and "model" in the project's and the user's settings."""
-    names = [os.environ.get('ANTHROPIC_MODEL') or '']
+def configured_model(cwd):
+    """The one model the person configured, by Claude Code's order (docs: model-config, "Setting your model"):
+    ANTHROPIC_MODEL, then "model" in the project's settings.local.json, the project's settings.json, and the
+    user's settings.json ($CLAUDE_CONFIG_DIR or ~/.claude). The first one set wins; '' if none."""
+    if os.environ.get('ANTHROPIC_MODEL'):
+        return os.environ['ANTHROPIC_MODEL']
     cfg = os.environ.get('CLAUDE_CONFIG_DIR') or os.path.expanduser('~/.claude')
     paths = [os.path.join(cwd, '.claude', n) for n in ('settings.local.json', 'settings.json')] if cwd else []
     for p in paths + [os.path.join(cfg, 'settings.json')]:
@@ -83,21 +89,27 @@ def configured_models(cwd):
             m = json.load(open(p)).get('model')
         except (OSError, ValueError, AttributeError):
             continue
-        if isinstance(m, str):
-            names.append(m)
-    return names
+        if isinstance(m, str) and m:
+            return m
+    return ''
 
 
-def window(tokens, model, extra=()):
-    """The transcript records the base model id, never [1m], so the 1M choice comes from `extra` (the hook
-    input's model and the configured models) as well as the transcript's model name."""
+def window(tokens, model, chosen=''):
+    """The transcript records the base model id, never [1m], so the 1M choice comes from `chosen` (the hook
+    input's model, else the configured model) as well as the transcript's model name."""
     try:
         return int(os.environ['STTARK_CONTEXT_WINDOW'])
     except (KeyError, ValueError):
         pass
-    if any('[1m]' in str(n).lower() for n in (model, *extra)) or tokens > 200_000:
+    if '[1m]' in f'{model} {chosen}'.lower() or tokens > 200_000:
         return 1_000_000
     return 200_000
+
+
+def chosen_model(data):
+    cwd = data.get('cwd')
+    m = data.get('model')
+    return m if isinstance(m, str) and m else configured_model(cwd if isinstance(cwd, str) else '')
 
 
 def saved_note(cwd):
@@ -142,7 +154,7 @@ def main():
         u = None   # first prompt of a session: no transcript yet
     pct = 0
     if u:
-        pct = int(u[0] * 100 / window(u[0], u[1], [data.get('model') or ''] + configured_models(data.get('cwd') or '')))
+        pct = int(u[0] * 100 / window(u[0], u[1], chosen_model(data)))
     step = pct // 10 * 10 if pct >= 60 else 0
     fire = False
     moved = False
