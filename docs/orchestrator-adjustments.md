@@ -60,11 +60,29 @@ Decided:
 - **Agents and skills:** nothing in main or Claude Code does it.
 - **Nightly run:** parked. See NEXT.md, Later.
 
+## 6. Open items file (OPEN.md)
+
+Decided (Cole, 2026-12-02):
+- **End of turn:** with Orchestrator on, the Kit rule that gives a table of asks at every end of turn goes away. Each orchestrator message gives its answer, then ends with only a link to OPEN.md. The link text shows counts, for example "Open items: 2 questions, 1 for you".
+- **Where:** the file is `OPEN.md` at the root of the session's repo. If the session folder is not a repo, it is in the session folder. The side panel of the Claude app opens only files in the session's folder.
+- **Git:** a line in `.git/info/exclude` keeps it out of git. The Kit adds the line automatically. There is nothing to commit, and nobody else sees the file.
+- **One file for each repo:** all sessions in the repo write to it. Each item names the session that added it.
+- **Sections:** Questions for you (IDs Q1, Q2 ...), For you to do (A1 ...), Work in progress (W1 ...), and Closed (the last 10).
+- **A question has:** its ID, the question, 1 or 2 sentences of background, and a recommendation ("Rec:").
+- **IDs:** they count up for each repo and never repeat.
+- **The command:** `claude-open` adds and edits items and prints the new ID. Its data is a JSON file in the Kit's orchestrator state folder. It writes OPEN.md again from that data at each change.
+- **Answers:** Cole answers in the chat with the ID, for example "Q14: 30 days". A `UserPromptSubmit` hook finds the IDs in his message. It moves each item to Closed with his words. It uses no model.
+- **Stop hook:** a `Stop` hook stops the agent when its reply asks a question that has no Q ID in OPEN.md. It tells the agent to add the question.
+- **Capture:** OPEN.md replaces the capture into `<repo>.pending.md`. The session start restore gives the open items from OPEN.md.
+- **Phone:** `claude-link` gives a link with the Mac's Bonjour name (README item 16). Check if that link opens on the phone, and use it for the OPEN.md link only if it does.
+- **Build order:** the build starts after the no-clear branch merges. Both change the session start restore and the capture hook.
+
 ## Order of work
 
 1. At the same time, each in its own worktree: the production guard and secret scan (item 1), the parallel hook (item 2), and the /clear removal with the state restore and clean-up (items 3 and 4 together, because they touch the same files).
 2. One validator pass on each, then a merge into `orchestrator`.
 3. Cole: run the install, then remove `STTARK_CONTEXT_WINDOW` from `~/.claude/settings.json`.
+4. After the no-clear work (items 3 and 4) merges: the open items file (item 6).
 
 ## Decisions (Cole, 2026-12-02)
 
