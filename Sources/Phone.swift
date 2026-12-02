@@ -60,6 +60,11 @@ enum Phone {
         for (g, name) in groups {
             for r in snap.rows(g) { if let x = row(r, group: name, state: state) { rows.append(x) } }
         }
+        // an idle session goes up only with a message kept in the Kit in the last day (Kept): its message is why the
+        // person looks, with alerts off
+        for r in snap.rows(.idle) where r.kept.contains(where: { -$0.at.timeIntervalSinceNow < Kept.recent }) {
+            if var x = row(r, group: "idle", state: state) { x["time_at"] = time(r.kept.first?.at); rows.append(x) }
+        }
         let usage = Usage.read()
         let list = archived(state)
         let kit = cut(mac.kit, 20), zone = cut(mac.tz, 64)
@@ -72,7 +77,7 @@ enum Phone {
                 "tz": zoneLike(zone) ? zone : "UTC",
                 "account": mac.account.count >= 16 && mac.account.count <= 32 && mac.account.allSatisfy(hexDigits.contains) ? mac.account : account(""),
             ] as [String: Any],
-            "flags": ["paused": snap.paused, "credits_all": snap.creditsAll],
+            "flags": flags(snap),
             "reach": Reach.ways.filter(snap.reach.ways.contains),
             "usage": [
                 "at": time(usage.at),
@@ -85,6 +90,34 @@ enum Phone {
             "archived_rev": list?.rev ?? NSNull(),
             "archived_count": list?.items.count ?? 0,
         ]
+    }
+
+    /// Auto effort off, Use credits at the usage limit, and Reach me by's alerts off, which goes up only when it is
+    /// off (an optional field, so a server from before it still takes every other Mac's snapshot).
+    static func flags(_ snap: Inbox.Snapshot) -> [String: Any] {
+        var f: [String: Any] = ["paused": snap.paused, "credits_all": snap.creditsAll]
+        if !snap.reach.alerts { f["alerts_off"] = true }
+        return f
+    }
+
+    /// The messages kept in the Kit for a row's session in the last day (Kept), newest first, at most 3: the subject
+    /// and words a session (or the Kit) wrote to send the person, and why they did not go. Never a link or an address.
+    /// `replied`, only on a message the person answered themselves: when (never where, or what they wrote).
+    static func messages(_ r: Inbox.Row) -> [[String: Any]] {
+        r.kept.filter { -$0.at.timeIntervalSinceNow < Kept.recent }.prefix(3).map { m in
+            var x: [String: Any] = ["at": time(m.at), "subject": cut(plain(m.subject).nilIfEmpty ?? "A message"),
+                                    "text": cutText(plain(m.body), 1000), "why": cut(m.why, 80)]
+            if let at = time(m.replied) as? Int { x["replied"] = at }   // optional: a Kit from before it sends none
+            return x
+        }
+    }
+
+    /// A kept message's words as they go up: an email address as its domain (as a wait's sender), and a file or
+    /// folder path on this Mac as its own name. Links in it stay.
+    static func plain(_ s: String) -> String {
+        s.replacingOccurrences(of: #"[A-Za-z0-9._%+-]+@([A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+)"#, with: "$1", options: .regularExpression)
+            .replacingOccurrences(of: #"(?<![\w:/.~-])(?:~|/Users|/private|/var/folders|/tmp|/Volumes|/Library)(?:/[^\s/]+)*/([^\s/]+)"#,
+                                  with: "$1", options: .regularExpression)
     }
 
     /// One row of the window's Sessions page, as the phone gets it. Nil for a row with no Remote Control id (a held or
@@ -111,6 +144,7 @@ enum Phone {
             "url": link(r.url, cse: cse),
             "session": NSNull(), "background": NSNull(), "hold": NSNull(),
             "waits": r.waits.compactMap { wait($0, raw[$0.id]) }.prefix(20).map { $0 },
+            "alerts": Alerts.on(cse, in: state),
         ]
         if let s = r.session {
             x["session"] = [
@@ -126,11 +160,25 @@ enum Phone {
         if let b = r.background {
             x["background"] = ["agents": clamp(b.agents, 0, 100), "bash": clamp(b.bash, 0, 100), "what": cut(b.what), "since": time(b.since)] as [String: Any]
         }
+        let agents = self.agents(r.agents)
+        if !agents.isEmpty { x["agents"] = agents }   // optional: only a row with agents; a Kit from before it sends none
+        // the latest progress check-in of its work (Claude working only): the Kit's short note, never transcript text
+        if let n = r.checkin, !cut(n.text, 400).isEmpty, let at = time(n.at) as? Int {
+            x["checkin"] = ["note": cut(n.text, 400), "at": at] as [String: Any]
+        } else {
+            x["checkin"] = NSNull()
+        }
         if let h = r.hold {
             x["hold"] = ["hold": h.hold, "at": (1...100).contains(h.at) ? h.at : NSNull(),
                          "percent": h.percent.map { clamp($0, 0, 1000) as Any } ?? NSNull(), "limit": cut(limitName(h.limit), 60),
                          "since": time(h.since), "until": time(h.until), "agents": clamp(h.agents, 0, 100)] as [String: Any]
         }
+        let kept = messages(r)
+        if !kept.isEmpty { x["messages"] = kept }   // optional: only a row with a message kept in the last day
+        // optional: the folder's own name, never its path, as an archived session's goes up; the phone's search finds it
+        let folder = folderName(r.folder)
+        if !folder.isEmpty { x["folder"] = folder }
+        if r.archived { x["archived"] = true }   // optional: an archived session that waits; its page offers Unarchive
         switch r.target.map({ Limit.mode($0, in: state) }) ?? .follow {
         case .follow: x["limit_mode"] = ["mode": "follow", "at": NSNull()]
         case .credits: x["limit_mode"] = ["mode": "credits", "at": NSNull()]
@@ -139,15 +187,40 @@ enum Phone {
         return x
     }
 
+    /// A row's agents as the phone gets them, in the window's order (`Agents.listed`, every one): running first, the
+    /// longest running first, then finished, the newest first. At most 30. An agent whose id or start time the schema
+    /// does not take is left out, never the snapshot.
+    static func agents(_ items: [Agents.Item]) -> [[String: Any]] {
+        Agents.listed(items, open: true).rows.compactMap { a -> [String: Any]? in
+            guard let aid = id(a.id, max: 64, chars: agentIdChars), let started = time(a.started) as? Int else { return nil }
+            return ["id": aid, "type": cut(a.typeName, 60).nilIfEmpty ?? "Agent", "task": cut(a.desc),
+                    "level": levels.contains(a.level) ? a.level : NSNull(),
+                    "state": a.running ? "running" : a.lost ? "ended" : "done",
+                    "started": started, "done": a.running || a.lost ? NSNull() : time(a.done)] as [String: Any]
+        }.prefix(30).map { $0 }
+    }
+
+    /// A session's folder as the phone gets it: its own name only (`src` for /Users/name/src), cut to 80. None for the
+    /// home folder itself, whose name is the person's account on this Mac, or for no folder.
+    static func folderName(_ path: String) -> String {
+        let p = (path as NSString).standardizingPath
+        guard !p.isEmpty, p != "/", p != FileManager.default.homeDirectoryForCurrentUser.path else { return "" }
+        return cut((p as NSString).lastPathComponent.filter { !"/\\~".contains($0) }, 80)
+    }
+
     /// One wait of a row. `raw` is its entry in the state file, for the words the session gave (--what, the PR's want).
     static func wait(_ w: Waits.Wait, _ raw: [String: Any]?) -> [String: Any]? {
         guard let wid = id(w.id), waitKinds.contains(w.kind) else { return nil }
         var safe = w
         safe.from = sender(w.from)   // also in how the Kit checks it: "Your email, for mail from supplier.com, …"
+        safe.mailbox = w.mailbox.isEmpty ? "" : "A shared mailbox"   // its address stays on the Mac
         let failing = !w.failing.isEmpty
-        return ["id": wid, "kind": w.kind, "what": cut(what(w, raw)), "from": label(safe.from), "why": label(w.why),
-                "by": time(w.by), "checks": label(Inbox.checks(safe)), "failing": failing,
-                "failing_since": failing ? time(w.failingSince) : NSNull()]
+        var x: [String: Any] = ["id": wid, "kind": w.kind, "what": cut(what(w, raw)), "from": label(safe.from), "why": label(w.why),
+                                "by": time(w.by), "checks": label(Inbox.checks(safe)), "failing": failing,
+                                "failing_since": failing ? time(w.failingSince) : NSNull()]
+        // optional: the person replied in its thread themselves (when only; the thread stays on the Mac). The wait goes on
+        if let at = time(w.replied) as? Int { x["replied"] = at }
+        return x
     }
 
     /// Who an email reply is from, as the phone gets it: the domain of an address ("Dana <dana@supplier.com>" is
@@ -251,28 +324,33 @@ enum Phone {
     // MARK: usage by session
 
     /// The `usage` payload (phone/schema/usage.v1.json) for a period the server asked for: each session's share of the
-    /// person's use on this Mac in it, the biggest first, at most 100, and the rest together. Names, Remote Control
-    /// ids and numbers only: the scan's names never hold a path, a prompt or a reply. Nil for a period the contract
-    /// does not have.
+    /// person's use on this Mac in it, the biggest first, at most 100, and the rest together, with the human work each
+    /// equals and the factors of each kind of work. Names, Remote Control ids and numbers only: the scan's names never
+    /// hold a path, a prompt or a reply. Nil for a period the contract does not have.
     static func usage(period key: String, data: SessionUsage.Data = SessionUsage.read(), now: Date = Date()) -> [String: Any]? {
         guard let p = SessionUsage.Period(key: key) else { return nil }
         let span = SessionUsage.span(p, now: now)
         let r = SessionUsage.report(data, from: span.from, to: span.to)
         func pct(_ x: Double) -> Double { min(100, max(0, (r.share(x) * 1000).rounded() / 10)) }
+        func hours(_ h: Double) -> Double { min(1e7, max(0, (h * 10).rounded() / 10)) }
         let rows: [[String: Any]] = r.lines.prefix(100).map { l in
             let share = pct(l.usd)
             return ["title": cut(l.session.title).nilIfEmpty ?? "Unnamed session",
                     "cse": l.session.kind == "session" ? id(l.session.cse).map { $0 as Any } ?? NSNull() : NSNull(),
                     "share": share, "agent_share": min(share, pct(l.agents)),
-                    "last_active": time(l.session.last), "agents": clamp(l.started, 0, 1_000_000)]
+                    "last_active": time(l.session.last), "agents": clamp(l.started, 0, 1_000_000),
+                    "human_hours": hours(l.human)]
         }
         let rest = r.lines.dropFirst(100)
         return [
             "v": 1, "period": p.key, "from": span.from, "to": span.to, "at": Int(now.timeIntervalSince1970.rounded()),
             "total": ["sessions": clamp(r.lines.count, 0, 1_000_000), "tokens": min(1e15, r.tokens.rounded()),
-                      "agent_share": pct(r.agents), "usd": min(1e9, (r.usd * 100).rounded() / 100)] as [String: Any],
+                      "agent_share": pct(r.agents), "usd": min(1e9, (r.usd * 100).rounded() / 100),
+                      "human_hours": hours(r.human)] as [String: Any],
             "rows": rows,
-            "more": ["sessions": rest.count, "share": pct(rest.reduce(0) { $0 + $1.usd })] as [String: Any],
+            "more": ["sessions": rest.count, "share": pct(rest.reduce(0) { $0 + $1.usd }),
+                     "human_hours": hours(rest.reduce(0) { $0 + $1.human })] as [String: Any],
+            "factors": data.kinds.prefix(8).map { ["name": String($0.name.prefix(40)), "x": min(100, max(0, $0.x))] as [String: Any] },
         ]
     }
 
@@ -421,6 +499,20 @@ enum Phone {
         return out.trimmingCharacters(in: .whitespaces) + "…"
     }
 
+    /// A longer text (a kept message) as the schema takes it: as `cut`, but a blank line between paragraphs stays.
+    static func cutText(_ s: String, _ cap: Int) -> String {
+        let t = s.components(separatedBy: "\n\n").map { cut($0, cap) }.filter { !$0.isEmpty }.joined(separator: "\n\n")
+        guard t.unicodeScalars.count > cap else { return t }
+        var out = "", n = 0
+        for ch in t {
+            let k = ch.unicodeScalars.count
+            if n + k > cap - 1 { break }
+            out.append(ch)
+            n += k
+        }
+        return out.trimmingCharacters(in: .whitespacesAndNewlines) + "…"
+    }
+
     /// A label, or null when there is none.
     static func label(_ s: String?) -> Any {
         let t = cut(s ?? "")
@@ -436,6 +528,7 @@ enum Phone {
     static func clamp(_ n: Int, _ lo: Int, _ hi: Int) -> Int { min(hi, max(lo, n)) }
 
     static let idChars = Set("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_.:-")
+    static let agentIdChars = Set("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-")
     static let sidChars = Set("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-")
     static let hexDigits = Set("0123456789abcdef")
     static let urlChars = Set("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_./?=&%-")

@@ -90,6 +90,17 @@ export function span(sec: number): string {
   return `${days} days`;
 }
 
+/** A span in whole units, as an agent's line says it (the Mac window's
+ *  Waiting.ago): just now, 6 min, 2 hr, 3 days. */
+export function ago(sec: number): string {
+  const min = Math.floor(sec / 60);
+  if (min < 1) return 'just now';
+  if (min < 60) return `${min} min`;
+  const hr = Math.floor(min / 60);
+  if (hr < 48) return `${hr} hr`;
+  return `${Math.floor(hr / 24)} days`;
+}
+
 /** How long until t: in 5 hr 10 min, in 2 days; now when it is past. */
 export function until(t: number, now: number): string {
   if (t - now < 60) return 'now';

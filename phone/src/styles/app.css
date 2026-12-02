@@ -497,12 +497,12 @@ main:has(.strip) {
   padding: 0 0 0 12px;
   border-left: 2px solid var(--line);
 }
-.rows li {
+.rows > li {
   display: flex;
   align-items: center;
   gap: 8px;
 }
-.rows li + li {
+.rows > li + li {
   border-top: 1px solid var(--line);
 }
 .row {
@@ -550,6 +550,17 @@ main:has(.strip) {
 .lvl.manual {
   border-style: dashed;
 }
+/* A session whose alerts are off: a bell with a line through it after its
+   name; its shape says it, and words for screen readers go with it. */
+.alerts-off {
+  display: inline-flex;
+  flex: none;
+  color: var(--ink);
+}
+.alerts-off svg.i {
+  width: 16px;
+  height: 16px;
+}
 .sub {
   overflow: hidden;
   color: var(--steel);
@@ -562,8 +573,49 @@ main:has(.strip) {
   color: var(--warn-text);
   font-weight: 600;
 }
-.sub .mac {
+.sub .mac,
+.sub .rep {
   color: var(--ink);
+}
+/* A working row's latest progress check-in: its age, then the note, on one line. */
+.ck {
+  display: flex;
+  grid-column: 1 / -1;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  margin-top: -6px;
+  font-size: 14px;
+  line-height: 18px;
+}
+.ck svg.i {
+  flex: none;
+  width: 14px;
+  height: 14px;
+  color: var(--info-mark);
+}
+.ck-text {
+  overflow: hidden;
+  color: var(--ink);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ck-age {
+  color: var(--steel);
+}
+.ck-card {
+  padding: 12px;
+}
+.ck-card p {
+  margin: 0;
+  font-size: 16px;
+  line-height: 24px;
+}
+.ck-card p.ck-when {
+  margin-top: 4px;
+  color: var(--steel);
+  font-size: 14px;
+  line-height: 18px;
 }
 .folder {
   font-family: var(--font-mono);
@@ -598,11 +650,157 @@ main:has(.strip) {
 .stale .name,
 .stale .sub,
 .stale .sub .mac,
+.stale .ck-text,
+.stale .ck svg.i,
 .stale .time,
 .stale .lvl,
+.stale .alerts-off,
 .stale .grp-h,
 .stale .grp-h svg.i {
   color: var(--steel);
+}
+
+/* A session's agents, as the Mac window draws them: one step in, behind a
+   thin line; each one line: a blue dot while it runs (in ink), a check once
+   it finished (in steel), what it does, its type, its effort and its time.
+   Under a row on Sessions only the running ones; on its page every one,
+   the finished ones folded into one line when there are more than 2. */
+.ag-lines {
+  min-width: 0;
+  margin: 0;
+  padding: 0 0 0 12px;
+  border-left: 1px solid var(--gray);
+  list-style: none;
+}
+.row .ag-lines {
+  grid-column: 1 / -1;
+  margin: -4px 0 0 4px;
+}
+.sec > .ag-lines {
+  margin-left: 8px;
+}
+.ag-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.agl {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  min-height: 28px;
+  font-size: 14px;
+  line-height: 20px;
+}
+.ag-mark {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 14px;
+  height: 14px;
+  color: var(--steel);
+}
+.ag-mark .dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--info-mark);
+}
+.ag-mark svg.i {
+  width: 14px;
+  height: 14px;
+}
+.ag-task {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--ink);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ag-type {
+  flex: none;
+  color: var(--steel);
+  white-space: nowrap;
+}
+.agl .lvl {
+  line-height: 18px;
+}
+.ag-time {
+  flex: none;
+  margin-left: auto;
+  padding-left: 4px;
+  color: var(--steel);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.ag-time .short {
+  display: none;
+}
+.agl.fin .ag-task,
+.agl.fin .lvl,
+.agl.more {
+  color: var(--steel);
+}
+.agl.more {
+  padding-left: 22px;
+}
+.ag-n {
+  color: var(--steel);
+  font-size: 14px;
+  font-weight: 400;
+}
+/* "8 finished agents": opens and closes them in place. */
+.ag-fold {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-height: 44px;
+  /* 8 px from the words of the lines above and below it */
+  margin: 4px 0;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius);
+  background: none;
+  color: var(--steel);
+  font: inherit;
+  font-size: 15px;
+  font-weight: 600;
+  text-align: left;
+  cursor: pointer;
+}
+.ag-fold:hover {
+  color: var(--ink);
+}
+.ag-fold svg.i {
+  flex: none;
+  width: 14px;
+  height: 14px;
+}
+.stale .ag-task,
+.stale .agl .lvl {
+  color: var(--steel);
+}
+.stale .ag-mark .dot {
+  background: var(--steel);
+}
+.row .agl {
+  min-height: 24px;
+}
+@media (max-width: 760px) {
+  /* a narrow line: the task needs the room. Fork stays, as in the window;
+     the dot or the check says running or done. Under a row, beside its ↗,
+     the level waits for the session's page, which shows it. */
+  .ag-type:not(.fork),
+  .ag-time .long,
+  .row .agl .lvl {
+    display: none;
+  }
+  .ag-time .short {
+    display: inline;
+  }
 }
 
 /* Search on a list: a field like every field (the input itself is the
@@ -852,7 +1050,44 @@ main > div > h1.page-title,
   font-weight: 600;
   line-height: 20px;
 }
+/* A message the Kit kept instead of sending: its subject, when it came, and
+   its words with their own line breaks, wrapped to the card. */
+.msg {
+  padding: 12px;
+}
+.msg + .msg {
+  margin-top: 8px;
+}
+.msg-subj {
+  font-size: 16px;
+  font-weight: 600;
+  line-height: 20px;
+  overflow-wrap: anywhere;
+}
+.msg-at {
+  margin-top: 4px;
+  color: var(--steel);
+  font-size: 14px;
+  line-height: 18px;
+}
+.msg-text {
+  margin-top: 8px;
+  font-size: 16px;
+  line-height: 24px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+/* The person replied to it themselves: a good status chip under its words. */
+.msg-rep {
+  margin-top: 8px;
+}
 .w-by {
+  margin-top: 4px;
+  font-size: 14px;
+  line-height: 18px;
+}
+/* The person replied in the wait's thread; it still waits for the other person. */
+.w-rep {
   margin-top: 4px;
   font-size: 14px;
   line-height: 18px;
@@ -1277,6 +1512,32 @@ main > div > h1.page-title,
 }
 .bys-tot b {
   color: var(--ink);
+}
+/* The human work estimate: in ink at body size, so it reads at a glance,
+   with its ⓘ at the right. Each part stays whole when the line wraps (it
+   wraps inside only when it is wider than the line). */
+.bys-human {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  margin-top: 4px;
+}
+.bys-human p {
+  flex: 1;
+  min-width: 0;
+  color: var(--ink);
+  font-size: 16px;
+  line-height: 24px;
+}
+.bys-human p > span,
+.bys-meta > span {
+  display: inline-block;
+}
+.bys-human.stale p {
+  color: var(--steel);
+}
+.bys-meta {
+  white-space: normal;
 }
 .bys-rows {
   list-style: none;

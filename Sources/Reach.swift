@@ -17,6 +17,9 @@ enum Reach {
         var email: String
         var phone: String
         var chat: String
+        /// The Alerts switch at the top of Reach me by. Off: nothing alerts outside the Kit app; each message is kept on
+        /// its session (Kept, notify.py keep_in_kit()). The ways and their settings stay as they are.
+        var alerts = true
     }
 
     /// The address of the Claude Code login: the email default until the person sets one.
@@ -31,7 +34,23 @@ enum Reach {
         let r = state["reach"] as? [String: Any] ?? [:]
         let email = (r["email"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? loginEmail
         let ways = r["ways"] as? [String] ?? (email.lowercased().hasSuffix("@sttark.com") ? ["email"] : ["mac"])
-        return Settings(ways: ways, email: email, phone: r["phone"] as? String ?? "", chat: r["chat"] as? String ?? "")
+        return Settings(ways: ways, email: email, phone: r["phone"] as? String ?? "", chat: r["chat"] as? String ?? "",
+                        alerts: r["alerts"] as? Bool ?? true)
+    }
+
+    /// Reach me by's Alerts switch, as notify.py alerts_on() reads it: on unless the person turned it off.
+    static var alertsOn: Bool { settings().alerts }
+
+    /// The Alerts switch in Settings. Off keeps the ways, the address, the phone number and the webhook, so on brings
+    /// them back as they were.
+    static func setAlerts(_ on: Bool) {
+        save { $0["alerts"] = on }
+        note("Reach me by: alerts \(on ? "on" : "off")")
+    }
+
+    /// What happens to a session's message, for the session's panel: "tells you by Email", or that it stays here.
+    static func then(_ s: Settings) -> String {
+        s.alerts && !s.ways.isEmpty ? "tells you by \(summary(s))" : "its message stays here, on the session"
     }
 
     static func save(_ edit: @escaping (inout [String: Any]) -> Void) {
@@ -88,11 +107,13 @@ enum Reach {
     private static let work = DispatchQueue(label: "reach")
     private static var busy = false
 
-    /// Every 2 seconds: each message claude-notify left for the app.
+    /// Every 2 seconds: each message claude-notify left for the app. With alerts off (a job that came in the moment
+    /// they went off) nothing shows: notify.py keeps messages in the Kit app before they reach here.
     static func poll() {
         guard !busy, let files = try? FileManager.default.contentsOfDirectory(atPath: queue.path) else { return }
         let jobs = files.filter { $0.hasSuffix(".json") }
         guard !jobs.isEmpty else { return }
+        let alerts = alertsOn
         busy = true
         work.async {
             for name in jobs {
@@ -103,7 +124,8 @@ enum Reach {
                 try? FileManager.default.removeItem(at: u)
                 var answer: [String: [String: Any]] = [:]
                 for way in job["ways"] as? [String] ?? [] {
-                    let (ok, words) = way == "mac" ? notice(job, id: String(name.dropLast(5))) : way == "text" ? text(job) : (false, "not the app's")
+                    let (ok, words) = !alerts ? (false, "not shown: alerts are off")
+                        : way == "mac" ? notice(job, id: String(name.dropLast(5))) : way == "text" ? text(job) : (false, "not the app's")
                     answer[way] = ["ok": ok, "words": words]
                 }
                 if let out = try? JSONSerialization.data(withJSONObject: answer) {
@@ -232,6 +254,109 @@ enum Reach {
     }
 }
 
+/// Each session's alerts: off unless the person turned them on for that session, with the bell on its row in the window
+/// (or its Alerts switch) or on its page on the phone (KitActions.setAlerts). Each choice by hand, on or off, is
+/// `alerts[<cse>] = {on, at, by, title}` in the state file, by the session's Remote Control id, so it lasts through
+/// archive, unarchive, a Kit restart and a Mac restart. A session with no choice, a new one too, is off: nothing about it
+/// goes out by any Reach me by way. notify.py held() gives "this session's alerts are off", so claude-notify's message and
+/// the Kit's own (wait.py, watch.py) are kept on the session, as with Reach me by's Alerts switch off (Kept), and the
+/// Needs you reminder goes neither to this Mac nor to the phone (Waiting.notifyDue). A session with no Remote Control id
+/// has no switch, so nothing holds it back.
+enum Alerts {
+    static let key = "alerts"
+    /// The store from when a session started on: `alerts_off[<cse>]`, only the sessions turned off. migrate() moves it
+    /// to `alerts` once.
+    static let oldKey = "alerts_off"
+
+    /// A Remote Control id as the state file keys it: session_X is cse_X.
+    static func cse(_ id: String) -> String { id.hasPrefix("session_") ? "cse_" + id.dropFirst(8) : id }
+
+    /// The sessions whose alerts the person turned on, by Remote Control id.
+    static func turnedOn(_ state: [String: Any]? = nil) -> Set<String> {
+        Set(((state ?? State.read())[key] as? [String: Any] ?? [:]).compactMap { k, v in
+            (v as? [String: Any])?["on"] as? Bool == true ? k : nil
+        })
+    }
+
+    /// Whether a session's alerts are on: only when the person turned them on. A row with no Remote Control id has no
+    /// switch, so it counts as on.
+    static func on(_ id: String, in state: [String: Any]? = nil) -> Bool {
+        let c = cse(id)
+        return !c.hasPrefix("cse_") || turnedOn(state).contains(c)
+    }
+
+    /// An entry is dropped when its session was not used for this long and has no open wait, so the list stays short.
+    static let keepDays: Double = 90
+
+    /// Turns a session's alerts on or off, with who asked and the session's name then, for the log and the Events page.
+    /// The choice is kept either way; returns false (and writes no log line) when the alerts were that way already.
+    @discardableResult
+    static func set(_ id: String, on: Bool, title: String, by origin: KitActions.Origin) -> Bool {
+        let c = cse(id)
+        guard c.hasPrefix("cse_") else { return false }
+        var changed = false
+        State.change { s in
+            var all = s[key] as? [String: Any] ?? [:]
+            let was = (all[c] as? [String: Any])?["on"] as? Bool
+            guard was != on else { return }
+            changed = (was == true) != on
+            let now = Date().timeIntervalSince1970
+            all[c] = ["on": on, "at": now, "by": origin.rawValue, "title": title] as [String: Any]
+            let sessions = s["sessions"] as? [String: Any] ?? [:]
+            let waiting = Set((s["waits"] as? [String: Any] ?? [:]).values.compactMap { ($0 as? [String: Any])?["cse"] as? String })
+            for (k, v) in all where k != c && !waiting.contains(k) {
+                let used = max(Limit.num((v as? [String: Any])?["at"]) ?? 0, Limit.num((sessions[k] as? [String: Any])?["at"]) ?? 0)
+                if now - used > keepDays * 86400 { all.removeValue(forKey: k) }
+            }
+            s[key] = all
+        }
+        if changed { logLine("notify", "alerts \(on ? "on" : "off") for \(c) \"\(title)\" (\(origin.rawValue))") }
+        return changed
+    }
+
+    /// Once, at the first launch with the old store in the state (`alerts_off`: only the sessions turned off, so a
+    /// session with no entry there was on by default or turned on by hand). Its entries stay off, chosen by hand. A
+    /// session whose last change in the log is "alerts on for" was turned on by hand, so it stays on. Every other
+    /// session made no choice, so it is off from now on. Returns how many choices it kept, or nil with no old store.
+    @discardableResult
+    static func migrate(log: URL = logURL) -> (off: Int, on: Int)? {
+        guard State.read()[oldKey] != nil else { return nil }
+        // the last change of each session: "2026-11-18 10:43:21 notify alerts on for cse_01… "Name" (window)"
+        var last: [String: (on: Bool, at: Double, title: String, by: String)] = [:]
+        let text = (try? String(contentsOf: log, encoding: .utf8)) ?? ""
+        if text.contains(" alerts on for cse_") {
+            let f = DateFormatter(); f.dateFormat = "yyyy-MM-dd HH:mm:ss"
+            let re = try! NSRegularExpression(pattern: #"^(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d) notify +alerts (on|off) for (cse_\w+) "(.*)" \((window|phone)\)$"#,
+                                              options: .anchorsMatchLines)
+            let ns = text as NSString
+            for m in re.matches(in: text, range: NSRange(location: 0, length: ns.length)) {
+                let g = { (i: Int) in ns.substring(with: m.range(at: i)) }
+                last[g(3)] = (g(2) == "on", f.date(from: g(1))?.timeIntervalSince1970 ?? 0, g(4), g(5))
+            }
+        }
+        var kept = (off: 0, on: 0)
+        State.change { s in
+            guard s[oldKey] != nil else { return }
+            let old = s[oldKey] as? [String: Any] ?? [:]
+            var all = s[key] as? [String: Any] ?? [:]
+            for (c, v) in old where all[c] == nil {
+                var x = v as? [String: Any] ?? [:]
+                x["on"] = false
+                all[c] = x
+                kept.off += 1
+            }
+            for (c, l) in last where l.on && old[c] == nil && all[c] == nil {
+                all[c] = ["on": true, "at": l.at, "by": l.by, "title": l.title] as [String: Any]
+                kept.on += 1
+            }
+            s[key] = all
+            s.removeValue(forKey: oldKey)
+        }
+        logLine("notify", "alerts of each session are off unless turned on: kept \(kept.off) turned off and \(kept.on) turned on by hand")
+        return kept
+    }
+}
+
 /// Waits a session handed to the Kit with claude-wait (Resources/hooks/wait.py), so the person can archive the session.
 /// wait.py --check runs every minute and brings the session back when the thing happens or at its deadline.
 enum Waits {
@@ -246,16 +371,28 @@ enum Waits {
         var kind = ""
         var target = ""
         var from = ""
+        /// An email reply's mailbox when it is not the person's own (a shared one), its Gmail search, and how the Kit
+        /// read it last: "mail" (directly, claude-mail), "model" (a Haiku run through Workrouter) or "sign-in" (it
+        /// can't read that mailbox until someone signs in on this Mac).
+        var mailbox = ""
+        var query = ""
+        var via = ""
         /// Seconds between checks the session asked for (0: the Kit's own pace), and when it was set.
         var every: Double = 0
         var setAt: Date? = nil
         /// The session's Remote Control id and link, and a link to what it watches (a pull request).
         var cse = ""
+        /// The folder the session runs in (a full path; it stays on this Mac).
+        var folder = ""
         var sessionURL = ""
         var url = ""
         /// Why its last check failed, and since when; empty while its checks work.
         var failing = ""
         var failingSince: Date? = nil
+        /// An email reply wait whose thread the person replied in themselves (the reply watch, watch.py), and where in
+        /// words. Their own reply does not end the wait: it still waits for the other person.
+        var replied: Date? = nil
+        var repliedWhere = ""
     }
 
     static var script: String { hooksDir.appendingPathComponent("wait.py").path }
@@ -263,6 +400,10 @@ enum Waits {
 
     static func list(_ state: [String: Any] = State.read()) -> [Wait] {
         let all = state["waits"] as? [String: [String: Any]] ?? [:]
+        // a wait keeps the session's name from when it was set; show the name the session has now
+        let names = (state["sessions"] as? [String: [String: Any]] ?? [:]).compactMapValues {
+            ($0["title"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+        }
         return all.map { id, w in
             let kind = w["kind"] as? String ?? ""
             let target = w["target"] as? String ?? ""
@@ -272,22 +413,38 @@ enum Waits {
                 : kind == "check-prompt" ? "Yes to: \(target)"
                 : kind == "check-script" ? "Its check script"
                 : at.map { "Check at \(Limit.clock($0))" } ?? "A time")
-            var x = Wait(id: id, title: (w["title"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? "A session",
+            var x = Wait(id: id, title: names[w["cse"] as? String ?? ""]
+                            ?? (w["title"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? "A session",
                          what: what, why: w["why"] as? String ?? "",
                          by: Limit.num(w["by"]).map { Date(timeIntervalSince1970: $0) } ?? at,
                          back: w["stage"] as? String == "back")
             x.kind = kind
             x.target = target
             x.from = w["from"] as? String ?? ""
+            x.mailbox = w["mailbox"] as? String ?? ""
+            x.query = w["query"] as? String ?? ""
+            x.via = w["via"] as? String ?? ""
             x.every = Limit.num(w["every"]) ?? 0
             x.failing = w["failing"] as? String ?? ""
             x.failingSince = Limit.num(w["failing_since"]).map { Date(timeIntervalSince1970: $0) }
             x.setAt = Limit.num(w["set_at"]).map { Date(timeIntervalSince1970: $0) }
             x.cse = w["cse"] as? String ?? ""
+            x.folder = w["cwd"] as? String ?? ""
             x.sessionURL = w["session_url"] as? String ?? ""
             x.url = w["url"] as? String ?? ""
+            if let r = w["replied"] as? [String: Any], let at = Limit.num(r["at"]) {
+                x.replied = Date(timeIntervalSince1970: at)
+                x.repliedWhere = r["where"] as? String ?? ""
+            }
             return x
-        }.filter { !$0.back }.sorted { ($0.by ?? .distantFuture) < ($1.by ?? .distantFuture) }
+        }.filter { !$0.back }.sorted(by: before)
+    }
+
+    /// The one order of waits everywhere: deadline, then when it was set, then the session's name, then the wait's id.
+    /// The state keeps waits in a dictionary, which has no order of its own, so every key is needed for one fixed
+    /// order: with fewer, two waits with the same deadline change places from one read to the next.
+    static func before(_ a: Wait, _ b: Wait) -> Bool {
+        (a.by ?? .distantFuture, a.setAt ?? .distantFuture, a.title, a.id) < (b.by ?? .distantFuture, b.setAt ?? .distantFuture, b.title, b.id)
     }
 
     /// Every minute: the check reads each pull request with gh and the clock; no model calls.

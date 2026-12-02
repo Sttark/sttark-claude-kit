@@ -3,7 +3,9 @@
 // moved so the fixture's moment is now. MacBook Pro is live (its last_seen
 // is a day ahead, so it stays live through a long check); Mac mini went to
 // sleep when its snapshot was made. Each has its Usage by session list for
-// 7 days. Never a real person or a live server.
+// 7 days. MacBook Pro has Alerts off in Reach me by, so it sends idle
+// sessions with a kept message, and messages on a Needs you session. Never a
+// real person or a live server.
 //
 //   node test/sample.mjs <database file> [email]
 //
@@ -21,7 +23,7 @@ export const MACS = { pro: 'mac_7Hq2Lx9Kp4', mini: 'mac_2Vd8Rt5Wn1' };
  *  Mac, Mac Studio, asked from another address, so the page shows its code. */
 export const SAMPLE_LINK = { token: 'sample-link-page-made-up-for-local-runs-001', mac: 'mac_SampleStudio1', name: 'Mac Studio', code: 'KXQM', address: '203.0.113.5' };
 
-const TIME_KEYS = new Set(['at', 'time_at', 'resets', 'until', 'since', 'waiting_since', 'turn_at', 'by', 'failing_since', 'archived_at', 'last_seen', 'last_active']);
+const TIME_KEYS = new Set(['at', 'time_at', 'resets', 'until', 'since', 'waiting_since', 'turn_at', 'by', 'failing_since', 'archived_at', 'last_seen', 'last_active', 'started', 'done']);
 const DAY_KEYS = new Set(['from', 'to']);
 /** 2026-11-13 moved by delta seconds. */
 const moveDay = (day, delta) => new Date(Date.parse(`${day}T12:00:00Z`) + delta * 1000).toISOString().slice(0, 10);

@@ -20,7 +20,7 @@ final class KitWindow: NSObject, NSWindowDelegate {
     /// `sheet`: with the What's new sheet on top.
     func show(_ page: KitModel.Page = .sessions, select: String? = nil, sheet: Bool = false, controller: Controller) {
         model.controller = controller
-        model.page = page
+        model.go(page)   // a search left typed would hide the page asked for
         if let select { model.selected = select }
         model.reload()
         model.reloadFacts()
@@ -81,6 +81,8 @@ final class KitWindow: NSObject, NSWindowDelegate {
     @objc func zoomIn() { model.zoom(by: 1) }
     @objc func zoomOut() { model.zoom(by: -1) }
     @objc func actualSize() { model.zoom(by: 0) }
+    /// Edit > Search Sessions (Command-F): the top bar's search field takes the keyboard.
+    @objc func find() { model.findTick += 1 }
 
     func windowWillClose(_ notification: Notification) {
         timer?.invalidate()
@@ -106,6 +108,8 @@ final class KitWindow: NSObject, NSWindowDelegate {
         edit.addItem(withTitle: "Copy", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
         edit.addItem(withTitle: "Paste", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
         edit.addItem(withTitle: "Select All", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
+        edit.addItem(.separator())
+        edit.addItem(withTitle: "Search Sessions", action: #selector(KitWindow.find), keyEquivalent: "f").target = KitWindow.shared
         editItem.submenu = edit
         main.addItem(editItem)
         let viewItem = NSMenuItem()
@@ -122,10 +126,11 @@ final class KitWindow: NSObject, NSWindowDelegate {
 }
 
 /// Command-plus, Command-equals, Command-minus and Command-zero zoom the window, as in the Claude app, whether or
-/// not the View menu gets the keys first.
+/// not the View menu gets the keys first. Escape clears the top bar's search, wherever the keyboard is in the window.
 final class KitNSWindow: NSWindow {
     override func performKeyEquivalent(with e: NSEvent) -> Bool {
         let mods = e.modifierFlags.intersection([.command, .option, .control])
+        if KitNSWindow.clearsSearch(e, KitWindow.shared.model) { return true }
         if mods == .command, let c = e.charactersIgnoringModifiers {
             switch c {
             case "=", "+": KitWindow.shared.model.zoom(by: 1); return true
@@ -136,6 +141,14 @@ final class KitNSWindow: NSWindow {
         }
         return super.performKeyEquivalent(with: e)
     }
+
+    /// Escape, with no Command, Option or Control, while a search is typed: clears it, and the page shows again.
+    static func clearsSearch(_ e: NSEvent, _ model: KitModel) -> Bool {
+        guard e.type == .keyDown, e.keyCode == 53, e.modifierFlags.intersection([.command, .option, .control]).isEmpty,
+              !model.search.isEmpty else { return false }
+        model.clearSearch()
+        return true
+    }
 }
 
 /// What the window shows, read from the shared state. The settings run commands, so they're read off the main thread.
@@ -144,7 +157,16 @@ final class KitModel: ObservableObject {
     @Published var page: Page = .sessions
     @Published var snap = Inbox.Snapshot()
     @Published var selected: String?
+    /// The top bar's search, on every page (Search): while words are typed, the window shows what it found, over the
+    /// page it was on, which shows again when the search is cleared.
     @Published var search = ""
+    /// The session picked among what the search found: a row's id, or "archived:" and an archived session's id.
+    @Published var searchPick: String?
+    /// Edit > Search Sessions (Command-F): the search field takes the keyboard.
+    @Published var findTick = 0
+    /// The search's texts, made again after each read of the state, and what the last words found.
+    private var searchIndex: Search.Index?
+    private var foundFor: (q: String, found: Search.Found)?
     @Published var facts = MenuFacts()
     @Published var factsRead = false
     @Published var usage = Usage()
@@ -170,10 +192,10 @@ final class KitModel: ObservableObject {
     /// The session being moved now (its row id), and the one whose "close it there?" question shows.
     @Published var moving: String? = nil
     @Published var confirmMove: String? = nil
-    /// The Archived page: the list, its search, the selected session, the one being brought back, and what the last
-    /// Bring it back said (over the list, with its session's name, so Show it can open it on the Sessions page).
+    /// The Archived page: the list, the selected session, the one being unarchived, and what the last Unarchive
+    /// said (over the list, with its session's name, so Show it can open it on the Sessions page). The top bar's search
+    /// finds archived sessions too.
     @Published var archived = Archived.List()
-    @Published var archivedSearch = ""
     @Published var archivedSelected: String?
     @Published var bringing: String? = nil
     @Published var backNote: (ok: Bool, words: String, at: Date, id: String, title: String)? = nil
@@ -186,6 +208,21 @@ final class KitModel: ObservableObject {
     @Published var usageSelected: String?
     @Published var usageAll = false
     @Published var usageReading = false
+    /// The ⓘ notes that are open, by key (InfoButton and InfoNote).
+    @Published var openNotes: Set<String> = []
+    /// The sessions (row ids) whose finished agents the person opened, on the list and in the panel.
+    @Published var agentsOpen: Set<String> = []
+
+    /// A session's finished agents shown or hidden ("8 finished" under its row, or Show all in its panel).
+    func toggleAgents(_ id: String) {
+        if agentsOpen.contains(id) { agentsOpen.remove(id) } else { agentsOpen.insert(id) }
+    }
+
+    /// Whether the ⓘ note `key` is open, for an InfoButton and its InfoNote.
+    func note(_ key: String) -> Binding<Bool> {
+        Binding(get: { self.openNotes.contains(key) },
+                set: { if $0 { self.openNotes.insert(key) } else { self.openNotes.remove(key) } })
+    }
     weak var controller: Controller?
     /// A test draws the window from made-up facts and never runs a command.
     var fixedFacts: MenuFacts?
@@ -197,20 +234,75 @@ final class KitModel: ObservableObject {
         unseen = WhatsNew.unseen.count
         if selected == nil || !snap.rows.contains(where: { $0.id == selected }) { selected = snap.rows.first?.id }
         archived = Archived.read()
-        let shown = archivedRows
-        if archivedSelected == nil || !shown.contains(where: { $0.id == archivedSelected }) { archivedSelected = shown.first?.id }
+        if archivedSelected == nil || !archived.items.contains(where: { $0.id == archivedSelected }) { archivedSelected = archived.items.first?.id }
+        searchIndex = nil
+        foundFor = nil
     }
 
-    /// The archived sessions the search matches (name, folder or what it was doing), newest first.
-    var archivedRows: [Archived.Item] {
-        let words = archivedSearch.lowercased().split(separator: " ").map(String.init)
-        return archived.items.filter { x in
-            let hay = (x.title + " " + x.folderShort + " " + x.doing).lowercased()
-            return words.allSatisfy { hay.contains($0) }
+    /// The archived sessions, newest first.
+    var archivedRows: [Archived.Item] { archived.items }
+
+    // MARK: the search
+
+    /// The words of the top bar's search; none when nothing (or only spaces) is typed.
+    var searchWords: [String] { Search.words(search) }
+    /// A search is typed: the window shows what it found, over the page it was on.
+    var searching: Bool { !searchWords.isEmpty }
+
+    /// What the search finds now: the Sessions page's groups, then the archived sessions.
+    var found: Search.Found {
+        if let f = foundFor, f.q == search { return f.found }
+        let index = searchIndex ?? Search.Index(snap, archived.items)
+        searchIndex = index
+        let f = index.find(searchWords)
+        foundFor = (search, f)
+        return f
+    }
+
+    /// The session the search shows on the right: the one picked, while the search still finds it, else the first.
+    enum Picked {
+        case row(Inbox.Row), archived(Archived.Item)
+        var key: String {
+            switch self { case .row(let r): return r.id; case .archived(let x): return "archived:" + x.id }
         }
     }
+    var picked: Picked? {
+        let f = found
+        if let p = searchPick {
+            if let x = f.archived.first(where: { "archived:" + $0.id == p }) { return .archived(x) }
+            if let r = f.rows.first(where: { $0.id == p }) { return .row(r) }
+        }
+        if let r = f.groups.first?.rows.first { return .row(r) }
+        return f.archived.first.map { .archived($0) }
+    }
 
-    /// The same, by the day each was last active: "Today", "Yesterday", "Thursday, Nov 12".
+    /// The search's ×, Escape, or the page's own name in the sidebar: the page shows again, with the session picked in
+    /// the search selected on it when it lists that session.
+    func clearSearch() {
+        guard !search.isEmpty else { return }
+        switch picked {
+        case .row(let r)? where page == .sessions: selected = r.id
+        case .archived(let x)? where page == .archived: archivedSelected = x.id
+        default: break
+        }
+        search = ""
+        searchPick = nil
+    }
+
+    /// Another page from the sidebar: the search is cleared, so the page shows.
+    func go(_ p: Page) {
+        search = ""
+        searchPick = nil
+        page = p
+    }
+
+    /// A session on the Sessions page, selected in its group (Show it, after Unarchive).
+    func showOnSessions(_ id: String) {
+        go(.sessions)
+        selected = id
+    }
+
+    /// The archived sessions by the day each was last active: "Today", "Yesterday", "Thursday, Nov 12".
     var archivedDays: [(day: String, items: [Archived.Item])] {
         var out: [(day: String, items: [Archived.Item])] = []
         let cal = Calendar.current, f = DateFormatter()
@@ -264,15 +356,18 @@ final class KitModel: ObservableObject {
                 set: { d in self.setUsagePeriod(SessionUsage.Period(key: SessionUsage.span(self.usagePeriod).from + ".." + SessionUsage.day(d)) ?? .week) })
     }
 
-    /// Bring it back: the session goes back to the Claude app's list, and the Sessions page, on the same link.
+    /// Unarchive: the session goes back to the Claude app's list, and the Sessions page, on the same link, with
+    /// nothing sent to it. From the Archived page, or from an archived session that waits (its waits stay open).
     /// One that is not archived any more is in the list already, so that note is not a problem either.
-    func bringBack(_ x: Archived.Item) {
-        bringing = x.id
+    func bringBack(_ x: Archived.Item) { bringBack(id: x.id, title: x.title) }
+
+    func bringBack(id: String, title: String) {
+        bringing = id
         backNote = nil
-        KitActions.unarchive(cse: x.id, origin: .window) { [weak self] r in
+        KitActions.unarchive(cse: id, origin: .window) { [weak self] r in
             guard let self else { return }
             self.bringing = nil
-            self.backNote = (r.reason == .ok || r.reason == .gone, r.words, Date(), x.id, x.title)
+            self.backNote = (r.reason == .ok || r.reason == .gone, r.words, Date(), id, title)
             self.changed()
         }
     }
@@ -375,9 +470,15 @@ final class KitModel: ObservableObject {
         zoom = z
     }
 
-    func rows(_ g: Inbox.Group) -> [Inbox.Row] {
-        let q = search.trimmingCharacters(in: .whitespaces).lowercased()
-        return snap.rows(g).filter { q.isEmpty || $0.title.lowercased().contains(q) || $0.sub.lowercased().contains(q) }
+    func rows(_ g: Inbox.Group) -> [Inbox.Row] { snap.rows(g) }
+
+    /// A session's alerts on or off, from the bell on its row or its Alerts switch. The row shows the new state at once;
+    /// the state file then says what is so.
+    func setAlerts(_ r: Inbox.Row, on: Bool) {
+        guard let c = r.target?.cse else { return }
+        let id = Alerts.cse(c)
+        if on { snap.alertsOn.insert(id) } else { snap.alertsOn.remove(id) }
+        KitActions.setAlerts(cse: id, on: on, origin: .window) { [weak self] _ in self?.changed() }
     }
 }
 
@@ -422,6 +523,7 @@ enum K {
     static let gray = Color(nsColor: Tokens.gray), green = Color(nsColor: Tokens.green), greenText = Color(nsColor: Tokens.greenText)
     static let greenHover = Color(nsColor: Tokens.greenHover), highlight = Color(nsColor: Tokens.highlight)
     static let warnText = Color(nsColor: Tokens.warnText), warnMark = Color(nsColor: Tokens.warnMark)
+    static let goodText = Color(nsColor: Tokens.goodText)
     static let infoMark = Color(nsColor: Tokens.infoMark), track = Color(nsColor: Tokens.track)
     static let infoText = Color(nsColor: Tokens.infoText), infoSoft = Color(nsColor: Tokens.infoSoft), infoBorder = Color(nsColor: Tokens.infoBorder)
     /// Usage by session's data colors: a session's own use in the brand's blue, its agents' in a tint of it.
@@ -492,13 +594,17 @@ struct KitRoot: View {
             VStack(spacing: 0) {
                 Header(model: model)
                 Rectangle().fill(K.hair).frame(height: 1)
-                switch model.page {
-                case .sessions: SessionsPage(model: model)
-                case .archived: ArchivedPage(model: model)
-                case .usage: UsagePage(model: model)
-                case .settings: SettingsPage(model: model)
-                case .news: NewsPage(model: model)
-                case .events: EventsPage(model: model)
+                if model.searching {
+                    SearchPage(model: model)
+                } else {
+                    switch model.page {
+                    case .sessions: SessionsPage(model: model)
+                    case .archived: ArchivedPage(model: model)
+                    case .usage: UsagePage(model: model)
+                    case .settings: SettingsPage(model: model)
+                    case .news: NewsPage(model: model)
+                    case .events: EventsPage(model: model)
+                    }
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -536,9 +642,10 @@ struct Sidebar: View {
     }
 
     func nav(_ p: KitModel.Page, _ title: String, _ icon: String, badge: Int = 0, strong: Bool = false, text: String = "") -> some View {
-        let on = model.page == p
+        // while a search shows, no page is where you are; a click clears the search and opens the page
+        let on = model.page == p && !model.searching
         return Button {
-            model.page = p
+            model.go(p)
             if p == .settings { model.reloadFacts() }
             if p == .news { model.markNewsSeen() }
             if p == .events { model.readEvents() }
@@ -609,51 +716,38 @@ struct Header: View {
     var body: some View {
         HStack(spacing: 12) {
             VStack(alignment: .leading, spacing: 1) {
-                Text(title).font(K.font(15, true))
-                Text(subtitle).font(K.font(12)).foregroundColor(K.steel)
+                Text(title).font(K.font(15, true)).lineLimit(1)
+                Text(subtitle).font(K.font(12)).foregroundColor(K.steel).lineLimit(1).truncationMode(.tail)
             }
-            Spacer()
-            if model.page == .sessions || model.page == .events || model.page == .archived {
-                let text = model.page == .events ? $model.eventSearch : model.page == .archived ? $model.archivedSearch : $model.search
-                HStack(spacing: 6) {
-                    Image(systemName: "magnifyingglass").foregroundColor(K.steel)
-                    TextField(model.page == .events ? "Search events" : model.page == .archived ? "Search archived sessions" : "Search sessions",
-                              text: text).textFieldStyle(.plain).font(K.font(13))
-                    if !text.wrappedValue.isEmpty {
-                        Button { text.wrappedValue = "" } label: { Image(systemName: "xmark.circle.fill").foregroundColor(K.steel) }
-                            .buttonStyle(.plain).accessibilityLabel("Clear search")
-                    }
-                }
-                .padding(.horizontal, 8)
-                .frame(width: K.z(220), height: K.z(28))
-                .background(K.card, in: RoundedRectangle(cornerRadius: 6))
-                .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(K.gray))
-            } else if model.page == .usage {
-                // the period: a choice among a few, the chosen one in ink
-                let tags: [(SessionUsage.Period, String)] = [(.today, "Today"), (.week, "7 days"), (.month, "30 days")]
-                Segments(options: tags.map { ($0.0.key, $0.1) } + [("custom", "Custom")],
-                         value: model.usagePeriod.isCustom ? "custom" : model.usagePeriod.key) { k in
-                    if k == "custom" {
-                        let s = SessionUsage.span(model.usagePeriod)
-                        if !model.usagePeriod.isCustom { model.setUsagePeriod(.custom(s.from, s.to)) }
-                    } else if let p = SessionUsage.Period(key: k) { model.setUsagePeriod(p) }
-                }
-                .frame(width: K.z(320))
-                .accessibilityLabel("Period")
-            }
+            Spacer(minLength: 8)
+            SearchField(model: model)
         }
         .padding(.leading, K.z(20))
         .padding(.trailing, K.z(16))
         .frame(height: max(52, K.z(52)))
     }
 
+    /// A page's name, as the sidebar says it.
+    static func name(_ p: KitModel.Page) -> String {
+        switch p {
+        case .sessions: return "Sessions"; case .archived: return "Archived"; case .usage: return "Usage"; case .settings: return "Settings"
+        case .news: return "What's new"; case .events: return "Events"
+        }
+    }
+
     var title: String {
+        if model.searching { return "Search" }
         switch model.page {
         case .sessions: return "Sessions"; case .archived: return "Archived"; case .usage: return "Usage by session"; case .settings: return "Settings"
         case .news: return "What's new"; case .events: return "Events"
         }
     }
     var subtitle: String {
+        if model.searching {
+            let n = model.found.count
+            return (n == 0 ? "No session matches" : n == 1 ? "1 session matches" : "\(n) sessions match")
+                + " · Escape goes back to \(Header.name(model.page))"
+        }
         switch model.page {
         case .sessions: return model.snap.summary
         case .archived:
@@ -681,32 +775,26 @@ struct SessionsPage: View {
         HStack(spacing: 0) {
             ScrollView {
                 VStack(alignment: .leading, spacing: 0) {
-                    if let n = model.moveNote, -n.at.timeIntervalSinceNow < 300 {
-                        HStack(alignment: .top, spacing: 8) {
-                            Image(systemName: n.ok ? "checkmark.circle" : "exclamationmark.triangle")
-                                .foregroundColor(n.ok ? K.infoMark : K.warnMark)
-                            Text(n.words).font(K.font(12.5)).fixedSize(horizontal: false, vertical: true)
-                            Spacer(minLength: 4)
-                            Button { model.moveNote = nil } label: { Image(systemName: "xmark") }
-                                .buttonStyle(.borderless).help("Hide this message.")
-                        }
-                        .padding(10)
-                        .background(K.wash, in: RoundedRectangle(cornerRadius: 6))
-                        .padding(.top, 10)
-                    }
+                    MoveNote(model: model)
                     let groups = Inbox.Group.allCases.filter { !model.rows($0).isEmpty }
                     if groups.isEmpty {
-                        Text(model.search.isEmpty ? "No sessions in the last 12 hours." : "No session matches \"\(model.search)\".")
+                        Text("No sessions in the last 12 hours.")
                             .foregroundColor(K.steel).padding(.top, 24).padding(.leading, 8)
                     }
                     ForEach(groups, id: \.self) { g in
                         GroupHeader(group: g, count: model.rows(g).count)
-                        ForEach(Array(model.rows(g).enumerated()), id: \.element.id) { i, r in
-                            if i > 0 && r.id != model.selected && model.rows(g)[i - 1].id != model.selected {
-                                Hairline().padding(.horizontal, 10)
-                            } else if i > 0 { Color.clear.frame(height: 1) }
-                            RowView(row: r, selected: r.id == model.selected).onTapGesture { model.selected = r.id }
+                        VStack(alignment: .leading, spacing: 0) {
+                            ForEach(Array(model.rows(g).enumerated()), id: \.element.id) { i, r in
+                                if i > 0 && r.id != model.selected && model.rows(g)[i - 1].id != model.selected {
+                                    Hairline().padding(.horizontal, 10)
+                                } else if i > 0 { Color.clear.frame(height: 1) }
+                                RowView(row: r, selected: r.id == model.selected, alerts: model.snap.alerts(r),
+                                        reach: model.snap.reach, setAlerts: { on in model.setAlerts(r, on: on) },
+                                        agentsOpen: model.agentsOpen.contains(r.id), toggleAgents: { model.toggleAgents(r.id) })
+                                    .onTapGesture { model.selected = r.id }
+                            }
                         }
+                        .underHeading()
                     }
                 }
                 .padding(.horizontal, 16)
@@ -725,73 +813,299 @@ struct SessionsPage: View {
     }
 }
 
+/// What the last Move to Remote Control said, over the session list, for 5 minutes or until hidden.
+struct MoveNote: View {
+    @ObservedObject var model: KitModel
+    var body: some View {
+        if let n = model.moveNote, -n.at.timeIntervalSinceNow < 300 {
+            HStack(alignment: .top, spacing: 8) {
+                Image(systemName: n.ok ? "checkmark.circle" : "exclamationmark.triangle")
+                    .foregroundColor(n.ok ? K.infoMark : K.warnMark)
+                Text(n.words).font(K.font(12.5)).fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 4)
+                Button { model.moveNote = nil } label: { Image(systemName: "xmark") }
+                    .buttonStyle(.borderless).help("Hide this message.")
+            }
+            .padding(10)
+            .background(K.wash, in: RoundedRectangle(cornerRadius: 6))
+            .padding(.top, 10)
+        }
+    }
+}
+
+/// What the last Unarchive said, over the list, for 5 minutes or until hidden; Show it opens the session on the
+/// Sessions page.
+struct BackNote: View {
+    @ObservedObject var model: KitModel
+    var body: some View {
+        if let n = model.backNote, -n.at.timeIntervalSinceNow < 300 {
+            HStack(alignment: .top, spacing: 8) {
+                Image(systemName: n.ok ? "checkmark.circle" : "exclamationmark.triangle").foregroundColor(n.ok ? K.infoMark : K.warnMark)
+                (Text(n.title).font(K.font(12.5, true)) + Text(": " + n.words).font(K.font(12.5))).fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 4)
+                if n.ok && model.snapHas(n.id) {
+                    Button("Show it") { model.showOnSessions(n.id) }
+                        .controlSize(.small).help("Opens it on the Sessions page.")
+                }
+                Button { model.backNote = nil } label: { Image(systemName: "xmark") }
+                    .buttonStyle(.borderless).help("Hide this message.")
+            }
+            .padding(10)
+            .background(K.wash, in: RoundedRectangle(cornerRadius: 6))
+            .padding(.top, 10)
+        }
+    }
+}
+
 struct GroupHeader: View {
     let group: Inbox.Group
     let count: Int
     var body: some View {
         ListHeader(icon: group.symbol, title: group.title, count: count, column: group.column,
-                   color: group == .needs ? K.warnMark : group == .working ? K.infoMark : K.steel)
+                   color: group == .needs ? K.warnMark : group == .working ? K.infoMark : K.steel, trailing: RowView.afterTime)
     }
 }
 
-/// A list's group heading: its icon, its name and count, and the time column's name on the right.
+/// A list's group heading: its icon, its name and count, and the time column's name on the right. `trailing`: how far
+/// the rows' time ends from their right edge when they have a column after it (the Sessions page's alerts bell), so the
+/// name stays over the time. The icon has a column of its own, so every heading's name starts at the same place, and
+/// the group's rows sit one step in (`underHeading()`), their names under the heading's name.
 struct ListHeader: View {
     let icon: String
     let title: String
     let count: Int
     let column: String
     var color = K.steel
+    var trailing: CGFloat = 0
     var body: some View {
         HStack(spacing: 6) {
             Image(systemName: icon).font(.system(size: 12 * K.zoom, weight: .medium)).foregroundColor(color)
+                .frame(width: ListHeader.iconColumn)
             Text(title).font(K.font(12, true))
             Text("\(count)").font(K.font(12))
             Spacer()
             Text(column).font(K.font(12))
+            if trailing > 14 { Color.clear.frame(width: trailing - 14, height: 1) }   // less this row's padding and spacing
         }
         .foregroundColor(K.steel)
-        .padding(.horizontal, 8)
+        .padding(.horizontal, ListHeader.edge)
         .padding(.top, 14)
         .padding(.bottom, 4)
     }
+
+    static var iconColumn: CGFloat { K.z(16) }
+    static let edge: CGFloat = 8
+    /// How far a group's rows sit in from its heading: a row's name (after the row's own padding, `RowView.lead`) starts
+    /// under the heading's name, past its icon.
+    static var indent: CGFloat { edge + iconColumn + 6 - RowView.lead }
+}
+
+extension View {
+    /// A group's rows, one step in from its heading (ListHeader.indent); the right edge stays, so the time column
+    /// stays under the heading's column name.
+    func underHeading() -> some View { padding(.leading, ListHeader.indent) }
 }
 
 struct LevelChip: View {
     let level: String
     let manual: Bool
+    /// A finished agent's level: its words in steel, as the rest of its row.
+    var dim = false
+    /// Its tip, when it is not a session's (an agent's level).
+    var tip: String? = nil
     var body: some View {
         Text(levelNames[level] ?? level).font(K.font(12, true))
+            .foregroundColor(dim ? K.steel : K.ink)
             .padding(.horizontal, 6).frame(height: 17)
             .overlay(Capsule().strokeBorder(K.gray, style: StrokeStyle(lineWidth: 1, dash: manual ? [2, 2] : [])))
-            .help(manual ? "Manual: you set this level" : "Auto: Claude picks the level")
+            .help(tip ?? (manual ? "Manual: you set this level" : "Auto: Claude picks the level"))
     }
 }
 
 struct RowView: View {
     let row: Inbox.Row
     let selected: Bool
+    /// The session's alerts: on or off, with the bell at the row's end that turns them off or on in one click; nil
+    /// for a row with no Remote Control id, which has no bell. `reach`: Reach me by's settings, for the bell's tip.
+    var alerts: Bool? = nil
+    var reach: Reach.Settings? = nil
+    var setAlerts: (Bool) -> Void = { _ in }
+    /// The session's finished agents are open under it ("8 finished"), and the click that opens or closes them.
+    var agentsOpen = false
+    var toggleAgents: () -> Void = {}
+
+    /// What the bell's tip says: the state, where messages go, and what a click does.
+    static func tip(on: Bool, reach: Reach.Settings?) -> String {
+        guard on else { return "Alerts off: nothing about this session goes out. Its messages stay here, on the session. Click to turn them on." }
+        if let r = reach, !r.alerts { return "Alerts on for this session, but off for every session in Settings. Click to turn this session's off." }
+        if let r = reach, !r.ways.isEmpty { return "Alerts on: this session can reach you by \(Reach.summary(r)). Click to turn them off." }
+        return "Alerts on: this session can reach you. Click to turn them off."
+    }
+
+    /// The bell's column, the space before it, the row's padding after it, and so how far the time ends from the right.
+    static var bellColumn: CGFloat { K.z(26) }
+    static var bellGap: CGFloat { K.z(4) }
+    static var edge: CGFloat { K.z(4) }
+    static var afterTime: CGFloat { bellGap + bellColumn + edge }
+    /// The row's padding before its name (ArchivedRow's too).
+    static var lead: CGFloat { K.z(10) }
+
     var body: some View {
-        HStack(spacing: 12) {
-            VStack(alignment: .leading, spacing: 2) {
-                HStack(spacing: 6) {
-                    Text(row.title).font(K.font(13.5, true)).lineLimit(1)
-                    if let s = row.session, row.group == .working || row.group == .idle, levelNames[s.level] != nil {
-                        LevelChip(level: s.level, manual: s.manual)
+        VStack(alignment: .leading, spacing: 2) {
+            HStack(spacing: RowView.bellGap) {
+                HStack(spacing: 12) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        HStack(spacing: 6) {
+                            Text(row.title).font(K.font(13.5, true)).lineLimit(1)
+                            if let s = row.session, row.group == .working || row.group == .idle, levelNames[s.level] != nil {
+                                LevelChip(level: s.level, manual: s.manual)
+                            }
+                        }
+                        // "You replied 2:30 PM" first: the person answered the row's item themselves (a kept message
+                        // is handled; a wait still waits for the other person), so it shows before the line is cut
+                        (Text(row.replied.map { Kept.youReplied($0) + " · " } ?? "").foregroundColor(K.ink)
+                         + Text(row.sub) + Text(row.subStrong.isEmpty ? "" : " · ") + Text(row.subStrong).foregroundColor(row.subWarn ? K.warnText : K.ink))
+                            .font(K.font(12)).foregroundColor(K.steel).lineLimit(1).truncationMode(.tail)
                     }
+                    Spacer(minLength: 8)
+                    Text(row.time).font(K.font(12, row.late)).foregroundColor(row.late ? K.warnText : K.steel)
                 }
-                (Text(row.sub) + Text(row.subStrong.isEmpty ? "" : " · ") + Text(row.subStrong).foregroundColor(row.subWarn ? K.warnText : K.ink))
-                    .font(K.font(12)).foregroundColor(K.steel).lineLimit(1).truncationMode(.tail)
+                .accessibilityElement(children: .combine)
+                .accessibilityAddTraits(selected ? [.isButton, .isSelected] : .isButton)
+                // the session's alerts, beside its time: one click turns them off or on
+                if let on = alerts {
+                    Button { setAlerts(!on) } label: {
+                        Image(systemName: on ? "bell" : "bell.slash")
+                            .font(.system(size: 12.5 * K.zoom, weight: on ? .regular : .semibold))
+                            .foregroundColor(on ? K.steel : K.ink)
+                            .frame(width: RowView.bellColumn, height: RowView.bellColumn)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .help(RowView.tip(on: on, reach: reach))
+                    .accessibilityLabel(on ? "Alerts on" : "Alerts off")
+                    .accessibilityHint(on ? "Turns this session's alerts off." : "Turns this session's alerts on.")
+                } else {
+                    Color.clear.frame(width: RowView.bellColumn, height: 1)
+                }
             }
-            Spacer(minLength: 8)
-            Text(row.time).font(K.font(12, row.late)).foregroundColor(row.late ? K.warnText : K.steel)
+            // the latest check-in under both, the row's whole width, so more of the note shows
+            if let n = row.checkin { CheckinLine(note: n) }
+            // its agents, one step in, behind a thin line
+            if !row.agents.isEmpty { AgentLines(agents: row.agents, open: agentsOpen, toggle: toggleAgents) }
         }
-        .padding(.horizontal, K.z(10))
+        .padding(.leading, RowView.lead)
+        .padding(.trailing, RowView.edge)
         .padding(.vertical, K.z(6))
         .frame(minHeight: K.z(44))
         .background(selected ? K.wash : .clear, in: RoundedRectangle(cornerRadius: 6))
         .contentShape(Rectangle())
+    }
+}
+
+/// A working session's latest progress check-in on its row: its age, then the note, on one line.
+struct CheckinLine: View {
+    let note: Checkins.Note
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 5) {
+            Image(systemName: "text.bubble").font(.system(size: 11 * K.zoom)).foregroundColor(K.infoMark)
+            (Text(note.age + ": ").foregroundColor(K.steel) + Text(note.text).foregroundColor(K.ink))
+                .font(K.font(12)).lineLimit(1).truncationMode(.tail)
+        }
+        .help(note.text)
+    }
+}
+
+/// A session's agents under its row, one step in, behind a thin line: each running agent, then the finished ones in
+/// steel. More than Agents.inline finished show as one row, "8 finished agents", that opens them. In a narrow list the
+/// agents' types go first, for every row at once (each row's tip still says it), so the tasks show; "Fork" stays. In a
+/// narrower one the times go short too ("31 min", "32 min ago"), and a task that still has no room is cut.
+struct AgentLines: View {
+    let agents: [Agents.Item]
+    let open: Bool
+    var toggle: () -> Void = {}
+    var body: some View {
+        ViewThatFits(in: .horizontal) {
+            lines(types: true, whole: true)
+            lines(types: false, whole: true)
+            lines(types: false, whole: false, short: true)
+        }
+        .padding(.leading, K.z(4))
+        .padding(.trailing, RowView.bellGap + RowView.bellColumn)
+        .padding(.top, K.z(2))
+    }
+
+    func lines(types: Bool, whole: Bool, short: Bool = false) -> some View {
+        let l = Agents.listed(agents, open: open)
+        return VStack(alignment: .leading, spacing: 0) {
+            ForEach(l.rows.filter(\.running)) { AgentLine(agent: $0, type: types, whole: whole, short: short) }
+            if let n = l.finished {
+                Button(action: toggle) {
+                    HStack(spacing: 6) {
+                        Image(systemName: open ? "chevron.down" : "chevron.right")
+                            .font(.system(size: 9 * K.zoom, weight: .semibold)).foregroundColor(K.steel).frame(width: K.z(10))
+                        Text("\(n) finished agents").font(K.font(12.5)).foregroundColor(K.steel).fixedSize()
+                        Spacer(minLength: 8)
+                    }
+                    .frame(minHeight: K.z(22))
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help(open ? "Hides the finished agents." : "Shows the finished agents.")
+                .accessibilityLabel("\(n) finished agents")
+                .accessibilityHint(open ? "Hides them." : "Shows them.")
+            }
+            ForEach(l.rows.filter { !$0.running }) { AgentLine(agent: $0, type: types, whole: whole, short: short) }
+        }
+        .padding(.leading, K.z(8))
+        .overlay(alignment: .leading) { Rectangle().fill(K.gray).frame(width: 1) }
+    }
+}
+
+/// One agent under its session: running (a blue dot) or finished (a check, in steel), what it does, its type ("Fork" for
+/// a fork; `type` false leaves out any other type), its level as the session rows show theirs, and how long it runs or
+/// how long ago it finished. `whole`: its task is never cut, so the row fits only where all of it shows. `short`: the
+/// time without "running" or "done"; the dot or the check still says which.
+struct AgentLine: View {
+    let agent: Agents.Item
+    var type = true
+    var whole = false
+    var short = false
+    var body: some View {
+        let dim = !agent.running
+        HStack(spacing: 6) {
+            AgentMark(agent: agent)
+            Text(agent.desc.isEmpty ? agent.typeName : agent.desc).font(K.font(12.5))
+                .foregroundColor(dim ? K.steel : K.ink).lineLimit(1).truncationMode(.tail)
+                .fixedSize(horizontal: whole, vertical: false)
+            if (type || agent.isFork) && !agent.desc.isEmpty {
+                Text(agent.typeName).font(K.font(12)).foregroundColor(K.steel).lineLimit(1).fixedSize()
+            }
+            if agent.levelName != nil {
+                LevelChip(level: agent.level, manual: false, dim: dim, tip: agent.tip).fixedSize()
+            }
+            Spacer(minLength: 8)
+            Text(short ? agent.shortTime : agent.timeWords).font(K.font(12)).foregroundColor(K.steel).fixedSize()
+        }
+        .frame(minHeight: K.z(22))
+        .help(agent.tip)
         .accessibilityElement(children: .combine)
-        .accessibilityAddTraits(selected ? [.isButton, .isSelected] : .isButton)
+    }
+}
+
+/// A running agent's blue dot, or a finished one's check.
+struct AgentMark: View {
+    let agent: Agents.Item
+    var body: some View {
+        Group {
+            if agent.running {
+                Circle().fill(K.infoMark).frame(width: K.z(6), height: K.z(6))
+            } else {
+                Image(systemName: "checkmark").font(.system(size: 9 * K.zoom, weight: .semibold)).foregroundColor(K.steel)
+            }
+        }
+        .frame(width: K.z(10))
+        .accessibilityLabel(agent.running ? "Running" : "Finished")
     }
 }
 
@@ -816,10 +1130,14 @@ struct DetailView: View {
                     }
                 }
                 facts
+                if let n = row.checkin { checkin(n) }
+                messages
                 waitList
                 actions
                 if let s = row.session, row.wait == nil { effort(s) }
+                if !row.agents.isEmpty { agents(row.agents) }
                 if let t = row.target { usage(t) }
+                if let on = model.snap.alerts(row) { alerts(on) }
             }
             .padding(K.z(16))
             .textSelection(.enabled)
@@ -865,18 +1183,15 @@ struct DetailView: View {
         case .waits:
             if row.waits.count > 1, let w = row.wait {
                 p.append(("Waits on", Inbox.waitsWords(row.waits) + ". It comes back when any one ends, at a reply or at its deadline."))
-                let ways = Reach.summary(model.snap.reach)
-                p.append(("Then", w.cse.isEmpty ? "You get a message by \(ways); open the session yourself."
-                                                : "Comes back to your list; tells you by \(ways)."))
+                p.append(("Then", DetailView.then(w, model.snap.reach, alerts: model.snap.alerts(row) ?? true)))
             } else if let w = row.wait {
                 p.append(("Waits on", w.what + (w.from.isEmpty ? "" : ", from \(w.from)")))
+                if let r = w.replied { p.append(("You replied", DetailView.repliedWords(r))) }
                 if let by = w.by { p.append(("Deadline", Inbox.longDay(by))) }
                 if !w.why.isEmpty { p.append(("Why then", w.why)) }
                 p.append(("Kit checks", Inbox.checks(w)))
                 if !w.failing.isEmpty { p.append(("Check failing", DetailView.failingWords(w))) }
-                let ways = Reach.summary(model.snap.reach)
-                p.append(("Then", w.cse.isEmpty ? "You get a message by \(ways); open the session yourself."
-                                                : "Comes back to your list; tells you by \(ways)."))
+                p.append(("Then", DetailView.then(w, model.snap.reach, alerts: model.snap.alerts(row) ?? true)))
             }
         case .held:
             if let h = row.hold {
@@ -899,12 +1214,68 @@ struct DetailView: View {
                 p.append(("Last active", "\(Waiting.ago(x.last)) ago, at \(Limit.clock(x.last))"))
             }
         }
+        // the folder it works in, which the search finds it by (On this Mac only has it above)
+        if row.group != .local, !row.folder.isEmpty { p.append(("Folder", row.folderShort)) }
         return p
+    }
+
+    /// What happens when a wait ends: the session comes back and tells the person the ways checked, or, with alerts
+    /// off (for every session, or this session's own), its message stays on the session here.
+    static func then(_ w: Waits.Wait, _ r: Reach.Settings, alerts: Bool = true) -> String {
+        let out = r.alerts && !r.ways.isEmpty
+        if w.cse.isEmpty {
+            return out ? "You get a message by \(Reach.summary(r)); open the session yourself."
+                       : "The Kit keeps its message here; open the session yourself."
+        }
+        if !alerts { return "Comes back to your list; its alerts are off, so its message stays here, on the session." }
+        return "Comes back to your list; " + Reach.then(r) + "."
+    }
+
+    /// An email reply wait whose thread the person replied in: when, and that the wait goes on. Their own reply does
+    /// not end it; the other person's reply, or the deadline, does.
+    static func repliedWords(_ at: Date) -> String {
+        Limit.clock(at) + ", in its thread. It still waits for their reply, until its deadline."
     }
 
     /// "Since 8:01 AM: the Workrouter connector did not load … The Kit tries again every 10 min."
     static func failingWords(_ w: Waits.Wait) -> String {
         (w.failingSince.map { "Since \(Limit.clock($0)): " } ?? "") + w.failing + ". The Kit tries again every 10 min; the deadline still brings the session back."
+    }
+
+    /// Messages kept in the Kit for this session (Kept): what it, or the Kit for it, would have sent you with alerts on.
+    /// The newest 5 of the last 7 days; the Events page has each one too. Not a warning: alerts off is a choice.
+    @ViewBuilder var messages: some View {
+        if let newest = row.kept.first {
+            VStack(alignment: .leading, spacing: 6) {
+                Text("Messages").font(K.font(12.5, true))
+                ForEach(row.kept.prefix(5)) { m in
+                    Box {
+                        VStack(alignment: .leading, spacing: 4) {
+                            HStack(alignment: .firstTextBaseline) {
+                                Text(m.subject).font(K.font(12.5, true)).fixedSize(horizontal: false, vertical: true)
+                                Spacer(minLength: 6)
+                                Text(Inbox.day(m.at)).font(K.font(12)).foregroundColor(K.steel)
+                            }
+                            Text(m.body).font(K.font(12.5)).fixedSize(horizontal: false, vertical: true)
+                            if !m.link.isEmpty, let u = URL(string: m.link) {
+                                Link(destination: u) { Text(m.link).font(K.font(12)).underline().foregroundColor(K.ink).lineLimit(1).truncationMode(.middle) }
+                            }
+                            // the person answered it themselves, where it is about: it is handled
+                            if let r = m.replied {
+                                StatusChip(text: Kept.youReplied(r), good: true)
+                                    .help(Kept.repliedTip(m.repliedWhere))
+                                    .padding(.top, 2)
+                            }
+                        }
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 7)
+                    }
+                }
+                Text(Kept.notSent(newest.why) + (row.kept.count > 5 ? " \(row.kept.count - 5) older ones are on the Events page." : " Each one is on the Events page too."))
+                    .font(K.font(12)).foregroundColor(K.steel).fixedSize(horizontal: false, vertical: true)
+            }
+            .padding(.top, 16)
+        }
     }
 
     /// A session with several waits: each one, with its deadline, its reason and how the Kit checks it.
@@ -921,6 +1292,9 @@ struct DetailView: View {
                         }
                         if let by = w.by {
                             Text("Deadline " + Inbox.longDay(by)).font(K.font(12.5)).foregroundColor(by < Date() ? K.warnText : K.ink)
+                        }
+                        if let r = w.replied {
+                            Text("You replied " + DetailView.repliedWords(r)).font(K.font(12.5)).fixedSize(horizontal: false, vertical: true)
                         }
                         if !w.why.isEmpty { Text(w.why).font(K.font(12)).foregroundColor(K.steel).fixedSize(horizontal: false, vertical: true) }
                         Text(Inbox.checks(w)).font(K.font(12)).foregroundColor(K.steel).fixedSize(horizontal: false, vertical: true)
@@ -940,10 +1314,16 @@ struct DetailView: View {
         if let w = row.wait {
             VStack(alignment: .leading, spacing: 8) {
                 HStack(spacing: 8) {
-                    Button("Bring it back now") { KitActions.bringBack(wait: w.id, origin: .window) { _ in model.changed() } }
-                        .help("Brings the session back to your list now, and it tells you where it stands.")
-                    Button("Stop waiting") { KitActions.stopWaits((row.waits.isEmpty ? [w] : row.waits).map(\.id), origin: .window) { _ in model.changed() } }
-                        .help(row.waits.count > 1 ? "Drops all its waits. The session stays where it is." : "Drops this wait. The session stays where it is.")
+                    if row.archived {
+                        Button(model.bringing == w.cse ? "Unarchiving…" : "Unarchive") { model.bringBack(id: w.cse, title: row.title) }
+                            .disabled(model.bringing != nil)
+                            .help("Puts the session back in your list and sends it nothing. The Kit still watches for its waits.")
+                    }
+                    Button("Stop watching") { KitActions.stopWaits((row.waits.isEmpty ? [w] : row.waits).map(\.id), origin: .window) { _ in model.changed() } }
+                        .help("The Kit stops watching for " + (row.waits.count > 1 ? "all its waits" : "this wait") + ". It sends the session nothing.")
+                }
+                if let n = model.backNote, n.id == w.cse, -n.at.timeIntervalSinceNow < 300 {
+                    Text(n.words).font(K.font(12.5)).foregroundColor(n.ok ? K.ink : K.warnText).fixedSize(horizontal: false, vertical: true)
                 }
                 if w.kind == "pr", !w.url.isEmpty {
                     Button { Waiting.open(w.url) } label: { Label("Open the pull request", systemImage: "arrow.up.right").labelStyle(TrailingIcon()) }
@@ -1002,6 +1382,26 @@ struct DetailView: View {
         }
     }
 
+    /// A working session's latest progress check-in, whole, with when the Kit wrote it.
+    func checkin(_ n: Checkins.Note) -> some View {
+        let ago = Waiting.ago(n.at)
+        return VStack(alignment: .leading, spacing: 6) {
+            HStack(alignment: .firstTextBaseline) {
+                Text("Last check-in").font(K.font(12.5, true))
+                Spacer()
+                Text((ago == "just now" ? "Just now" : ago + " ago") + ", at " + Limit.clock(n.at)).font(K.font(12)).foregroundColor(K.steel)
+            }
+            Box {
+                Text(n.text).font(K.font(12.5)).fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 10).padding(.vertical, 7)
+            }
+            Text("A new one every 15 min while the work runs. Each one is also on the Events page.")
+                .font(K.font(12)).foregroundColor(K.steel).fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(.top, 20)
+    }
+
     func effort(_ s: Session) -> some View {
         let auto = Binding<Bool>(get: { !s.manual }, set: { on in
             KitActions.setAuto(cse: s.id, on: on, origin: .window) { _ in
@@ -1034,6 +1434,55 @@ struct DetailView: View {
         .padding(.top, 20)
     }
 
+    /// The session's agents: each one's level, whether it runs, and why it has that level. Running ones first, then the
+    /// newest finished (5, or all of them once opened).
+    func agents(_ all: [Agents.Item]) -> some View {
+        let open = model.agentsOpen.contains(row.id)
+        let run = all.filter(\.running), fin = all.filter { !$0.running }
+        let rows = run + (open ? fin : Array(fin.prefix(5)))
+        return VStack(alignment: .leading, spacing: 6) {
+            HStack(alignment: .firstTextBaseline) {
+                Text("Agents").font(K.font(12.5, true))
+                Spacer()
+                Text(Agents.counts(all)).font(K.font(12)).foregroundColor(K.steel)
+            }
+            Box {
+                ForEach(Array(rows.enumerated()), id: \.element.id) { i, a in
+                    if i > 0 { Hairline() }
+                    VStack(alignment: .leading, spacing: 3) {
+                        HStack(alignment: .firstTextBaseline, spacing: 6) {
+                            AgentMark(agent: a)
+                            Text(a.desc.isEmpty ? a.typeName : a.desc).font(K.font(12.5, true))
+                                .foregroundColor(a.running ? K.ink : K.steel).fixedSize(horizontal: false, vertical: true)
+                            Spacer(minLength: 6)
+                            if a.levelName != nil { LevelChip(level: a.level, manual: false, dim: !a.running, tip: a.tip).fixedSize() }
+                        }
+                        Text(a.typeName + " · " + (a.lost ? "ended; the Kit did not see when" : a.timeWords)).font(K.font(12)).foregroundColor(K.steel)
+                            .padding(.leading, K.z(16))
+                        if !a.why.isEmpty {
+                            Text(a.why).font(K.font(12)).fixedSize(horizontal: false, vertical: true)
+                                .padding(.leading, K.z(16))
+                        }
+                    }
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 7)
+                    .help(a.tip)
+                }
+                if fin.count > 5 {
+                    Hairline()
+                    Button(open ? "Show the newest 5 finished" : "Show all \(fin.count) finished") { model.toggleAgents(row.id) }
+                        .controlSize(.small)
+                        .padding(.horizontal, 10).padding(.vertical, 7)
+                }
+            }
+            Text(all.contains(where: \.isFork)
+                 ? "A fork always runs at the session's level, also when that level changes. The Kit stops forks, except while Auto effort is off or the session is on Manual. Every other agent keeps the level it starts with until it ends."
+                 : "Each agent keeps the level it starts with until it ends, also when the session's level changes.")
+                .font(K.font(12)).foregroundColor(K.steel).fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(.top, 20)
+    }
+
     func usage(_ t: Limit.Target) -> some View {
         let mode = Limit.mode(t)
         var choices = Limit.holdChoices
@@ -1053,6 +1502,31 @@ struct DetailView: View {
             .labelsHidden()
             .pickerStyle(.menu)
             Text(usageWords(mode)).font(K.font(12)).foregroundColor(K.steel).fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(.top, 20)
+    }
+
+    /// The session's alerts, the same switch as the bell on its row: on, it reaches the person the Reach me by ways; off,
+    /// nothing about it goes out.
+    func alerts(_ on: Bool) -> some View {
+        let pick = Binding<Bool>(get: { on }, set: { model.setAlerts(row, on: $0) })
+        let ways = model.snap.reach.ways
+        return VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Label { Text("Alerts").font(K.font(12.5, true)) } icon: {
+                    Image(systemName: on ? "bell" : "bell.slash").font(.system(size: 12 * K.zoom)).foregroundColor(on ? K.steel : K.ink)
+                }
+                Spacer()
+                Toggle(isOn: pick) { Text(on ? "On" : "Off").font(K.font(12.5)) }
+                    .toggleStyle(.switch).controlSize(.mini)
+                    .accessibilityLabel("Alerts")
+                    .help(on ? "Turn off to keep this session's messages here, on the session." : "Turn on to let this session reach you the ways set under Reach me by.")
+            }
+            Text(!on ? "Off, as each session starts: nothing about it goes out, not even a Needs you reminder. Its messages stay here, on the session."
+                 : !model.snap.reach.alerts ? "On, but Alerts are off for every session under Reach me by in Settings, so its messages stay here."
+                 : ways.isEmpty ? "On, but no way is checked under Reach me by in Settings."
+                 : "On: it reaches you by \(Reach.summary(model.snap.reach)), as set under Reach me by in Settings.")
+                .font(K.font(12)).foregroundColor(K.steel).fixedSize(horizontal: false, vertical: true)
         }
         .padding(.top, 20)
     }
@@ -1102,10 +1576,12 @@ struct TrailingIcon: LabelStyle {
 struct StatusChip: View {
     let text: String
     var warn = false
+    /// A thing that is done, such as a message the person replied to: the good status's dot and words.
+    var good = false
     var body: some View {
         HStack(spacing: 6) {
-            Circle().fill(warn ? K.warnMark : K.gray).frame(width: 6, height: 6)
-            Text(text).font(K.font(12, true)).foregroundColor(warn ? K.warnText : K.steel).lineLimit(1)
+            Circle().fill(warn ? K.warnMark : good ? K.goodText : K.gray).frame(width: 6, height: 6)
+            Text(text).font(K.font(12, true)).foregroundColor(warn ? K.warnText : good ? K.goodText : K.steel).lineLimit(1)
         }
         .padding(.horizontal, 9)
         .frame(height: 22)
@@ -1139,32 +1615,132 @@ struct Segments: View {
     }
 }
 
+// MARK: search
+
+/// The top bar's search, on every page: every session, archived ones too (Search). Its × and Escape clear it, and the
+/// page it was on shows again; Edit > Search Sessions (Command-F) gives it the keyboard.
+struct SearchField: View {
+    @ObservedObject var model: KitModel
+    @FocusState private var focused: Bool
+    var body: some View {
+        HStack(spacing: 6) {
+            Image(systemName: "magnifyingglass").foregroundColor(K.steel)
+            TextField("Search sessions", text: $model.search)
+                .textFieldStyle(.plain).font(K.font(13))
+                .focused($focused)
+                .onExitCommand { model.clearSearch() }
+                .accessibilityLabel("Search sessions")
+            if !model.search.isEmpty {
+                Button { model.clearSearch() } label: { Image(systemName: "xmark.circle.fill").foregroundColor(K.steel) }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Clear search")
+                    .help("Clears the search, and \(Header.name(model.page)) shows again. Escape does the same.")
+            }
+        }
+        .padding(.horizontal, 8)
+        .frame(width: K.z(220), height: K.z(28))
+        .background(K.card, in: RoundedRectangle(cornerRadius: 6))
+        .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(focused ? K.green : K.gray, lineWidth: focused ? 2 : 1))
+        .help("Finds any session, archived ones too: by its name, folder, waits, check-in or messages. Command-F")
+        .onChange(of: model.findTick) { focused = true }
+    }
+}
+
+/// What the top bar's search found, over the page it was on: the Sessions page's groups and rows, with their counts,
+/// then Archived, the archived sessions this Mac can bring back. The picked one shows on the right in its own panel: a
+/// session as on the Sessions page, an archived one with Open and Unarchive, as on the Archived page.
+struct SearchPage: View {
+    @ObservedObject var model: KitModel
+    var body: some View {
+        let f = model.found
+        let pick = model.picked?.key
+        HStack(spacing: 0) {
+            ScrollView {
+                // lazy: only the rows on the screen are drawn, so a key typed stays quick with hundreds found
+                LazyVStack(alignment: .leading, spacing: 0) {
+                    MoveNote(model: model)
+                    BackNote(model: model)
+                    if f.isEmpty {
+                        VStack(alignment: .leading, spacing: 8) {
+                            Text("No session matches \u{201C}\(model.search.trimmingCharacters(in: .whitespaces))\u{201D}.")
+                            Text("The search looks at every session, archived ones too: its name, folder, waits, last check-in and the messages kept in the Kit. An archived session from another computer or the cloud is not here: the Claude app's archive has it.")
+                                .font(K.font(12)).fixedSize(horizontal: false, vertical: true)
+                        }
+                        .foregroundColor(K.steel).padding(.top, 24).padding(.horizontal, 8)
+                    }
+                    ForEach(f.groups, id: \.group) { g in
+                        GroupHeader(group: g.group, count: g.rows.count)
+                        ForEach(Array(g.rows.enumerated()), id: \.element.id) { i, r in
+                            // each line one step in on its own (underHeading), so the list stays lazy
+                            if i > 0 && r.id != pick && g.rows[i - 1].id != pick {
+                                Hairline().padding(.horizontal, 10).underHeading()
+                            } else if i > 0 { Color.clear.frame(height: 1) }
+                            RowView(row: r, selected: r.id == pick, alerts: model.snap.alerts(r),
+                                    reach: model.snap.reach, setAlerts: { on in model.setAlerts(r, on: on) },
+                                    agentsOpen: model.agentsOpen.contains(r.id), toggleAgents: { model.toggleAgents(r.id) })
+                                .underHeading()
+                                .onTapGesture { model.searchPick = r.id }
+                        }
+                    }
+                    if !f.archived.isEmpty {
+                        ListHeader(icon: "archivebox", title: "Archived", count: f.archived.count, column: "Last active", trailing: RowView.afterTime)
+                        ForEach(Array(f.archived.enumerated()), id: \.element.id) { i, x in
+                            let key = "archived:" + x.id
+                            if i > 0 && key != pick && "archived:" + f.archived[i - 1].id != pick {
+                                Hairline().padding(.horizontal, 10).underHeading()
+                            } else if i > 0 { Color.clear.frame(height: 1) }
+                            ArchivedRow(item: x, selected: key == pick, inSearch: true)
+                                .underHeading()
+                                .onTapGesture { model.searchPick = key }
+                        }
+                    }
+                }
+                .padding(.horizontal, 16)
+                .padding(.top, 8)
+                .padding(.bottom, 16)
+            }
+            Rectangle().fill(K.hair).frame(width: 1)
+            Group {
+                switch model.picked {
+                case .row(let r)?: DetailView(model: model, row: r).id(r.id)
+                case .archived(let x)?: ArchivedDetail(model: model, item: x).id("archived:" + x.id)
+                case nil: Color.clear
+                }
+            }
+            .frame(width: min(K.z(340), 420))
+            .frame(maxHeight: .infinity)
+            .background(K.panel)
+        }
+    }
+}
+
 // MARK: archived
 
 /// The archived sessions this Mac can bring back, by the day each was last active; the selected one on the right,
-/// with Open and Bring it back, as on the Sessions page.
+/// with Open and Unarchive, as on the Sessions page. The top bar's search finds them too, with every other session.
 struct ArchivedPage: View {
     @ObservedObject var model: KitModel
     var body: some View {
         HStack(spacing: 0) {
             ScrollView {
                 VStack(alignment: .leading, spacing: 0) {
-                    if let n = model.backNote, -n.at.timeIntervalSinceNow < 300 { note(n) }
+                    BackNote(model: model)
                     let days = model.archivedDays
                     if days.isEmpty {
-                        Text(model.archived.at == nil ? "Reading the archived sessions…"
-                             : !model.archivedSearch.isEmpty ? "No archived session matches \"\(model.archivedSearch)\"."
-                             : "No archived sessions that this Mac can bring back.")
+                        Text(model.archived.at == nil ? "Reading the archived sessions…" : "No archived sessions that this Mac can bring back.")
                             .foregroundColor(K.steel).padding(.top, 24).padding(.leading, 8)
                     }
                     ForEach(days, id: \.day) { d in
                         ListHeader(icon: "calendar", title: d.day, count: d.items.count, column: "Last active")
-                        ForEach(Array(d.items.enumerated()), id: \.element.id) { i, x in
-                            if i > 0 && x.id != model.archivedSelected && d.items[i - 1].id != model.archivedSelected {
-                                Hairline().padding(.horizontal, 10)
-                            } else if i > 0 { Color.clear.frame(height: 1) }
-                            ArchivedRow(item: x, selected: x.id == model.archivedSelected).onTapGesture { model.archivedSelected = x.id }
+                        VStack(alignment: .leading, spacing: 0) {
+                            ForEach(Array(d.items.enumerated()), id: \.element.id) { i, x in
+                                if i > 0 && x.id != model.archivedSelected && d.items[i - 1].id != model.archivedSelected {
+                                    Hairline().padding(.horizontal, 10)
+                                } else if i > 0 { Color.clear.frame(height: 1) }
+                                ArchivedRow(item: x, selected: x.id == model.archivedSelected).onTapGesture { model.archivedSelected = x.id }
+                            }
                         }
+                        .underHeading()
                     }
                     if model.archived.at != nil {
                         Text("A session from another computer or the cloud is not here: its conversation is not on this Mac. The Claude app's archive has it.")
@@ -1179,48 +1755,40 @@ struct ArchivedPage: View {
             Rectangle().fill(K.hair).frame(width: 1)
             Group {
                 if let x = model.archivedItem { ArchivedDetail(model: model, item: x).id(x.id) } else {
-                    Text("Pick a session to see it here.").foregroundColor(K.steel).frame(maxWidth: .infinity, maxHeight: .infinity)
+                    Text("Pick a session to see it here.")
+                        .foregroundColor(K.steel).multilineTextAlignment(.center).padding(.horizontal, 16)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
             }
             .frame(width: min(K.z(340), 420))
             .background(K.panel)
         }
     }
-
-    /// What the last Bring it back said; Show it opens the session on the Sessions page.
-    func note(_ n: (ok: Bool, words: String, at: Date, id: String, title: String)) -> some View {
-        HStack(alignment: .top, spacing: 8) {
-            Image(systemName: n.ok ? "checkmark.circle" : "exclamationmark.triangle").foregroundColor(n.ok ? K.infoMark : K.warnMark)
-            (Text(n.title).font(K.font(12.5, true)) + Text(": " + n.words).font(K.font(12.5))).fixedSize(horizontal: false, vertical: true)
-            Spacer(minLength: 4)
-            if n.ok && model.snapHas(n.id) {
-                Button("Show it") { model.selected = n.id; model.page = .sessions }
-                    .controlSize(.small).help("Opens it on the Sessions page.")
-            }
-            Button { model.backNote = nil } label: { Image(systemName: "xmark") }
-                .buttonStyle(.borderless).help("Hide this message.")
-        }
-        .padding(10)
-        .background(K.wash, in: RoundedRectangle(cornerRadius: 6))
-        .padding(.top, 10)
-    }
 }
 
 struct ArchivedRow: View {
     let item: Archived.Item
     let selected: Bool
+    /// Among what the search found: the day with the time, since no day heading is over it, what it was doing (else its
+    /// folder), and the time where the Sessions page's rows have theirs, before their bell's column.
+    var inSearch = false
     var body: some View {
-        HStack(spacing: 12) {
-            VStack(alignment: .leading, spacing: 2) {
-                Text(item.title).font(K.font(13.5, true)).lineLimit(1)
-                if !item.doing.isEmpty {
-                    Text(item.doing).font(K.font(12)).foregroundColor(K.steel).lineLimit(1).truncationMode(.tail)
+        let sub = inSearch ? item.doing.nilIfEmpty ?? Search.home(item.folder) : item.doing
+        HStack(spacing: RowView.bellGap) {
+            HStack(spacing: 12) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(item.title).font(K.font(13.5, true)).lineLimit(1)
+                    if !sub.isEmpty {
+                        Text(sub).font(K.font(12)).foregroundColor(K.steel).lineLimit(1).truncationMode(.tail)
+                    }
                 }
+                Spacer(minLength: 8)
+                Text(inSearch ? Inbox.day(item.at) : ArchivedRow.time(item.at)).font(K.font(12)).foregroundColor(K.steel)
             }
-            Spacer(minLength: 8)
-            Text(ArchivedRow.time(item.at)).font(K.font(12)).foregroundColor(K.steel)
+            if inSearch { Color.clear.frame(width: RowView.bellColumn, height: 1) }
         }
-        .padding(.horizontal, K.z(10))
+        .padding(.leading, RowView.lead)
+        .padding(.trailing, inSearch ? RowView.edge : K.z(10))
         .padding(.vertical, K.z(6))
         .frame(minHeight: K.z(44))
         .background(selected ? K.wash : .clear, in: RoundedRectangle(cornerRadius: 6))
@@ -1237,7 +1805,7 @@ struct ArchivedRow: View {
     }
 }
 
-/// One archived session: Open, and Bring it back, which unarchives it on the same link with its whole conversation.
+/// One archived session: Open, and Unarchive, which unarchives it on the same link with its whole conversation.
 struct ArchivedDetail: View {
     @ObservedObject var model: KitModel
     let item: Archived.Item
@@ -1275,7 +1843,7 @@ struct ArchivedDetail: View {
         let busy = model.bringing == item.id
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 8) {
-                Button(busy ? "Bringing it back…" : "Bring it back") { model.bringBack(item) }
+                Button(busy ? "Unarchiving…" : "Unarchive") { model.bringBack(item) }
                     .buttonStyle(GreenButtonStyle())
                     .disabled(model.bringing != nil)
                     .help("Unarchives this session and starts it again on the same link, with its whole conversation.")
@@ -1340,11 +1908,52 @@ struct SettingsPage: View {
                     .labelsHidden().pickerStyle(.menu).frame(width: 150)
                 }
             }
+            Hairline()
+            levelRange
             if !f.claudeFound {
                 Hairline()
                 SettingRow(title: "Claude Code isn't installed", desc: "Sttark Claude Kit needs it at ~/.local/bin/claude.", warn: true) { EmptyView() }
             }
         }
+    }
+
+    /// Levels Claude can pick: the lowest and highest level Auto effort and agents may get. An end picked past the
+    /// other end moves the other end with it (State.effortRange(_:from:to:)).
+    var levelRange: some View {
+        let now = (min: f.effortMin, max: f.effortMax)
+        func pick(from: String? = nil, to: String? = nil) {
+            // from the state, not the facts: they load off the main thread, and a quick second pick would undo the first
+            let r = State.effortRange(State.effortRange, from: from, to: to)
+            State.setEffortRange(r.min, r.max)
+            model.changed()
+        }
+        func menu(_ name: String, _ value: String, _ set: @escaping (String) -> Void) -> some View {
+            Picker(name, selection: Binding(get: { value }, set: set)) {
+                ForEach(K.levels, id: \.self) { Text(levelNames[$0]!).tag($0) }
+            }
+            .labelsHidden().pickerStyle(.menu).fixedSize()
+        }
+        // as a SettingRow, with the two menus on a line of their own under the words: beside them the words had no room
+        return VStack(alignment: .leading, spacing: 2) {
+            Text("Levels Claude can pick").font(K.font(13))
+            Text("Auto effort and agents pick only levels in this range. A level you pick yourself can be any level.")
+                .font(K.font(12)).foregroundColor(K.steel).fixedSize(horizontal: false, vertical: true)
+            HStack(spacing: 8) {
+                Text("From").foregroundColor(K.steel)
+                menu("From", now.min) { pick(from: $0) }
+                    .help("The lowest level Claude can pick. Pick one above the highest level and the highest level moves up too.")
+                Text("to").foregroundColor(K.steel).padding(.leading, 4)
+                menu("To", now.max) { pick(to: $0) }
+                    .help("The highest level Claude can pick. Pick one below the lowest level and the lowest level moves down too.")
+                Spacer()
+            }
+            .font(K.font(13))
+            .controlSize(K.control)
+            .padding(.top, 6)
+        }
+        .padding(.horizontal, K.z(12))
+        .padding(.vertical, K.z(9))
+        .fixedSize(horizontal: false, vertical: true)
     }
 
     @ViewBuilder var usage: some View {
@@ -1360,25 +1969,32 @@ struct SettingsPage: View {
     @ViewBuilder var reach: some View {
         heading("Reach me by")
         Box {
-            Text("When a session's wait ends, tell me by").font(K.font(12)).foregroundColor(K.steel)
-                .padding(.horizontal, 12).padding(.vertical, 10)
+            let on = f.reach.alerts
+            SettingRow(title: "Alerts", desc: on ? "When a session's wait ends, it tells you the ways checked below."
+                                                 : "Off: nothing goes out. Each message stays here, on its session and on the Events page.") {
+                Toggle("Alerts", isOn: Binding(get: { on }, set: { Reach.setAlerts($0); model.changed() }))
+                    .labelsHidden().toggleStyle(.switch).controlSize(.small)
+            }
+            .help(on ? "Turn off to keep every message in the Kit. The ways and their settings stay as they are."
+                     : "Turn on to send messages the ways checked below again.")
             ForEach(Reach.ways, id: \.self) { way in
                 Hairline()
-                reachRow(way)
+                reachRow(way, alerts: on)
             }
             Hairline()
             HStack {
                 Spacer()
                 Button("Send a test") { Reach.test() }
-                    .disabled(f.reach.ways.isEmpty)
-                    .help("Sends a test message every way that's checked, then says how each went.")
+                    .disabled(f.reach.ways.isEmpty || !on)
+                    .help(on ? "Sends a test message every way that's checked, then says how each went." : "Alerts are off, so nothing is sent.")
             }
             .controlSize(K.control)
             .padding(.horizontal, 12).padding(.vertical, 9)
         }
     }
 
-    func reachRow(_ way: String) -> some View {
+    /// One way. With alerts off it shows as it is, dimmed and unchangeable, and a missing setting is not a warning.
+    func reachRow(_ way: String, alerts: Bool) -> some View {
         let r = f.reach
         let need = Reach.missing(way, r)
         let detail: String = {
@@ -1392,14 +2008,17 @@ struct SettingsPage: View {
         }()
         let ask: (() -> Bool)? = way == "email" ? Reach.askEmail : way == "text" ? Reach.askPhone : way == "chat" ? Reach.askChat : nil
         return HStack(spacing: 10) {
-            Toggle(Reach.names[way]!, isOn: Binding(get: { r.ways.contains(way) }, set: { _ in Reach.pick(way); model.changed() }))
-                .toggleStyle(.checkbox).font(K.font(13))
+            Toggle(isOn: Binding(get: { r.ways.contains(way) }, set: { _ in Reach.pick(way); model.changed() })) {
+                Text(Reach.names[way]!).foregroundColor(alerts ? K.ink : K.steel)
+            }
+            .toggleStyle(.checkbox).font(K.font(13))
             Spacer()
-            if let need { Text(need).font(K.font(12)).foregroundColor(K.warnText) } else { Text(detail).font(K.font(12.5)).foregroundColor(K.steel).lineLimit(1) }
+            if let need { Text(need).font(K.font(12)).foregroundColor(alerts ? K.warnText : K.steel) } else { Text(detail).font(K.font(12.5)).foregroundColor(K.steel).lineLimit(1) }
             if let ask {
                 Button(need == nil ? "Change…" : "Set…") { _ = ask(); model.changed() }
             }
         }
+        .disabled(!alerts)
         .padding(.horizontal, K.z(12))
         .frame(minHeight: K.z(40))
     }
@@ -1433,6 +2052,17 @@ struct SettingsPage: View {
             Hairline()
             toggle("Name sessions automatically", "A short handle for each session's project or area. Never changes a name you set.",
                    f.names) { c?.toggleNames() }
+            Hairline()
+            toggle("One session for the same work", "When a new session's first prompt is the work of an open session, Claude asks to send it there.",
+                   f.sameWork, help: "At a new session's first prompt only, while other sessions are open on this Mac: one short Haiku call compares them. Send to puts your prompt in that session as if you typed it there; Keep here goes on in the new session. No session is archived.") { c?.toggleSameWork() }
+            Hairline()
+            toggle("Progress check-ins in the Kit", "While a session works 15 min or more: a short note on its row here and on your phone. No alerts.",
+                   f.checkins, help: "Every 15 minutes: what got done, what is next, and anything it is stuck on, with its age. It shows in Sessions and in Kit on your phone, never as a message or notice. Turn it off to save the short Haiku calls.") { c?.toggleCheckins() }
+            Hairline()
+            toggle("Check-ins in the session",
+                   "While a session's work runs in the background: a short check-in in its own chat every 15 min. Each uses a short turn.",
+                   f.checkinsChat,
+                   help: "When a session sends an agent or a long command to the background, the Kit asks it to set a timer in Claude Code. Every 15 minutes, while its turn is idle, the timer puts a check-in in the session's chat, and the session answers in a line or two, with no new work. When its work ends, the session deletes the timer. This works in every session on this Mac. Turn it off to save those turns.") { c?.toggleCheckinsChat() }
             Hairline()
             toggle("Sttark working rules", "Rules in front of every prompt; a Simplified Technical English check on every reply.",
                    f.workingRules) { c?.toggleWorkingRules() }
@@ -1576,6 +2206,9 @@ struct SettingRow<Control: View>: View {
         .padding(.horizontal, K.z(12))
         .padding(.vertical, K.z(9))
         .frame(minHeight: K.z(44))
+        // the height its words need at its width, whatever height the box offers: offered less, a row of two lines
+        // kept only the least height and its words ran over its padding
+        .fixedSize(horizontal: false, vertical: true)
     }
 }
 

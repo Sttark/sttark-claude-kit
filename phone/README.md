@@ -13,10 +13,10 @@ What it serves (under `BASE_PATH`, Environment below):
 
 | Path | What |
 |---|---|
-| `/` | **Sessions**, the first of three tabs: the four groups (Needs you first), Macs away, the usage strip. `?q=` searches the names; `?find=1` shows the search field |
-| `/s/<cse>` | **One session**: what it does, Open in Claude, its waits (Stop, Bring it back now, Stop waiting), effort and Auto, At the usage limit, its changes from the phone. `?from=usage`, `archived` or `mac:<id>` sets the way back |
-| `/archived` | **Archived**, grouped by day; `?q=` searches names and folders |
-| `/archived/<cse>` | One archived session, with **Bring it back** |
+| `/` | **Sessions**, the first of three tabs: the four groups (Needs you first; a working row shows its last progress check-in under it; a row shows the agents that run now under it, one step in, at most 3 and how many more; a bell with a line through it after the name of a session whose alerts are off, as each session starts until the person turns them on), Idle with a message, Macs away, the usage strip. `?find=1` shows the search field (the top bar's Search); `?q=` searches every session, archived ones too: the groups with their counts, a Mac that is away in gray, then Archived (DESIGN.md, section 15) |
+| `/s/<cse>` | **One session**: what it does (with its last progress check-in while it works), its agents (Agents, below), Open in Claude, the messages the Kit kept for it while alerts are off (one the person answered themselves says "You replied" and the time), its waits (Stop, Stop watching, and Unarchive when the session is archived; an email reply whose thread the person replied in says so, and that it still waits for their reply), effort and Auto, At the usage limit, its Alerts switch, its changes from the phone, and the folder it works in (its own name), under the title. `?from=usage`, `archived`, `search` or `mac:<id>` sets the way back |
+| `/archived` | **Archived**, grouped by day. It has no search of its own: the top bar's Search finds archived sessions with every other one |
+| `/archived/<cse>` | One archived session, with **Unarchive**. `?from=search` sets the way back to the search |
 | `/usage` | **Usage**: the 5-hour and weekly limits, the sessions held at them, the Use credits setting, and **By session** (The pages, below): `?p=today`, `7d` (the default), `30d` or `custom` with `from` and `to` (days, `2026-11-02`); `?all=1` shows every row |
 | `/mac/<id>` | One Mac's sessions; for a Mac that is away, its last list "As of" its time, in gray, with no buttons |
 | `/menu` | **Menu**: the Macs (state, last seen, **Remove**), **Sign out everywhere**, **Needs you notices** on this phone (Needs you notices, below), Light / Auto / Dark, **Sign out** |
@@ -55,22 +55,41 @@ layout, words and behavior. Each page is drawn twice by the same code
    says "Not connected" over the page, and connects again (1, 2, 4 ... 30
    seconds; at once when the page shows again).
 
+**Agents.** A session's agents (`rows[].agents`) show as the Mac window
+shows them under its row: one step in, behind a thin line, one line each. A
+running one has a blue dot and is in ink; a finished one has a check and is
+in steel. Each line has the task (the type when it has none), the type in
+steel (on a phone only Fork, so the task has room), the effort level as the
+session rows show theirs (xhigh as Extra), and the time: "running 6 min",
+"done 12 min ago" or "ended" (on a phone "6 min", "12 min ago": the dot or
+the check says which). Times move on with the page's clock. The session's
+page lists every agent under **Agents**, with "2 running · 5 finished",
+after what the session does and before Effort; more than 2 finished fold
+into one line, "5 finished agents", that opens them in place. A row on
+Sessions shows only the agents that run now, at most 3 and "2 more
+running" (all of them when there are 4); on a phone without their level,
+which the page shows. Search finds a session by what its agents do. A Kit
+from before sends none, and the pages show none.
+
 **By session** on Usage lists each session's share of the person's Claude
 Code use on each Mac in a period, and the part its agents did: Today, 7 days,
 30 days, or Custom (From and To, then Show), in the address. Under the
 period: the days it covers, a note that says a share is of your use and never
 a percent of your limit (Anthropic gives only the total percent), the totals
 ("18 sessions · 8.1 billion tokens · agents did 77% · worth $3,106 at API
-prices"), a legend, then each Mac's sessions, biggest share first: the name,
-the share, when it was last active and how many agents it started, and a bar
-(the session's part in the info blue, its agents' in a lighter tint of it;
-never green). The top 15, then how many more and their share, with Show all.
-A row with a session link has the ↗ Open in Claude; a row opens nothing else
-(`../DESIGN-DECISIONS.md`, Phone pages, Usage by session). No folder or path.
-A Mac that is away shows its last list for the period, "As of" its time, in
-gray; a live Mac with no list yet says "Getting the list from MacBook
-Pro...", and after 15 seconds that it did not send one (a Kit from before
-this list does not). `DESIGN.md`, section 14.
+prices"), from a Kit that sends it the human work estimate ("Human work ≈ 1
+person for 4.7 months · ≈ 20 people full time over these 7 days", with an ⓘ
+that says how it is made, from the factors the Mac sent), a legend, then
+each Mac's sessions, biggest share first: the name, the share, when it was
+last active, how many agents it started and its human work ("≈ 1 person for
+2.5 days"), and a bar (the session's part in the info blue, its agents' in a
+lighter tint of it; never green). The top 15, then how many more and their
+share, with Show all. A row with a session link has the ↗ Open in Claude; a
+row opens nothing else (`../DESIGN-DECISIONS.md`, Phone pages, Usage by
+session). No folder or path. A Mac that is away shows its last list for the
+period, "As of" its time, in gray; a live Mac with no list yet says "Getting
+the list from MacBook Pro...", and after 15 seconds that it did not send one
+(a Kit from before this list does not). `DESIGN.md`, section 14.
 
 A tap on a control sends one `action`; its button says "Sending..." and the
 other controls wait. The answer shows where it was asked, in the server's
@@ -242,7 +261,7 @@ allow.
   the person's pages that show its period. A Mac that connects while a page
   shows Usage is asked at once. Sign out closes that sign-in's pages,
   Sign out everywhere every page of the person.
-- **Actions**: only the six of the contract. The server checks that the
+- **Actions**: only the seven of the contract. The server checks that the
   Mac is the person's (else `denied`) and connected and live (else
   `offline` at once; nothing is kept for later), sends it with who asked,
   and waits 20 seconds for `result` (else `timeout`). Each outcome is one
@@ -263,6 +282,11 @@ sender is `src/lib/push.ts`.
   minutes), a phone of theirs can get a push (`welcome`'s `phones`, then
   each `phones` message), and the session sent no Reach me by message in
   the last 30 minutes. Otherwise the Mac shows its own notice. Never both.
+- **Alerts off.** A Mac with Alerts off in Reach me by sends no `remind`
+  and shows no notice; each message stays in the Kit and comes up on its
+  session (`flags.alerts_off`, `rows[].messages`, `DESIGN.md` section 3).
+  When every live Mac has Alerts off, Menu > Notices says so in one quiet
+  line under the switch.
 - **What the server skips:** no key pair (production without
   `VAULT_VAPID_*`); no phone with notices on; a reminder it sent already
   (`pushes_sent`: the person, the session and its waiting time, 2 days, so
@@ -419,7 +443,7 @@ Neue. A deploy runs `npm run fonts` before `npm run build`.
   off-roster Mac), a refused unknown field, snapshots to their person only,
   bye and unlink, the page's cookie and Origin, watching, an action and its
   record, one person acting on another's Mac (denied), offline, timeout and
-  a late answer, the six actions only, archived want and delta with a
+  a late answer, the seven actions only, archived want and delta with a
   missing base, Usage by session lists (asked once for a period in the gap,
   kept, sent only to the pages on that period, a Mac that is away gives its
   last one, a Mac that connects is asked, only the newest range of days
@@ -450,14 +474,25 @@ Neue. A deploy runs `npm run fonts` before `npm run build`.
   sample Macs on the sample server (each session group, archived, a Mac
   away, Menu, a link page, and Usage by session for each period and with
   every row).
-- **The pages** (`test/pages.test.ts`): the groups and their order, a Mac
+- **The pages** (`test/pages.test.ts`): the groups and their order
+  (Idle with a message after Held), a session's kept messages and why they
+  were not sent, "You replied" and its time on a message and a wait the
+  person answered themselves (and first on their rows), the waits note and
+  Menu's line with alerts off, a session's agents (running first, the
+  fold past 2 finished and what it opens, a missing task, Extra, the long
+  and short times and their clock, only the running ones on a row and how
+  many more, a Kit before them, an away Mac's as of its time, search by a
+  task), a Mac
   that is away, Mac names only with several Macs, search, every answer,
   `BASE_PATH` in every link, a Mac's state from the database, and Remove.
   Usage by session: under the limits, biggest share first, the note, the
   totals and the legend, no folder or path and no green, the top 15 and Show
   all, ↗ only where there is a session link, a list per Mac, an away Mac's
   as of its time in gray, waiting and its 15 seconds, only the period shown,
-  no use, Custom's days, and the address.
+  no use, Custom's days, and the address. The human work estimate: its words
+  (`test/human.test.ts`, the same examples as the Mac window's tests), the
+  line under the totals and its ⓘ note, the end of each row's line, one line
+  per Mac, and a list from an older Kit shown as before.
 - **CI** (`../.github/workflows/phone-checks.yml`): the tests and the build
   on each change under `phone/`, then the page check and, on pull requests,
   the AI review against the guide.
@@ -480,7 +515,7 @@ Neue. A deploy runs `npm run fonts` before `npm run build`.
 | `src/pages/site.webmanifest.ts`, `public/sw.js`, `public/*.png`, `public/favicon.*` | The web app manifest, the service worker, the Kit's icons |
 | `src/pages/link/[token].astro`, `src/pages/api/mac/` | The link page; the Kit's link calls |
 | `src/layouts/Base.astro` | The page frame (top bar with Search and Menu, tabs), and the data the page was drawn from |
-| `src/view/` | The pages as HTML (`render.ts`), what they draw from (`model.ts`), times in words (`time.ts`): the server and the browser both use them |
+| `src/view/` | The pages as HTML (`render.ts`), what they draw from (`model.ts`), times in words (`time.ts`), the human work estimate in words (`human.ts`): the server and the browser both use them |
 | `src/scripts/app.ts` | The pages in the browser: `/live`, actions, search, ⓘ notes, Remove's confirm, the theme |
 | `src/lib/state.ts`, `src/lib/paths.ts` | The data a page is drawn from, from the database; `BASE_PATH` |
 | `src/styles/sttark-shared.css`, `src/styles/app.css` | The guide's shared style file, byte for byte, and this app's own |

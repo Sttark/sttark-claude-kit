@@ -71,6 +71,19 @@ enum Inbox {
         var local: LocalSessions.Item? = nil
         /// What a session runs in the background after its turn ended (Claude working, with no turn).
         var background: Background? = nil
+        /// The latest progress check-in of its work (Claude working only): what got done and what is next.
+        var checkin: Checkins.Note? = nil
+        /// Messages kept in the Kit app for this session (Kept), newest first: the last 7 days.
+        var kept: [Kept.Message] = []
+        /// The agents the session started (Agents), running first: the page lists them under the row.
+        var agents: [Agents.Item] = []
+        /// When the person replied themselves where the row's item is about: an idle row's newest message (it is
+        /// handled now), or a wait's thread (it still waits for the other person). The row says "You replied <time>"
+        /// first, so it does not read as an open item.
+        var replied: Date? = nil
+        /// A session that waits on someone else and is archived: the Claude app's list (fresh) does not show it.
+        /// Its panel offers Unarchive, which sends it nothing.
+        var archived = false
         /// The time with what it is, for the menu: "waiting 15 min", "continues Sat 2:00 AM", "deadline Mon 9:00 AM".
         var timeLabel: String {
             guard !time.isEmpty else { return "" }
@@ -85,6 +98,13 @@ enum Inbox {
         }
         /// The link that opens the session in the Claude app.
         var url: String { session?.url.nilIfEmpty ?? wait?.sessionURL.nilIfEmpty ?? "" }
+        /// The folder the session works in, a full path, when the Kit knows it: from its saved conversation, its wait,
+        /// or (On this Mac only) the list of local sessions. Empty when not known.
+        var folder: String {
+            session?.folder.nilIfEmpty ?? local?.cwd.nilIfEmpty ?? waits.lazy.map(\.folder).first { !$0.isEmpty } ?? ""
+        }
+        /// The same, with the home folder as "~".
+        var folderShort: String { Search.home(folder) }
         var target: Limit.Target? {
             if let s = session { return Limit.Target(sid: s.sid, cse: s.id, title: s.title) }
             if let h = hold { return h.target }
@@ -98,7 +118,14 @@ enum Inbox {
         var reach = Reach.Settings(ways: [], email: "", phone: "", chat: "")
         var creditsAll = false
         var paused = false
+        /// The sessions whose alerts the person turned on, by Remote Control id (Alerts); every other session's are off.
+        var alertsOn: Set<String> = []
         func rows(_ g: Group) -> [Row] { rows.filter { $0.group == g } }
+        /// A row's alerts: on or off, or nil for a row with no Remote Control id, which has no switch.
+        func alerts(_ r: Row) -> Bool? {
+            guard let c = r.target?.cse, c.hasPrefix("cse_") || c.hasPrefix("session_") else { return nil }
+            return alertsOn.contains(Alerts.cse(c))
+        }
         func count(_ g: Group) -> Int { rows.lazy.filter { $0.group == g }.count }
 
         /// The page's status line: "3 need you · 2 hold until 4:40 PM".
@@ -123,8 +150,10 @@ enum Inbox {
         snap.reach = Reach.settings(state)
         snap.creditsAll = state["limit_credits_all"] as? Bool ?? false
         snap.paused = state["paused"] as? Bool ?? false
+        snap.alertsOn = Alerts.turnedOn(state)
         let raw = state["sessions"] as? [String: [String: Any]] ?? [:]
         let sessions = State.sessions(hours: 24)
+        let kept = Dictionary(grouping: Kept.all(), by: \.cse)
         var used = Set<String>()
         func session(cse: String, sid: String) -> Session? {
             sessions.first { (!cse.isEmpty && $0.id == cse) || (!sid.isEmpty && $0.sid == sid) }
@@ -191,10 +220,11 @@ enum Inbox {
             if let b = bucket[s.id], listAt > Limit.num(app?["checked"]) ?? 0 { return b == "working" }
             return app?["working"] as? Bool == true || bucket[s.id] == "working"
         }
+        let notes = Checkins.latest(state)
         let working = (sessions + extra).filter { !used.contains($0.id) && inApp($0.id) && (inTurn($0) || background(raw[$0.id]) != nil) }
         func turnAt(_ s: Session) -> Date? { Limit.num(raw[s.id]?["turn_at"]).map { Date(timeIntervalSince1970: $0) } }
         func since(_ s: Session) -> Date? { inTurn(s) ? turnAt(s) : background(raw[s.id])?.since }
-        for s in working.sorted(by: { (since($0) ?? $0.at) < (since($1) ?? $1.at) }) {
+        for s in working.sorted(by: { (since($0) ?? $0.at, $0.title, $0.id) < (since($1) ?? $1.at, $1.title, $1.id) }) {
             used.insert(s.id)
             let bg = inTurn(s) ? nil : background(raw[s.id])
             var r = Row(id: s.id, group: .working, title: s.title, sub: bg.map(\.words) ?? effortWords(s),
@@ -202,10 +232,11 @@ enum Inbox {
             r.timeAt = since(s)
             r.session = s
             r.background = bg
+            r.checkin = notes[s.id]
             snap.rows.append(r)
         }
 
-        // waits handed to the Kit, one row per session, by its first deadline
+        // waits handed to the Kit, one row per session, by its first wait in Waits.before's order
         var bySession: [String: [Waits.Wait]] = [:], order: [String] = []
         for w in Waits.list(state) {
             let key = w.cse.isEmpty ? "wait:" + w.id : w.cse
@@ -226,6 +257,8 @@ enum Inbox {
             r.session = s
             r.wait = w
             r.waits = ws
+            r.replied = ws.compactMap(\.replied).max()
+            r.archived = !w.cse.isEmpty && listedIds.map { !$0.contains(w.cse) } ?? false
             snap.rows.append(r)
         }
 
@@ -233,11 +266,14 @@ enum Inbox {
         let cutoff = Date().addingTimeInterval(-hours * 3600)
         let rest = (sessions + extra).filter { !used.contains($0.id) && inApp($0.id)
             && (listedIds != nil || $0.at > cutoff || unread[$0.id] != nil) }
-        for s in rest.sorted(by: { (unread[$0.id] ?? $0.at) > (unread[$1.id] ?? $1.at) }) {
-            let sub = unread[s.id] != nil ? "Finished; reply not opened" : effortWords(s)
+        for s in rest.sorted(by: { (unread[$0.id] ?? $0.at, $1.title, $1.id) > (unread[$1.id] ?? $1.at, $0.title, $0.id) }) {
+            // a message kept in the Kit in the last day says the most: it is what the session had to tell you
+            let message = kept[s.id]?.first { -$0.at.timeIntervalSinceNow < Kept.recent }
+            let sub = message.map { "Message: " + $0.subject } ?? (unread[s.id] != nil ? "Finished; reply not opened" : effortWords(s))
             var r = Row(id: s.id, group: .idle, title: s.title, sub: sub, time: Waiting.ago(unread[s.id] ?? s.at))
             r.timeAt = unread[s.id] ?? s.at
             r.session = s
+            r.replied = message?.replied   // the person answered it themselves: the row says so first
             snap.rows.append(r)
         }
 
@@ -249,6 +285,23 @@ enum Inbox {
             r.timeAt = x.last
             r.local = x
             snap.rows.append(r)
+        }
+        for i in snap.rows.indices {
+            if let cse = snap.rows[i].target?.cse, !cse.isEmpty { snap.rows[i].kept = kept[cse] ?? [] }
+        }
+        // each session's agents: one with no end still runs while the session works or holds at the limit, or worked
+        // in the last 30 min; else its end was lost, and it shows as finished
+        for i in snap.rows.indices {
+            guard let s = snap.rows[i].session, let x = raw[s.id] else { continue }
+            let r = snap.rows[i]
+            let app = x["app"] as? [String: Any]
+            let busy = r.group == .working || r.group == .held || (background(x)?.agents ?? 0) > 0
+            var last = s.at
+            for t in [Limit.num(x["turn_at"]), Limit.num(x["at"])].compactMap({ $0 }) { last = max(last, Date(timeIntervalSince1970: t)) }
+            for v in [app?["last_event_at"], (fresh ? listed.first { $0["id"] as? String == s.id }?["last"] : nil)] {
+                if let t = v as? String, let d = iso.date(from: t) ?? ISO8601DateFormatter().date(from: t) { last = max(last, d) }
+            }
+            snap.rows[i].agents = Agents.read(x, busy: busy, lastActive: last)
         }
         return snap
     }
@@ -334,7 +387,12 @@ enum Inbox {
         switch w.kind {
         case "pr": return "The pull request on GitHub, every 5 min"
         case "at": return "The clock"
-        case "email-reply": return "Your email" + (w.from.isEmpty ? "" : ", for mail from \(w.from)") + ", every \(every(modelGap)), 7 AM to 9 PM"
+        case "email-reply":
+            let box = w.mailbox.isEmpty ? "Your email" : w.mailbox
+            let only = !w.query.isEmpty ? ", for mail that matches its search" : w.from.isEmpty ? "" : ", for mail from \(w.from)"
+            if w.via == "mail" { return box + only + ", read directly, every \(every(max(w.every, 300)))" }
+            if !w.mailbox.isEmpty { return box + only + ", once this Mac signs in to it" }
+            return box + only + ", every \(every(modelGap)), 7 AM to 9 PM"
         case "check-prompt": return "A short Haiku check, every \(every(modelGap)), 7 AM to 9 PM"
         case "check-script": return "The session's own check script, every \(every(w.every > 0 ? w.every : 600))"
         default: return "Every minute"

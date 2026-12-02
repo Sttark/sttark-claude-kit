@@ -32,6 +32,9 @@ struct MenuFacts {
     var workingRules = false
     var orchestrator = false
     var reach = Reach.Settings(ways: ["email"], email: "name@sttark.com", phone: "", chat: "")
+    var checkins = true
+    var checkinsChat = true
+    var sameWork = true
     /// What's new: how many notes there are, and how many this person hasn't seen.
     var whatsNew = 0
     var whatsNewUnseen = 0
@@ -40,6 +43,9 @@ struct MenuFacts {
     var creditsAll = false
     var models: [(id: String, label: String)] = []
     var model = ""
+    /// The levels Auto effort and agents may get (state.effort_range); the full range when not set.
+    var effortMin = "low"
+    var effortMax = "max"
     var loginEnds: Date? = nil
     var signedIn = true
     var lastCheck: Date? = nil
@@ -73,12 +79,16 @@ struct MenuFacts {
         f.workingRules = WorkingRules.on
         f.orchestrator = Orchestrator.on
         f.reach = Reach.settings()
+        f.checkins = Checkins.on
+        f.checkinsChat = Checkins.chatOn
+        f.sameWork = SameWork.on
         f.whatsNew = WhatsNew.shown.count
         f.whatsNewUnseen = WhatsNew.unseen.count
         f.paused = State.paused
         f.creditsAll = Limit.creditsAll
         f.models = State.models
         f.model = State.model ?? f.models.first(where: { $0.id.contains("sonnet") })?.id ?? f.models.first?.id ?? ""
+        (f.effortMin, f.effortMax) = State.effortRange
         if let i = Login.read() { f.loginEnds = i.ends; f.signedIn = i.signedIn }
         f.lastCheck = u.lastCheck == .distantPast ? nil : u.lastCheck
         return f
@@ -98,9 +108,12 @@ final class Controller: NSObject, NSMenuDelegate {
 
     func start() {
         setupResult = Setup.install()
+        Alerts.migrate()   // once: each session's alerts are off unless turned on; choices by hand stay
         if ChromeApprover.on { ChromeApprover.copyHelper() }
         if ChromeWindow.on { ChromeWindow.installTool() }
         ChromeWindow.tellHooks()
+        Checkins.tellHooks()
+        SameWork.tellHooks()
         FileLinks.refresh()
         KitDefaults.apply()
         NotificationCenter.default.addObserver(forName: .init("kitOpenSettings"), object: nil, queue: .main) { [weak self] _ in
@@ -126,6 +139,7 @@ final class Controller: NSObject, NSMenuDelegate {
         Waiting.refresh()
         Timer.scheduledTimer(withTimeInterval: 60, repeats: true) { _ in Waiting.refresh() }
         Timer.scheduledTimer(withTimeInterval: 15, repeats: true) { _ in Server.keepChats() }
+        Server.haltChatsAtPowerOff()
         Timer.scheduledTimer(withTimeInterval: 30, repeats: true) { _ in ChromeWindow.cleanTabs() }
         Timer.scheduledTimer(withTimeInterval: 600, repeats: true) { _ in KitDefaults.applyBypassSettings() }
         Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { _ in Reach.poll() }
@@ -434,6 +448,9 @@ final class Controller: NSObject, NSMenuDelegate {
     @objc func toggleNames() { let on = !Names.on; Names.set(on); KitDefaults.chose("names", on: on) }
     @objc func toggleWorkingRules() { WorkingRules.set(!WorkingRules.on) }
     @objc func toggleOrchestrator() { Orchestrator.set(!Orchestrator.on) }
+    @objc func toggleCheckins() { Checkins.set(!Checkins.on) }
+    @objc func toggleCheckinsChat() { Checkins.setChat(!Checkins.chatOn) }
+    @objc func toggleSameWork() { SameWork.set(!SameWork.on) }
 
     @objc func toggleProfile() {
         if ProfileSync.on { ProfileSync.stop(); KitDefaults.chose("profile", on: false); return }

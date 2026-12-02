@@ -25,6 +25,44 @@ import Foundation
         KitDefaults.chose("names", on: true)
         check("turned on again: the record is gone", !KitDefaults.turnedOff("names"))
         UserDefaults.standard.removeObject(forKey: KitDefaults.offKey)
+        // Progress check-ins: on unless turned off by hand; checkin.py reads the switch in the state file
+        check("check-ins: on with no record", Checkins.on)
+        Checkins.tellHooks()
+        check("check-ins: the state file says on", State.read()["checkins"] as? Bool == true)
+        Checkins.set(false)
+        check("check-ins off by hand: the record and the state file say so",
+              !Checkins.on && KitDefaults.turnedOff("checkins") && State.read()["checkins"] as? Bool == false)
+        Checkins.set(true)
+        check("check-ins on again: the record is gone", Checkins.on && State.read()["checkins"] as? Bool == true)
+        // Check-ins in the session: on unless turned off by hand, beside the check-ins' own switch in the state file
+        check("check-ins in the session: on with no record, and the state file says so",
+              Checkins.chatOn && State.read()["checkins_chat"] as? Bool == true)
+        Checkins.setChat(false)
+        check("check-ins in the session off by hand: the record and the state file say so, and the check-ins stay on",
+              !Checkins.chatOn && KitDefaults.turnedOff("checkinsChat") && State.read()["checkins_chat"] as? Bool == false
+              && Checkins.on && State.read()["checkins"] as? Bool == true)
+        Checkins.set(false)
+        check("check-ins off: each switch keeps its own record",
+              State.read()["checkins"] as? Bool == false && State.read()["checkins_chat"] as? Bool == false)
+        Checkins.set(true)
+        Checkins.setChat(true)
+        check("check-ins in the session on again: the record is gone",
+              Checkins.chatOn && !KitDefaults.turnedOff("checkinsChat") && State.read()["checkins_chat"] as? Bool == true)
+        // the notes the Kit app shows: only the latest of a run that goes on; none while the switch is off
+        let t = Date().timeIntervalSince1970
+        let runs: [String: Any] = ["sessions": [
+            "cse_now": ["start": t - 1800, "note_at": t - 720, "note": " It finished the page. Next it checks the links. "],
+            "cse_old": ["start": t - 300, "note_at": t - 2000, "note": "A note of a run that ended."],
+            "cse_ended": ["sent": t - 600],
+            "cse_empty": ["start": t - 1800, "note_at": t - 60, "note": ""],
+        ]]
+        try? JSONSerialization.data(withJSONObject: runs).write(to: Checkins.file)
+        let notes = Checkins.latest(["checkins": true])
+        check("check-ins: the latest note of the run that goes on, and its age",
+              notes.keys.sorted() == ["cse_now"] && notes["cse_now"]?.text == "It finished the page. Next it checks the links."
+              && notes["cse_now"]?.age == "Check-in 12 min ago" && Checkins.latest([:]).count == 1)
+        check("check-ins: none while the switch is off", Checkins.latest(["checkins": false]).isEmpty)
+        UserDefaults.standard.removeObject(forKey: KitDefaults.offKey)
 
         let settings = dir.appendingPathComponent(".claude/settings.json")
         try! #"{"agentPushNotifEnabled": false}"#.write(to: settings, atomically: true, encoding: .utf8)

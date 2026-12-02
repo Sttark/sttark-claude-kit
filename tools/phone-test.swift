@@ -1,6 +1,7 @@
 // Tests what the Kit sends to the phone (Sources/Phone.swift) on a temporary STTARK_KIT_DIR and log, never the real
 // ones. The sample state has every group the phone shows, waits of each kind, three holds (one with an agent), two
-// agents in the background, idle and On this Mac only sessions (which stay on the Mac), archived sessions, and
+// agents in the background, the agents under rows (running, done, ended, and one with an id the schema does not take),
+// idle and On this Mac only sessions (which stay on the Mac), archived sessions, and
 // the Usage by session list of each period (from a made-up usage/by-session.json, as usage-scan.py writes it).
 // Marker words are planted in transcripts, prompts, replies, file and folder paths, wait targets, check scripts and
 // their output, check-prompt questions, the log and the Reach me by settings; the test fails if any shows in a payload.
@@ -35,7 +36,7 @@ import Foundation
     /// Planted in places that must never leave the Mac.
     static let markers = ["PROMPTMARK", "REPLYMARK", "TRANSCRIPTMARK", "PATHMARK", "TARGETMARK", "SCRIPTMARK", "OUTPUTMARK",
                           "QUESTIONMARK", "REACHMARK", "SUBJECTMARK", "FAILMARK", "DOINGMARK", "SNIPPETMARK", "LOGMARK",
-                          "IDLEMARK", "LOCALMARK", "NOTEMARK"]
+                          "IDLEMARK", "LOCALMARK", "NOTEMARK", "MSGIDMARK"]
     /// The day the fixtures' times are moved to (the contract's own fixtures use it too).
     static let fixtureNow = 1_794_587_400
 
@@ -99,7 +100,30 @@ import Foundation
         check("two agents in the background: counted, with the newest one's task and since when",
               int(bg["agents"]) == 2 && int(bg["bash"]) == 0 && bg["what"] as? String == "Photos of the B unit heads" && int(bg["since"]) == now - 540
               && hvac["sub"] as? String == "2 agents working · Photos of the B unit heads" && int(hvac["time_at"]) == now - 540)
+        let hvacAgents = list(hvac["agents"])
+        check("a row's agents in the window's order: running, the longest first, then finished, the newest first",
+              hvacAgents.map { $0["id"] as? String ?? "" } == ["toolu_01PhoneHvacA", "toolu_01PhoneHvacB", "toolu_01PhoneHvacNew", "toolu_01PhoneHvacOld"])
+        check("an agent whose id the schema does not take is left out, and the row stays",
+              !hvacAgents.contains { ($0["id"] as? String ?? "").contains("bad") } && hvacAgents.count == 4)
+        let runA = hvacAgents.first ?? [:], newA = hvacAgents.count > 2 ? hvacAgents[2] : [:], forkA = hvacAgents.last ?? [:]
+        check("a running agent: its type, task, level and start; no done time",
+              runA["type"] as? String == "general-purpose" && runA["task"] as? String == "Photos of the A unit heads" && runA["level"] as? String == "medium"
+              && runA["state"] as? String == "running" && int(runA["started"]) == now - 900 && isNull(runA["done"]))
+        check("a finished agent: done and when; Agent for no type, an empty task, Extra as xhigh",
+              newA["type"] as? String == "Agent" && newA["task"] as? String == "" && newA["level"] as? String == "xhigh"
+              && newA["state"] as? String == "done" && int(newA["done"]) == now - 300)
+        check("a finished fork: Fork, and null for no level", forkA["type"] as? String == "Fork" && isNull(forkA["level"])
+              && forkA["state"] as? String == "done" && int(forkA["done"]) == now - 1200)
+        let lostA = list(row("cse_01PhoneRetry")["agents"]).first ?? [:]
+        check("an agent whose end the Kit never saw, in a session stopped over 30 min ago: ended, with no done time",
+              lostA["state"] as? String == "ended" && isNull(lostA["done"]) && int(lostA["started"]) == now - 4000)
+        check("no agents key on a row with no agents", design["agents"] == nil && ci["agents"] == nil)
         check("a background command", int(obj(ci["background"])["bash"]) == 1 && ci["sub"] as? String == "1 background command · Watch the release build")
+        check("the latest progress check-in of the work that runs: its note and when it was written",
+              obj(hvac["checkin"])["note"] as? String == "It read the photos of the A unit heads and found two blocked nozzles. Next it reads the B unit photos."
+              && int(obj(hvac["checkin"])["at"]) == now - 420)
+        check("no check-in for a run that has none (a note of a run that ended stays on the Mac), nor for other groups",
+              isNull(design["checkin"]) && isNull(press["checkin"]) && rows.filter { $0["group"] as? String != "working" }.allSatisfy { isNull($0["checkin"]) })
         check("in a turn: turn_at and the time are when the turn started; no background",
               int(obj(design["session"])["turn_at"]) == now - 360 && int(design["time_at"]) == now - 360 && isNull(design["background"])
               && isNull(obj(hvac["session"])["turn_at"]))
@@ -126,12 +150,14 @@ import Foundation
               obj(retry["session"])["level"] as? String == "medium" && isNull(lam["session"]) && isNull(powder["session"]))
         check("two email replies, one check failing: a warning, not bold", lam["sub"] as? String == "2 email replies"
               && lam["sub_warn"] as? String == "1 check failing" && isNull(lam["sub_strong"]))
-        let e1 = wait(lam, "b2c3d4"), e2 = wait(lam, "c3d4e5")
+        let e1 = wait(lam, "b2c3d4"), e2 = wait(lam, "c3d4e5"), proof0 = row("cse_01PhoneProof")
         check("an email reply: what, from, why, deadline and how it is checked (every 30 min after 3 hours)",
               e1["kind"] as? String == "email-reply" && e1["what"] as? String == "Supplier's reply to the deposit email" && e1["from"] as? String == "supplier.example"
               && e1["why"] as? String == "They said 2 workdays; later misses this week's slot" && int(e1["by"]) == now + 3 * 86400
               && e1["checks"] as? String == "Your email, for mail from supplier.example, every 30 min, 7 AM to 9 PM"
               && e1["failing"] as? Bool == false && isNull(e1["failing_since"]))
+        check("a wait whose thread the person replied in: when, and nothing else of it; the other wait none",
+              int(e1["replied"]) == now - 1500 && e2["replied"] == nil && wait(proof0, "e1f2a3")["replied"] == nil)
         check("a failing check: since when, never why; hourly after a day; no --what gives Email reply",
               e2["failing"] as? Bool == true && int(e2["failing_since"]) == now - 7200 && e2["what"] as? String == "Email reply"
               && e2["checks"] as? String == "Your email, every 1 hr, 7 AM to 9 PM" && isNull(e2["from"]))
@@ -320,6 +346,11 @@ import Foundation
               && int(wrows.first?["last_active"]) == fixtureNow - 1620)
         let tot = obj(week["total"])
         check("usage: the totals", int(tot["sessions"]) == 5 && (tot["usd"] as? Double ?? 0) > 0 && obj(week["more"])["sessions"] as? Int == 0)
+        // 7 days of: the site map 1.5 h software x 12 + 0.5 h design x 5, HVAC 0.75 h design x 5, Bin label sizes 0.25 h small x 2:
+        // 173.25 h, sent as 173.3
+        check("usage: human work, the total's and each row's, rounded to 0.1 h", (tot["human_hours"] as? Double) == 173.3
+              && (wrows.first?["human_hours"] as? Double) == 7 * 20.5 && (obj(week["more"])["human_hours"] as? Double) == 0
+              && list(week["factors"]).map { $0["name"] as? String ?? "" } == ["Software", "Design", "Browser and admin", "Small or mixed"])
         let today = Phone.usage(period: "today", now: fixedNow) ?? [:], month = Phone.usage(period: "30d", now: fixedNow) ?? [:]
         let custom = Phone.usage(period: SessionUsage.day(fixedNow, plus: -20) + ".." + SessionUsage.day(fixedNow, plus: -10), now: fixedNow) ?? [:]
         built.append(contentsOf: [("usage.today", today), ("usage.30d", month), ("usage.custom", custom)])
@@ -334,6 +365,54 @@ import Foundation
         check("usage: at most 100 rows; the rest go as one count and share", list(many["rows"]).count == 100
               && obj(many["more"])["sessions"] as? Int == 35 && ((obj(many["more"])["share"] as? Double) ?? 0) > 0)
         Sample.usage(kit: kit, now: fixedNow)
+
+        // ---- alerts off: messages kept in the Kit (notify.py keep_in_kit()) go up on their session ----
+        var keptState = state
+        var reach = keptState["reach"] as? [String: Any] ?? [:]
+        reach["alerts"] = false
+        keptState["reach"] = reach
+        Sample.hookWrite(keptState, kit: kit)
+        func keptItem(_ id: String, _ cse: String, _ title: String, ago: Int, _ subject: String, _ body: String) -> [String: Any] {
+            ["id": id, "at": now - ago, "cse": cse, "title": title, "subject": subject, "body": body,
+             "link": "https://github.com/Sttark/sample/pull/7", "url": "", "from": "session", "why": "alerts are off"]
+        }
+        let keptItems: [[String: Any]] = [
+            keptItem("a00000000001", "cse_01PhoneUnseen", "IDLEMARK unread reply", ago: 900, "PR merged",
+                     "It merged.\n\nMail from sales@supplier.example came too; the notes are in /Users/sample/PATHMARK/notes.md."),
+            keptItem("a00000000002", "cse_01PhoneUnseen", "IDLEMARK unread reply", ago: 600, "Deploy done", "It is live. Nothing needed from you.")
+                .merging(["replied": ["at": now - 450, "where": "the email thread \"SUBJECTMARK deploy\"", "id": "MSGIDMARK02"]]) { $1 },
+            keptItem("a00000000003", "cse_01PhoneOrderLogin", "Order page login", ago: 300, "One question", String(repeating: "Long words. ", count: 120)),
+            keptItem("a00000000004", "cse_01PhoneOrderLogin", "Order page login", ago: 2 * 86400, "Old one", "Two days old: not sent up."),
+            keptItem("a00000000005", "cse_01PhoneIdle", "IDLEMARK quarterly notes", ago: 3 * 86400, "Older", "An idle session with an old message stays on the Mac."),
+        ]
+        try? JSONSerialization.data(withJSONObject: ["items": keptItems]).write(to: kit.appendingPathComponent("kept.json"))
+        let keptSnap = Phone.snapshot(now: Date(timeIntervalSince1970: Double(now)), mac: mac)
+        let keptRows = keptSnap["rows"] as? [[String: Any]] ?? []
+        func keptRow(_ cse: String) -> [String: Any] { keptRows.first { $0["cse"] as? String == cse } ?? [:] }
+        let unseen = keptRow("cse_01PhoneUnseen"), orderKept = keptRow("cse_01PhoneOrderLogin")
+        let unseenMsgs = list(unseen["messages"]), orderMsgs = list(orderKept["messages"])
+        check("alerts off goes up as flags.alerts_off; with alerts on it is not there",
+              obj(keptSnap["flags"])["alerts_off"] as? Bool == true && obj(snap["flags"])["alerts_off"] == nil)
+        check("an idle session with a message kept in the last day goes up as idle, last, with the message as its line and time",
+              keptRows.last?["cse"] as? String == "cse_01PhoneUnseen" && unseen["group"] as? String == "idle"
+              && unseen["sub"] as? String == "Message: Deploy done" && int(unseen["time_at"]) == now - 600
+              && keptRow("cse_01PhoneIdle").isEmpty && keptRows.filter { $0["group"] as? String == "idle" }.count == 1)
+        check("its messages, newest first, with subject, text (paragraphs kept), time and why; no link",
+              unseenMsgs.map { $0["subject"] as? String ?? "" } == ["Deploy done", "PR merged"] && int(unseenMsgs.first?["at"]) == now - 600
+              && unseenMsgs.dropFirst().first?["text"] as? String == "It merged.\n\nMail from supplier.example came too; the notes are in notes.md."
+              && unseenMsgs.allSatisfy { $0["why"] as? String == "alerts are off" && $0["link"] == nil })
+        check("a message the person replied to themselves: when goes up (never where, or which message); the row's line stays",
+              int(unseenMsgs.first?["replied"]) == now - 450 && unseenMsgs.dropFirst().first?["replied"] == nil
+              && unseen["sub"] as? String == "Message: Deploy done")
+        check("a row in another group gets its messages of the last day only, the text cut to 1000",
+              orderKept["group"] as? String == "needs_you" && orderMsgs.count == 1 && orderMsgs[0]["subject"] as? String == "One question"
+              && ((orderMsgs[0]["text"] as? String)?.unicodeScalars.count ?? 0) <= 1000 && (orderMsgs[0]["text"] as? String ?? "").hasSuffix("…")
+              && row("cse_01PhoneOrderLogin")["messages"] == nil)
+        var keptForLeaks = keptSnap   // the idle session's name is meant to go up now; nothing else of it
+        keptForLeaks["rows"] = keptRows.map { r -> [String: Any] in var x = r; if x["cse"] as? String == "cse_01PhoneUnseen" { x["title"] = "" }; return x }
+        built.append(("snapshot.kept", keptForLeaks))
+        try? fm.removeItem(at: kit.appendingPathComponent("kept.json"))
+        Sample.hookWrite(state, kit: kit)
 
         // ---- the empty state ----
         for f in ["state.json", "usage.json", "archived.json", "local-sessions.json"] { try? fm.removeItem(at: kit.appendingPathComponent(f)) }
@@ -392,8 +471,10 @@ import Foundation
             return got
         }
         let by: [String: Any] = ["email": "kip.valve@sttark.com", "name": "Kip Valve"]
-        let refused = [("an act that is not one of the six", ["id": "t1", "act": "rm_rf", "args": ["cse": "cse_x"], "by": by]),
+        let refused = [("an act that is not one of the seven", ["id": "t1", "act": "rm_rf", "args": ["cse": "cse_x"], "by": by]),
                        ("Auto as a number, not true or false", ["id": "t2", "act": "set_auto", "args": ["cse": "cse_x", "on": 1], "by": by]),
+                       ("alerts with Auto's on, not alerts", ["id": "t7", "act": "set_alerts", "args": ["cse": "cse_x", "on": false], "by": by]),
+                       ("alerts as a number", ["id": "t8", "act": "set_alerts", "args": ["cse": "cse_x", "alerts": 0], "by": by]),
                        ("Stop waiting with 21 waits", ["id": "t3", "act": "stop_waits", "args": ["waits": (0..<21).map { "w\($0)" }], "by": by]),
                        ("a hold with no percent", ["id": "t4", "act": "set_limit", "args": ["cse": "cse_x", "sid": NSNull(), "mode": "hold", "at": NSNull()], "by": by]),
                        ("a level that does not exist", ["id": "t5", "act": "set_level", "args": ["cse": "cse_x", "level": "huge"], "by": by]),
@@ -561,6 +642,56 @@ import Foundation
         State.change { s in s["reach"] = ["ways": ["chat"], "email": ""] }
         notify(["Price drop", "It is under 9000 now."], session: "session_01PhoneKitDesign")
         check("a message that went no way (no Chat webhook) notes nothing", Waiting.reachSent()["cse_01PhoneKitDesign"] == nil)
+
+        // Reach me by's alerts off: no reminder on this Mac or the phone, and the log says why; claude-notify keeps the
+        // message in the Kit, on its session, and exits 0
+        State.change { s in s["reach"] = ["ways": ["chat"], "email": "", "chat": "https://chat.googleapis.com/v1/spaces/x", "alerts": false] }
+        let before = shown.count
+        reply("cse_01PhoneOrderLogin", ago: 800)
+        PhoneLink.atMac = { true }
+        Waiting.notifyDue()
+        reply("cse_01PhoneOrderLogin", ago: 860)
+        PhoneLink.atMac = { false }
+        Waiting.notifyDue()
+        check("alerts off: no reminder at the Mac or away, and the log says why",
+              shown.count == before && log().contains("waiting notice skipped: Order page login: alerts are off"))
+        check("alerts off: claude-notify keeps the message on its session and exits 0",
+              notify(["Laminator quote", "The supplier answered."], session: "session_01PhoneOrderLogin") == 0
+              && Kept.of("cse_01PhoneOrderLogin").first?.subject == "Laminator quote" && Kept.of("cse_01PhoneOrderLogin").first?.why == "alerts are off")
+        try? FileManager.default.removeItem(at: Kept.file)
+
+        // one session's own alerts off, with Reach me by's alerts on: no reminder for it, on this Mac or the phone, and
+        // its message is kept on it, the same way, with its own reason
+        State.change { s in
+            s["reach_sent"] = [String: Any]()
+            s["reach"] = ["ways": ["chat"], "email": "", "chat": "https://chat.googleapis.com/v1/spaces/x"]
+        }
+        let shownBefore = shown.count
+        Alerts.set("cse_01PhoneOrderLogin", on: false, title: "Order page login", by: .window)
+        reply("cse_01PhoneOrderLogin", ago: 880)
+        PhoneLink.atMac = { true }
+        Waiting.notifyDue()
+        reply("cse_01PhoneOrderLogin", ago: 900)
+        PhoneLink.atMac = { false }
+        Waiting.notifyDue()
+        check("its alerts off: no reminder at the Mac or away, and the log says why", shown.count == shownBefore
+              && log().contains("waiting notice skipped: Order page login: its alerts are off"))
+        check("its alerts off: claude-notify keeps the message on the session, with its reason, and exits 0",
+              notify(["Order page", "The login works."], session: "session_01PhoneOrderLogin") == 0
+              && Waiting.reachSent()["cse_01PhoneOrderLogin"] == nil
+              && Kept.of("cse_01PhoneOrderLogin").first?.subject == "Order page"
+              && Kept.of("cse_01PhoneOrderLogin").first?.why == "this session's alerts are off")
+        let events = Events.read(kitLog: logURL)
+        check("the Events page: the alerts turned off, the reminder skipped, the message kept",
+              events.contains { $0.text == "Alerts turned off" && $0.session == "cse_01PhoneOrderLogin" && $0.detail.first?.hasPrefix("From the Kit window.") == true }
+              && events.contains { $0.text == "No reminder: its alerts are off" && $0.name == "Order page login" }
+              && events.contains { $0.text.hasPrefix("Message kept in the Kit, not sent") && $0.session == "cse_01PhoneOrderLogin"
+                                   && $0.detail.first?.contains("this session's alerts are off") == true })
+        try? FileManager.default.removeItem(at: Kept.file)
+        Alerts.set("cse_01PhoneOrderLogin", on: true, title: "Order page login", by: .phone)
+        reply("cse_01PhoneOrderLogin", ago: 920)
+        Waiting.notifyDue()
+        check("its alerts on again: the reminder comes again", shown.count == shownBefore + 1)
         UserDefaults.standard.removeObject(forKey: "waitingTold")
     }
 
@@ -572,7 +703,7 @@ import Foundation
 
     /// The snapshot with each time moved back by `shift` seconds: the fixture reads the same on every run.
     static func moved(_ v: Any, by shift: Int, key: String = "") -> Any {
-        let times: Set<String> = ["at", "resets", "until", "time_at", "waiting_since", "turn_at", "since", "by", "failing_since"]
+        let times: Set<String> = ["at", "resets", "until", "time_at", "waiting_since", "turn_at", "since", "by", "failing_since", "replied", "started", "done"]
         if let d = v as? [String: Any] { return d.reduce(into: [String: Any]()) { $0[$1.key] = moved($1.value, by: shift, key: $1.key) } }
         if let a = v as? [Any] { return a.map { moved($0, by: shift) } }
         if times.contains(key), let n = v as? NSNumber, !(v is Bool), n.intValue >= 1_000_000_000 { return n.intValue - shift }
@@ -611,7 +742,7 @@ enum Sample {
             ["key": "kit", "kind": "kit", "cse": NSNull(), "title": "Sttark Claude Kit checks", "last": now.timeIntervalSince1970 - 3600],
             ["key": "runs:ReportBot", "kind": "runs", "cse": NSNull(), "title": "Runs with no name in ReportBot", "last": now.timeIntervalSince1970 - 900],
         ]
-        var rows: [[Any]] = [], agents: [[Any]] = []
+        var rows: [[Any]] = [], agents: [[Any]] = [], work: [[Any]] = []
         for d in 0..<30 {
             rows.append([0, d, 0, 2.0, 9.0, 1.0e6, 4.0e6])
             rows.append([1, d, 1, 1.5, 1.0, 5.0e5, 3.0e5])
@@ -619,6 +750,8 @@ enum Sample {
             rows.append([3, d, 2, 0.05, 0.0, 9.0e4, 0])
             rows.append([4, d, 2, 0.02, 0.0, 4.0e4, 0])
             agents.append([0, d, 3])
+            // [session, day, kind, seconds at work]: the site map is software and some design, HVAC design, the rest small
+            work.append([0, d, 0, 5400]); work.append([0, d, 1, 1800]); work.append([1, d, 1, 2700]); work.append([2, d, 3, 900])
         }
         for i in 0..<many {
             sessions.append(["key": "cse:cse_01PhoneMany\(i)", "kind": "session", "cse": "cse_01PhoneMany\(i)", "title": "Small session \(i)",
@@ -628,7 +761,10 @@ enum Sample {
         let j: [String: Any] = ["v": 1, "at": now.timeIntervalSince1970, "keep_days": 45, "days": days,
                                 "models": [["id": "claude-opus-5-5", "name": "Opus 5.5", "priced": true], ["id": "claude-sonnet-5-5", "name": "Sonnet 5.5", "priced": true],
                                            ["id": "claude-haiku-5-5", "name": "Haiku 5.5", "priced": true]],
-                                "sessions": sessions, "rows": rows, "agents": agents, "unpriced": [String: Any]()]
+                                "sessions": sessions, "rows": rows, "agents": agents, "unpriced": [String: Any](),
+                                "kinds": [["id": "software", "name": "Software", "x": 12], ["id": "design", "name": "Design", "x": 5],
+                                          ["id": "admin", "name": "Browser and admin", "x": 2.5], ["id": "small", "name": "Small or mixed", "x": 2]],
+                                "work": work]
         try? FileManager.default.createDirectory(at: kit.appendingPathComponent("usage"), withIntermediateDirectories: true)
         try? JSONSerialization.data(withJSONObject: j).write(to: kit.appendingPathComponent("usage/by-session.json"))
     }
@@ -671,7 +807,7 @@ enum Sample {
         let planted: [String: Any] = ["prompt": "PROMPTMARK what the person typed", "last_reply": "REPLYMARK what Claude said",
                                       "cwd": "/Users/sample/PATHMARK/src", "output": "OUTPUTMARK"]
         func session(_ cse: String, sid: String, _ title: String, _ level: String, ago: Int, reason: String = "", manual: Bool = false,
-                     app: [String: Any] = [:], turn: Int? = nil) -> (String, [String: Any]) {
+                     app: [String: Any] = [:], turn: Int? = nil, agents: [[String: Any]] = []) -> (String, [String: Any]) {
             var a: [String: Any] = ["url": "https://claude.ai/code/session_" + cse.dropFirst(4), "working": false, "archived": false,
                                     "checked": now - 2, "unread": false, "seen": true]
             a.merge(app) { $1 }
@@ -679,7 +815,13 @@ enum Sample {
                                     "transcript": tp(sid, cse), "app": a]
             x.merge(planted) { a, _ in a }
             if let turn { x["turn_at"] = now - turn }
+            if !agents.isEmpty { x["agents"] = agents }
             return (cse, x)
+        }
+        // one entry of a session's `agents` list, as the hooks write it; times are seconds ago
+        func agent(_ id: String, _ type: String, _ desc: String, _ level: String, started: Int, done: Int? = nil) -> [String: Any] {
+            ["tool_use_id": id, "agent_id": NSNull(), "type": type, "desc": desc, "level": level, "set_by": "kit", "reason": "",
+             "started_at": now - started, "done_at": done.map { now - $0 } as Any? ?? NSNull()]
         }
         let longTitle = "Rework the label press color profiles for the new matte stock, then compare each run against the reference prints and write up which settings changed and why they did"
         let list: [(String, [String: Any])] = [
@@ -690,7 +832,12 @@ enum Sample {
             session("cse_01PhoneKitDesign", sid: "7d2e4f6a-3f9c-4e33-9a4d-5c8b0f2e3a43", "Sttark Claude Kit", "xhigh", ago: 30,
                     reason: "Design question on a full app window", app: ["working": true], turn: 360),
             session("cse_01PhoneHvac", sid: "8e3f5a7b-4a0d-4f44-8b5e-6d9c1a3f4b54", "HVAC updates", "medium", ago: 60, reason: "Reads photos and compares them",
-                    app: ["background": ["agents": 2, "bash": 0, "what": "Photos of the B unit heads", "since": now - 540]]),
+                    app: ["background": ["agents": 2, "bash": 0, "what": "Photos of the B unit heads", "since": now - 540]],
+                    agents: [agent("toolu_01PhoneHvacA", "general-purpose", "Photos of the A unit heads", "medium", started: 900),
+                             agent("toolu_01PhoneHvacB", "Explore", "Photos of the B unit heads", "low", started: 540),
+                             agent("toolu_01PhoneHvacOld", "fork", "Read the service notes", "", started: 1500, done: 1200),
+                             agent("toolu_01PhoneHvacNew", "", "", "extra", started: 700, done: 300),
+                             agent("toolu bad/PATHMARK", "Explore", "PATHMARK an agent with an id the schema does not take", "low", started: 600)]),
             session("cse_01PhonePressColor", sid: "9f4a6b8c-5b1e-4a55-9c6f-7e0d2b4a5c65", "Press color", "high", ago: 20, manual: true,
                     app: ["working": true], turn: 840),
             session("cse_01PhoneCiWatch", sid: "0a5b7c9d-6c2f-4b66-8d7a-8f1e3c5b6d76", longTitle, "low", ago: 90, reason: "Waits for the build",
@@ -701,7 +848,8 @@ enum Sample {
             session("cse_01PhoneIdle", sid: "4e9f1a3b-0a6d-4faa-8b1e-2d5c7a9f0b1a", "IDLEMARK quarterly notes", "low", ago: 7200, reason: "IDLEMARK a short task"),
             session("cse_01PhoneUnseen", sid: "5f0a2b4c-1b7e-4abb-9c2f-3e6d8b0a1c2b", "IDLEMARK unread reply", "low", ago: 1800,
                     app: ["unseen": true, "unread": true, "seen": false, "last_event_at": iso(now - 1800)]),
-            session("cse_01PhoneRetry", sid: "6a1b3c5d-2c8f-4bcc-8d3a-4f7e9c1b2d3c", "Usage report retry", "medium", ago: 3600, reason: "Small fix"),
+            session("cse_01PhoneRetry", sid: "6a1b3c5d-2c8f-4bcc-8d3a-4f7e9c1b2d3c", "Usage report retry", "medium", ago: 3600, reason: "Small fix",
+                    agents: [agent("toolu_01PhoneRetryLost", "Explore", "Find the usage rows", "low", started: 4000)]),
         ]
         var sessions: [String: Any] = [:]
         for (k, v) in list { sessions[k] = v }
@@ -774,7 +922,9 @@ enum Sample {
             wait("b2c3d4", "email-reply", cse: "cse_01PhoneLaminator", "Laminator quote", why: "They said 2 workdays; later misses this week's slot",
                  by: 3 * 86400, setAgo: 5 * 3600,
                  extra: ["target": "18cTARGETMARK01", "from": "Dana Sales <dana.sales@supplier.example>", "what": "Supplier's reply to the deposit email",
-                         "subject": "SUBJECTMARK deposit"]),
+                         "subject": "SUBJECTMARK deposit",
+                         // the person replied in its thread themselves (watch.py): when goes up, never where or which message
+                         "replied": ["at": now - 1500, "where": "the email thread \"SUBJECTMARK deposit\"", "id": "MSGIDMARK01"]]),
             wait("e1f2a3", "email-reply", cse: "cse_01PhoneProof", "Label proof", why: "They sign off within a day", by: 86400, setAgo: 1800,
                  extra: ["target": "18cTARGETMARK04", "from": "buyer@customer.example", "what": "Customer's go-ahead on the label proof"]),
             wait("c3d4e5", "email-reply", cse: "cse_01PhoneLaminator", "Laminator quote", why: "Same supplier, the older thread",
@@ -799,6 +949,12 @@ enum Sample {
         let state: [String: Any] = [
             "paused": false, "limit_credits_all": false, "sessions": sessions, "app_list": appList, "limit_pauses": pauses, "limit_modes": modes,
             "waits": waits,
+            // each session's alerts start off: the person turned on the three the reminder and message tests use, and
+            // turned one off by hand; every other session has no choice, so its alerts are off
+            "alerts": ["cse_01PhoneOrderLogin": ["on": true, "at": now - 3600, "by": "window", "title": "Order page login"],
+                       "cse_01PhoneNozzle": ["on": true, "at": now - 3600, "by": "window", "title": "Nozzle check page"],
+                       "cse_01PhoneKitDesign": ["on": true, "at": now - 3600, "by": "phone", "title": "Sttark Claude Kit"],
+                       "cse_01PhoneCiWatch": ["on": false, "at": now - 7200, "by": "phone", "title": "CI watch"]],
             "reach": ["ways": ["chat", "email", "mac", "text", "bogus"], "email": "reachmark.person@sttark.com", "phone": "+1 864 555 0100 REACHMARK",
                       "chat": "https://chat.googleapis.com/v1/spaces/REACHMARK"],
             "keep": ["env": "env_01Sample", "alone": ["cse_01PhoneLaminator": ["transcript": projects.appendingPathComponent("alone.jsonl").path,
@@ -821,6 +977,16 @@ enum Sample {
         try? ("2026-11-15 10:02:48 change cse_01PhoneOrderLogin high->xhigh (2.2s) xhigh - LOGMARK | PROMPTMARK fix the login\n"
               + "2026-11-15 10:03:00 wait   e5f6a7 checked: NO, OUTPUTMARK\n").write(to: dir.appendingPathComponent("log"), atomically: true, encoding: .utf8)
         try? #"{"cse_01PhoneOrderLogin": [{"note": "NOTEMARK REPLYMARK"}]}"#.write(to: kit.appendingPathComponent("working-notes.json"), atomically: true, encoding: .utf8)
+        // the progress check-ins (checkin.py): HVAC's run has a note; Kit design's note is of a run that ended before
+        // this one started, so it stays on the Mac, as do the places each record was read to
+        let checkins: [String: Any] = ["sessions": [
+            "cse_01PhoneHvac": ["start": now - 1500, "seen": now - 30, "sent": now - 420, "n": 1, "note_at": now - 420,
+                                "note": "It read the photos of the A unit heads and found two blocked nozzles. Next it reads the B unit photos.",
+                                "subject": "Photos of the B unit heads, working 18 min",
+                                "files": [projects.appendingPathComponent("TRANSCRIPTMARK.jsonl").path: [1200, 5]]],
+            "cse_01PhoneKitDesign": ["start": now - 360, "seen": now - 30, "sent": now - 2000, "note_at": now - 2000, "note": "NOTEMARK an old run"],
+        ], "errors": [String: Any]()]
+        try! JSONSerialization.data(withJSONObject: checkins).write(to: kit.appendingPathComponent("checkins.json"))
         let queue = kit.appendingPathComponent("notify-queue")
         try? FileManager.default.createDirectory(at: queue, withIntermediateDirectories: true)
         try? #"{"subject": "REPLYMARK", "body": "NOTEMARK", "phone": "REACHMARK", "ways": ["text"]}"#.write(to: queue.appendingPathComponent("x.json.hold"), atomically: true, encoding: .utf8)
@@ -1220,6 +1386,7 @@ enum E2E {
             ("set an effort level", "set_level", ["cse": "cse_01PhoneKitDesign", "level": "high"], "ok"),
             ("Auto on", "set_auto", ["cse": "cse_01PhonePressColor", "on": true], "ok"),
             ("At the usage limit: hold at 70%", "set_limit", ["cse": "cse_01PhoneNozzle", "sid": NSNull(), "mode": "hold", "at": 70], "ok"),
+            ("Alerts off", "set_alerts", ["cse": "cse_01PhoneNozzle", "alerts": false], "ok"),
             ("Stop, one wait", "stop_waits", ["waits": ["d4e5f6"]], "ok"),
             ("Bring it back now", "bring_back", ["wait": "b8c9d0"], "ok"),
             ("Bring it back, from Archived", "unarchive", ["cse": "cse_01PhoneWeeklyPlan"], "ok"),
@@ -1242,7 +1409,12 @@ enum E2E {
         let events = Events.read(kitLog: logURL).filter { $0.kind == .phone && $0.text.hasPrefix("From the phone: ") }
         check("the Events page shows each action under Kit on your phone (\(events.count))", events.count >= actions.count - 1
               && events.contains { $0.text == "From the phone: Effort is High now. Auto is off for this session." && $0.detail.first?.contains(person) == true })
-        check("the phone's session page gets a record of each change", page.payloads("record").contains { $0["act"] as? String == "set_level" && $0["reason"] as? String == "ok" })
+        check("the phone's session page gets a record of each change", page.payloads("record").contains { $0["act"] as? String == "set_level" && $0["reason"] as? String == "ok" }
+              && page.payloads("record").contains { $0["act"] as? String == "set_alerts" && $0["words"] as? String == "Turned alerts off from the phone." })
+        check("alerts off from the phone: kept by the session's id, and its row on the phone says so",
+              !Alerts.on("cse_01PhoneNozzle") && wait(10) {
+                  (page.lastSnapshot(mac)?["rows"] as? [[String: Any]])?.first { $0["cse"] as? String == "cse_01PhoneNozzle" }?["alerts"] as? Bool == false
+              })
         check("after the actions the Kit is still connected", PhoneLink.status.connected)
 
         // ---- Needs you reminders: where they go, end to end ----

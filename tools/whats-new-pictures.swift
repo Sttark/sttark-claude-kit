@@ -7,6 +7,14 @@
 //   whats-new/own-claude-windows.png  a still: two sessions, each with its own Claude window; agents have tabs in it
 //   whats-new/agent-windows.png       a still: a session and its agents, each with its own Claude window, and a spare one
 //   whats-new/server-on-by-itself.png a still: the Claude app's Code menu with Remote Control > src picked
+//   whats-new/shared-mailbox-waits.png a still: one sign-in, a wait on a shared mailbox, the Kit's free reads
+//   whats-new/reply-watch.png         a still: what a session contacted, what the Kit watches, and the session back
+//   whats-new/parallel-agents.png     a still: one build divided into agents that run at once; new work gets a new agent
+//   whats-new/progress-check-ins.png  a still: a note every 15 minutes while an agent works, none at the end, and one note
+//   whats-new/same-work.png           a still: a new session's first prompt, and the question Claude asks first, with its answers
+//   whats-new/check-ins-in-the-chat.png a still: a session's chat, the Kit's check-in as a prompt in it, and the one-line answer
+//   whats-new/archived-stays-archived.png a still: an answer comes for three sessions; the one archived with no wait stays archived
+//   whats-new/check-ins-in-every-session.png a still: a session sets its check-in timer, the timer's prompt, the one-line answer
 // Each also as <slug>-dark.gif, in the dark tokens, which the app shows in dark mode.
 // Run from the repo root:
 //   swiftc -o /tmp/pictures tools/whats-new-pictures.swift && /tmp/pictures [slug ...]   (slugs draw only those)
@@ -171,7 +179,7 @@ func holdPicture() -> [Frame] {
             NSRect(x: mx - 1, y: bar.minY - 5, width: 2, height: bar.height + 10).fill()
             text("Hold at 80%", mx - width("Hold at 80%", size: 12) / 2, 58, size: 12, color: C.ink)
 
-            let rows: [(String, String?, Bool)] = [("Order page fix", nil, false), ("Site map plan", "Hold 80%", s.held)]
+            let rows: [(String, String?, Bool)] = [("Order page fix", nil, false), ("Shift schedule", "Hold 80%", s.held)]
             for (i, r) in rows.enumerated() {
                 let rr = NSRect(x: 20, y: 84 + CGFloat(i) * 56, width: W - 40, height: 46)
                 card(rr)
@@ -245,7 +253,7 @@ func inboxPicture() -> [Frame] {
             text(s.caption, 20, 208, size: 15, bold: true, width: W - 40)
         }
     }
-    let all = ["Label press PR", "Supplier quote", "Site map plan"]
+    let all = ["Label press PR", "Supplier quote", "Shift schedule"]
     func rows(_ a: CGFloat) -> [(String, CGFloat)] { all.map { ($0, $0 == "Supplier quote" ? a : 1) } }
     var out: [Frame] = []
     /// `n` frames at 25 a second, `t` going from just over 0 to 1 with ease.
@@ -378,6 +386,261 @@ func serverPicture() -> NSBitmapImageRep {
     }
 }
 
+/// A wait on a shared mailbox: the one sign-in on each Mac, the wait, the Kit's own reads with no model, and the
+/// session that comes back. A still, so one PNG.
+func mailboxPicture() -> NSBitmapImageRep {
+    frame(280) {
+        text("A session waits for mail to a shared mailbox", 20, 16, size: 13, color: C.steel)
+        let rows: [(String, Bool, String, Bool)] = [
+            ("claude-mail sign-in team@…", true, "Once a Mac", false),
+            ("claude-wait email-reply --mailbox team@…", true, "Wait", false),
+            ("The Kit reads the mailbox every 5 min", false, "No model", true),
+            ("New mail comes", false, "Session back", true),
+        ]
+        let mono = NSFont(name: "Menlo", size: 12) ?? .monospacedSystemFont(ofSize: 12, weight: .regular)
+        for (i, r) in rows.enumerated() {
+            let rr = NSRect(x: 20, y: 40 + CGFloat(i) * 48, width: W - 40, height: 40)
+            card(rr)
+            let a = NSAttributedString(string: r.0, attributes: [.font: r.1 ? mono : font(14), .foregroundColor: C.ink])
+            a.draw(at: NSPoint(x: rr.minX + 14, y: rr.midY - a.size().height / 2))
+            chip(r.2, right: rr.maxX - 10, midY: rr.midY, good: r.3)
+        }
+        text("Open the sign-in link on this Mac, select the mailbox and click Allow.", 20, 234,
+             size: 14, bold: true, width: W - 40)
+    }
+}
+
+func replyWatchPicture() -> NSBitmapImageRep {
+    frame(280) {
+        text("A session contacted someone, and set no wait", 20, 16, size: 13, color: C.steel)
+        let rows: [(String, String, Bool)] = [
+            ("Mail, a draft or a web form", "Address, domain", false),
+            ("A comment on an Asana task", "The task", false),
+            ("A post in a Chat space", "The space", false),
+            ("Someone answers", "Session back", true),
+        ]
+        for (i, r) in rows.enumerated() {
+            let rr = NSRect(x: 20, y: 40 + CGFloat(i) * 48, width: W - 40, height: 40)
+            card(rr)
+            let a = NSAttributedString(string: r.0, attributes: [.font: font(14), .foregroundColor: C.ink])
+            a.draw(at: NSPoint(x: rr.minX + 14, y: rr.midY - a.size().height / 2))
+            chip(r.1, right: rr.maxX - 10, midY: rr.midY, good: r.2)
+        }
+        text("The Kit watches each contact for 7 days after the last turn, and while a wait is open.", 20, 234,
+             size: 14, bold: true, width: W - 40)
+    }
+}
+
+/// One build divided into parts, each part an agent in its own worktree, all running at once; then the work the
+/// person adds gets a new agent, not a queue on a running one. A still, so one PNG.
+func parallelAgentsPicture() -> NSBitmapImageRep {
+    frame(276) {
+        text("One build, divided into parts", 20, 16, size: 13, color: C.steel)
+        let parts: [(String, String)] = [("Data and API", "data-api"), ("Page", "page"), ("Import flow", "import")]
+        let gap: CGFloat = 10, w = (W - 40 - gap * 2) / 3
+        for (i, p) in parts.enumerated() {
+            let r = NSRect(x: 20 + CGFloat(i) * (w + gap), y: 40, width: w, height: 88)
+            card(r, radius: 8)
+            text("Agent", r.minX + 12, r.minY + 12, size: 12, color: C.steel)
+            text(p.0, r.minX + 12, r.minY + 38, size: 14, bold: true)
+            text("worktree " + p.1, r.minX + 12, r.minY + 60, size: 12, color: C.steel)
+            chip("Runs", right: r.maxX - 8, midY: r.minY + 20, good: true)
+        }
+        text("You add work while they run", 20, 138, size: 13, color: C.steel)
+        let add = NSRect(x: 20, y: 160, width: W - 40, height: 44)
+        card(add, fill: C.infoSoft, border: C.infoBorder)
+        text("Photo of a label", add.minX + 14, add.minY + 13, size: 14, bold: true)
+        chip("New agent", right: add.maxX - 10, midY: add.midY, good: false)
+        text("Not a queue on a running agent. Their pull requests merge one at a time.", 20, 218,
+             size: 14, bold: true, width: W - 40)
+    }
+}
+
+// MARK: progress check-ins
+
+/// A still: an agent that works for an hour in the background, with a note at 15, 30 and 45 minutes and none when it
+/// ends; under it, the note at 45 minutes as an email shows it, with the links back to the session.
+func checkinsPicture() -> NSBitmapImageRep {
+    frame(280) {
+        text("An agent works for an hour in the background", 20, 16, size: 13, color: C.steel)
+        let x0: CGFloat = 36, x1 = W - 52, y: CGFloat = 70
+        C.line.setFill(); NSRect(x: x0, y: y - 1, width: x1 - x0, height: 2).fill()
+        let marks: [(CGFloat, String, String?, Bool)] = [(0, "Starts", nil, false), (15, "15 min", "Note", true),
+                                                         (30, "30 min", "Note", true), (45, "45 min", "Note", true),
+                                                         (60, "Ends", "No note", false)]
+        for (m, label, word, good) in marks {
+            let x = x0 + (x1 - x0) * m / 60
+            (good ? C.green : C.gray).setFill()
+            NSBezierPath(ovalIn: NSRect(x: x - 5, y: y - 5, width: 10, height: 10)).fill()
+            text(label, x - width(label, size: 12) / 2, y - 27, size: 12, color: C.steel)
+            if let word {
+                let w = width(word, size: 13, bold: true) + 30
+                if good { chip(word, right: x + w / 2, midY: y + 24, good: true) }
+                else { text(word, x - width(word, size: 13) / 2, y + 15, size: 13, color: C.steel) }
+            }
+        }
+        // the note at 45 minutes, as the email shows it
+        let r = NSRect(x: 20, y: 118, width: W - 40, height: 150)
+        card(r, radius: 8)
+        var ty = r.minY + 12
+        ty += text("Order page: Build the order form, working 45 min", r.minX + 14, ty, size: 14, bold: true, width: r.width - 28) + 6
+        ty += text("It finished the form and its checks, and the tests pass. Next it opens a pull request.",
+                   r.minX + 14, ty, size: 14, width: r.width - 28) + 10
+        var bx = r.minX + 14
+        for (i, b) in ["Open on phone", "Open on computer"].enumerated() {
+            let w = width(b, size: 13, bold: true) + 24
+            let br = NSRect(x: bx, y: ty, width: w, height: 28)
+            if i == 0 { card(br, fill: C.green, border: C.green, radius: 5); text(b, br.minX + 12, br.minY + 6, size: 13, bold: true, color: .white) }
+            else { card(br, fill: C.card, border: C.ink, radius: 5); text(b, br.minX + 12, br.minY + 6, size: 13, bold: true) }
+            bx += w + 8
+        }
+        text("From the session Order page", r.minX + 14, ty + 40, size: 13, color: C.steel)
+    }
+}
+
+// MARK: one session for the same work
+
+/// A still: the first prompt of a new session, and the one question Claude asks first because an open session already
+/// does that work: the session's name and age, and the two answers with the words the question gives them.
+func sameWorkPicture() -> NSBitmapImageRep {
+    func tall(_ s: String, _ size: CGFloat, bold: Bool = false, width w: CGFloat) -> CGFloat {
+        let para = NSMutableParagraphStyle()
+        para.lineSpacing = 2
+        return ceil(NSAttributedString(string: s, attributes: [.font: font(size, bold), .paragraphStyle: para])
+            .boundingRect(with: NSSize(width: w, height: 400), options: [.usesLineFragmentOrigin]).height)
+    }
+    return frame(280) {
+        // the person's first prompt in the new session
+        let p = "Add a due date filter to the Press 2 job board"
+        let pw = width(p, size: 14) + 28
+        let pr = NSRect(x: W - 16 - pw, y: 8, width: pw, height: 30)
+        card(pr, fill: C.infoSoft, border: C.infoBorder, radius: 10)
+        text(p, pr.minX + 14, pr.minY + 6, size: 14)
+        text("New session", 16, pr.minY + 7, size: 13, color: C.steel)
+        // the one question Claude asks first, measured so the card fits its words
+        let q = "This looks like the same work as \u{201C}Press 2 job board\u{201D}, a session that started 2 hours ago. Where do you want this prompt?"
+        let options = [("Send to Press 2 job board", "The Kit sends your prompt to that session, as if you typed it there."),
+                       ("Keep here", "This session does the work. The Kit does not ask again.")]
+        let cx: CGFloat = 16, cw = W - 32, top: CGFloat = 48, inner = cw - 24
+        let qh = tall(q, 13.5, bold: true, width: inner)
+        let heights = options.map { 24 + tall($0.1, 12.5, width: inner - 40) + 7 }
+        let ch = 40 + qh + 8 + heights.reduce(0, +) + CGFloat(options.count - 1) * 4 + 10
+        card(NSRect(x: cx, y: top, width: cw, height: ch), radius: 8)
+        let tag = "Same work"   // the question's header: a label, so no status dot
+        let tr = NSRect(x: cx + 12, y: top + 10, width: width(tag, size: 12.5, bold: true) + 20, height: 22)
+        card(tr, fill: C.infoSoft, border: C.infoBorder, radius: 11)
+        text(tag, tr.minX + 10, tr.minY + 3, size: 12.5, bold: true, color: C.infoText)
+        text(q, cx + 12, top + 40, size: 13.5, bold: true, width: inner)
+        var y = top + 40 + qh + 8
+        for ((label, words), h) in zip(options, heights) {
+            let r = NSRect(x: cx + 12, y: y, width: inner, height: h)
+            card(r, radius: 6)
+            C.gray.setStroke()
+            let ring = NSBezierPath(ovalIn: NSRect(x: r.minX + 11, y: r.minY + 8, width: 13, height: 13))
+            ring.lineWidth = 1.5
+            ring.stroke()
+            text(label, r.minX + 32, r.minY + 5, size: 13.5, bold: true)
+            text(words, r.minX + 32, r.minY + 24, size: 12.5, color: C.steel, width: inner - 40)
+            y += h + 4
+        }
+        assert(top + ch <= 276, "the question's card must fit the picture")
+    }
+}
+
+// MARK: check-ins in the session's chat
+
+/// A still: a session's chat in the Claude app. The session started an agent and said so; 15 minutes later the Kit's
+/// check-in comes in as a prompt, on the person's side of the chat, and the session answers it in one line.
+func chatCheckinPicture() -> NSBitmapImageRep {
+    func tall(_ s: String, _ size: CGFloat, bold: Bool = false, width w: CGFloat) -> CGFloat {
+        let para = NSMutableParagraphStyle()
+        para.lineSpacing = 2
+        return ceil(NSAttributedString(string: s, attributes: [.font: font(size, bold), .paragraphStyle: para])
+            .boundingRect(with: NSSize(width: w, height: 400), options: [.usesLineFragmentOrigin]).height)
+    }
+    return frame(280) {
+        text("Bottle labels", 16, 12, size: 13, bold: true, color: C.steel)
+        C.line.setFill(); NSRect(x: 16, y: 36, width: W - 32, height: 1).fill()
+        // the session's turn that started the agent
+        var y: CGFloat = 48
+        y += text("I started an agent that checks the barcodes on the bottle labels. I tell you when it is done.",
+                  16, y, size: 14, width: W - 56) + 12
+        let later = "15 min later"
+        text(later, (W - width(later, size: 12)) / 2, y, size: 12, color: C.steel)
+        y += 24
+        // the Kit's check-in, a prompt on the person's side of the chat
+        let p = "[Sttark Claude Kit] Check-in: The label agent finished the barcode check and opened pull request 318. Next it adds the print test."
+        let pw = W - 72, inner = pw - 28
+        let ph = tall(p, 13.5, width: inner) + 18
+        let pr = NSRect(x: W - 16 - pw, y: y, width: pw, height: ph)
+        card(pr, fill: C.infoSoft, border: C.infoBorder, radius: 10)
+        text(p, pr.minX + 14, pr.minY + 8, size: 13.5, width: inner)
+        y += ph + 14
+        // the session's answer: one line, no tools, no new work
+        y += text("The barcode check is done, in pull request 318. The print test is next.", 16, y, size: 14, width: W - 56)
+        assert(y <= 272, "the chat must fit the picture")
+    }
+}
+
+/// An answer comes for three sessions that contacted someone: one in the list and one archived that waits on someone
+/// else return to the list; one archived with no wait stays archived. A still, so one PNG.
+func archivedWatchPicture() -> NSBitmapImageRep {
+    frame(280) {
+        text("Someone answers three sessions", 20, 16, size: 13, color: C.steel)
+        let rows: [(String, String, String, Bool)] = [
+            ("Press job 4417 proof", "In your list", "Starts again", true),
+            ("Die order for job 5120", "Archived, waits on someone else", "Starts again", true),
+            ("Ink quote", "Archived, no wait", "Stays archived", false),
+        ]
+        for (i, r) in rows.enumerated() {
+            let rr = NSRect(x: 20, y: 40 + CGFloat(i) * 60, width: W - 40, height: 52)
+            card(rr)
+            text(r.0, rr.minX + 14, rr.minY + 8, size: 14, bold: true)
+            text(r.1, rr.minX + 14, rr.minY + 28, size: 12.5, color: C.steel)
+            chip(r.2, right: rr.maxX - 10, midY: rr.midY, good: r.3)
+        }
+        text("Archive a session with no wait, and an answer to it does not return it to your list.", 20, 228,
+             size: 14, bold: true, width: W - 40)
+// MARK: check-ins in every session's chat
+
+/// A still: a session's chat in the Claude app. The session started an agent and set its check-in timer (a tool step,
+/// in steel); 15 minutes later the timer's prompt comes in on the person's side of the chat, word for word as
+/// checkin-timer.py's PROMPT, and the session answers it in one line.
+func chatTimerPicture() -> NSBitmapImageRep {
+    func tall(_ s: String, _ size: CGFloat, bold: Bool = false, width w: CGFloat) -> CGFloat {
+        let para = NSMutableParagraphStyle()
+        para.lineSpacing = 2
+        return ceil(NSAttributedString(string: s, attributes: [.font: font(size, bold), .paragraphStyle: para])
+            .boundingRect(with: NSSize(width: w, height: 400), options: [.usesLineFragmentOrigin]).height)
+    }
+    return frame(280) {
+        text("Bottle labels", 16, 12, size: 13, bold: true, color: C.steel)
+        C.line.setFill(); NSRect(x: 16, y: 36, width: W - 32, height: 1).fill()
+        // the session's turn: the agent, then the timer it set when the Kit asked
+        var y: CGFloat = 46
+        y += text("I started an agent to check the label barcodes.", 16, y, size: 14, width: W - 56) + 6
+        let step = "CronCreate: check-in timer, every 15 min"
+        let sr = NSRect(x: 16, y: y, width: width(step, size: 12) + 20, height: 22)
+        card(sr, radius: 11)
+        text(step, sr.minX + 10, sr.minY + 3, size: 12, color: C.steel)
+        y += 22 + 10
+        let later = "15 min later"
+        text(later, (W - width(later, size: 12)) / 2, y, size: 12, color: C.steel)
+        y += 22
+        // the timer's prompt, on the person's side of the chat
+        let p = "[Sttark Claude Kit] Check-in: Tell me in one or two lines how your work in the background goes. Use no tools and start no new work. When none of it still runs, delete this timer with CronDelete."
+        let pw = W - 56, inner = pw - 28
+        let ph = tall(p, 13, width: inner) + 16
+        let pr = NSRect(x: W - 16 - pw, y: y, width: pw, height: ph)
+        card(pr, fill: C.infoSoft, border: C.infoBorder, radius: 10)
+        text(p, pr.minX + 14, pr.minY + 7, size: 13, width: inner)
+        y += ph + 12
+        // the session's answer: one line, no tools, no new work
+        y += text("The label agent finished the barcode check and opened pull request 318. The print test is next.", 16, y, size: 14, width: W - 40)
+        assert(y <= 274, "the chat must fit the picture")
+    }
+}
+
 func png(_ rep: NSBitmapImageRep, to path: String) {
     try! rep.representation(using: .png, properties: [:])!.write(to: URL(fileURLWithPath: path))
     print("wrote \(path)")
@@ -396,4 +659,12 @@ for dark in [false, true] {
     if wanted("own-claude-windows") { png(ownWindowsPicture(), to: "whats-new/own-claude-windows" + (dark ? "-dark.png" : ".png")) }
     if wanted("agent-windows") { png(agentWindowsPicture(), to: "whats-new/agent-windows" + (dark ? "-dark.png" : ".png")) }
     if wanted("browser-guard") { png(browserGuardPicture(), to: "whats-new/browser-guard" + (dark ? "-dark.png" : ".png")) }
+    if wanted("shared-mailbox-waits") { png(mailboxPicture(), to: "whats-new/shared-mailbox-waits" + (dark ? "-dark.png" : ".png")) }
+    if wanted("parallel-agents") { png(parallelAgentsPicture(), to: "whats-new/parallel-agents" + (dark ? "-dark.png" : ".png")) }
+    if wanted("reply-watch") { png(replyWatchPicture(), to: "whats-new/reply-watch" + (dark ? "-dark.png" : ".png")) }
+    if wanted("progress-check-ins") { png(checkinsPicture(), to: "whats-new/progress-check-ins" + (dark ? "-dark.png" : ".png")) }
+    if wanted("same-work") { png(sameWorkPicture(), to: "whats-new/same-work" + (dark ? "-dark.png" : ".png")) }
+    if wanted("check-ins-in-the-chat") { png(chatCheckinPicture(), to: "whats-new/check-ins-in-the-chat" + (dark ? "-dark.png" : ".png")) }
+    if wanted("archived-stays-archived") { png(archivedWatchPicture(), to: "whats-new/archived-stays-archived" + (dark ? "-dark.png" : ".png")) }
+    if wanted("check-ins-in-every-session") { png(chatTimerPicture(), to: "whats-new/check-ins-in-every-session" + (dark ? "-dark.png" : ".png")) }
 }

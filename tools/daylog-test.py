@@ -313,15 +313,28 @@ check('--remove removes them', all(entries(e) == [] for e in ('SubagentStop', 'S
 RULE = 'Bash(claude-daylog:*)'
 
 
+NO_ARCHIVE = ('mcp__claude-code-remote__archive_session', 'mcp__ccd_session_mgmt__archive_session')
+
+
 def perms():
-    return json.load(open(SET)).get('permissions')
+    # the permissions without the deny entries the Kit always adds (no archive tools): what these tests are about
+    p = json.load(open(SET)).get('permissions')
+    if not isinstance(p, dict):
+        return p
+    p = dict(p)
+    deny = [t for t in p.get('deny') or [] if t not in NO_ARCHIVE]
+    if deny:
+        p['deny'] = deny
+    else:
+        p.pop('deny', None)
+    return p or None
 
 
 def raw():
     return json.load(open(SET))
 
 
-check('allow: removed after --remove, and no permissions key was left behind', 'permissions' not in raw())
+check('allow: removed after --remove, and no permissions key was left behind', perms() is None)
 install('--orchestrator', 'on')
 check('allow: added once with the switch on, permissions created', perms() == {'allow': [RULE]})
 install()
@@ -330,7 +343,7 @@ check('allow: not duplicated on launch or a second on', perms()['allow'].count(R
 check('--status daylog_allow true', json.loads(install('--status'))['daylog_allow'] is True)
 install('--orchestrator', 'off')
 check('allow: gone with the switch off, empty permissions the kit made is dropped',
-      'permissions' not in raw() and json.loads(install('--status'))['daylog_allow'] is False)
+      perms() is None and json.loads(install('--status'))['daylog_allow'] is False)
 d = raw()
 d['permissions'] = {'allow': ['Bash(git status:*)'], 'deny': ['Bash(rm:*)']}
 json.dump(d, open(SET, 'w'))

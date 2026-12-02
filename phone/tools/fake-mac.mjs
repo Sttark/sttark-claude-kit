@@ -331,7 +331,14 @@ export class FakeMac {
       }
     }
     const agents = Math.round(rows.reduce((a, r) => a + r.agent_share, 0) * 10) / 10;
-    return { ...this.usage, period, from, to, at: now, rows, total: { ...this.usage.total, sessions: rows.length, agent_share: Math.min(100, agents) } };
+    const total = { ...this.usage.total, sessions: rows.length, agent_share: Math.min(100, agents) };
+    // The fixture's human work is for 7 days: each period gets its part of it.
+    if (total.human_hours !== undefined) {
+      const k = (Math.round((Date.parse(to) - Date.parse(from)) / 86400000) + 1) / 7;
+      for (const r of rows) if (r.human_hours !== undefined) r.human_hours = Math.round(r.human_hours * k * 10) / 10;
+      total.human_hours = Math.round(rows.reduce((a, r) => a + (r.human_hours ?? 0), 0) * 10) / 10;
+    }
+    return { ...this.usage, period, from, to, at: now, rows, total };
   }
 
   onWantUsage(period) {
@@ -395,6 +402,16 @@ export class FakeMac {
           row.limit_mode = mode;
         });
       }
+      case 'set_alerts': {
+        const row = byCse(args.cse);
+        if (!row) return out('gone', W.sessionGone);
+        const words = args.alerts
+          ? 'Alerts are on. This session reaches you the ways set in Reach me by.'
+          : 'Alerts are off. Nothing about this session goes out. Its messages stay in the Kit app.';
+        return out('ok', words, { alerts: row.alerts !== false }, { alerts: args.alerts }, () => {
+          row.alerts = args.alerts;
+        });
+      }
       case 'unarchive': {
         const item = this.archived.find((i) => i.cse === args.cse);
         if (!item) return byCse(args.cse) ? out('gone', W.notArchived) : out('not_here', W.notHere);
@@ -404,7 +421,7 @@ export class FakeMac {
             id: item.cse, cse: item.cse, sid: null, group: 'working', title: item.title, sub: 'Brought back from the archive',
             sub_strong: null, sub_warn: null, late: false, time_at: now, url: item.url,
             session: { level: 'medium', manual: false, reason: null, needs_you: false, why: null, waiting_since: null, turn_at: now },
-            background: null, waits: [], hold: null, limit_mode: { mode: 'follow', at: null },
+            background: null, waits: [], hold: null, limit_mode: { mode: 'follow', at: null }, alerts: false, // no choice: off
           });
         });
       }

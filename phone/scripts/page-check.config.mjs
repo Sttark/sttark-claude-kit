@@ -33,15 +33,22 @@ const sampleServer = (name, person) => ({
   ready: '/healthz',
   timeout: 240,
 });
-/** The sample's pages: the three tabs, Menu, a search, a session of each
- *  group, an archived session, the Mac that is away and one of its
- *  sessions, a link page waiting for Link, and Usage by session for each
- *  period (the Mac that is away has a list for 7 days only), with every
- *  row. */
+/** The sample's pages: the three tabs, Menu, the search on Sessions (it
+ *  finds every session: one that waits, an archived one, one of the Mac
+ *  that is away, and none), a session of each
+ *  group (Needs you and Idle with a message with their kept messages, as
+ *  MacBook Pro has Alerts off), a session's agents with the finished ones
+ *  folded (HVAC updates) and with 2 or fewer (Sttark Claude Kit), an
+ *  archived session, the Mac that is away
+ *  and one of its sessions, a link page waiting for Link, and Usage by
+ *  session for each period (the Mac that is away has a list for 7 days
+ *  only), with every row. */
 const SAMPLE_PAGES = [
   '/menu',
   '/',
   '/?q=lam',
+  '/?q=label',
+  '/?q=zzz',
   '/archived',
   '/usage',
   '/usage?p=today',
@@ -49,10 +56,14 @@ const SAMPLE_PAGES = [
   '/usage?p=custom&from=2026-11-02&to=2026-11-09',
   '/usage?all=1',
   '/s/session_01SampleLaminator',
+  '/s/session_01SamplePowderWatch',
   '/s/session_01SampleHvacUpdates',
+  '/s/session_01SampleKitDesign',
   '/s/session_01SampleSiteMap',
   '/s/session_01SampleOrderLogin',
+  '/s/session_01SampleFreightQuotes',
   '/archived/session_01SampleDoorPi',
+  '/archived/session_01SampleLaminatorRfq?from=search',
   '/mac/mac_2Vd8Rt5Wn1',
   '/s/session_01SampleBinLabels?from=mac%3Amac_2Vd8Rt5Wn1',
   `/link/${SAMPLE_LINK.token}`,

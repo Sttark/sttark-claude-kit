@@ -2,9 +2,15 @@
 """Claude Code hooks for "Sttark working rules" in the Sttark Claude Kit menu: how Claude works for
 people at Sttark, in every session, on unless the switch is turned off.
 
-UserPromptSubmit (no argument): puts the rules below in front of every prompt, as the profile hook does
-with a person's own instructions. No model call; it costs nothing per prompt. The rules are the text
-in RULES here: to change them, change this file and open a pull request.
+UserPromptSubmit (a part number, 1 to PARTS; none is 1): puts the rules below in front of every prompt, as the
+profile hook does with a person's own instructions. Claude Code shows a session at most 10,000 characters of one
+hook's text: past that it saves the text to a file and shows only its first 2,000. So the rules go in parts of
+at most SIZE characters, cut between rules, one hook entry per part (install-hooks.py adds PARTS entries); a part
+with nothing to say prints nothing. No model call; it costs nothing per prompt. The rules are the text in RULES
+here: to change them, change this file and open a pull request. tools/working-rules-test.py fails when the
+rules need more than PARTS parts. Keep them short, as each prompt carries them: a rule that matters only when the
+Kit sends a session a certain prompt goes in that prompt (wait.py NOTIFY, watch.py, checkin-timer.py), and command
+syntax goes in the command's --help (claude-wait --help), not here.
 
 Stop (--check, runs in the background): the last rule says replies are written in ASD-STE100 Simplified
 Technical English. A rule in the context is a request; this is the check. When Claude finishes a reply, the
@@ -17,11 +23,16 @@ unreadable one) is logged and nothing is saved.
 
 The same Stop hook also checks the manager rule, with no model call: when the work since the person's last
 message made more than 8 tool calls in the chat and started no agent, a note goes in front of the next prompt.
+And the agent queue check, with no model call: when the person's last message got a long SendMessage to an agent
+that runs (new work queued on it) and no new agent, a note goes in front of the next prompt.
 And the status icon check, with no model call: a status table cell in the reply with more than one of
-✅ 🔄 🔴 ⚪ gets a note in front of the next prompt.
+✅ 🔄 🔴 ⚪ gets a note in front of the next prompt. And the reply wait check, with no model call: work that
+contacted someone whose answer comes as a message (a mail or a draft, a web form, a supplier's messenger, read from
+the session's records and its agents' by watch.py) and set no wait for it but a time gets a note in front of the
+next prompt, with the claude-wait command to set.
 
 Logged to ~/Library/Logs/sttark-claude-kit.log, lines starting "ste" (the reply check), "agents" (the
-manager check) and "icons" (the status icon check).
+manager check and the agent queue check), "icons" (the status icon check) and "watch" (the reply wait check).
 """
 import fcntl, json, os, re, subprocess, sys, time
 
@@ -31,13 +42,19 @@ NOTES = os.path.join(os.environ.get('STTARK_KIT_DIR') or os.path.expanduser('~/L
                      'working-notes.json')  # misses per session
 MANAGER_MAX = 8     # tool calls a turn may make in the chat with no agent before the manager check notes it
 AGENT_TOOLS = ('Agent', 'Task', 'SendMessage', 'Workflow')  # starting or steering an agent
+NEW_AGENT_TOOLS = ('Agent', 'Task', 'Workflow')  # starting an agent
+QUEUE_MIN = 400     # characters of a SendMessage to an agent above which it reads as new work, not a short steer
 STABLE = os.path.expanduser('~/.local/share/claude/stable/claude')  # the kit's fixed copy, when the server is on
 CLAUDE = STABLE if os.access(STABLE, os.X_OK) else os.path.expanduser('~/.local/bin/claude')
 MODEL = 'haiku'     # Claude Code's alias for the newest Haiku: fast and cheap, enough for a word check
 TIMEOUT = 45        # seconds the check may take; the hook entry allows 60
 MIN_PROSE = 40      # characters of prose below which a reply is not checked
+CHECKIN = '[Sttark Claude Kit] Check-in:'  # the start of the check-in timer's prompt in a session (checkin-timer.py)
 
 LEAD = 'Sttark working rules (from Sttark Claude Kit): how Claude works for people at Sttark.'
+MORE = 'Sttark working rules (from Sttark Claude Kit), part %d of %d, continued:'
+PARTS = 3     # hook entries install-hooks.py adds: room for the rules to grow
+SIZE = 9000   # characters per part, under Claude Code's 10,000 (the note from the last reply's check comes too)
 
 RULES = """\
 - Visuals are better than text. A diagram is a real image, never text art.
@@ -57,11 +74,21 @@ recaps of what you just did, closing offers, "let me know if". Never end with co
 - Run the tool, show the result, then comment. No narration mid-task.
 - Work like a manager, not a worker. Give each task that takes more than a few tool calls to a subagent that \
 runs in the background, then come back to the person immediately. Reading, research, design and checks are tasks \
-too: start the agent before your third tool call on that work, not after the work has grown. When they give several tasks, start one agent \
-for each task in the same message, so they run at the same time. Use a fork agent when the task needs the chat \
-context. Use a new agent with full instructions when it does not. Give each agent its own git worktree when two \
-agents could change the same files. When an agent completes, tell the person in one or two lines what it found \
-or did. Keep the chat for direction and decisions. Do the work in the chat only for one lookup or a one-line fix.
+too: start the agent before your third tool call on that work, not after the work has grown. Use agents in \
+parallel, not one long queue on one agent. When the person gives several tasks, start one agent for each task in the \
+same message. Also divide one large build into parts that agents can build at the same time (for example: the data \
+and API, the page, the import flow), and start one agent for each part in the same message. Before you start one agent for a build, list the parts \
+that can be built at the same time. If there are 2 or more, start one agent for each part. Use one agent only if \
+you can say why the parts must be built one after the other. Parts that share code are still parts: first write \
+the shared interface (types, function signatures, API shape) and merge it, in 10 minutes or less, then start one \
+agent for each part on that interface. In the plan line, give the number of agents and what each one builds. \
+Give each agent that \
+changes files its own git worktree, and merge their pull requests one at a time. When the person adds work while \
+an agent runs, start a new agent for the new part. Do not send it to that agent with SendMessage, unless it changes \
+what that agent builds now. Give each agent a name that matches its part. Do not use fork agents: a fork runs at \
+the session's effort level and cannot get a level for its own work. Start a new agent with full instructions, and \
+put the facts it needs from the chat in its brief. When an agent completes, tell the person in one or two lines \
+what it found or did. Keep the chat for direction and decisions. Do the work in the chat only for one lookup or a one-line fix.
 - When a prompt holds more than one ask, number the asks. At every end of turn, give a table with each ask \
 and its status, each status starting with its icon so the person sees it at a glance: ✅ Done, 🔄 In progress, \
 🔴 Needs you (say what you need), ⚪ Dropped (say why). Keep each ask in the table until it is done or the \
@@ -70,33 +97,14 @@ never two in one cell (not "🔄 In progress. Then 🔴 you select"). When one p
 one part needs the person, show the icon of the state that matters now and say the other part in words, or \
 split the ask into two rows.
 - Waits on others: before you end a turn that waits on someone or something outside the session (a pull request \
-someone else merges, a reply to an email, a check at a set time), hand the wait to Sttark Claude Kit with \
-claude-wait (claude-wait pr <owner/repo#n> merged --by <deadline> --what "<what you watch for>" --why "<line>"; \
-claude-wait email-reply <thread id> [--from <sender>] --by ... ; claude-wait at <time> --why ...; claude-wait \
-check-script <path> --every 10m --by ... for anything a small script can check with no model, such as an API value, a \
-page that changes or a tracking number, where exit 0 means it happened; claude-wait check-prompt "<yes/no question>" \
---every 1h --by ... only when nothing free works, since each check is a Haiku call). Prefer pr, at and check-script. \
-Do the same when the person asks \
-"let me know when they reply", "tell me when it merges" or the like, and when they ask "has X replied?" or "how long \
-has it been?" about something no wait covers yet. The Kit watches it with no model calls and brings the session \
-back when it happens, or at the deadline when it has not. You pick the deadline with judgment; there is no \
-default. Weigh who you wait on and how fast they usually are (look at their past replies or merge times when that \
-is cheap), how urgent the work is, and weekends. For example: a teammate who merges within hours, on work that \
-blocks the line, gets the end of today; a supplier in China who answers overnight gets their next morning plus a \
-day; a Friday request waits until Monday afternoon. Put the deadline and its reason in --why, in one line \
-("Monday 5 PM: the reviewer merges within a day, and Friday is short"). End the turn with one handoff line, such \
-as: "I am watching for New Star's reply. If none by Mon 11/16 9 AM, I bring this session back and ask if we follow \
-up. You can archive this session."
-- When the Kit brings a session back (a prompt that starts "[Sttark Claude Kit] A wait you handed to the Kit has \
-ended"), go on with the work, then send the person one message with claude-notify "<subject>" "<message>" \
-[--link <url>]. It goes the way they picked under Reach me by. If its output tells you to call the \
-PushNotification tool, do that too. The message must stand alone, so the person never needs to open the \
-session: in a few short sentences, what happened, what the session is for, what is done, what it waits on now \
-(with links, such as a pull request and its state), what it does next, and what the person must do, or "Nothing \
-needed from you." Example: "Your reporter works again (v6, last report 5 min ago). Fix PR Sttark/workrouter#889 \
-adds a retry for the 'fetch failed' error (v7); CI passes; open, waiting for a merge and deploy. After deploy, \
-each person on v2 reinstalls once. Nothing needed from you." A reply to the person in a live chat stays in the \
-session: no claude-notify.
+someone else merges, a reply to a mail or a form, a check at a set time), hand the wait to Sttark Claude Kit with \
+claude-wait. Do the same when the person asks "let me know when they reply", "has X replied?" or the like about \
+something no wait covers yet. Set the wait on the channel that the answer comes on. Run claude-wait --help for the forms before \
+your first wait in a session. The Kit also watches for replies by itself for 7 days, but that is a safety net, not a \
+wait: it stops when the person archives a session with no open wait. So set a wait for each answer that you need. \
+Pick the deadline with judgment: who you wait on, how fast they answer, how urgent the work is, and weekends. Put the \
+deadline and its reason in --why, in one line. End the turn with one handoff line, such as: "I am watching for New \
+Star's reply until Mon 11/16 9 AM. You can archive this session."
 - Repo work: pull latest from remote before you work, and read the project docs before you change anything. The \
 projects have history.
 - UI and layout: function over form. Usability is king. See it rendered before calling it done.
@@ -247,8 +255,10 @@ def is_prompt(e):
 
 
 def is_person(e):
+    """A prompt of the person: not a task notification, and not the check-in timer's prompt (checkin-timer.py), which,
+    as a notification does, starts a new turn of the same piece of work."""
     return is_prompt(e) and not text_of((e.get('message') or {}).get('content')).lstrip().startswith(
-        '<task-notification>')
+        ('<task-notification>', CHECKIN))
 
 
 def chat_calls(path):
@@ -302,6 +312,53 @@ def icon_check(data):
     log('%s status cell with more than one icon: noted for the next prompt' % full[:8], 'icons  ')
 
 
+def kit_module(name):
+    import importlib.util
+    spec = importlib.util.spec_from_file_location(name.replace('-', '_'), os.path.join(
+        os.path.dirname(os.path.abspath(__file__)), name + '.py'))
+    m = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(m)
+    return m
+
+
+def reply_wait_check(data):
+    """No model call: the work since the person's last message contacted someone whose answer comes as a message (a
+    mail or a draft, a web form, a supplier's messenger: watch.py reads it from the session's records and its
+    agents'), and set no wait for it, only a time or none. A note goes in front of the next prompt, with the
+    command to set. The Kit's reply watch brings the session back for the answer in any case."""
+    full = data.get('session_id') or ''
+    tp = data.get('transcript_path') or ''
+    if not full or not tp:
+        return
+    try:
+        waits = json.load(open(os.path.join(os.path.dirname(NOTES), 'state.json'))).get('waits') or {}
+    except (OSError, ValueError):
+        waits = {}
+    w = kit_module('watch')
+    miss = w.missing_wait(tp, full, waits)
+    if not miss:
+        return
+    names = ', '.join(sorted({m['v'] for m in miss}))[:200]
+    hows = {'draft': 'a draft', 'email': 'a mail', 'form': 'a web form', 'messenger': 'a supplier messenger'}
+    how = ' and '.join(sorted({hows.get(m['how'], m['how']) for m in miss}))
+    mark = 'replywait:' + full  # the contacts noted last, so the same work is noted once, not at each end of turn
+
+    def seen(a):
+        if a.get(mark) == names:
+            return True
+        a[mark] = names
+        return False
+    if notes(seen):
+        return
+    notes(lambda a: a.__setitem__(full, (a.get(full, []) + [
+        'Your last work contacted %s (%s) and set no wait for the answer. An answer to a message comes as a message: '
+        'set the wait on that channel, with the deadline in --by, for example: %s. A claude-wait at alone does not '
+        'see the answer. The Kit also brings this session back when an answer comes, for %d days, but not after the '
+        'person archives it with no open wait.'
+        % (names, how, w.wait_hint(miss), w.WATCH_DAYS)])[-3:]))
+    log('%s contacted %s (%s) with no reply wait: noted for the next prompt' % (full[:8], names, how), 'watch  ')
+
+
 def manager_check(data):
     """No model call: a turn that made more than MANAGER_MAX tool calls in the chat with no agent gets a note
     in front of the session's next prompt. Noted once, in the turn that passed the count."""
@@ -313,6 +370,56 @@ def manager_check(data):
         'This work made %d tool calls in the chat and started no agent. Give work of more than a few tool calls '
         'to a background agent, and keep the chat for the person.' % calls])[-3:]))
     log('%s %d tool calls in the chat, no agent: noted for the next prompt' % (full[:8], calls), 'agents ')
+
+
+def queued_work(path):
+    """(SendMessage calls to an agent since the person's last message that read as new work, how many of them were
+    made before the turn that just ended, whether that work started a new agent). Subagent lines don't count."""
+    try:
+        with open(path, 'rb') as f:
+            f.seek(0, 2)
+            f.seek(max(0, f.tell() - 4000000))
+            lines = f.read().decode('utf-8', 'replace').splitlines()
+    except (OSError, TypeError):
+        return 0, 0, False
+    sent, before, started = 0, 0, False
+    for line in lines:
+        try:
+            e = json.loads(line)
+        except ValueError:
+            continue
+        if e.get('isSidechain'):
+            continue
+        if is_person(e):
+            sent, before, started = 0, 0, False
+        elif is_prompt(e):
+            before = sent
+        elif e.get('type') == 'assistant':
+            for b in (e.get('message') or {}).get('content') or []:
+                if not isinstance(b, dict) or b.get('type') != 'tool_use':
+                    continue
+                i = b.get('input') or {}
+                if b.get('name') in NEW_AGENT_TOOLS:
+                    started = True
+                elif b.get('name') == 'SendMessage' and i.get('recipient_kind', 'agent') == 'agent' and len(
+                        str(i.get('message') or i.get('content') or '')) >= QUEUE_MIN:
+                    sent += 1
+    return sent, before, started
+
+
+def queue_check(data):
+    """No model call: the person's last message got new work sent to an agent that runs, with SendMessage, and no
+    new agent. A note goes in front of the next prompt, once, in the turn that sent it."""
+    full = data.get('session_id') or ''
+    sent, before, started = queued_work(data.get('transcript_path') or '')
+    if not full or started or sent <= before:
+        return
+    notes(lambda a: a.__setitem__(full, (a.get(full, []) + [
+        'Your last turn sent new work to an agent that runs, with SendMessage, and started no new agent. Start a new '
+        'agent, in its own git worktree, for each new part. Use SendMessage only when it changes what that agent '
+        'builds now.'])[-3:]))
+    log('%s new work sent to a running agent with SendMessage, no new agent: noted for the next prompt' % full[:8],
+        'agents ')
 
 
 def prose(text):
@@ -395,6 +502,22 @@ def pending(data):
     return notes(lambda a: a.pop(full, [])) if full else []
 
 
+def parts():
+    """LEAD and RULES in pieces of at most SIZE characters, cut between rules (each rule is one line that starts
+    "- "); every piece after the first starts with MORE, so the session knows it goes on from the one before."""
+    pieces = ['- ' + r for r in rules().strip('\n').split('\n- ')]
+    pieces[0] = pieces[0][2:]
+    out, cur = [], LEAD
+    for r in pieces:
+        if len(cur) + 2 + len(r) > SIZE:
+            out.append(cur)
+            cur = MORE
+        cur += ('\n\n' if cur in (LEAD, MORE) else '\n') + r
+    out.append(cur)
+    n = len(out)
+    return [p.replace(MORE, MORE % (i + 1, n), 1) if i else p for i, p in enumerate(out)]
+
+
 def main():
     if os.environ.get('STE_JUDGE') or os.environ.get('EFFORT_JUDGE'):
         return
@@ -408,17 +531,33 @@ def main():
         except Exception as e:
             log('%s error manager check %s: %s' % ((data.get('session_id') or '')[:8], type(e).__name__, e), 'agents ')
         try:
+            queue_check(data)
+        except Exception as e:
+            log('%s error agent queue check %s: %s' % ((data.get('session_id') or '')[:8], type(e).__name__, e), 'agents ')
+        try:
             icon_check(data)
         except Exception as e:
             log('%s error icon check %s: %s' % ((data.get('session_id') or '')[:8], type(e).__name__, e), 'icons  ')
+        try:
+            reply_wait_check(data)
+        except Exception as e:
+            log('%s error reply wait check %s: %s' % ((data.get('session_id') or '')[:8], type(e).__name__, e), 'watch  ')
         return check(data)
-    text = LEAD + '\n\n' + rules()
     try:
-        missed = pending(data)
-    except OSError:
-        missed = []
-    if missed:
-        text += '\n\nFrom the check of your last reply: ' + ' '.join(missed)
+        part = int(sys.argv[1])
+    except (IndexError, ValueError):
+        part = 1
+    pieces = parts()
+    if not 1 <= part <= len(pieces):
+        return
+    text = pieces[part - 1]
+    if part == len(pieces):  # the note from the last reply's check, once, after the rules
+        try:
+            missed = pending(data)
+        except OSError:
+            missed = []
+        if missed:
+            text += '\n\nFrom the check of your last reply: ' + ' '.join(missed)
     print(json.dumps({'hookSpecificOutput': {'hookEventName': 'UserPromptSubmit', 'additionalContext': text}}))
 
 

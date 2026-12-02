@@ -4,7 +4,8 @@ import UserNotifications
 /// "Waiting on you": sessions where Claude finished a reply you haven't read, on any device. Checked every
 /// minute; a reminder comes once per reply after it has waited 10 minutes: this Mac's notice when you are at the Mac,
 /// else a push to your phone when one can get it (PhoneLink.reminderPlace), never both. A session that sent you a Reach
-/// me by message in the last 30 minutes gets none (phone/DESIGN.md section 5).
+/// me by message in the last 30 minutes gets none (phone/DESIGN.md section 5), nor does one whose alerts are off: every
+/// session but the ones you turned on (Alerts).
 enum Waiting {
     static let after: TimeInterval = 10 * 60
     /// No reminder for a session that sent a Reach me by message this recently.
@@ -13,7 +14,7 @@ enum Waiting {
     static var sessions: [Session] {
         // the ones that need you first, then the ones you haven't opened; oldest first in each
         State.sessions(hours: 24).filter { $0.waitingSince != nil }
-            .sorted { ($0.needsYou ? 0 : 1, $0.waitingSince!) < ($1.needsYou ? 0 : 1, $1.waitingSince!) }
+            .sorted { ($0.needsYou ? 0 : 1, $0.waitingSince!, $0.title, $0.id) < ($1.needsYou ? 0 : 1, $1.waitingSince!, $1.title, $1.id) }
     }
 
     static func ago(_ d: Date) -> String {
@@ -45,24 +46,39 @@ enum Waiting {
         guard !due.isEmpty else { return }
         for s in due { told[s.id] = s.waitingSince!.timeIntervalSince1970 }
         d.set(told, forKey: "waitingTold")
+        // Reach me by's alerts off: no notice on this Mac and no push to a phone. The row in Needs you, in bold after
+        // 10 minutes, is the reminder, in the Kit; the Events page says no reminder went.
+        guard Reach.alertsOn else {
+            note("waiting notice skipped: \(due.map(\.title).joined(separator: ", ")): alerts are off")
+            return
+        }
         let sent = reachSent()
         let now = Date().timeIntervalSince1970
         let quiet = due.filter { s in sent[s.id].map { now - $0 < reachQuiet } ?? false }
         if !quiet.isEmpty {
             note("waiting notice skipped: \(quiet.map(\.title).joined(separator: ", ")): it sent a Reach me by message in the last 30 min")
         }
-        let remind = due.filter { s in !quiet.contains { $0.id == s.id } }
+        // a session whose alerts are off (all but the ones the person turned on) gets no reminder anywhere, and no
+        // other notice names it
+        let st = State.read()
+        let off = Set(all.map(\.id).filter { !Alerts.on($0, in: st) })
+        let muted = due.filter { s in off.contains(s.id) && !quiet.contains { $0.id == s.id } }
+        if !muted.isEmpty {
+            note("waiting notice skipped: \(muted.map(\.title).joined(separator: ", ")): its alerts are off")
+        }
+        let remind = due.filter { s in !quiet.contains { $0.id == s.id } && !off.contains(s.id) }
         guard !remind.isEmpty else { return }
+        let shown = all.filter { !off.contains($0.id) }
         switch PhoneLink.reminderPlace() {
         case .phone:
             logLine("phone", "reminder to your phone: \(remind.map(\.title).joined(separator: ", "))")
             PhoneLink.remind(remind) { failed in
                 guard !failed.isEmpty else { return }
                 logLine("phone", "reminder did not go to your phone, a Mac notice instead: \(failed.map(\.title).joined(separator: ", "))")
-                showNotice(failed, all)
+                showNotice(failed, shown)
             }
         case .mac:
-            showNotice(remind, all)
+            showNotice(remind, shown)
         }
     }
 

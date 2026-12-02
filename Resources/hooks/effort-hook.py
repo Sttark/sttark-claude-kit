@@ -12,6 +12,17 @@ PostToolUse (in the background): at 10, 25 and 50 tool calls into a turn the
 side call sees the request and the work so far, and raises or lowers the level
 to match how the work is actually going.
 
+PreToolUse on the Agent tool: the side call picks the level of each agent the
+session starts, from its brief, and it goes in the agent's call (on_agent()).
+A fork is stopped: it can only run at the session's level, so Claude starts a
+new agent with a full brief in its place.
+SubagentStart and SubagentStop (in the background) keep the session's list of
+its agents in the state file up to date. Not every agent gets a SubagentStop
+(one that was stopped or failed, a web-fetch agent), so the session's own
+events, and the minute check (--track), also read each end from Claude Code's
+records: the agent's meta.json marks it finished, or the session's record says
+it was stopped or failed (close_ended_agents()).
+
 Hands off when the app's "Auto effort" is off, when a session is set to Manual
 in the app, or when the person changes a session's effort themselves (the hook
 sees a level it didn't send and sets that session to Manual). A session reopening
@@ -22,7 +33,7 @@ Every decision is logged to ~/Library/Logs/sttark-claude-kit.log.
 STTARK_KIT_DIR and STTARK_KIT_LOG point it at a test folder and log. STTARK_EFFORT_DRY=1 sends no effort change
 to any session: --set still writes Manual and the level, and logs.
 """
-import calendar, fcntl, glob, importlib.util, json, os, re, subprocess, sys, time, uuid
+import calendar, fcntl, glob, importlib.util, json, os, re, shlex, signal, subprocess, sys, time, uuid
 from contextlib import contextmanager
 
 LOG = os.environ.get('STTARK_KIT_LOG') or os.path.expanduser('~/Library/Logs/sttark-claude-kit.log')
@@ -31,12 +42,15 @@ STATE = os.path.join(os.environ.get('STTARK_KIT_DIR') or os.path.expanduser('~/L
 CLAUDE_LOG = os.path.expanduser('~/Library/Logs/Claude/main.log')  # the Claude app's log: which session is open in it
 FRONT = os.path.join(os.path.dirname(STATE), 'claude-front.json')  # when the Claude app was in front, from the menu bar app
 CLAUDE = os.path.expanduser('~/.local/bin/claude')
+CLAUDE_JSON = os.environ.get('STTARK_CLAUDE_JSON') or os.path.expanduser('~/.claude.json')  # Claude Code's own settings file
+CHAT_CLAUDE = os.environ.get('STTARK_CHAT_CLAUDE', '')  # tests: a stand-in for the Claude Code a chat starts with
 DEFAULT_MODEL = 'sonnet'  # Claude Code's alias for the newest Sonnet, the best judge in the model test
 LEVELS = ['low', 'medium', 'high', 'xhigh', 'max']
 CHECKPOINTS = (10, 25, 50)  # tool calls into a turn when the level is checked again
 SETTLE = 30  # seconds after a send when a different reported level is just the change still arriving
 IDS = 20  # change ids kept per session, the kit's own and the ones it saw on the server
 DRY = bool(os.environ.get('STTARK_EFFORT_DRY'))  # tests: send nothing
+CHECKIN = '[Sttark Claude Kit] Check-in:'  # the start of the check-in timer's prompt in a session (checkin-timer.py)
 
 RULES = """You set the effort level for a Claude Code agent before it starts on \
 the user's latest message. Higher effort means more thinking and more careful \
@@ -276,6 +290,58 @@ def recent(path, prompt='', turns=6, each=600, last_reply=4000):
 
 def model():
     return peek().get('model') or DEFAULT_MODEL
+
+
+RANGE_LOGGED = []  # an effort_range that is not a range of levels: logged once in each run of the hook
+
+
+def level_range(st=None):
+    """The levels Auto effort may pick: (lo, hi), from `effort_range` in the state file ({"min", "max"}, the app's
+    Settings row "Levels Claude can pick"). No key, a field missing, a word that is not a level, or a min over the
+    max: every level, low to max. It limits only the Kit's own picks (at a prompt, at 10, 25 and 50 steps, for an
+    agent, for a prompt the Kit types in); a level the person picks can still be any level."""
+    st = peek() if st is None else st
+    r = st.get('effort_range')
+    if isinstance(r, dict) and r.get('min') in LEVELS and r.get('max') in LEVELS \
+            and LEVELS.index(r['min']) <= LEVELS.index(r['max']):
+        return r['min'], r['max']
+    if r is not None and not RANGE_LOGGED:
+        RANGE_LOGGED.append(r)
+        log(f'error  Levels Claude can pick: effort_range {json.dumps(r)[:120]} is not a range of levels, '
+            f'so Auto effort uses every level')
+    return LEVELS[0], LEVELS[-1]
+
+
+def clamp(level, st=None):
+    """An Auto pick moved into the person's range (level_range()): under it, the lowest level of the range; over
+    it, the highest. A word that is not a level stays as it is."""
+    if level not in LEVELS:
+        return level
+    lo, hi = level_range(st)
+    return LEVELS[min(max(LEVELS.index(level), LEVELS.index(lo)), LEVELS.index(hi))]
+
+
+def ranged_rules(system, st=None):
+    """The model's instructions for an effort pick (RULES, RECHECK): the same text at the full range, so the model
+    test still holds; with a narrower range, one more line that names the levels it may pick."""
+    lo, hi = level_range(st)
+    if (lo, hi) == (LEVELS[0], LEVELS[-1]):
+        return system
+    allowed = LEVELS[LEVELS.index(lo):LEVELS.index(hi) + 1]
+    return system + (f'\n\nThe person lets you pick only these levels: {", ".join(allowed)}. '
+                     f'Never answer with a level that is not in this list.')
+
+
+def ranged(level, answer, st=None):
+    """The model's pick and its answer, moved into the person's range (clamp()). When the range changed the pick,
+    the answer's reason says from which level, e.g. 'medium - Simple lookup [low->medium (range medium-xhigh)]',
+    so the stored reason and the log line show both. (level, answer)."""
+    to = clamp(level, st)
+    if to == level:
+        return level, answer
+    lo, hi = level_range(st)
+    why = answer.split(' - ', 1)[1].strip() if ' - ' in answer else ''
+    return to, f'{to} - {why + " " if why else ""}[{level}->{to} (range {lo}-{hi})]'
 
 
 def list_models():
@@ -570,15 +636,118 @@ def open_tasks():
     return found
 
 
-def background(tp, running):
-    """What a session still runs in the background after its turn: agents (any kind, forks too) that have not
-    finished, and Bash commands its main thread sent to the background that still run. `running`: this session's
-    open tasks, from open_tasks(). {'agents', 'bash', 'what' (the newest one's description), 'since' (the oldest
-    one's start)}, or None. A Kit wait's model check runs outside the session and never counts."""
+ENDS_TAIL = 4 * 1024 * 1024  # bytes read back from the end of a record for the work that ended or started in it
+TASK_END = re.compile(rb'<task-id>(\w+)</task-id>(?:(?!<task-id>).){0,800}?<status>(\w+)</status>')
+TASK_STOP = re.compile(rb'"name":"TaskStop","input":\{"(?:task_id|shell_id)":"(\w+)"')
+STAMP = re.compile(rb'"timestamp":"([^"]+)"')
+
+
+def tail_bytes(path, size):
+    """The last `size` bytes of a file, from the start of a line; b'' when it can't be read."""
+    try:
+        with open(path, 'rb') as f:
+            f.seek(0, 2)
+            end = f.tell()
+            f.seek(max(0, end - size))
+            data = f.read()
+    except OSError:
+        return b''
+    return data if end <= size else data[data.find(b'\n') + 1:]
+
+
+def ended_tasks(path, tail=ENDS_TAIL, data=None):
+    """The background work a record tells has ended, {agent or task id: when}, from the end of the record (or `data`,
+    that end already read). Claude Code tells a session (or the agent that started it) that an agent, a background
+    command or a Monitor ended with a <task-notification> that has a <status> (completed, failed, killed), and TaskStop
+    stops one. An agent that ends its own work is also marked `finished` in its meta.json; one that was stopped, or
+    failed, is not."""
+    out = {}
+    for raw in (data if data is not None else tail_bytes(path, tail)).split(b'\n'):
+        if b'<status>' not in raw and b'"TaskStop"' not in raw:
+            continue
+        ids = [m.group(1) for m in TASK_END.finditer(raw)] + [m.group(1) for m in TASK_STOP.finditer(raw)]
+        if not ids:
+            continue
+        m = STAMP.search(raw)
+        t = iso_time(m.group(1).decode()) if m else 0
+        for i in ids:
+            out[i.decode()] = max(out.get(i.decode(), 0), t)
+    return out
+
+
+END_STATUS = (b'completed', b'failed', b'killed', b'stopped')  # a <task-notification>'s <status> when its task ended
+TOOL_ID = re.compile(rb'<tool-use-id>(\w+)</tool-use-id>')
+
+
+def whole_lines(path, start, end):
+    """The whole lines of a record between byte `start` and byte `end`: from the first line that starts at or after
+    `start` to the last line that ends before `end` (the line after it can still be in the writing). (the lines, the
+    byte where the next read starts)."""
+    begin = max(0, start - 1)  # the byte before `start` shows whether a line starts there
+    try:
+        with open(path, 'rb') as f:
+            f.seek(begin)
+            data = f.read(max(0, end - begin))
+    except OSError:
+        return b'', start
+    if start > 0:
+        cut = data.find(b'\n')
+        if cut < 0:
+            return b'', start
+        data, begin = data[cut + 1:], begin + cut + 1
+    last = data.rfind(b'\n') + 1
+    return data[:last], begin + last
+
+
+def agent_ends(data):
+    """When each agent ended, from whole lines `data` of a session's record: {the agent's id, and the tool_use_id of the
+    Agent call that started it: the time of the first line that says it ended}. A <task-notification> with an END_STATUS
+    says so, with the agent's id and the call's (a `stopped` one, for an agent that did not finish before its session's
+    Claude Code ended, has only the agent's id); a TaskStop call says so with the agent's id. A line with no time of its
+    own (Claude Code's copy of a request to the API) is left out."""
+    out, times = {}, {}
+    for rx in (TASK_END, TASK_STOP):
+        for m in rx.finditer(data):
+            if rx is TASK_END and m.group(2) not in END_STATUS:
+                continue
+            s = data.rfind(b'\n', 0, m.start()) + 1
+            if s not in times:
+                e = data.find(b'\n', s)
+                t = STAMP.search(data, s, e if e >= 0 else len(data))
+                times[s] = iso_time(t.group(1).decode()) if t else 0
+            if not times[s]:
+                continue
+            ids = [m.group(1)]
+            if rx is TASK_END:
+                u = TOOL_ID.search(data, m.start(), m.end())
+                ids += [u.group(1)] if u else []
+            for i in ids:
+                k = i.decode()
+                out[k] = min(out.get(k) or times[s], times[s])
+    return out
+
+
+def last_time(path, default=0):
+    """When a record's newest entry was written, from the entry itself: a new copy of a session can write an agent's
+    record again when it starts, which changes the file's time, not its entries'."""
+    found = STAMP.findall(tail_bytes(path, 65536))
+    return max((iso_time(t.decode()) for t in found), default=0) or default
+
+
+def running_agents(tp, running, now=None, foreground=False):
+    """The agents of a session (any kind, forks too) still at work: Claude Code marks an agent `finished` in its
+    subagents/agent-<id>.meta.json when it ends its work, and a foreground agent is part of the turn itself (counted
+    only with `foreground`). One that was stopped (TaskStop) or failed is never marked finished: the session's record
+    says it ended (ended_tasks()), and it is at work again only when its record changed after that (a SendMessage
+    continued it). One whose record has not changed for BG_QUIET is alive only while a background task of its own
+    still runs (it waits on that); else it died with its session. `running`: this session's open tasks, from
+    open_tasks(), or a function that gives them, called only when an agent is quiet that long. [{'id', 'aid' (the
+    agent's own id, as SendMessage takes it), 'path' (its record), 'what' (its description), 'start', 'changed'}], the
+    oldest first. The window's Claude working group (background()), the progress check-ins (checkin.py) and the
+    check before the Kit ends a session's copy (running_work()) all count agents this way."""
     if not tp.endswith('.jsonl'):
-        return None
-    now, items = time.time(), []  # (start, description)
-    agents = bash = 0
+        return []
+    now, out, ended = now or time.time(), [], None
     sub = os.path.join(tp[:-len('.jsonl')], 'subagents')
     try:
         metas = [n for n in os.listdir(sub) if n.endswith('.meta.json')]
@@ -586,51 +755,387 @@ def background(tp, running):
         metas = []
     for n in metas:
         meta = os.path.join(sub, n)
+        path = meta[:-len('.meta.json')] + '.jsonl'
         try:
             m = json.load(open(meta))
-            st = os.stat(meta[:-len('.meta.json')] + '.jsonl')
+            st = os.stat(path)
         except (OSError, ValueError):
             continue
-        # Claude Code marks an agent finished when it stops; a foreground agent is part of the turn itself
-        if m.get('finished') or m.get('requestShape') == 'foreground':
+        if m.get('finished') or (m.get('requestShape') == 'foreground' and not foreground):
             continue
         if now - st.st_mtime > BG_QUIET:
-            # quiet for long: alive only while a background task of its own still runs (it waits on that)
+            if callable(running):
+                running = running()
             try:
-                text = open(meta[:-len('.meta.json')] + '.jsonl', 'rb').read() if running else b''
+                text = open(path, 'rb').read() if running else b''
             except OSError:
                 text = b''
             if not any(('"backgroundTaskId":"%s"' % t).encode() in text for t in running):
                 continue
-        agents += 1
-        items.append((getattr(st, 'st_birthtime', st.st_mtime), m.get('description') or ''))
+        aid = n[len('agent-'):-len('.meta.json')] if n.startswith('agent-') else n[:-len('.meta.json')]
+        if ended is None:
+            ended = ended_tasks(tp)
+        if aid in ended and ended[aid] + 5 >= last_time(path, st.st_mtime):
+            continue
+        out.append({'id': n[:-len('.meta.json')], 'aid': aid, 'path': path, 'what': m.get('description') or '',
+                    'start': getattr(st, 'st_birthtime', st.st_mtime), 'changed': st.st_mtime,
+                    'fg': m.get('requestShape') == 'foreground'})
+    return sorted(out, key=lambda a: a['start'])
+
+
+def background(tp, running):
+    """What a session still runs in the background after its turn: agents (any kind, forks too) that have not
+    finished (running_agents()), and Bash commands its main thread sent to the background that still run. `running`:
+    this session's open tasks, from open_tasks(). {'agents', 'bash', 'what' (the newest one's description), 'since'
+    (the oldest one's start)}, or None. A Kit wait's model check runs outside the session and never counts."""
+    if not tp.endswith('.jsonl'):
+        return None
+    now = time.time()
+    items = [(a['start'], a['what']) for a in running_agents(tp, running, now)]  # (start, description)
+    agents, bash = len(items), 0
     if running:  # Bash the main thread sent to the background; an agent's own count with the agent
         try:
             text = open(tp, 'rb').read()
         except OSError:
             text = b''
         for t in running:
-            i = text.find(('"backgroundTaskId":"%s"' % t).encode())
-            if i < 0:
+            s = task_start(text, t)
+            if s is None:
                 continue
             bash += 1
-            what, start = '', now
-            line = text[text.rfind(b'\n', 0, i) + 1:text.find(b'\n', i)]
-            try:
-                d = json.loads(line)
-                use = next(b.get('tool_use_id') for b in d['message']['content'] if b.get('type') == 'tool_result')
-                start = calendar.timegm(time.strptime(d.get('timestamp', '')[:19], '%Y-%m-%dT%H:%M:%S'))
-                j = text.rfind(('"id":"%s"' % use).encode(), 0, i)
-                if j >= 0:
-                    call = json.loads(text[text.rfind(b'\n', 0, j) + 1:text.find(b'\n', j)])
-                    what = next(b['input'].get('description') or '' for b in call['message']['content']
-                                if b.get('type') == 'tool_use' and b.get('id') == use)
-            except (ValueError, KeyError, TypeError, StopIteration):
-                pass
-            items.append((start, what or 'Background command'))
+            items.append((s['start'] or now, s['desc'] or 'Background command'))
     if not items:
         return None
     return {'agents': agents, 'bash': bash, 'what': max(items)[1], 'since': min(items)[0]}
+
+
+def task_start(text, t):
+    """Where a record (`text`, its bytes) started background task `t`, a Bash command sent to the background or a
+    Monitor: the tool result names the task. {'start', 'entry' (the copy of the session that wrote it), 'desc' (the
+    call's description), 'command', 'until' (when a Monitor stops by itself; 0 for a command)}, or None."""
+    i = -1
+    for key in ('"backgroundTaskId":"%s"' % t, '"taskId":"%s"' % t):
+        i = text.find(key.encode())
+        if i >= 0:
+            break
+    if i < 0:
+        return None
+    end = text.find(b'\n', i)
+    out = {'start': 0, 'entry': '', 'desc': '', 'command': '', 'until': 0}
+    try:
+        d = json.loads(text[text.rfind(b'\n', 0, i) + 1:end if end >= 0 else len(text)])
+        out['start'], out['entry'] = iso_time(d.get('timestamp')), d.get('entrypoint') or ''
+        r = d.get('toolUseResult') if isinstance(d.get('toolUseResult'), dict) else {}
+        if r.get('taskId') == t:  # a Monitor: it stops at its timeout, unless it was made to last
+            out['until'] = float('inf') if r.get('persistent') else out['start'] + (r.get('timeoutMs') or 300000) / 1000
+        use = next(b.get('tool_use_id') for b in d['message']['content'] if b.get('type') == 'tool_result')
+        j = text.rfind(('"id":"%s"' % use).encode(), 0, i)
+        if j >= 0:
+            call = json.loads(text[text.rfind(b'\n', 0, j) + 1:text.find(b'\n', j)])
+            inp = next(b['input'] for b in call['message']['content'] if b.get('type') == 'tool_use' and b.get('id') == use)
+            out['desc'] = inp.get('description') or ''
+            out['command'] = re.sub(r'\s+', ' ', inp.get('command') or '')[:160]
+    except (ValueError, KeyError, TypeError, AttributeError, StopIteration):
+        pass
+    return out
+
+
+# --- what ending a session's copy would end -------------------------------------------------------------------------
+
+MONITOR_START = re.compile(rb'Monitor started \(task (\w+)')
+COMMAND_START = re.compile(rb'"backgroundTaskId":"(\w+)"')
+CD = re.compile(r'^\s*cd\s+("[^"]+"|\'[^\']+\'|[^\s;&|]+)\s*(?:&&|;)')
+
+
+def hook(name):
+    """Another of the Kit's hook modules, from this folder."""
+    spec = importlib.util.spec_from_file_location(name.replace('-', '_'), os.path.join(HERE, name + '.py'))
+    m = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(m)
+    return m
+
+
+def record_facts(path):
+    """What the end of a record says: {'time' (its newest entry), 'entry' (the copy of the session that wrote it: 'cli'
+    for a copy the Kit starts, 'sdk-cli' for the server's), 'cwd', 'folder' (where its last command ran, from the
+    `cd <folder>` it starts with), 'last' (its last step in a few words, as the progress check-ins write it), 'open'
+    (that step had no result yet)}."""
+    f = {'time': 0, 'entry': '', 'cwd': '', 'folder': '', 'last': '', 'open': False}
+    calls, answered = [], set()
+    for raw in tail_bytes(path, 1024 * 1024).split(b'\n'):
+        if not raw.strip() or b'"api-request' in raw[:200]:
+            continue
+        try:
+            x = json.loads(raw)
+        except ValueError:
+            continue
+        if not isinstance(x, dict):
+            continue
+        f['time'] = max(f['time'], iso_time(x.get('timestamp')))
+        f['entry'] = x.get('entrypoint') or f['entry']
+        f['cwd'] = x.get('cwd') or f['cwd']
+        content = (x.get('message') or {}).get('content') if isinstance(x.get('message'), dict) else None
+        for b in content if isinstance(content, list) else []:
+            if isinstance(b, dict) and b.get('type') == 'tool_use':
+                calls.append(b)
+            elif isinstance(b, dict) and b.get('type') == 'tool_result':
+                answered.add(b.get('tool_use_id'))
+    if calls:
+        b = calls[-1]
+        inp = b.get('input') if isinstance(b.get('input'), dict) else {}
+        try:
+            f['last'] = hook('checkin').step(str(b.get('name') or ''), inp)
+        except Exception:
+            f['last'] = str(b.get('name') or '')
+        f['open'] = b.get('id') not in answered
+        # an agent's commands each start in its own folder (an agent's shell does not keep a cd), so the folder its
+        # last command named is the one it worked in
+        bash = next((c for c in reversed(calls) if c.get('name') == 'Bash' and isinstance(c.get('input'), dict)), None)
+        m = CD.match(str(bash['input'].get('command') or '')) if bash else None
+        if m:
+            f['folder'] = os.path.expanduser(m.group(1).strip('"\''))
+    return f
+
+
+def running_work(tp, now=None, tasks=None, entry=None, since=0):
+    """What a session runs that would stop with its Claude Code: its agents still at work (running_agents(), as the
+    window's Claude working group and the progress check-ins count them; foreground ones too), the Bash commands sent
+    to the background that still run, and its Monitors that still watch. `tasks`: the session's background tasks that
+    run now (open_tasks(), read here when None; False: none can be read, so a command counts while no record says it
+    ended). Two copies of a session (the Kit's and the server's) write the same records: `entry` counts only what the
+    copies of one kind wrote last ('cli' for a copy the Kit starts, 'sdk-cli' for the server's; a set for more than one
+    kind), and `since`, the start of the copy, leaves out what an older copy left behind when it ended.
+    {'agents': [...], 'commands': [...], 'monitors': [...]}; each item has 'id' (as SendMessage or TaskStop takes it),
+    'what', 'start' and 'by' (the agent that started it, '' for the session), and an agent also 'path', 'cwd',
+    'folder' and 'last' (record_facts())."""
+    now = now or time.time()
+    out = {'agents': [], 'commands': [], 'monitors': []}
+    if not tp.endswith('.jsonl'):
+        return out
+    cid = os.path.basename(tp)[:-len('.jsonl')]
+    if tasks is None:
+        tasks = open_tasks().get(cid, set())
+    kinds = {entry} if isinstance(entry, str) else set(entry or ())
+
+    def fits(t, e):  # written by this copy, since it started
+        return (not kinds or not e or e in kinds) and (not since or not t or t >= since - 5)
+    agents = running_agents(tp, (lambda: tasks) if tasks is not False else set(), now, foreground=True)
+    for a in agents:
+        f = record_facts(a['path'])
+        if fits(f['time'], f['entry']):
+            out['agents'].append(dict(a, id=a['aid'], by='', cwd=f['cwd'], folder=f['folder'], last=f['last'], open=f['open']))
+    # the records read for background commands and Monitors: the session's own, and those of its agents at work
+    records = [('', tp)] + [(a['aid'], a['path']) for a in agents]
+    seen = set()
+    for by, p in records:
+        tail = tail_bytes(p, ENDS_TAIL)
+        if not tail:
+            continue
+        ended = ended_tasks(p, data=tail)
+        found = [(m.group(1).decode(), 'monitors', tail) for m in MONITOR_START.finditer(tail)]  # each stops in 30 min
+        if tasks is False:
+            found += [(m.group(1).decode(), 'commands', tail) for m in COMMAND_START.finditer(tail)]
+        elif tasks:  # what runs now (a command's file is open), named in a record as sent to the background: a
+            whole = tail  # command in the turn has a file too. The whole record: a command can be older than its end
+            if os.path.getsize(p) > len(tail):
+                try:
+                    whole = open(p, 'rb').read()
+                except OSError:
+                    pass
+            found += [(t, 'commands', whole) for t in sorted(tasks) if ('"backgroundTaskId":"%s"' % t).encode() in whole]
+        for t, kind, text in found:
+            if t in seen or ((kind == 'monitors' or tasks is False) and t in ended):
+                continue
+            s = task_start(text, t)
+            if s is None or not fits(s['start'], s['entry']):
+                continue
+            if kind == 'monitors' and now > s['until'] + 60:
+                continue  # it stopped by itself at its timeout
+            seen.add(t)
+            out[kind].append({'id': t, 'what': s['desc'] or s['command'] or ('a Monitor' if kind == 'monitors' else 'a command'),
+                              'start': s['start'], 'by': by})
+    return out
+
+
+def work_ids(work):
+    return sorted(w['id'] for k in ('agents', 'commands', 'monitors') for w in (work or {}).get(k) or [])
+
+
+def work_words(work):
+    """The work in a log line: '1 agent (a1b2c3d4e5f6a7b8c "Build the order form"), 1 background command (b0c7bgbd8
+    "Run the tests")'."""
+    parts = []
+    for key, one in (('agents', 'agent'), ('commands', 'background command'), ('monitors', 'Monitor')):
+        items = (work or {}).get(key) or []
+        if items:  # no quote or semicolon of a description: the Events page reads the line by them
+            names = ', '.join('%s "%s"' % (w['id'], re.sub(r'\s+', ' ', w['what'])[:60].replace('"', "'").replace(';', ','))
+                              for w in items[:6])
+            parts.append('%d %s%s (%s%s)' % (len(items), one, '' if len(items) == 1 else 's', names, ', ...' if len(items) > 6 else ''))
+    return ', '.join(parts) or 'nothing'
+
+
+STOP_WHY = {
+    'handover': "the server started its own copy of this session, which took the session over, so the Kit ended the "
+                "copy it had started",
+    'standdown': 'this session was taken over in another place, so the Kit ended the copy it had started',
+    'archived': 'this session was archived, so the Kit ended its copy',
+    'halt': 'the Mac shut down, restarted or logged out',
+    'bring-back': 'the Kit brought this session back for what it waited on, and its work had run %s, the most the '
+                  'Kit waits for it',
+}
+
+
+def stopped_notice(work, why, at, waited=''):
+    """What the session is told about work the Kit ended: each agent, background command and Monitor, with its id,
+    what it did, where, and its last step, so the session can resume it (SendMessage) or start it again."""
+    when = time.strftime('%-I:%M %p', time.localtime(at))
+    reason = STOP_WHY.get(why, why)
+    if '%s' in reason:
+        reason = reason % (waited or '2 hours')
+    lines = ['[Sttark Claude Kit] Work of this session stopped at %s: %s. These were still at work, and none of them '
+             'runs now:' % (when, reason)]
+    for a in work.get('agents') or []:
+        line = '- Agent %s, "%s"' % (a['id'], a['what'] or 'an agent')
+        where = a.get('folder') or a.get('cwd')
+        if where:
+            line += ', working in %s' % where
+        if a.get('last'):
+            line += '. Its last step%s: %s' % (', with no result yet' if a.get('open') else '', a['last'])
+        lines.append(line + '. Its record keeps its work: to go on, send it a message with SendMessage (to: %s), or '
+                            'start it again.' % a['id'])
+    for c in work.get('commands') or []:
+        lines.append('- Background command %s, "%s"%s: run it again if you still need it.' % (
+            c['id'], c['what'], ' (started by agent %s)' % c['by'] if c.get('by') else ''))
+    for m in work.get('monitors') or []:
+        lines.append('- Monitor %s, "%s"%s: start it again if you still need the watch.' % (
+            m['id'], m['what'], ' (started by agent %s)' % m['by'] if m.get('by') else ''))
+    lines.append('Before you go on, look at what each one changed (for example git status in its folder). Then resume '
+                 'or start again only what you still need, and say in your reply what stopped and what you did.')
+    return '\n'.join(lines)
+
+
+def note_stopped(cse, title, work, why, in_message=False):
+    """The Kit ended a copy of a session while `work` ran in it: a `work kill` line in the log (the Events page shows
+    it), and the list kept for the session's next prompt (take_stopped()); `in_message`: the Kit's own message that
+    starts the session again says it already (wait.py bring_back())."""
+    now = time.time()
+    log(f'work   kill {cse} "{title}" {why}: {work_words(work)}; the session is told '
+        + ("in the Kit's message" if in_message else 'at its next prompt'))
+    if in_message:
+        return
+    with state() as s:
+        x = s['sessions'].setdefault(cse, {})
+        x['stopped'] = (x.get('stopped') or [])[-4:] + [{'at': now, 'why': why, 'ids': work_ids(work),
+                                                          'text': stopped_notice(work, why, now)}]
+
+
+STOPPED_DAYS = 14  # days a list of stopped work waits for the session's next prompt
+
+
+def pending_stopped(cse):
+    """What the session has not been told yet about work the Kit ended: the texts, oldest first."""
+    x = (peek().get('sessions') or {}).get(cse) or {}
+    return [n['text'] for n in x.get('stopped') or [] if time.time() - n.get('at', 0) < STOPPED_DAYS * 86400]
+
+
+def take_stopped(cse, how, only=None):
+    """The session gets the lists now (`how`: with its next prompt, or in the Kit's own message): they go, logged
+    once each (`work told`). `only`: the texts it got (pending_stopped() read before), when a list may come meanwhile."""
+    with state() as s:
+        x = s['sessions'].get(cse) or {}
+        every = x.pop('stopped', None) or []
+        got = [n for n in every if time.time() - n.get('at', 0) < STOPPED_DAYS * 86400 and (only is None or n['text'] in only)]
+        rest = [n for n in every if only is not None and n['text'] not in only]
+        if rest:
+            x['stopped'] = rest
+        title = x.get('title') or ''
+    for n in got:
+        log(f'work   told {cse} "{title}" what stopped at {time.strftime("%-I:%M %p", time.localtime(n["at"]))} '
+            f'({n["why"]}: {len(n.get("ids") or [])} item(s)), {how}')
+    return [n['text'] for n in got]
+
+
+REPLIED_DAYS = 14  # days a note of the person's own reply waits for the session's next prompt
+
+
+def pending_replied(cse):
+    """Notes of the person's own replies where the session watches (watch.py queue_note()) that it has not had yet:
+    the texts, oldest first."""
+    x = (peek().get('sessions') or {}).get(cse) or {}
+    return [n['text'] for n in x.get('replied') or [] if time.time() - n.get('at', 0) < REPLIED_DAYS * 86400]
+
+
+def take_replied(cse, how, only=None):
+    """The session gets the notes now (`how`: with its next prompt, or in the Kit's own message): they go, logged once
+    each (`watch  told`). `only`: the texts it got (pending_replied() read before), when a note may come meanwhile."""
+    with state() as s:
+        x = s['sessions'].get(cse) or {}
+        every = x.pop('replied', None) or []
+        got = [n for n in every if time.time() - n.get('at', 0) < REPLIED_DAYS * 86400 and (only is None or n['text'] in only)]
+        rest = [n for n in every if only is not None and n['text'] not in only]
+        if rest:
+            x['replied'] = rest
+    for n in got:
+        log(f'watch  told {cse} "{n.get("title") or ""}" of your reply {n.get("where") or "where it watches"}, {how}')
+    return [n['text'] for n in got]
+
+
+def copies(cse, cid, rows=None):
+    """The Claude Code processes that run a session now, {pid: kind}: 'server' (the server's child for it, with
+    --sdk-url .../sessions/<cse> or --session-id <cse>), 'kit' (claude --resume <cid>, in a kit- screen), or 'other'
+    (another process that Claude Code's own list of running sessions, ~/.claude/sessions/<pid>.json, names for it)."""
+    rows = rows if rows is not None else ps_rows()
+    srv = re.compile(r'(--sdk-url \S+/v1/code/sessions/|--session-id )' + re.escape(cse or '-') + r'(\s|$)')
+    kit = re.compile(r'--resume ' + re.escape(cid or '-') + r'(\s|$)')
+    out = {}
+    for pid, _, command in rows:
+        if is_claude(command) and cse and srv.search(command):
+            out[pid] = 'server'
+        elif is_claude(command) and cid and kit.search(command):
+            out[pid] = 'kit'
+    live = {pid for pid, _, _ in rows}
+    for f in glob.glob(os.path.join(CLAUDE_DIR, 'sessions', '*.json')):
+        try:
+            d = json.load(open(f))
+            pid = int(d.get('pid') or 0)
+        except (OSError, ValueError, TypeError):
+            continue
+        if cid and d.get('sessionId') == cid and pid in live and pid not in out:
+            out[pid] = 'other'
+    return out
+
+
+def started(pids):
+    """When each process started, {pid: Unix time}, from one ps call."""
+    if not pids:
+        return {}
+    out = {}
+    text = subprocess.run(['ps', '-o', 'pid=,lstart=', '-p', ','.join(map(str, pids))], capture_output=True,
+                          text=True).stdout
+    for line in text.splitlines():
+        parts = line.split(None, 1)
+        try:
+            out[int(parts[0])] = time.mktime(time.strptime(parts[1].strip(), '%a %b %d %H:%M:%S %Y'))
+        except (IndexError, ValueError):
+            pass
+    return out
+
+
+COPY_ENTRY = {'kit': 'cli', 'server': 'sdk-cli'}  # what a copy writes in its records' `entrypoint`
+
+
+def copy_work(tp, cse='', which=None, rows=None, tasks=None):
+    """What would stop if the Kit ended a session's copy now (running_work()): of the Kit's own copy (`which` 'kit'),
+    the server's ('server'), or every copy that runs it (None), from when the oldest of them started, and only what
+    the copies that run now wrote (a copy that ended, say at a handover, left records that look busy for a while).
+    Nothing when no such copy runs. ({work}, {pid: kind} of those copies)."""
+    cid = os.path.basename(tp)[:-len('.jsonl')] if tp.endswith('.jsonl') else ''
+    procs = {p: k for p, k in copies(cse, cid, rows).items() if which in (None, k)}
+    if not procs:
+        return {'agents': [], 'commands': [], 'monitors': []}, procs
+    since = min(started(list(procs)).values() or [0])
+    kinds = set() if 'other' in procs.values() else {COPY_ENTRY[k] for k in procs.values()}
+    return running_work(tp, tasks=tasks, entry=kinds, since=since), procs
 
 
 def open_chats(pages=3):
@@ -705,7 +1210,12 @@ def track():
     blocked on you (asking a question or a permission), or when its finished reply asks you to answer or
     decide something (judged once per reply). Archived sessions, replies that need nothing, and sessions
     you've opened or had on screen since Claude last wrote don't count.
-    Saved as x['app'] for the menu's Waiting on you section and its notices."""
+    Saved as x['app'] for the menu's Waiting on you section and its notices. First, the ends of agents that no event
+    of their session told (close_agents())."""
+    try:
+        close_agents()
+    except Exception as e:  # never stop the minute check for this
+        log(f'error  the ends of agents could not be read: {e!r}')
     cutoff = time.time() - 86400
     app_list()
     sessions = peek().get('sessions', {})
@@ -767,6 +1277,7 @@ KEEP_MAX = 30  # chats kept running at once; a `claude rc` server takes 32 by de
 KEEP_RETRY = 180  # seconds before waking the same chat again
 KEEP_MOVE = 2  # wakes that bring no process before the chat is started on its own (an unarchived one goes right away); also the wakes a chat that ran on its own gets after a restart before it is started on its own again
 KEEP_PAUSE = 1800  # after a chat can't be started either way, seconds before trying again
+KEEP_HALT = 180  # seconds after halt_copies() (the Mac shuts down) in which keep() starts and wakes nothing
 TRIGGERS = 'https://api.anthropic.com/v1/code/triggers'
 
 
@@ -813,59 +1324,335 @@ def screen_ids(name):
     return re.findall(r'^\s*(\d+\.' + re.escape(name) + r')\s', out, re.M)
 
 
+def ps_rows():
+    """[(pid, parent pid, command)] of every process."""
+    out = subprocess.run(['ps', '-axww', '-o', 'pid=,ppid=,command='], capture_output=True, text=True).stdout
+    rows = []
+    for line in out.splitlines():
+        parts = line.split(None, 2)
+        if len(parts) >= 2 and parts[0].isdigit() and parts[1].isdigit():
+            rows.append((int(parts[0]), int(parts[1]), parts[2] if len(parts) > 2 else ''))
+    return rows
+
+
+def is_claude(command):
+    """Whether a process is Claude Code: its program is named claude, or is one of its version files."""
+    prog = (command.split() or [''])[0]
+    return os.path.basename(prog) == 'claude' or '/claude/versions/' in prog
+
+
+def end_copy(pids, rows=None):
+    """End the Claude Code processes `pids` (and what runs under them) without letting any archive its chat. Claude
+    Code archives a Remote Control chat when it ends on its own (a hang-up, SIGTERM, /exit), and only the person
+    archives a session. SIGKILL runs none of its exit steps, so the chat stays in the person's list as it is; every
+    Claude Code process in the tree gets it first. The rest (its tools and MCP servers) gets SIGTERM after, so they
+    end cleanly. Returns the pids that got SIGKILL."""
+    rows = rows if rows is not None else ps_rows()
+    kids, cmd = {}, {}
+    for pid, ppid, command in rows:
+        kids.setdefault(ppid, []).append(pid)
+        cmd[pid] = command
+    tree, todo = [], list(pids)
+    while todo:
+        p = todo.pop(0)
+        if p in tree or p <= 1 or p == os.getpid():
+            continue
+        tree.append(p)
+        todo += kids.get(p, [])
+    killed = [p for p in tree if p in pids or is_claude(cmd.get(p, ''))]
+    for sig, group in ((signal.SIGKILL, killed), (signal.SIGTERM, [p for p in tree if p not in killed])):
+        for p in group:
+            try:
+                os.kill(p, sig)
+            except OSError:
+                pass
+    return killed
+
+
+def gone(pids, wait=5):
+    """Wait up to `wait` seconds for `pids` to end (a zombie counts as ended); True when all did."""
+    for _ in range(int(wait * 4) + 1):
+        out = subprocess.run(['ps', '-o', 'pid=,stat=', '-p', ','.join(map(str, pids))], capture_output=True,
+                             text=True).stdout if pids else ''
+        if not [l for l in out.splitlines() if l.split()[1:2] and not l.split()[1].startswith('Z')]:
+            return True
+        time.sleep(0.25)
+    return False
+
+
 def quit_screen(name):
-    """Quit every screen with this name: the Kit's copy of a chat, and any second copy of it."""
-    for sid in screen_ids(name):
+    """Quit every screen with this name: the Kit's copy of a chat, and any second copy of it. The chat's Claude Code
+    is ended first with end_copy(), so the chat is never archived: the hang-up a screen sends as it quits would make
+    Claude Code archive it."""
+    ids = screen_ids(name)
+    if not ids:
+        return
+    rows = ps_rows()
+    killed = []
+    for sid in ids:
+        spid = int(sid.split('.', 1)[0])
+        killed += end_copy([pid for pid, ppid, _ in rows if ppid == spid], rows)  # its window's process and below
+    gone(killed)
+    for sid in ids:
         subprocess.run(['/usr/bin/screen', '-S', sid, '-X', 'quit'], capture_output=True)
 
 
-def start_alone(transcript, model=''):
-    """Start a saved conversation as a chat of its own with Remote Control, in a screen so it needs no Terminal
-    window. The first time it gets a new link; after that, starting it again reattaches the same link.
-    A clean environment, so nothing from the app or a Claude session leaks in (that turns transcript saving off).
-    `model`: the model it ran on, for a session moved from this Mac only (migrate.py), which the server never ran.
-    A screen of the same name that still runs is quit first, so the chat runs in one copy."""
-    cwd = ''
-    with open(transcript) as f:
-        for line in f:
-            cwd = (json.loads(line).get('cwd') if '"cwd"' in line else '') or cwd
-    cid = os.path.basename(transcript)[:-len('.jsonl')]
-    stable = os.path.expanduser('~/.local/share/claude/stable/claude')
-    claude = stable if os.access(stable, os.X_OK) else CLAUDE
+def end_kit_copy(cse, a, name):
+    """keep(): quit the Kit's own copy of a chat (quit_screen()), and give what was at work in that copy when it
+    ended (copy_work(): its agents, background commands and Monitors, only the ones that copy runs), or None."""
+    try:
+        work = copy_work(a.get('transcript') or '', cse, 'kit')[0]
+    except Exception as e:
+        work = None
+        log(f'error  {cse} could not read what runs in the Kit\'s copy before it ends: {e!r}'[:300])
+    quit_screen(name)
+    return work if work_ids(work) else None
+
+
+def end_server_copy(sid, wait=10):
+    """End the copy of chat `sid` that this Mac's Remote Control server runs (its child with `--sdk-url
+    .../sessions/<sid>`, or `--session-id <sid>`), without archiving the chat: with end_copy(). The server counts
+    the copy as failed, not completed, and archives only completed ones. True when none runs now."""
+    rows = ps_rows()
+    pat = re.compile(r'(--sdk-url \S+/v1/code/sessions/|--session-id )' + re.escape(sid) + r'(\s|$)')
+    pids = [pid for pid, _, command in rows if is_claude(command) and pat.search(command)]
+    return gone(end_copy(pids, rows), wait) if pids else True
+
+
+def halt_copies(prefix='kit-'):
+    """effort-hook.py --halt-copies: the Mac shuts down, restarts or logs out (the app calls it on its power-off
+    notice). The system would end each Kit copy of a chat (screens kit-*) with SIGTERM, and Claude Code would then
+    archive the chat; end_copy() ends them first, so each stays in the person's list. keep() starts them again
+    after the restart, on the same link. Each one the Kit runs is marked `halted`, so keep() knows an archive
+    after this was the person's. `prefix`: the screens' names start with it (a test passes its own)."""
+    try:
+        out = subprocess.run(['/usr/bin/screen', '-ls'], capture_output=True, text=True, timeout=10).stdout
+    except Exception:
+        out = ''
+    screens = {int(pid): name for pid, name in re.findall(r'^\s*(\d+)\.(' + re.escape(prefix) + r'\S*)\s', out, re.M)}
+    halt = os.path.join(os.path.dirname(STATE), 'halt')
+    with open(halt, 'w'):  # keep() starts nothing while the Mac shuts down: a copy started now would get its SIGTERM
+        pass
+    rows = ps_rows()
+    # when each copy's Claude Code started, read before they end, for what stopped with them (after: nothing waits)
+    kids, cmd = {}, {}
+    for pid, ppid, command in rows:
+        kids.setdefault(ppid, []).append(pid)
+        cmd[pid] = command
+    claude = {}
+    for spid, name in screens.items():
+        todo = list(kids.get(spid, []))
+        while todo:
+            p = todo.pop()
+            todo += kids.get(p, [])
+            if is_claude(cmd.get(p, '')):
+                claude.setdefault(name, []).append(p)
+    begun = started([p for ps in claude.values() for p in ps]) if claude else {}
+    killed = end_copy([pid for pid, ppid, _ in rows if ppid in screens], rows) if screens else []
+    now, names = time.time(), set(screens.values())
+    lock = open(os.path.join(os.path.dirname(STATE), 'keep.lock'), 'w')
+    for _ in range(20):  # a keep() that runs now would write its own copy of `alone` over the marks
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            break
+        except OSError:
+            time.sleep(0.25)
+    ended = []
+    with state() as s:
+        for cse, a in (s.get('keep') or {}).get('alone', {}).items():
+            name = 'kit-' + os.path.basename(a.get('transcript') or '')[:8]
+            if name in names:
+                a['halted'] = now
+                ended.append((cse, a.get('transcript') or '', a.get('title') or '', name))
+    lock.close()
+    log(f'halt   the Mac shuts down: ended {len(killed)} Claude Code process(es) of {len(screens)} chat(s) the Kit '
+        'runs, so none is archived')
+    for cse, tp, title, name in ended:  # the session hears after the restart what stopped (no lsof: a command counts
+        try:                            # until its record says it ended)
+            since = min([begun[p] for p in claude.get(name, []) if p in begun] or [0])
+            work = running_work(tp, now, tasks=False, entry='cli', since=since)
+            if work_ids(work):
+                note_stopped(cse, title, work, 'halt')
+        except Exception as e:
+            log(f'error  {cse} could not read what stopped in its copy: {e!r}'[:200])
+    return 0
+
+
+TRUST_LOCK_WAIT = 2  # seconds to wait for Claude Code's lock on its settings file before writing without it
+
+
+def trust_folder(cwd):
+    """Mark a chat's folder as trusted in Claude Code (projects[<folder>].hasTrustDialogAccepted in ~/.claude.json),
+    as a yes to its question "Quick safety check: Is this a project you created or one you trust?" would. Claude Code
+    asks it in a folder it has no trust for, and nobody can answer it in the hidden screen a chat starts in, so the
+    chat would never connect. Only the chat's own folder, where the person already worked, and never the home
+    folder, whose trust Claude Code keeps for one session only. Many Claude processes rewrite the file, so it is
+    read, changed and written at once, right before the start: under Claude Code's own lock on it (the folder
+    ~/.claude.json.lock, which a Claude process holds for a moment at a time), with every other key as it was,
+    through a temp file that replaces it. True when the folder is trusted now. Never raises: a start goes on."""
+    if not cwd or not os.path.isdir(cwd) or os.path.realpath(cwd) == os.path.realpath(os.path.expanduser('~')):
+        return False
+    try:  # most starts: trusted already, so no lock and no write
+        with open(CLAUDE_JSON) as f:
+            if ((json.load(f).get('projects') or {}).get(cwd) or {}).get('hasTrustDialogAccepted') is True:
+                return True
+    except Exception:
+        pass  # read again below, under the lock, which logs why it fails
+    lock, held, end = CLAUDE_JSON + '.lock', False, time.time() + TRUST_LOCK_WAIT
+    while True:
+        try:
+            os.mkdir(lock)
+            held = True
+            break
+        except FileExistsError:
+            try:  # a Claude process touches its lock every 5 s while it holds it, so an older one was left behind
+                stale = time.time() - os.stat(lock).st_mtime > 10
+            except OSError:
+                stale = False  # let go just now: try again
+            if stale or time.time() > end:
+                break
+            time.sleep(0.05)
+        except OSError:
+            break
+    target = os.path.realpath(CLAUDE_JSON)  # a link to the file stays a link
+    tmp = f'{target}.kit-{os.getpid()}.tmp'
+    try:
+        with open(target) as f:
+            d = json.load(f)
+        p = d.setdefault('projects', {}).setdefault(cwd, {})
+        if p.get('hasTrustDialogAccepted') is True:
+            return True
+        p['hasTrustDialogAccepted'] = True
+        with open(tmp, 'w') as f:
+            json.dump(d, f, indent=2, ensure_ascii=False)
+            f.flush()
+            os.fsync(f.fileno())
+        os.chmod(tmp, os.stat(target).st_mode & 0o777)
+        os.replace(tmp, target)
+        log(f'trust  {cwd} trusted in Claude Code, so a chat that ran there starts without its safety question')
+        return True
+    except Exception as e:
+        log(f'trust  {cwd} could not be marked trusted in Claude Code: {e!r}'[:300])
+        return False
+    finally:
+        if os.path.exists(tmp):
+            os.unlink(tmp)
+        if held:
+            try:
+                os.rmdir(lock)
+            except OSError:
+                pass
+
+
+CONNECTOR_HOLD = 8  # seconds a chat the Kit starts waits before its first turn, so Claude's connectors are in it
+
+
+def connector_hold():
+    """The --settings a chat the Kit starts gets: a SessionStart hook, for that copy only, that holds its first turn
+    CONNECTOR_HOLD seconds. Claude Code reads the person's claude.ai connectors (Workrouter, Google Chat, GitHub ...)
+    from the API after it starts, and runs a first message on its command line (or the messages that wait for the
+    chat) at once, before that list is in: that turn had no connector tools, and Claude Code told the model they were
+    removed and not to search for them, so a chat brought back for new mail said its mail tool was offline. Claude
+    Code waits for SessionStart hooks before the first turn and reads the list meanwhile (in about half a second;
+    a connector still connecting then shows as connecting, and ToolSearch waits for it). `startup|resume` only, so
+    a /compact or /clear later holds nothing."""
+    return json.dumps({'hooks': {'SessionStart': [{'matcher': 'startup|resume', 'hooks': [
+        {'type': 'command', 'command': f'/bin/sleep {CONNECTOR_HOLD}', 'timeout': CONNECTOR_HOLD + 30}]}]}},
+        separators=(',', ':'))
+
+
+def start_screen(cid, cwd, model='', first='', effort=''):
+    """Start saved conversation `cid` with Remote Control in a screen named kit-<first 8 of cid>, so it needs no
+    Terminal window: the one way the Kit starts a chat by itself (start_alone() here, migrate.py, and wait.py's
+    bring_back()). In its folder `cwd` (the home folder when that is gone), which trust_folder() marks trusted
+    first, and in a clean environment, so nothing from the app or a Claude session leaks in (that turns transcript
+    saving off). Its first turn waits for Claude's connectors (connector_hold()). A screen of the same name that
+    still runs is quit first, so the chat runs in one copy.
+    `model`: the model it ran on, for a chat the server never ran. `first`: a file whose text is its first message.
+    `effort`: the level its first turn runs at (wait.py bring_back() picks it for the prompt it types in, so the
+    effort hook need send no change through the server: see typed_waits()).
+    Returns the screen's name."""
+    name = 'kit-' + cid[:8]
     home = os.path.expanduser('~')
+    folder = cwd if cwd and os.path.isdir(cwd) else home
+    stable = os.path.expanduser('~/.local/share/claude/stable/claude')
+    claude = CHAT_CLAUDE or (stable if os.access(stable, os.X_OK) else CLAUDE)
     env = {'HOME': home, 'USER': os.environ.get('USER', ''), 'LOGNAME': os.environ.get('USER', ''),
            'SHELL': '/bin/zsh', 'TERM': 'xterm-256color', 'LANG': 'en_US.UTF-8',
            'PATH': f'{home}/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin'}
-    quit_screen('kit-' + cid[:8])
-    subprocess.run(['/usr/bin/screen', '-dmS', 'kit-' + cid[:8], '/bin/zsh', '-lc',
-                    f"cd '{cwd or home}' && exec '{claude}' --resume {cid} --remote-control --permission-mode bypassPermissions"
-                    + (f" --model '{model}'" if re.fullmatch(r'[\w.\[\]-]+', model or '') else '')],
-                   env=env)
+    cmd = (f'cd {shlex.quote(folder)} && exec {shlex.quote(claude)} --resume {shlex.quote(cid)} --remote-control '
+           f'--permission-mode bypassPermissions --settings {shlex.quote(connector_hold())}'
+           + (f' --model {shlex.quote(model)}' if re.fullmatch(r'[\w.\[\]-]+', model or '') else '')
+           + (f' --effort {effort}' if effort in LEVELS else '')
+           + (f' "$(cat {shlex.quote(first)})"' if first else ''))
+    quit_screen(name)  # every copy: `screen -S <name>` acts on none when two have the name
+    if folder == cwd:
+        trust_folder(cwd)
+    subprocess.run(['/usr/bin/screen', '-dmS', name, '/bin/zsh', '-lc', cmd], env=env, stdin=subprocess.DEVNULL,
+                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)  # the app reads its callers' output to the end
+    return name
+
+
+def chat_folder(transcript):
+    """The folder a saved conversation last ran in (its newest `cwd`); '' when it has none."""
+    cwd = ''
+    with open(transcript) as f:
+        for line in f:
+            if '"cwd"' in line:
+                try:
+                    cwd = json.loads(line).get('cwd') or cwd
+                except ValueError:
+                    pass
+    return cwd
+
+
+def start_alone(transcript, model=''):
+    """Start a saved conversation as a chat of its own with Remote Control (start_screen()), in the folder it last
+    ran in. The first time it gets a new link; after that, starting it again reattaches the same link.
+    `model`: the model it ran on, for a session moved from this Mac only (migrate.py), which the server never ran."""
+    cid = os.path.basename(transcript)[:-len('.jsonl')]
+    start_screen(cid, chat_folder(transcript), model)
     return cid
+
+
+def screen_text(sid):
+    """What screen `sid` (<pid>.<name>, from screen_ids()) shows, with its scrollback; '' when it can't be read."""
+    import tempfile
+    fd, path = tempfile.mkstemp(prefix='kit-screen-')
+    os.close(fd)
+    text = ''
+    try:
+        subprocess.run(['/usr/bin/screen', '-S', sid, '-p', '0', '-X', 'hardcopy', '-h', path], timeout=10)
+        for _ in range(25):  # screen writes the copy a moment after the command returns
+            time.sleep(0.2)
+            with open(path, 'rb') as f:
+                text = f.read().decode('utf-8', 'replace')
+            if text:
+                break
+    except Exception:
+        pass
+    finally:
+        os.unlink(path)
+    return text
 
 
 def stood_down(name):
     """Whether the chat in screen `name` (any copy of it) was taken over elsewhere: Claude Code printed code 4090
     and its status line reads /rc failed. It stays open but answers nothing."""
-    import tempfile
     for sid in screen_ids(name):
-        fd, path = tempfile.mkstemp(prefix='kit-screen-')
-        os.close(fd)
-        text = ''
-        try:
-            subprocess.run(['/usr/bin/screen', '-S', sid, '-p', '0', '-X', 'hardcopy', '-h', path], timeout=10)
-            for _ in range(25):  # screen writes the copy a moment after the command returns
-                time.sleep(0.2)
-                with open(path, 'rb') as f:
-                    text = f.read().decode('utf-8', 'replace')
-                if text:
-                    break
-        except Exception:
-            continue
-        finally:
-            os.unlink(path)
+        text = screen_text(sid)
         lines = [l.strip() for l in text.splitlines() if l.strip()]
         if 'standing down (code 4090)' in ' '.join(text.split()) and bool(lines) and lines[-1].endswith('/rc failed'):
+            return True
+    return False
+
+
+def asks_trust(name):
+    """Whether the chat in screen `name` (any copy of it) waits at Claude Code's question whether to trust its
+    folder ("Quick safety check: ... Yes, I trust this folder"), which nobody answers in a screen."""
+    for sid in screen_ids(name):
+        text = ' '.join(screen_text(sid).split()).lower()
+        if 'quick safety check' in text or 'trust this folder' in text:
             return True
     return False
 
@@ -903,7 +1690,7 @@ def waiting_since_reply(events):
 def point_at(transcript, sid, seq):
     """Tell a saved conversation which link to reconnect to, and from where. Claude Code reads the last such line
     when it's started with --remote-control: it reattaches that link, unarchiving it if needed."""
-    with open(os.path.expanduser('~/.claude.json')) as f:
+    with open(CLAUDE_JSON) as f:
         acct = json.load(f).get('oauthAccount') or {}
     cid = os.path.basename(transcript)[:-len('.jsonl')]
     with open(transcript, 'a') as f:
@@ -917,9 +1704,12 @@ def links(transcript):
         return [json.loads(l)['bridgeSessionId'] for l in f if '"type":"bridge-session"' in l]
 
 
-def new_link(transcript, wait=90, after=0):
+LINK_WAIT = 90  # seconds a chat started on its own has to record its link
+
+
+def new_link(transcript, wait=None, after=0):
     """The link a chat started with start_alone records in its transcript, once it has one (past the first `after`)."""
-    for _ in range(wait // 3):
+    for _ in range(max(1, (wait or LINK_WAIT) // 3)):
         ids = links(transcript)
         if len(ids) > after:
             return ids[-1]
@@ -945,11 +1735,12 @@ def move_routines(old, new):
     return moved
 
 
-def move(c, seq):
-    """A chat the server won't start (it was archived, then unarchived) starts as a chat of its own with its whole
-    conversation, on the same link, picking up at `seq` so messages sent while it was stopped are answered.
+def move(c, seq, why='it was archived, then unarchived'):
+    """A chat the server won't start (`why`: it was archived, then unarchived, or wakes did not start it) starts as
+    a chat of its own with its whole conversation, on the same link, picking up at `seq` so messages sent while it
+    was stopped are answered.
     If Claude Code can't reattach the link it makes a new one: then its Routines follow it, and the old entry is
-    archived so the app lists it once."""
+    renamed "<title> (old link)". It is never archived: only the person archives a session."""
     sid, title = c['id'], c.get('title', '')
     transcript = peek().get('sessions', {}).get(sid, {}).get('transcript', '')
     if not os.path.exists(transcript):
@@ -960,19 +1751,22 @@ def move(c, seq):
     start_alone(transcript)
     new = new_link(transcript, after=before)
     if new == sid:
-        log(f'reattach {sid} "{title}" the server won\'t start it (unarchived), so it runs on its own on the same link, from {seq}')
+        log(f'reattach {sid} "{title}" the server won\'t start it ({why}), so it runs on its own on the same link, from {seq}')
         return {'id': sid, 'transcript': transcript, 'title': title}
     if not new:
-        log(f'keep   {sid} "{title}" won\'t start, and starting it on a new link didn\'t work either')
+        name = 'kit-' + os.path.basename(transcript)[:8]
+        why = (f' - it waits in {name} at Claude Code\'s question whether to trust {chat_folder(transcript) or "its folder"}'
+               if asks_trust(name) else '')  # after " - ", the Events page shows it as the reason
+        log(f'keep   {sid} "{title}" won\'t start, and starting it on a new link didn\'t work either{why}')
         return None
     try:
         moved = move_routines(sid, new)
-        api('POST', f'https://api.anthropic.com/v1/code/sessions/{sid}/archive', {})
+        sse().rename(sid, f'{title} (old link)'[:200])
     except Exception as e:
-        log(f'keep   {sid} "{title}" moved to {new}, but its Routines or archiving failed: {e!r}'[:300])
+        log(f'keep   {sid} "{title}" moved to {new}, but moving its Routines or renaming the old entry failed: {e!r}'[:300])
         return {'id': new, 'transcript': transcript, 'title': title}
-    log(f'move   {sid} "{title}" the server won\'t start it (unarchived), so it runs on its own as {new}; '
-        f'{moved} Routine(s) moved, old entry archived')
+    log(f'move   {sid} "{title}" the server won\'t start it ({why}), so it runs on its own as {new}; '
+        f'{moved} Routine(s) moved, old entry renamed "(old link)" and left in the list')
     return {'id': new, 'transcript': transcript, 'title': title}
 
 
@@ -1166,6 +1960,243 @@ def archived_now():
     return 0
 
 
+# --- prompts the Kit typed into its own copy, until the session answers them ----------------------------------------
+# wait.py bring_back() types a prompt into a copy of its own (a wait that ended, new messages, a prompt the person sent
+# from another session: same-work.py), and keeps it in `typed` in the state file: {cse: [{id, file, needle, at,
+# first_at, tries, source, title, transcript, cwd, level, taken, lost}]}. keep() drops each one the session answered
+# (`prompt in`). When the copy ends before that (another copy took the session over, it stopped, it was archived),
+# the prompt is `lost`: wait.py redeliver() types it in again, at most TYPED_TRIES times in all, or tells the person
+# with its text. The record a copy of the server's reads is the one the server keeps: a prompt only the Kit's copy had
+# is not in it.
+TYPED_START = 300     # seconds a prompt the Kit typed in may take to start its turn (the copy's connector hold, hooks)
+TYPED_TRIES = 3       # times the Kit types a prompt in before it tells the person that it did not go in
+TYPED_MAX = 86400     # seconds after it first typed a prompt in that the Kit still types it in again; then it tells
+HANDOVER_GRACE = 30   # seconds after the server's copy of a session starts in which a handover waits for the Kit's
+                      # copy, if it still works and has not stood down: a server's copy can fail as it starts. After
+                      # that the server's copy holds the session (DESIGN-DECISIONS.md)
+TYPED_HOLD = 7200     # seconds the effort hook holds its changes at most for a prompt the Kit typed in
+END_STOPS = ('end_turn', 'stop_sequence', 'max_tokens', 'refusal')  # an assistant message that ends a turn
+HOLD_WHY = ("the Kit's copy has not answered the prompt the Kit typed in. A change now makes this Mac's server take "
+            "control of the session")  # the effort hook sends no level then (typed_waits())
+TYPED_WHY = {  # why the copy that received a prompt ended before it answered, in the words of the log and the person's message
+    'handover': "this Mac's server took control of the session",
+    'standdown': 'a copy in another place took control of the session',
+    'archived': 'the session was archived',
+    'halt': 'the Mac shut down',
+    'stopped': 'its copy stopped',
+    'missing': 'its copy did not take the prompt',
+}
+
+
+def hm(t):
+    return time.strftime('%-I:%M %p', time.localtime(t))
+
+
+def needle_of(text):
+    """The words that find a prompt the Kit typed in, in the session's record: its first 160 characters, each run of
+    spaces and line breaks as one space."""
+    return re.sub(r'\s+', ' ', text or '').strip()[:160]
+
+
+def typed_list(cse, s=None):
+    """The prompts the Kit typed into a session that have no answer yet (see above), oldest first."""
+    return [r for r in (((s if s is not None else peek()).get('typed') or {}).get(cse) or []) if isinstance(r, dict)]
+
+
+def typed_edit(cse, edit):
+    """Change one session's prompts under the state lock: edit(list) gives the new list. A prompt that goes loses its
+    file too."""
+    with state() as s:
+        t = s.setdefault('typed', {})
+        old = [r for r in t.get(cse) or [] if isinstance(r, dict)]
+        new = edit([dict(r) for r in old])
+        if new:
+            t[cse] = new
+        else:
+            t.pop(cse, None)
+    keep_files = {r.get('file') for r in new}
+    for r in old:
+        if r.get('file') and r['file'] not in keep_files:
+            try:
+                os.unlink(r['file'])
+            except OSError:
+                pass
+
+
+def typed_state(tp, rec, before=None):
+    """Where a prompt the Kit typed in stands in the session's record, and when its line was written: ('answered' (its
+    turn ended), 'waiting' (it is in the record, or in Claude Code's queue, and its turn did not end) or 'missing', that
+    time or None). Only lines from when the Kit typed it count, and with `before` (when another copy took the session
+    over) only lines from before then: what the Kit's copy wrote after that reached no one. Once a check saw its line
+    (`seen` on the record, confirm_typed()), it counts as in the record, also when its turn wrote more than the last
+    ENDS_TAIL read since then."""
+    needle = rec.get('needle') or ''
+    if not needle or not tp:
+        return 'missing', None
+    seen = rec.get('seen')
+    found, since = ('waiting', seen) if seen else ('missing', rec.get('at', 0) - 5)
+    for raw in tail_bytes(tp, ENDS_TAIL).split(b'\n'):
+        if b'"timestamp"' not in raw:
+            continue
+        try:
+            x = json.loads(raw)
+        except ValueError:
+            continue
+        t = iso_time(x.get('timestamp'))
+        if t < since or (before and t >= before) or x.get('isSidechain'):
+            continue
+        typ = x.get('type')
+        msg = x.get('message') if isinstance(x.get('message'), dict) else {}
+        if typ == 'user' and not x.get('isMeta') and x.get('toolUseResult') is None:
+            if needle in re.sub(r'\s+', ' ', text_of(msg.get('content'))):
+                found, seen = 'waiting', seen or t
+        elif typ == 'queue-operation':
+            if found == 'missing' and needle in re.sub(r'\s+', ' ', str(x.get('content') or '')):
+                found = 'waiting'
+        elif found == 'waiting' and ((typ == 'assistant' and msg.get('stop_reason') in END_STOPS)
+                                     or (typ == 'system' and x.get('subtype') in ('stop_hook_summary', 'turn_duration'))):
+            found = 'answered'
+    return found, seen
+
+
+def copy_state(pid):
+    """What Claude Code's own record of a copy says (~/.claude/sessions/<pid>.json): (its status, such as 'idle' or
+    'busy', and what it waits on from the person, such as a permission), or ('', '') with no record."""
+    try:
+        with open(os.path.join(CLAUDE_DIR, 'sessions', '%d.json' % pid)) as f:
+            d = json.load(f)
+        return str(d.get('status') or ''), str(d.get('waitingFor') or '')
+    except (OSError, ValueError, AttributeError, TypeError):
+        return '', ''
+
+
+def kit_copy_works(cse, a, cid, rows=None, now=None):
+    """What still works in the Kit's own copy of a session, in words for the log; [] when nothing does: its turn runs
+    (Claude Code's own record of the copy, ~/.claude/sessions/<pid>.json, says it is not idle, and it waits on no one:
+    a question to the person can't be answered in that copy any more), a prompt the Kit typed in has no answer yet and
+    the copy got it moments ago (TYPED_START), or its agents, background commands or Monitors run (copy_work(), as
+    before a bring-back)."""
+    now = now or time.time()
+    rows = rows if rows is not None else ps_rows()
+    tp = a.get('transcript') or ''
+    out = []
+    for pid, kind in sorted(copies(cse, cid, rows).items()):
+        if kind == 'kit':
+            status, waiting = copy_state(pid)
+            if status and status != 'idle' and not waiting:
+                out.append('its turn runs')
+                break
+    for rec in typed_list(cse):
+        if not rec.get('lost') and now - rec.get('at', 0) < TYPED_START and typed_state(tp, rec)[0] != 'answered':
+            out.append('it has not answered the prompt the Kit typed in at %s' % hm(rec['at']))
+            break
+    try:
+        work = copy_work(tp, cse, 'kit', rows)[0]
+    except Exception as e:
+        work = None
+        log(f'error  {cse} could not read what runs in the Kit\'s copy: {e!r}'[:300])
+    if work_ids(work):
+        out.append(work_words(work))
+    return out
+
+
+def confirm_typed(cse, title, tp):
+    """keep(), every 15 seconds: each prompt the Kit typed into a session that the session answered goes, with a
+    `prompt in` line. The first time it sees a prompt's line, it keeps when (`seen`): a long turn can write more than
+    the part of the record typed_state() reads."""
+    done, seen = [], {}
+    for r in typed_list(cse):
+        if r.get('lost'):
+            continue
+        state_, at = typed_state(tp, r, r.get('taken'))
+        if state_ == 'answered':
+            done.append(r)
+        elif state_ == 'waiting' and at and not r.get('seen'):
+            seen[r['id']] = at
+    if seen:
+        typed_edit(cse, lambda rs: [dict(r, seen=seen[r['id']]) if r.get('id') in seen else r for r in rs])
+    if not done:
+        return
+    ids = {r['id'] for r in done}
+    typed_edit(cse, lambda rs: [r for r in rs if r.get('id') not in ids])
+    for r in done:
+        log(f'prompt in     {cse} "{title}" answered the prompt the Kit typed in at {hm(r["at"])} ({r.get("source") or "the Kit"})'
+            + (f', try {r.get("tries")} of {TYPED_TRIES}' if (r.get('tries') or 1) > 1 else ''))
+
+
+def mark_taken(cse, when):
+    """Another copy took the session over at `when`: what the Kit's copy writes from then on does not count as an
+    answer to a prompt the Kit typed in (typed_state())."""
+    if any(not r.get('lost') and not r.get('taken') for r in typed_list(cse)):
+        typed_edit(cse, lambda rs: [dict(r, taken=when) if not r.get('lost') and not r.get('taken') else r for r in rs])
+
+
+def settle_typed(cse, title, tp, cid, rows, now=None):
+    """keep(): the Kit's copy is idle (Claude Code's own record of it says so, and it waits on no one), and a prompt it
+    got TYPED_START ago has no clear end of its turn: a turn that ended another way (an error, a stop) showed as it
+    came, so the prompt counts as answered; a prompt that is not in the record at all did not go in, and goes again."""
+    now = now or time.time()
+    old = [r for r in typed_list(cse) if not r.get('lost') and now - r.get('at', 0) > TYPED_START]
+    pids = [p for p, kind in copies(cse, cid, rows).items() if kind == 'kit'] if old else []
+    if len(pids) != 1 or copy_state(pids[0]) != ('idle', ''):
+        return
+    seen = {r['id']: typed_state(tp, r, r.get('taken'))[0] for r in old}
+    done = {r['id'] for r in old if seen[r['id']] == 'waiting'}
+    if done:
+        typed_edit(cse, lambda rs: [r for r in rs if r.get('id') not in done])
+        for r in old:
+            if r['id'] in done:
+                log(f'prompt in     {cse} "{title}" ended its turn for the prompt the Kit typed in at {hm(r["at"])} '
+                    f'({r.get("source") or "the Kit"}) with no mark of an answer, so the Kit counts it as answered')
+    missing = {r['id'] for r in old if seen[r['id']] == 'missing'}
+    if missing:
+        lose_typed(cse, title, tp, 'missing', only=missing)
+
+
+def lose_typed(cse, title, tp, why, only=None):
+    """The Kit's copy of a session ended (`why`, a key of TYPED_WHY): each prompt the Kit typed into it that the
+    session did not answer is lost, and wait.py redeliver() types it in again (or tells the person); one it answered
+    goes, as in confirm_typed(). `only`: the ids of the prompts it is about, else all."""
+    confirm_typed(cse, title, tp)
+    lost = [r for r in typed_list(cse) if not r.get('lost') and (only is None or r.get('id') in only)]
+    if not lost:
+        return
+    now = time.time()
+    ids = {r['id'] for r in lost}
+    typed_edit(cse, lambda rs: [dict(r, lost={'at': now, 'why': why}) if r.get('id') in ids else r for r in rs])
+    for r in lost:
+        last = (r.get('tries') or 1) >= TYPED_TRIES or why == 'archived'
+        log(f'prompt lost   {cse} "{title}" the copy that received the prompt the Kit typed in at {hm(r["at"])} '
+            f'({r.get("source") or "the Kit"}) ended before it answered: {TYPED_WHY.get(why, why)}; '
+            + ('the Kit tells you, with its text' if last else 'the Kit types it in again')
+            + f' | {needle_of(r.get("needle"))[:80]}')
+
+
+def in_server_copy():
+    """Whether this hook runs in this Mac's server's copy of a session (its Claude Code has --sdk-url)."""
+    pid = os.environ.get('CLAUDE_PID', '')
+    if not pid:
+        return False
+    args = subprocess.run(['ps', '-ww', '-o', 'args=', '-p', pid], capture_output=True, text=True).stdout
+    return '--sdk-url' in args
+
+
+def typed_waits(sid):
+    """The prompt the Kit typed into its own copy of the session that has no answer yet, or None. While there is one,
+    the effort hook sends no level through the server: a change sent there makes this Mac's server start its own copy
+    of a session it ran before, which takes the session over. The Kit's copy then stands down (code 4090) before it
+    answers, and the server's copy reads the session's record as the server keeps it, without the prompt. So
+    bring_back() starts the copy at the level the effort check picks for the prompt (start_screen()), and the next
+    prompt sets the level again."""
+    s = peek()
+    if sid not in ((s.get('keep') or {}).get('alone') or {}):
+        return None
+    rec = next((r for r in typed_list(sid, s) if not r.get('lost') and time.time() - r.get('at', 0) < TYPED_HOLD), None)
+    if rec and in_server_copy():  # the server runs it now: a change there starts nothing new
+        return None
+    return rec
+
+
 def keep(dry=False, server_down=False):
     """Every 15 seconds, from the app: keep every chat on this Mac running unless it's archived, in one copy.
     A Mac restart ends every chat, and the server only starts a chat again when something reaches it. Each stopped
@@ -1189,6 +2220,11 @@ def keep(dry=False, server_down=False):
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except OSError:
         return
+    try:  # the Mac shuts down (halt_copies()): a copy started or woken now would get the system's SIGTERM
+        if time.time() - os.path.getmtime(os.path.join(os.path.dirname(STATE), 'halt')) < KEEP_HALT:
+            return
+    except OSError:
+        pass
     ps = processes()
     running = server_chats(ps)
     if running is None:
@@ -1205,37 +2241,87 @@ def keep(dry=False, server_down=False):
     now, woke, alone = time.time(), k.get('woke', {}), k.get('alone', {})
     status = {c['id']: c.get('status') for c in chats}
 
-    # chats running on their own. Stopping one (a restart) archives it, and starting it again brings it back on
-    # the same link, so a stopped one is started again even when it shows as archived. Archived while it's still
-    # running means the person archived it: it's stopped and forgotten.
+    # chats running on their own. The Kit ends a copy with end_copy(), which never archives the chat, and before
+    # the Mac shuts down it ends them all that way (halt_copies(), which marks them `halted`). Only the person
+    # archives: archived while it's still running, or while it was halted, means the person archived it, so it's
+    # stopped and forgotten. A copy that ended any other way (a forced shutdown, a crash) may have archived the
+    # chat as it ended, so that one is started again even when it shows as archived: the same link comes back.
     by_id = {c['id']: c for c in chats}
+    rows = []  # every process, read once, when a copy's work is looked at
     for sid, a in list(alone.items()):
         cid = os.path.basename(a['transcript'])[:-len('.jsonl')]
         name, title = 'kit-' + cid[:8], a.get('title', '')
         up = f'--resume {cid}' in ps
-        if sid in running:  # the server runs it now: its own copy goes, so reminders reach the server's copy
+        typed = [r for r in typed_list(sid) if not r.get('lost')]  # prompts the Kit typed in, with no answer yet
+        if typed and not dry:
+            confirm_typed(sid, title, a['transcript'])
+        # Another copy has the session: the server runs it now (handover), or the Kit's copy was taken over elsewhere
+        # and stood down (code 4090): its own copy goes, so reminders reach the other copy. A server's copy can fail as
+        # it starts, so for HANDOVER_GRACE after its start, while the Kit's copy has not stood down and still works (its
+        # turn runs, a prompt the Kit typed in has no answer yet, or its agents, background commands or Monitors run:
+        # kit_copy_works()), the Kit waits. After that the server's copy holds the session: the Kit's copy reaches no
+        # one, a message the person sends runs in both copies, and both write into the same record. So the Kit ends its
+        # copy, note_stopped() keeps the list of work that stopped for the session's next prompt, and a prompt the Kit
+        # typed in with no answer goes again (lose_typed()): the server's copy reads the record the server keeps.
+        taken = 'handover' if sid in running else 'standdown' if up and stood_down(name) else ''
+        if taken:
+            works, hold = [], a.get('hold') or {}
+            since = hold.get('since') or now
+            if up:
+                rows = rows or ps_rows()
+                srv = [p for p, kind in copies(sid, cid, rows).items() if kind == 'server']
+                start = min(started(srv).values() or [since])  # when the server's copy started, else first seen
+                if not dry:
+                    mark_taken(sid, start)
+                if taken == 'handover' and now - start < HANDOVER_GRACE and not stood_down(name):
+                    works = kit_copy_works(sid, a, cid, rows, now)
+            where = ('the server runs it now' if taken == 'handover'
+                     else 'its own copy was taken over elsewhere (code 4090)')
+            if works:
+                words = '; '.join(works)
+                if dry:
+                    print(f'would wait to hand over {sid} "{title}": {words}')
+                elif hold.get('what') != words:  # once, and again when what works changes
+                    log(f'{taken} {sid} "{title}" waits: {where}, but the Kit\'s copy still works ({words}); the Kit '
+                        f'waits while the server\'s copy may still fail, {HANDOVER_GRACE} seconds at most')
+                a['hold'] = {'since': since, 'what': words, 'why': taken}
+                continue
             if dry:
-                print(f'would hand over {sid} "{title}" to the server' + (f' and quit {name}' if up else ''))
+                print(f'would hand over {sid} "{title}"' + (f' and quit {name}' if up else ''))
             else:
-                if up:
-                    quit_screen(name)
-                log(f'handover {sid} "{title}" the server runs it now' + (f'; quit its own copy ({name})' if up else ''))
+                work = end_kit_copy(sid, a, name) if up else None
+                waited = f' after it waited {max(1, round(now - since))} seconds' if hold else ''
+                log(f'{taken} {sid} "{title}" {where}' + (f'; quit its own copy ({name}){waited}' if up else ''))
+                if work:
+                    note_stopped(sid, title, work, taken)
+                lose_typed(sid, title, a['transcript'], taken)
             alone.pop(sid)
             continue
-        if up and stood_down(name):  # taken over elsewhere: open but doing nothing; the server wakes it below
-            if dry:
-                print(f'would quit {name}: {sid} "{title}" was taken over elsewhere (code 4090)')
-            else:
-                quit_screen(name)
-                log(f'standdown {sid} "{title}" its own copy was taken over elsewhere (code 4090); quit {name}')
-            alone.pop(sid)
-            continue
-        if status.get(sid) not in ('active', 'archived') or (up and status.get(sid) == 'archived' and now - a.get('at', 0) > 120):
+        if a.pop('hold', None):  # the other copy is gone before the Kit's copy ended: the Kit's copy keeps the session
+            log(f'keep   {sid} "{title}" the other copy ended, so the Kit\'s copy runs it on its own again')
+            if not dry and typed:  # and what it writes from now on counts again
+                typed_edit(sid, lambda rs: [{k: v for k, v in r.items() if k != 'taken'} for r in rs])
+        if status.get(sid) not in ('active', 'archived') or (status.get(sid) == 'archived' and (
+                (up and now - a.get('at', 0) > 120) or (not up and a.get('halted')))):
             if not dry:
-                quit_screen(name)
-                log(f'keep   {sid} "{title}" archived or deleted in the Claude app; stopped it')
+                work = None
+                if up:
+                    work = end_kit_copy(sid, a, name)
+                else:
+                    quit_screen(name)
+                log(f'keep   {sid} "{title}" archived or deleted in the Claude app'
+                    + ('; stopped it' if up else ' while it was stopped; left it so'))
+                if work and status.get(sid) == 'archived':  # it may come back (a wait, the Archived page)
+                    note_stopped(sid, title, work, 'archived')
+                lose_typed(sid, title, a['transcript'], 'archived')
             alone.pop(sid)
             continue
+        if typed and up and not dry:  # an idle copy, and a prompt with no clear answer: answered another way, or not in
+            rows = rows or ps_rows()
+            settle_typed(sid, title, a['transcript'], cid, rows, now)
+        if not up and typed and not dry and now - min(r.get('at', 0) for r in typed) > 120:
+            # its copy stopped (the Mac shut down, or it ended by itself) before it answered: the prompt goes again
+            lose_typed(sid, title, a['transcript'], 'halt' if a.get('halted') else 'stopped')
         if up or now - a.get('at', 0) < KEEP_RETRY:
             continue
         tries = a.get('tries', 0)
@@ -1261,6 +2347,7 @@ def keep(dry=False, server_down=False):
             log(f'keep   {sid} couldn\'t read where it left off: {e!r}'[:200])
         start_alone(a['transcript'], a.get('model', ''))
         a.update(at=now, tries=0)
+        a.pop('halted', None)
         log(f'start  {sid} "{title}" ran on its own, had stopped, and '
             + ('it was moved from this Mac only, so the server doesn\'t run it' if a.get('own') else f'{KEEP_MOVE} wakes didn\'t start it')
             + '; started it on its own again')
@@ -1289,7 +2376,7 @@ def keep(dry=False, server_down=False):
             if dry:
                 print(f'would start {sid} "{c.get("title", "")}" on its own, from {seq}')
                 continue
-            a = move(c, seq)
+            a = move(c, seq, 'it was archived, then unarchived' if was_archived else f'{KEEP_MOVE} wakes did not start it')
             if a:
                 new = a.pop('id')
                 alone[new] = dict(a, at=now)
@@ -1340,7 +2427,12 @@ def on_prompt(data, sid):
         return
     snippet = re.sub(r'\s+', ' ', prompt)[:80]
     with state() as s:  # when this turn started: the Kit window's "Working for"
-        s['sessions'].setdefault(sid, {})['turn_at'] = time.time()
+        x0 = s['sessions'].setdefault(sid, {})
+        x0['turn_at'] = time.time()
+        # when the person last wrote in it, not an agent's or a command's notice or the Kit: the progress check-ins
+        # (checkin.py) count from there
+        if not prompt.startswith(('<task-notification>', '[Sttark Claude Kit]')):
+            x0['asked_at'] = x0['turn_at']
     st = peek()
     x = st.get('sessions', {}).get(sid, {})
     proc, launched = session_process()
@@ -1350,6 +2442,10 @@ def on_prompt(data, sid):
             st = s
         x = dict(st['sessions'][sid])
     title_later(sid, x)
+    if prompt.startswith(CHECKIN):  # the session's own check-in timer (checkin-timer.py): it answers in a line or
+        remember(sid)               # two at the level it has, so no model call picks one
+        log(f'keep   {sid} {x.get("level", "?")} - a check-in from the Kit, which needs no new level | {snippet}')
+        return
     if st.get('paused') or x.get('manual'):
         remember(sid)
         log(f'{"paused" if st.get("paused") else "manual"} {sid} left at {x.get("level", "?")} | {snippet}')
@@ -1357,12 +2453,18 @@ def on_prompt(data, sid):
     if by_hand(sid, snippet):
         return
     current = os.environ.get('CLAUDE_EFFORT') or x.get('level', '')
+    typed = typed_waits(sid)  # a prompt the Kit typed into its own copy has no answer yet: no change goes out now
+    if typed and typed.get('level') and typed.get('needle', '-') in re.sub(r'\s+', ' ', prompt) \
+            and (os.environ.get('CLAUDE_EFFORT') or launched) == typed['level']:
+        remember(sid, level=typed['level'], reason=typed.get('reason') or '')
+        log(f'keep   {sid} {typed["level"]} - the level the Kit selected when it typed this prompt in | {snippet}')
+        return
     t0 = time.time()
     try:
         context = recent(data.get('transcript_path', ''), prompt)
         level, answer = judge(f'Recent conversation:\n{context or "(none)"}\n\n'
                               f'Current effort: {current or "unknown"}\n\n'
-                              f'Latest user message:\n{prompt[:4000]}\n\nEffort level?')
+                              f'Latest user message:\n{prompt[:4000]}\n\nEffort level?', ranged_rules(RULES, st))
     except Exception as e:  # never block the prompt
         log(f'error  {sid} judge failed: {e!r} | {snippet}')
         return
@@ -1373,12 +2475,17 @@ def on_prompt(data, sid):
     if not level:
         log(f'error  {sid} unreadable answer {answer!r} | {snippet}')
         return
+    level, answer = ranged(level, answer, st)  # into the person's range before the compare, so a session out of it moves in
     reason = answer.split(' - ', 1)[-1]
     if level == current:
         remember(sid, level=level, reason=reason)
         log(f'keep   {sid} {current} ({secs:.1f}s) {answer} | {snippet}')
         return
     if by_hand(sid, snippet):  # picked while the judge was thinking
+        return
+    if typed:
+        remember(sid, reason=reason)
+        log(f'keep   {sid} {current or "?"} ({secs:.1f}s) {level} - not set now: {HOLD_WHY} | {snippet}')
         return
     status, text, rid = send(sid, level)
     if 200 <= status < 300:
@@ -1429,12 +2536,16 @@ def on_tool(data, sid):
         x['checks'] = ck
     current = level_now or x.get('level', '')
     snippet = re.sub(r'\s+', ' ', prompt)[:60]
+    if typed_waits(sid):  # no change can go out now, so no check
+        log(f'steady {sid} {current or "?"} at {calls} steps - not checked now: {HOLD_WHY} | {snippet}')
+        return
+    st = peek()  # the person's range (level_range())
     t0 = time.time()
     try:
         level, answer = judge(f'User request:\n{prompt[:3000]}\n\n'
                               f'Work so far ({calls} tool calls, {errors} failed):\n{work}\n\n'
                               f'Current effort: {current or "unknown"}\n\nEffort level for the rest?',
-                              RECHECK)
+                              ranged_rules(RECHECK, st))
     except Exception as e:
         log(f'error  {sid} recheck at {calls} failed: {e!r} | {snippet}')
         return
@@ -1444,6 +2555,7 @@ def on_tool(data, sid):
     if not level:
         log(f'error  {sid} recheck unreadable {answer!r} | {snippet}')
         return
+    level, answer = ranged(level, answer, st)  # into the person's range before the compare, so a session out of it moves in
     reason = answer.split(' - ', 1)[-1]
     if level == current:
         remember(sid, reason=reason)
@@ -1467,7 +2579,7 @@ AGENT_ASK = ('A Claude Code session is starting a subagent. The subagent sees on
 
 def agent_def_effort(typ, cwd):
     """The effort an agent definition sets for itself (`effort:` in the front matter of a user or project agent
-    file), or ''. A definition that sets it was set that way on purpose, so the Kit leaves it."""
+    file), or ''. The Kit's level replaces it; the log says which level it replaced."""
     for d in (os.path.join(cwd or '', '.claude', 'agents'), os.path.expanduser('~/.claude/agents')):
         try:
             with open(os.path.join(d, f'{typ}.md')) as f:
@@ -1481,55 +2593,349 @@ def agent_def_effort(typ, cwd):
     return ''
 
 
+AGENTS_KEEP = 50  # entries kept in a session's list of its agents (`agents` in its record in the state file)
+AGENTS_DAYS = 7   # days the list keeps an agent that ended, or one that started and never showed an end
+
+
+def start_level(own, current):
+    """The level an agent starts at when the Kit sets none: its own (from the call or its definition; `lower` and
+    `higher` are one step from the session's), else the session's."""
+    if own in LEVELS:
+        return own
+    if own in ('lower', 'higher') and current in LEVELS:
+        i = LEVELS.index(current) + (1 if own == 'higher' else -1)
+        return LEVELS[min(max(i, 0), len(LEVELS) - 1)]
+    return current
+
+
+def agent_rows(x, now=None):
+    """The session's list of its agents, less the ones that ended more than AGENTS_DAYS ago (or started that long
+    ago and never showed an end), at most AGENTS_KEEP, oldest first."""
+    old = (now or time.time()) - AGENTS_DAYS * 86400
+    rows = [a for a in (x.get('agents') or []) if isinstance(a, dict)
+            and (a.get('done_at') or a.get('started_at') or 0) > old]
+    return rows[-AGENTS_KEEP:]
+
+
+def agent_entry(sid, data, typ, desc, level, set_by, reason):
+    """A new entry in the session's list of its agents (`agents` in its record in the state file):
+    {tool_use_id, agent_id, type, desc, level, set_by, reason, started_at, done_at, pos}. on_agent() writes it just
+    before the Agent tool starts the agent; SubagentStart (or the Agent tool's answer) gives it the agent's id, and
+    SubagentStop, or the answer of an agent in the foreground, the time the agent ended (on_subagent(),
+    on_agent_answer()). An agent with no SubagentStop gets its end from Claude Code's records (close_ended_agents()):
+    its meta.json marks it finished, or the session's record, read from `pos` (the record's size now, since the end
+    comes after it), says it was stopped or failed. `level` is the level the agent starts at; `set_by` is 'kit' when
+    the Kit picked that level, else 'session' (Auto effort off, Manual, or no pick; a fork gets an entry only then, at
+    the session's level). Only for a Remote Control session, which has a record in the state file."""
+    if not sid or level not in LEVELS:
+        return
+    now = time.time()
+    try:
+        pos = os.path.getsize(data.get('transcript_path') or '')
+    except OSError:
+        pos = 0
+    with state() as s:
+        x = s['sessions'].setdefault(sid, {})
+        rows = agent_rows(x, now)
+        rows.append({'tool_use_id': data.get('tool_use_id') or '', 'agent_id': None, 'type': typ, 'desc': desc,
+                     'level': level, 'set_by': set_by, 'reason': reason, 'started_at': now, 'done_at': None,
+                     'pos': pos})
+        x['agents'] = rows[-AGENTS_KEEP:]
+        for other in s['sessions'].values():  # old entries also leave the lists of sessions that start no agent now
+            if isinstance(other, dict) and other is not x and other.get('agents'):
+                kept = agent_rows(other, now)
+                if kept:
+                    other['agents'] = kept
+                else:
+                    other.pop('agents', None)
+
+
+def set_agent_id(rows, e, aid):
+    """Gives entry `e` the agent's id. Another entry that has the id got it by type and order, so it was wrong."""
+    for a in rows:
+        if a is not e and a.get('agent_id') == aid:
+            a['agent_id'] = None
+    e['agent_id'] = aid
+
+
+def agent_meta_tool(data, aid):
+    """The tool_use_id of the Agent call that started agent `aid`, from the record Claude Code keeps beside the
+    agent's transcript (`<session>/subagents/agent-<id>.meta.json`, `toolUseId`), or ''. Claude Code writes it
+    as the agent starts, so it can be missing at SubagentStart; at SubagentStop it is there."""
+    tp = data.get('agent_transcript_path') or ''
+    if not tp and (data.get('transcript_path') or '').endswith('.jsonl'):
+        tp = os.path.join(data['transcript_path'][:-len('.jsonl')], 'subagents', f'agent-{aid}.jsonl')
+    if not tp.endswith('.jsonl'):
+        return ''
+    try:
+        with open(tp[:-len('.jsonl')] + '.meta.json') as f:
+            meta = json.load(f)
+    except (OSError, ValueError):
+        return ''
+    return (meta.get('toolUseId') or '') if isinstance(meta, dict) else ''
+
+
+AGENT_ID = re.compile(r'\w+')
+
+
+def agent_finished(tp, aid):
+    """When agent `aid` of the session whose record is `tp` ended its work, from Claude Code's record of the agent
+    (`<session>/subagents/agent-<id>.meta.json`): Claude Code writes `"finished": true` there when the agent ends its
+    work, in the foreground or in the background, for each type of agent, also one that gets no SubagentStop (a
+    web-fetch agent, for one). running_agents() counts an agent as at work by the same mark, so the list and the
+    Claude working group agree. The time: that of the newest entry in the agent's own record (last_time()), or the
+    meta file's time when that is earlier or the record has no time. 0 while it is not marked finished."""
+    if not (tp or '').endswith('.jsonl') or not AGENT_ID.fullmatch(aid or ''):
+        return 0
+    meta = os.path.join(tp[:-len('.jsonl')], 'subagents', f'agent-{aid}.meta.json')
+    try:
+        with open(meta) as f:
+            m = json.load(f)
+        when = os.path.getmtime(meta)
+    except (OSError, ValueError):
+        return 0
+    if not isinstance(m, dict) or not m.get('finished'):
+        return 0
+    t = last_time(meta[:-len('.meta.json')] + '.jsonl')
+    return min(t, when) if t else when
+
+
+def agent_by_call(tp, tool, since=0):
+    """The id of the agent that the Agent call `tool` started, from Claude Code's records of the session's agents
+    (`toolUseId` in each `subagents/agent-<id>.meta.json`), or ''. For an entry that has no agent id: SubagentStart and
+    the Agent tool's answer did not give it one. Claude Code writes the file as the agent starts, so only files changed
+    since `since` (when the entry was made, less a minute) are read."""
+    if not (tp or '').endswith('.jsonl') or not tool:
+        return ''
+    sub = os.path.join(tp[:-len('.jsonl')], 'subagents')
+    try:
+        names = [n for n in os.listdir(sub) if n.startswith('agent-') and n.endswith('.meta.json')]
+    except OSError:
+        return ''
+    for n in names:
+        p = os.path.join(sub, n)
+        try:
+            if os.path.getmtime(p) < since - 60:
+                continue
+            with open(p) as f:
+                m = json.load(f)
+        except (OSError, ValueError):
+            continue
+        if isinstance(m, dict) and m.get('toolUseId') == tool:
+            return n[len('agent-'):-len('.meta.json')]
+    return ''
+
+
+def on_subagent(data, sid, event):
+    """SubagentStart and SubagentStop, in the background: the agent's id, and the time it ended, in its entry in the
+    session's list. The hook names the agent's id and type, not the Agent call. So the entry is the one that Claude
+    Code's record of the agent names (agent_meta_tool()), else the one with this id, else the oldest one of this type
+    that has no id yet."""
+    aid = data.get('agent_id') or ''
+    if not aid or not (peek().get('sessions', {}).get(sid) or {}).get('agents'):
+        return
+    tool, typ, now = agent_meta_tool(data, aid), (data.get('agent_type') or '').lower(), time.time()
+    with state() as s:
+        x = s['sessions'].get(sid)
+        if not x:
+            return
+        rows = agent_rows(x, now)
+        e = (next((a for a in rows if tool and a.get('tool_use_id') == tool), None)
+             or next((a for a in rows if a.get('agent_id') == aid), None)
+             or min((a for a in rows if not a.get('agent_id') and not a.get('done_at')
+                     and (a.get('type') or '').lower() == typ), key=lambda a: a.get('started_at') or 0, default=None))
+        if e is not None:
+            set_agent_id(rows, e, aid)
+            if event == 'SubagentStop' and not e.get('done_at'):
+                e['done_at'] = now
+        x['agents'] = rows
+
+
+def close_ended_agents(sid, tp):
+    """The end of each agent in the session's list that has no end yet. SubagentStop does not come for each agent: Claude
+    Code sends none for an agent that was stopped (TaskStop, for one) or that failed, and none reaches the Kit for a
+    web-fetch agent. So an entry would show its agent at work for good. Two records say that an agent ended:
+    - Claude Code's record of the agent marks it `finished` when it ends its work, for each type of agent, in the
+      foreground or the background (agent_finished()). An entry with no agent id gets it from the same records, by its
+      Agent call (agent_by_call()).
+    - The session's record (`tp`) says when an agent was stopped or failed (agent_ends()). Each entry with no end is
+      read for from its `pos`: where the last read stopped, or the record's size when the entry was made. An entry from
+      before `pos` was kept reads from the start of the record, once. So a call reads only what the record gained, and
+      nothing while every entry has its end. An agent that another agent started gets its notice in that agent's
+      record, not the session's.
+    The hook runs it on the session's own events (each prompt, and a <task-notification> comes as one; each step of the
+    session itself, not of its agents; SubagentStart and SubagentStop), and track() runs it each minute for each
+    session with an entry that has no end (close_agents()), also when the session sends no event after its agent ends."""
+    try:
+        read_agent_ends(sid, tp)
+    except Exception as e:  # never stop the prompt, the step or the effort check for this
+        log(f'error  {sid} the ends of its agents could not be read: {e!r}')
+
+
+def read_agent_ends(sid, tp):
+    """close_ended_agents() without its guard. Writes the state only when an entry gets an id, an end or a new `pos`."""
+    if not sid or not tp:
+        return
+    now = time.time()
+    open_ = [a for a in agent_rows((peek().get('sessions') or {}).get(sid) or {}, now) if not a.get('done_at')]
+    if not open_:
+        return
+    ids, ends = {}, {}  # {tool_use_id: the agent id its call started}, {agent id or tool_use_id: when it ended}
+    for a in open_:
+        aid = a.get('agent_id') or agent_by_call(tp, a.get('tool_use_id') or '', a.get('started_at') or 0)
+        if aid and not a.get('agent_id'):
+            ids[a.get('tool_use_id')] = aid
+        t = agent_finished(tp, aid)
+        if t:
+            ends[aid] = t
+    rest = [a for a in open_ if not ends.get(a.get('agent_id') or ids.get(a.get('tool_use_id')) or '')]
+    end = size = None
+    if rest:
+        try:
+            size = os.path.getsize(tp)
+        except OSError:
+            size = None
+    if size is not None:
+        # a `pos` past the end is not this record's (it was written again, or the session has a new one): read it all
+        start = min(p if p <= size else 0 for p in (a.get('pos') or 0 for a in rest))
+        if start < size:
+            data, e = whole_lines(tp, start, size)
+            if e > start:
+                end = e
+                for k, t in agent_ends(data).items():
+                    ends.setdefault(k, t)
+    if not ids and not ends and end is None:
+        return
+    with state() as s:
+        x = s['sessions'].get(sid)
+        if not x:
+            return
+        rows = agent_rows(x, now)
+        for a in rows:
+            if a.get('done_at'):
+                continue
+            if not a.get('agent_id') and ids.get(a.get('tool_use_id')):
+                set_agent_id(rows, a, ids[a['tool_use_id']])
+            t = ends.get(a.get('agent_id') or '') or ends.get(a.get('tool_use_id') or '')
+            if t:
+                a['done_at'] = t
+            elif end is not None and ((a.get('pos') or 0) <= end or (a.get('pos') or 0) > size):
+                a['pos'] = end  # read up to here
+        x['agents'] = rows
+
+
+def close_agents():
+    """Each minute, from track(): close_ended_agents() for each session in the state file that has an entry with no
+    end in its list of its agents. The hook reads ends only on the session's own events, and a session can send none
+    after its agent ends: a foreground agent's end is often the last step of a turn, and a session can stop with an
+    agent stopped in it. So an agent that ended shows as done on the Sessions page within a minute. It reads only for
+    entries with no end: their agents' meta.json files, and what the session's record gained since the last read."""
+    now = time.time()
+    for sid, x in list((peek().get('sessions') or {}).items()):
+        if (isinstance(x, dict) and isinstance(x.get('transcript'), str) and x['transcript']
+                and any(not a.get('done_at') for a in agent_rows(x, now))):
+            close_ended_agents(sid, x['transcript'])
+
+
+def on_agent_answer(data, sid):
+    """After the Agent tool, in the background: its answer names the agent's id, at once for an agent in the
+    background and at its end for one in the foreground. The entry of this call gets that id, also when
+    SubagentStart gave it the id of another agent of the same type that started at the same time. An answer with the
+    status `completed` comes when the agent ended in the foreground (an agent in the background answers
+    `async_launched`, and one sent to the background while it ran answers `backgrounded`). So the entry also gets its
+    end, for each type of agent, with no SubagentStop: the time Claude Code's record of the agent gives
+    (agent_finished()), else now."""
+    res = data.get('tool_response')
+    res = res if isinstance(res, dict) else {}
+    aid, tool = res.get('agentId') or '', data.get('tool_use_id') or ''
+    ended = res.get('status') == 'completed'
+    rows = (peek().get('sessions', {}).get(sid) or {}).get('agents') or []
+    if not (aid and tool) or not any(a.get('tool_use_id') == tool and (a.get('agent_id') != aid
+                                                                       or (ended and not a.get('done_at')))
+                                     for a in rows if isinstance(a, dict)):
+        return
+    t = (agent_finished(data.get('transcript_path') or '', aid) or time.time()) if ended else 0
+    with state() as s:
+        rows = (s['sessions'].get(sid) or {}).get('agents') or []
+        e = next((a for a in rows if isinstance(a, dict) and a.get('tool_use_id') == tool), None)
+        if e is not None:
+            set_agent_id(rows, e, aid)
+            if t and not e.get('done_at'):
+                e['done_at'] = t
+
+
+FORK_STOP = ("Sttark Claude Kit stopped this fork before it started. A fork runs at the session's effort level, so "
+             "it cannot get a level for its own work. Start this agent again as a general-purpose agent (or the agent "
+             "type that fits the work), with a full brief that holds the facts it needs from this chat. The Kit then "
+             "sets its level.")
+
+
 def on_agent(data, sid):
-    """Before the Agent tool starts a subagent. A running subagent keeps the effort it starts with: a later
-    change to the session's level doesn't reach it, and no hook or interface changes one agent's level. So the
-    level is picked here, from the agent's brief, the way a prompt's is. Any agent but a fork gets it in its own
-    call (`effort` in the tool input, which Claude Code honors from a hook's updatedInput). A fork ignores that
-    and starts at the session's level, so for a fork that needs more, the session is raised first."""
+    """Before the Agent tool starts a subagent: the Kit picks its level from the agent's brief, the way it picks a
+    prompt's, and it goes in the agent's own call (`effort` in the tool input, which Claude Code honors from a hook's
+    updatedInput), also when the call or the agent's definition sets a level: the Kit's level replaces it, and the
+    log says which. An agent with a level of its own keeps it until it ends: a later change to the session's level
+    does not reach it, and no hook or interface changes one agent's level.
+    A fork is stopped, with no model call: the deny (FORK_STOP) tells Claude to start a new agent with a full brief
+    in its place, and that agent gets its own level here. A fork has no level of its own. It ignores `effort` in its
+    call and runs at the session's level for its whole life: each of its steps reads the session's level at that
+    moment (Claude Code's records show a fork's level change with the session's). So no level can be given to a fork
+    alone, and a raise of the session for it would put the session off the level for its own work. The session's
+    level follows only its own work (on_prompt(), on_tool()).
+    While Auto effort is off or the session is on Manual, the Kit picks nothing, lets forks run, and only logs.
+    Every agent that starts in a Remote Control session gets an entry in the session's list of its agents
+    (agent_entry()); a stopped fork never starts, so it gets none."""
     ti = data.get('tool_input') or {}
     typ = ti.get('subagent_type') or 'general-purpose'
     desc = re.sub(r'\s+', ' ', ti.get('description') or '')[:80]
     st = peek()
     x = st.get('sessions', {}).get(sid, {}) if sid else {}
     who = sid or (data.get('session_id') or '')[:8]
-    if st.get('paused') or x.get('manual'):
-        return None
-    if typ != 'fork' and (ti.get('effort') or agent_def_effort(typ, data.get('cwd'))):
-        log(f'agent  {who} {typ} kept {ti.get("effort") or agent_def_effort(typ, data.get("cwd"))}'
-            f' - {"set in the call" if ti.get("effort") else "set by its definition"} | {desc}')
-        return None
+    fork = typ.lower() == 'fork'
     current = (data.get('effort') or {}).get('level') or x.get('level', '')
+    own, src = '', ''  # a level the call or the agent's definition sets (a fork ignores both)
+    if not fork and ti.get('effort'):
+        own, src = str(ti['effort']), 'set in the call'
+    elif not fork:
+        own = agent_def_effort(typ, data.get('cwd'))
+        src = 'set by its definition' if own else ''
+    start = start_level(own, current)  # the level it starts at when the Kit sets none
+
+    def entry(level, set_by, reason):
+        agent_entry(sid, data, typ, desc, level, set_by, reason)
+
+    if st.get('paused') or x.get('manual'):
+        why = 'Auto effort is off' if st.get('paused') else 'the session is on Manual'
+        log(f'agent  {who} {typ} left at {start or "?"}{f" ({src})" if own else ""} - {why} | {desc}')
+        entry(start, 'session', f'{why[0].upper()}{why[1:]}.')
+        return None
+    if fork:
+        log(f'agent  {who} fork stopped - start a briefed agent instead | {desc}')
+        return {'hookSpecificOutput': {'hookEventName': 'PreToolUse', 'permissionDecision': 'deny',
+                                       'permissionDecisionReason': FORK_STOP}}
     t0 = time.time()
     try:
-        level, answer = judge(AGENT_ASK.format(typ=typ, desc=desc or '(none)', brief=(ti.get('prompt') or '')[:4000]))
+        level, answer = judge(AGENT_ASK.format(typ=typ, desc=desc or '(none)', brief=(ti.get('prompt') or '')[:4000]),
+                              ranged_rules(RULES, st))
     except Exception as e:  # never block the agent
         log(f'error  {who} agent judge failed: {e!r} | {desc}')
+        entry(start, 'session', 'The check of the Kit failed.')
         return None
     secs = time.time() - t0
     if answer == AT_LIMIT or not level:
         if answer != AT_LIMIT:
             log(f'error  {who} agent answer unreadable {answer!r} | {desc}')
+        entry(start, 'session', 'Not checked at the usage limit.' if answer == AT_LIMIT
+              else 'The Kit could not read the answer of its check.')
         return None
+    level, answer = ranged(level, answer, st)  # into the person's range
     reason = answer.split(' - ', 1)[-1]
-    if typ != 'fork':
-        log(f'agent  {who} {typ} ->{level} ({secs:.1f}s) {level} - {reason} | {desc}')
-        return {'hookSpecificOutput': {'hookEventName': 'PreToolUse', 'updatedInput': dict(ti, effort=level)}}
-    up = current in LEVELS and LEVELS.index(level) > LEVELS.index(current)
-    if not (sid and up):
-        log(f'agent  {who} fork at {current or "?"} ({secs:.1f}s) {level} - {reason} | {desc}')
-        return None
-    if by_hand(sid, desc):
-        return None
-    status, text, rid = send(sid, level)
-    if 200 <= status < 300:
-        remember(sid, level=level, sent=level, sent_at=time.time(), sent_id=rid, seen_id=rid,
-                 reason=f'A fork needs it: {reason}')
-        time.sleep(1.5)  # let the change reach the session before the fork starts and takes its level
-        log(f'agent  {who} fork {current}->{level} ({secs:.1f}s) {level} - {reason} | {desc}')
+    if own:
+        log(f'agent  {who} {typ} replaced {own} ({src}) with {level} ({secs:.1f}s) {level} - {reason} | {desc}')
     else:
-        log(f'error  {sid} send {level} for a fork failed {status} {text[:120]} | {desc}')
-    return None
+        log(f'agent  {who} {typ} ->{level} ({secs:.1f}s) {level} - {reason} | {desc}')
+    entry(level, 'kit', reason)
+    return {'hookSpecificOutput': {'hookEventName': 'PreToolUse', 'updatedInput': dict(ti, effort=level)}}
 
 
 def set_level(sid, level, by='window'):
@@ -1575,6 +2981,8 @@ def main():
         return
     if sys.argv[1:] == ['--archived']:  # the Archived page's list, on a Mac with no server
         sys.exit(archived_now())
+    if sys.argv[1:] == ['--halt-copies']:  # the Mac shuts down, restarts or logs out
+        sys.exit(halt_copies())
     if sys.argv[1:2] == ['--keep']:
         keep(dry='--dry' in sys.argv, server_down='--server-down' in sys.argv)
         return
@@ -1585,17 +2993,26 @@ def main():
         return
     data = json.load(sys.stdin)
     event = data.get('hook_event_name', 'UserPromptSubmit')
+    sid = session_id(data.get('transcript_path'))
     if event == 'UserPromptSubmit':
         # "Claude window in Chrome" and "Links to files" are on: tell Claude, so no one has to add this to their instructions
         rules = [r for key, r in (('claude_window', BROWSER_RULE), ('file_links', FILE_RULE)) if peek().get(key)]
+        if sid and pending_stopped(sid):  # work the Kit ended in this session: it hears once which, to resume it
+            rules += take_stopped(sid, 'with its next prompt')
+        if sid and pending_replied(sid):  # the person replied themselves where it watches: it hears once, no alert
+            rules += take_replied(sid, 'with its next prompt')
         if rules:
             print(json.dumps({'hookSpecificOutput': {'hookEventName': 'UserPromptSubmit', 'additionalContext': '\n\n'.join(rules)}}))
-    sid = session_id(data.get('transcript_path'))
     if event == 'PreToolUse':  # a subagent is about to start; any session, Remote Control or not
         limit_for(data.get('session_id'), data.get('transcript_path'), sid)
         out = on_agent(data, sid)
         if out:
             print(json.dumps(out))
+        return
+    if event in ('SubagentStart', 'SubagentStop'):  # an agent started or ended: its entry in the session's list
+        if sid:
+            on_subagent(data, sid, event)
+            close_ended_agents(sid, data.get('transcript_path'))
         return
     if not sid:
         if event == 'UserPromptSubmit':
@@ -1606,6 +3023,10 @@ def main():
     if tp and peek().get('sessions', {}).get(sid, {}).get('transcript') != tp:
         with state() as s:  # the tracker reads the last reply from here
             s['sessions'].setdefault(sid, {})['transcript'] = tp
+    if event == 'PostToolUse' and data.get('tool_name') in ('Agent', 'Task'):  # its answer names the agent's id
+        on_agent_answer(data, sid)
+    if not data.get('agent_id'):  # the session's own prompt or step, not an agent's: agents that ended with no SubagentStop
+        close_ended_agents(sid, tp)
     if event == 'PostToolUse':
         on_tool(data, sid)
     else:

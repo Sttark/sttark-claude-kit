@@ -4,9 +4,9 @@
 // the data from the database (lib/state.ts), with Remove for a Mac.
 import { describe, it, expect, beforeEach } from 'vitest';
 import { readFileSync } from 'node:fs';
-import { draw, resultHtml, type View } from '../src/view/render.ts';
+import { agentTime, draw, resultHtml, type View } from '../src/view/render.ts';
 import { emptyUi, periodOf, usageQuery, usageView, type Kit, type MacInfo, type Snapshot, type UsageView } from '../src/view/model.ts';
-import { span, until, when } from '../src/view/time.ts';
+import { ago, span, until, when } from '../src/view/time.ts';
 import { db, resetDbForTests } from '../src/lib/db.ts';
 import { loadKit, kitJson } from '../src/lib/state.ts';
 import { macState, removeOwnMac } from '../src/lib/macs.ts';
@@ -38,9 +38,9 @@ const one = () => kit({}, [{ id: PRO, name: 'MacBook Pro', state: 'live', last_s
 const html = (v: View, k = kit(), ui = emptyUi()) => draw(v, k, ui).html;
 
 describe('Sessions', () => {
-  it('draws the four groups, Needs you first, then the Macs away', () => {
+  it('draws the groups, Needs you first, then Idle with a message, then the Macs away', () => {
     const h = html({ page: 'sessions' });
-    const order = ['Needs you', 'Claude working', 'Waiting on someone else', 'Held at usage limit', 'Macs away'].map((w) => h.indexOf(`>${w} <`));
+    const order = ['Needs you', 'Claude working', 'Waiting on someone else', 'Held at usage limit', 'Idle with a message', 'Macs away'].map((w) => h.indexOf(`>${w} <`));
     expect(order.every((i) => i > 0)).toBe(true);
     expect([...order].sort((a, b) => a - b)).toEqual(order);
   });
@@ -55,15 +55,71 @@ describe('Sessions', () => {
     expect(h).toContain('href="/s/session_01SampleOrderLogin"');
     expect(h).toContain('href="https://claude.ai/code/session_01SampleOrderLogin" target="_blank" rel="noopener" aria-label="Open in Claude"');
   });
+  it('marks each row whose alerts are off (every session starts off) with a bell with a line through it and its words, not one turned on', () => {
+    const h = html({ page: 'sessions' });
+    expect(h).toMatch(/>Powder watch<\/span><span class="alerts-off"><svg[^>]*>.*?<\/svg><span class="vh">Alerts off<\/span><\/span>/);
+    expect(h).toMatch(/>Press color<\/span>(<span class="lvl[^"]*">[^<]*<\/span>)?<span class="alerts-off">/);
+    // turned on by hand: no mark
+    expect(h).toMatch(/>Order page login<\/span><\/div>/);
+    expect(h).toMatch(/>Laminator quote<\/span><\/div>/);
+    expect(h.match(/class="alerts-off"/g)?.length).toBeGreaterThan(5);
+  });
   it('names the Mac on a row only with more than one Mac', () => {
     expect(html({ page: 'sessions' })).toContain('<span class="mac">MacBook Pro</span>');
     expect(html({ page: 'sessions' }, one())).not.toContain('<span class="mac">');
   });
-  it('searches the names', () => {
+  it('searches every session, archived ones too, with Archived as the last group', () => {
     const h = html({ page: 'sessions' }, kit(), { ...emptyUi(), q: 'lam' });
     expect(h).toContain('Laminator quote');
     expect(h).not.toContain('Press color');
+    // the archived one, after the groups, with its count and the day it was archived
+    expect(h).toMatch(/>Archived <span class="n">1<\/span>/);
+    expect(h.indexOf('Laminator quote')).toBeLessThan(h.indexOf('Laminator RFQ'));
+    expect(h).toContain('href="/archived/session_01SampleLaminatorRfq?from=search"');
+    expect(h).toMatch(/Laminator RFQ<\/span><\/div><div class="sub"><span class="mac">MacBook Pro<\/span><\/div><\/div><span class="time">Wed 9:30 AM<\/span>/);
+    // a row opens the session's page, whose way back is the search
+    expect(h).toContain('href="/s/session_01SampleLaminator?from=search"');
+    // no Macs away under a search
+    expect(h).not.toContain('Macs away');
     expect(html({ page: 'sessions' }, kit(), { ...emptyUi(), q: 'zzz' })).toContain('No session matches “zzz”');
+  });
+  it('finds a session by its name, folder, waits, check-in and messages, with case and accents ignored', () => {
+    const find = (q: string) => html({ page: 'sessions' }, one(), { ...emptyUi(), q });
+    expect(find('web path drawing')).toContain('>Laminator quote<'); // what a wait is for
+    expect(find('purchasing')).toContain('>Laminator quote<'); // its folder
+    expect(find('matte profile')).toContain('>Press color<'); // its last check-in
+    expect(find('crate size')).toContain('>Freight quotes<'); // a kept message
+    expect(find('order-site')).toContain('>Order page login<');
+    expect(find('ORDER LOGIN')).toContain('>Order page login<'); // every word, in any order, any case
+    expect(find('order zzz')).toContain('No session matches “order zzz”');
+    expect(find('blind_control')).toContain('>Blinds Wi-Fi watchdog<'); // an archived session's folder
+    expect(find('powdér')).toContain('>Powder watch<'); // accents ignored
+    // what it looks at, when nothing matches
+    expect(find('zzz')).toContain('Search looks at each session’s name, folder, waits, agents, last check-in and messages, archived sessions too.');
+  });
+  it('finds the sessions of a Mac that is away, in gray as of its last list', () => {
+    const h = html({ page: 'sessions' }, kit(), { ...emptyUi(), q: 'label printer' });
+    expect(h).toContain('href="/s/session_01SampleBinLabels?from=search"');
+    expect(h).toContain(`<li class="stale"><a class="row" href="/s/session_01SampleBinLabels?from=search">`);
+    expect(html({ page: "sessions" }, kit(), { ...emptyUi(), q: "lam" })).toContain(`<li><a class="row" href="/s/session_01SampleLaminator?from=search">`);
+  });
+  it('shows a session’s folder on its page, which the search finds it by', () => {
+    expect(html({ page: 'session', cse: 'session_01SampleLaminator', from: 'search' }, one())).toContain('<p class="page-sub">Folder <span class="folder">purchasing</span></p>');
+    expect(html({ page: 'session', cse: 'session_01SampleLaminator', from: 'search' })).toContain('<p class="page-sub">On MacBook Pro · Folder <span class="folder">purchasing</span></p>');
+    expect(html({ page: 'session', cse: 'session_01SampleHvacUpdates', from: 'sessions' }, one())).not.toContain('class="page-sub"');
+  });
+  it('goes back to the search from a session it found, also an archived one', () => {
+    const s = html({ page: 'session', cse: 'session_01SampleLaminator', from: 'search' });
+    expect(s).toContain('<nav class="crumbs" aria-label="Back"><a href="/?find=1" data-act="back">');
+    expect(s).toContain('Search</a></nav>');
+    const d = draw({ page: 'archived-item', cse: 'session_01SampleLaminatorRfq', from: 'search' }, kit(), emptyUi());
+    expect(d.html).toContain('<a href="/?find=1" data-act="back">');
+    expect(d.tab).toBe('sessions');
+    expect(d.html).toContain('Unarchive</button>');
+    // from the Archived tab, back to it
+    const a = draw({ page: 'archived-item', cse: 'session_01SampleLaminatorRfq' }, kit(), emptyUi());
+    expect(a.html).toContain('<a href="/archived" data-act="back">');
+    expect(a.tab).toBe('archived');
   });
   it('says how to link a Mac when none is linked', () => {
     expect(html({ page: 'sessions' }, kit({ snaps: {}, archived: {} }, []))).toContain('No Mac linked yet');
@@ -77,6 +133,20 @@ describe('Sessions', () => {
     expect(h).toContain('No Mac is live now');
     expect(h).toContain('The Kit quit at');
   });
+  it('shows the latest progress check-in on a working row, with its age, and none on a row without one', () => {
+    const h = html({ page: 'sessions' }, one());
+    expect(h).toContain('<span class="ck-age">Check-in 2 min ago:</span> It finished the matte profile');
+    expect(h.match(/class="ck"/g)?.length).toBe(1);
+  });
+  it('shows no check-in when the work ended, or from a Kit that sends none', () => {
+    const k = one();
+    const press = k.snaps[PRO].rows.find((r) => r.title === 'Press color')!;
+    press.group = 'needs_you';
+    expect(html({ page: 'sessions' }, k)).not.toContain('class="ck"');
+    press.group = 'working';
+    delete press.checkin;
+    expect(html({ page: 'sessions' }, k)).not.toContain('class="ck"');
+  });
   it('escapes every word from a Mac', () => {
     const k = one();
     k.snaps[PRO].rows[0].title = '<img src=x onerror=alert(1)>';
@@ -87,15 +157,40 @@ describe('Sessions', () => {
 });
 
 describe('One session', () => {
-  it('has Open in Claude as its one green button, and Stop, Bring it back now and Stop waiting for a wait', () => {
+  it('shows the whole check-in of a working session, with when it was written', () => {
+    const h = html({ page: 'session', cse: 'session_01SamplePressColor', from: 'sessions' }, one());
+    expect(h).toContain('>Last check-in</h2><div class="card ck-card"><p>It finished the matte profile and printed the test strip, and the blues match the reference. Next it checks the reds against the proof.</p><p class="ck-when">2 min ago, at ');
+    expect(h).toContain('A new one every 15 min while the work runs.');
+    expect(html({ page: 'session', cse: 'session_01SampleHvacUpdates', from: 'sessions' }, one())).not.toContain('check-in');
+  });
+  it('has Open in Claude as its one green button, and Stop and Stop watching for a wait, with no Bring it back now', () => {
     const h = html({ page: 'session', cse: 'session_01SampleLaminator', from: 'sessions' });
     expect(h.match(/class="btn full"/g)?.length).toBe(1);
     expect(h).toContain('Waits on 2 email replies');
     expect(h.match(/data-act="stop"/g)?.length).toBe(2);
-    expect(h).toContain('Bring it back now');
-    expect(h).toContain('Stop waiting');
+    expect(h).not.toContain('Bring it back now');
+    expect(h).toContain('Stop watching');
+    expect(h).not.toContain('data-act="unarchive"');
     expect(h).toContain('It does not run while it waits.');
     expect(h).toContain('Check failing since');
+  });
+  it('offers Unarchive next to Stop watching on a wait whose session is archived', () => {
+    const k = one();
+    for (const s of Object.values(k.snaps)) for (const r of s.rows) if (r.cse === 'session_01SampleLaminator') r.archived = true;
+    const h = html({ page: 'session', cse: 'session_01SampleLaminator', from: 'sessions' }, k);
+    expect(h).toContain('data-act="unarchive"');
+    expect(h.indexOf('data-act="unarchive"')).toBeLessThan(h.indexOf('data-act="stopall"'));
+    expect(h).not.toContain('Bring it back');
+  });
+  it('says You replied on a wait whose thread the person replied in, and that it still waits; its row says so first', () => {
+    const h = html({ page: 'session', cse: 'session_01SampleLaminator', from: 'sessions' }, one());
+    expect(h).toMatch(/<div class="w-what">Supplier&#39;s reply to the deposit email<\/div><div class="w-by">[^<]+<\/div><div class="w-rep">You replied 10:30 AM\. It still waits for their reply\.<\/div>/);
+    // the other wait: no reply of the person's, no line
+    expect(h.match(/class="w-rep"/g)?.length).toBe(1);
+    // its Stop and the session's buttons stay: the wait goes on
+    expect(h.match(/data-act="stop"/g)?.length).toBe(2);
+    const s = html({ page: 'sessions' }, one());
+    expect(s).toContain('<span class="warn">1 check failing</span> · <span class="rep">You replied 10:30 AM</span> · 2 email replies</div>');
   });
   it('shows "Sending..." on the button that sent, and holds the others', () => {
     const h = html({ page: 'session', cse: 'session_01SampleHvacUpdates', from: 'sessions' }, kit(), { ...emptyUi(), sending: 'lvl:high' });
@@ -121,6 +216,171 @@ describe('One session', () => {
   it('lists its changes from the phone, with the time', () => {
     const k = kit({ records: [{ at: AT, mac: PRO, cse: 'session_01SampleLaminator', act: 'set_level', reason: 'ok', words: 'Set effort to High from the phone.' }] });
     expect(html({ page: 'session', cse: 'session_01SampleLaminator', from: 'sessions' }, k)).toMatch(/Set effort to High from the phone, \d+:\d\d [AP]M/);
+  });
+  it('has the Alerts switch: on with the Reach me by ways, off with where its messages go', () => {
+    // Reach me by's Alerts on, on the Mac
+    const k = kit();
+    delete k.snaps[PRO].flags.alerts_off;
+    const on = html({ page: 'session', cse: 'session_01SampleLaminator', from: 'sessions' }, k);
+    expect(on).toMatch(/role="switch" aria-checked="true" aria-labelledby="al-h" data-act="alerts"[^>]*>On </);
+    expect(on).toContain('On: it reaches you by Google Chat and Claude app, as set in Reach me by on your Mac.');
+    const off = html({ page: 'session', cse: 'session_01SamplePowderWatch', from: 'sessions' }, k);
+    expect(off).toMatch(/role="switch" aria-checked="false" aria-labelledby="al-h" data-act="alerts"[^>]*>Off </);
+    expect(off).toContain('Its messages stay here and in the Kit on your Mac.');
+    expect(off).toContain('Then its message stays in the Kit on this session, since its alerts are off.');
+    const sending = html({ page: 'session', cse: 'session_01SamplePowderWatch', from: 'sessions' }, k, { ...emptyUi(), sending: 'alerts' });
+    expect(sending).toMatch(/data-act="alerts"[^>]*>Sending\.\.\. </);
+    // Reach me by's Alerts off on the Mac (the fixture): a session's own switch still shows, and says nothing goes out now
+    expect(html({ page: 'session', cse: 'session_01SampleLaminator', from: 'sessions' })).toContain(
+      'On, but alerts are off for every session in Reach me by on your Mac, so its messages stay in the Kit.',
+    );
+  });
+  it('shows a session of a Mac that is away with its alerts as words, and a Kit from before the switch as on', () => {
+    const h = html({ page: 'session', cse: 'session_01SampleNozzleCheck', from: `mac:${MINI}` });
+    expect(h).not.toContain('data-act="alerts"');
+    expect(h).toMatch(/id="al-h">Alerts<\/h2><div class="card readout"><span>On</);
+  });
+});
+
+describe('Agents', () => {
+  const HVAC = 'session_01SampleHvacUpdates';
+  const page = (cse = HVAC, k = one(), ui = emptyUi()) => html({ page: 'session', cse, from: 'sessions' }, k, ui);
+  /** The words of each agent line, in order: its task, type, level and time. */
+  const lines = (h: string) =>
+    [...h.matchAll(/<li class="agl( fin)?">(.*?)<\/li>/g)].map((m) => ({
+      fin: !!m[1],
+      words: m[2]
+        .replace(/<span class="short">.*?<\/span>/g, '')
+        .replace(/<span class="vh">.*?<\/span>/g, '')
+        .replace(/<svg.*?<\/svg>/g, '')
+        .replace(/<[^>]+>/g, '|')
+        .split('|')
+        .filter(Boolean)
+        .join(' · '),
+    }));
+
+  it('lists them on the session page, running first with a dot, then one line that opens the finished ones', () => {
+    const h = page();
+    expect(h).toContain('<h2 class="l" id="ag-h">Agents</h2><span class="ag-n">2 running · 5 finished</span>');
+    expect(lines(h).filter((l) => !l.fin)).toEqual([
+      { fin: false, words: 'Sort the B unit head photos · Explore · Medium · running 9 min' },
+      { fin: false, words: 'Match each head to the line diagram · general-purpose · High · running 6 min' },
+    ]);
+    expect(h).toContain('<span class="ag-mark"><span class="dot"></span><span class="vh">Running:</span></span>');
+    // more than 2 finished: one line, closed, that names its list; the list is there, hidden
+    expect(h).toMatch(/<button type="button" class="ag-fold" data-act="agents" data-k="agents" aria-expanded="false" aria-controls="ag-fin"><svg[^>]*>.*?<\/svg>5 finished agents<\/button><ul class="ag-list" id="ag-fin" hidden>/);
+    // the running ones come before it, the finished ones after it
+    expect(h.indexOf('Match each head')).toBeLessThan(h.indexOf('class="ag-fold"'));
+    expect(h.indexOf('class="ag-fold"')).toBeLessThan(h.indexOf('Find the B unit service manual'));
+    // where it sits: after the work it does, before Effort
+    expect(h.indexOf('id="ag-h"')).toBeGreaterThan(h.indexOf('Still runs'));
+    expect(h.indexOf('id="ag-h"')).toBeLessThan(h.indexOf('id="eff-h"'));
+  });
+  it('opens the finished ones in place, newest first, each with a check in steel; the type stands for a missing task', () => {
+    const h = page(HVAC, one(), { ...emptyUi(), agentsOpen: true });
+    expect(h).toContain('aria-expanded="true" aria-controls="ag-fin"');
+    expect(h).toContain('<ul class="ag-list" id="ag-fin">');
+    expect(lines(h).filter((l) => l.fin).map((l) => l.words)).toEqual([
+      'Find the B unit service manual · Explore · Low · done 12 min ago',
+      'Read the last service report · general-purpose · Medium · done 25 min ago',
+      'Check the filter change dates · Fork · Medium · done 1 hr ago',
+      // no task: its type is its name, said once; no level, no chip
+      'Explore · done 1 hr ago',
+      // the Kit saw no end: no time
+      'Count the open service tasks · general-purpose · Medium · ended',
+    ]);
+    expect(h).toContain('<li class="agl fin"><span class="ag-mark"><svg');
+    expect(h).toContain('<span class="vh">Finished:</span>');
+    // a fork's type is marked, so a phone's narrow line keeps it
+    expect(h).toContain('<span class="ag-type fork">Fork</span>');
+  });
+  it('shows 2 finished or fewer as lines of their own, with no fold; Extra for xhigh', () => {
+    const h = page('session_01SampleKitDesign');
+    expect(h).not.toContain('ag-fold');
+    expect(lines(h)).toEqual([
+      { fin: false, words: 'Test the menu bar update · Fork · Extra · running 5 min' },
+      { fin: true, words: 'Agent · Medium · done 2 min ago' },
+    ]);
+    expect(h).toContain('<span class="ag-n">1 running · 1 finished</span>');
+    // only finished ones: they show, with their count
+    const o = page('session_01SampleOrderLogin');
+    expect(o).toContain('<span class="ag-n">1 finished</span>');
+    expect(lines(o)).toEqual([{ fin: true, words: 'Find the login error in the logs · Explore · Medium · done 23 min ago' }]);
+  });
+  it('has a short time for a phone’s narrow line beside the long one', () => {
+    const h = page(HVAC, one(), { ...emptyUi(), agentsOpen: true });
+    expect(h).toContain('<span class="ag-time"><span class="long">running 9 min</span><span class="short">9 min</span></span>');
+    expect(h).toContain('<span class="long">done 12 min ago</span><span class="short">12 min ago</span>');
+    expect(h).toContain('<span class="long">ended</span><span class="short">ended</span>');
+  });
+  it('says the times as the window does, and they move on with the clock', () => {
+    const a = { id: 'a', type: 'Explore', task: 'x', level: null, state: 'running' as const, started: AT, done: null };
+    expect(agentTime(a, AT + 30)).toEqual({ long: 'started just now', short: 'just now' });
+    expect(agentTime(a, AT + 6 * 60)).toEqual({ long: 'running 6 min', short: '6 min' });
+    expect(agentTime(a, AT + 3 * 3600 + 50 * 60)).toEqual({ long: 'running 3 hr', short: '3 hr' });
+    expect(agentTime({ ...a, state: 'done', done: AT }, AT + 20)).toEqual({ long: 'done just now', short: 'just now' });
+    expect(agentTime({ ...a, state: 'done', done: AT }, AT + 3 * 86400)).toEqual({ long: 'done 3 days ago', short: '3 days ago' });
+    expect(agentTime({ ...a, state: 'ended' }, AT + 99999)).toEqual({ long: 'ended', short: 'ended' });
+    // the page draws them from its clock, as every other time on it
+    const later = one();
+    later.now = AT + 10 * 60;
+    expect(page(HVAC, later)).toContain('<span class="long">running 19 min</span>');
+  });
+  it('shows only the running ones under a row on Sessions, and how many more past 4', () => {
+    const h = html({ page: 'sessions' }, one());
+    // a row: from its name to its ↗
+    const row = (title: string) => h.slice(h.indexOf(`>${title}<`), h.indexOf('<a class="open-btn"', h.indexOf(`>${title}<`)));
+    const hvac = row('HVAC updates');
+    expect(hvac).toContain('<ul class="ag-lines" aria-label="Agents running">');
+    expect(lines(hvac).map((l) => l.words)).toEqual([
+      'Sort the B unit head photos · Explore · Medium · running 9 min',
+      'Match each head to the line diagram · general-purpose · High · running 6 min',
+    ]);
+    // inside the row's link, so a tap opens the page with all of them
+    expect(hvac.endsWith('</ul></a>')).toBe(true);
+    expect(hvac).not.toContain('Find the B unit service manual');
+    expect(hvac).not.toContain('ag-fold');
+    // a held session's agent holds with it; a row with only finished ones has no lines
+    expect(lines(row('Site map plan')).map((l) => l.words)).toEqual(['Trace the dock doors on the plan · Explore · High · running 40 min']);
+    expect(row('Order page login')).not.toContain('ag-lines');
+    // 6 running: the first 3, then one line for the rest; 4 running: all 4
+    const k = one();
+    const r = k.snaps[PRO].rows.find((x) => x.cse === HVAC)!;
+    const run = r.agents!.find((a) => a.state === 'running')!;
+    r.agents = [1, 2, 3, 4, 5, 6].map((n) => ({ ...run, id: `run${n}`, task: `Task ${n}` }));
+    const six = html({ page: 'sessions' }, k);
+    expect(six).toContain('>Task 3<');
+    expect(six).not.toContain('>Task 4<');
+    expect(six).toContain('<li class="agl more">3 more running</li>');
+    r.agents = r.agents.slice(0, 4);
+    const four = html({ page: 'sessions' }, k);
+    expect(four).toContain('>Task 4<');
+    expect(four).not.toContain('more running');
+  });
+  it('draws nothing for a Kit before agents, or a session with none', () => {
+    const k = one();
+    for (const r of k.snaps[PRO].rows) delete r.agents;
+    expect(html({ page: 'sessions' }, k)).not.toContain('ag-lines');
+    expect(page(HVAC, k)).not.toContain('id="ag-h"');
+    expect(page('session_01SamplePressColor')).not.toContain('id="ag-h"');
+    // the Still runs line stays as it was
+    expect(page(HVAC, k)).toContain('<span>Still runs</span><span>2 agents: photos of the B unit heads</span>');
+  });
+  it('shows a Mac that is away as of its time, in gray', () => {
+    const h = html({ page: 'mac', id: MINI });
+    expect(h).toMatch(/<li class="stale"><a class="row"[^>]*>.*?>Nozzle check page<.*?<ul class="ag-lines"/);
+    // its time is as of the snapshot, not now
+    expect(h).toContain('<span class="long">running 10 min</span>');
+    const p = html({ page: 'session', cse: 'session_01SampleNozzleCheck', from: `mac:${MINI}` });
+    expect(lines(p).map((l) => l.words)).toEqual(['Compare the nozzle rows · Explore · Medium · running 10 min', 'Find the last head cleaning · Explore · Low · done 15 min ago']);
+  });
+  it('finds a session by what its agents do, and escapes every word', () => {
+    expect(html({ page: 'sessions' }, one(), { ...emptyUi(), q: 'service manual' })).toContain('>HVAC updates<');
+    const k = one();
+    k.snaps[PRO].rows.find((x) => x.cse === HVAC)!.agents![0].task = '<b>bold</b>';
+    const h = page(HVAC, k);
+    expect(h).not.toContain('<b>bold</b>');
+    expect(h).toContain('&lt;b&gt;bold&lt;/b&gt;');
   });
 });
 
@@ -154,11 +414,18 @@ describe('Archived, Usage, a Mac, Menu', () => {
     const h = html({ page: 'archived' }, one());
     expect(h.indexOf('Weekly plan')).toBeLessThan(h.indexOf('South E building model'));
     expect(h).not.toContain('class="folder"');
-    expect(html({ page: 'archived' }, one(), { ...emptyUi(), q: 'quotes' })).toContain('Laminator RFQ');
+    expect(h).toContain('href="/archived/session_01SampleLaminatorRfq"');
   });
-  it('offers Bring it back for an archived session', () => {
+  it('has no search of its own: the top bar’s Search finds archived sessions with every other one', () => {
+    const h = html({ page: 'archived' }, one(), { ...emptyUi(), q: 'laminator' });
+    expect(h).not.toContain('type="search"');
+    expect(h).not.toContain('Waiting on someone else');
+    // a q in its address does nothing here: the whole list
+    expect(h).toContain('South E building model');
+  });
+  it('offers Unarchive for an archived session', () => {
     const h = html({ page: 'archived-item', cse: 'session_01SampleDoorPi' });
-    expect(h).toContain('Bring it back');
+    expect(h).toContain('Unarchive</button>');
     expect(h).toContain('It goes back to your list on the same link');
   });
   it('shows the limits, the marks, the held sessions and the read time', () => {
@@ -259,6 +526,59 @@ describe('Usage by session', () => {
     expect(c).toContain('>Show</button>');
     expect(bys(html(u({ pick: 'custom' }), k))).toContain('name="from" value="2026-11-07"');
   });
+  it('says the human work under the totals, with an ⓘ whose note opens in place', () => {
+    const k = kit({ usage: lists() }, one().macs);
+    const b = bys(html(u(), k));
+    const line = '<p><span>Human work ≈ <b>1 person for 4.7 months</b> ·</span> <span>≈ 20 people full time over these 7 days</span></p>';
+    expect(b).toContain(line);
+    expect(b.indexOf('class="bys-tot"')).toBeLessThan(b.indexOf(line));
+    expect(b.indexOf(line)).toBeLessThan(b.indexOf('<ul class="bys-rows">'));
+    expect(b).toContain(`data-act="info" data-key="human-${PRO}" data-k="info:human-${PRO}" aria-expanded="false" aria-controls="note-human-${PRO}" aria-label="About human work"`);
+    expect(b).toContain(`<div class="note" id="note-human-${PRO}" hidden>An estimate. The Kit counts the hours Claude was at work, its agents too:`);
+    expect(b).toContain('that kind of work: software 12, design 5, browser and admin 2.5, small or mixed 2. Full time is 8 hours a day, 5 days a week.');
+    const open = bys(draw(u(), k, { ...emptyUi(), notes: [`human-${PRO}`] }).html);
+    expect(open).toContain(`aria-expanded="true" aria-controls="note-human-${PRO}"`);
+    expect(open).toContain(`<div class="note" id="note-human-${PRO}">An estimate`);
+  });
+  it('ends each row’s line with its human work, when it has some', () => {
+    const b = bys(html(u({ all: true }), kit({ usage: lists() }, one().macs)));
+    const text = (h: string) => h.replace(/<[^>]+>/g, '');
+    const meta = [...b.matchAll(/<div class="sub bys-meta">(.*?)<\/div>/g)].map((m) => text(m[1]));
+    expect(meta[0]).toMatch(/^last active \d+:\d\d [AP]M · 75 agents · ≈ 1 person for 5\.9 weeks$/);
+    expect(meta[1]).toMatch(/ · 51 agents · ≈ 1 person for 7\.4 weeks$/);
+    expect(meta).toContainEqual(expect.stringMatching(/ · ≈ 1 person for 6 hours$/));
+    expect(meta).toContainEqual(expect.stringMatching(/ · ≈ 1 person for 18 minutes$/));
+    // A row with no human work (the Kit's own checks) ends as before.
+    expect(b).toMatch(/Sttark Claude Kit checks<\/span>.*?<div class="sub bys-meta"><span>last active [^<]*<\/span><\/div>/s);
+  });
+  it('gives each Mac its own human work line', () => {
+    const b = bys(html(u(), kit({ usage: lists() })));
+    expect(b).toContain('Human work ≈ <b>1 person for 4.7 months</b>');
+    expect(b).toContain('<div class="bys-human stale"><p><span>Human work ≈ <b>1 person for 5.8 days</b> ·</span> <span>≈ 1.2 people full time over these 7 days</span>');
+    expect(b).toContain(`aria-controls="note-human-${PRO}"`);
+    expect(b).toContain(`aria-controls="note-human-${MINI}"`);
+    expect(b).toContain('≈ 1 person for 30 minutes');
+  });
+  it('shows a list from a Kit before the estimate as before: no human work line, no ≈ on the rows', () => {
+    const old = (f: string) => {
+      const l = fixture(f);
+      delete l.total.human_hours;
+      delete l.more.human_hours;
+      delete l.factors;
+      for (const r of l.rows) delete r.human_hours;
+      return l;
+    };
+    const b = bys(html(u({ all: true }), kit({ usage: { [PRO]: old('usage.macbook-pro.json'), [MINI]: old('usage.mac-mini-away.json') } })));
+    expect(b).not.toContain('Human work');
+    expect(b).not.toContain('≈');
+    expect(b).not.toContain('note-human');
+    expect(b).toContain('18 sessions · 8.1 billion tokens · agents did <b>77%</b> · worth $3,106 at API prices</p><div><ul class="bys-rows">');
+    expect(b).toMatch(/<div class="sub bys-meta"><span>last active \d+:\d\d [AP]M ·<\/span> <span>75 agents<\/span><\/div>/);
+    // A list whose work comes to 0 hours says nothing either.
+    const none = fixture('usage.macbook-pro.json');
+    none.total.human_hours = 0;
+    expect(bys(html(u(), kit({ usage: { [PRO]: none } }, one().macs)))).not.toContain('Human work');
+  });
   it('reads its choice from the address, and writes it back', () => {
     const v = usageView(new URLSearchParams('p=custom&from=2026-11-09&to=2026-11-02&all=1'));
     expect(v).toEqual({ pick: 'custom', from: '2026-11-02', to: '2026-11-09', all: true });
@@ -309,6 +629,130 @@ describe('Menu > Notices', () => {
   });
 });
 
+describe('Alerts off: kept messages', () => {
+  /** One section of a page, from its start to its end. */
+  const part = (h: string, start: string) => {
+    const i = h.indexOf(start);
+    return i < 0 ? '' : h.slice(i, h.indexOf('</section>', i) + 10);
+  };
+  const noAlertsOff = (k: Kit) => {
+    for (const s of Object.values(k.snaps)) delete s.flags.alerts_off;
+    return k;
+  };
+
+  it('lists idle sessions with a message in their own group after Held: mail icon, Message column, newest first, a clock time', () => {
+    const h = html({ page: 'sessions' }, one());
+    const g = part(h, '<section class="grp" aria-label="Idle with a message">');
+    expect(g).toContain('<h2 class="grp-h idle"><svg class="i"');
+    expect(g).toContain('<path d="m22 7-8.991 5.727a2 2 0 0 1-2.009 0L2 7"/>');
+    expect(g).toContain('Idle with a message <span class="n">2</span><span class="col">Message</span>');
+    expect(g.indexOf('Freight quotes')).toBeLessThan(g.indexOf('Door log export'));
+    expect(g).toContain('<div class="sub">Message: Door log export is ready</div>');
+    expect(g).toMatch(/Message: Freight quotes are in<\/div><\/div><span class="time">\d+:\d\d [AP]M<\/span>/);
+    expect(g).toContain('href="/s/session_01SampleFreightQuotes"');
+    expect(g).toContain('href="https://claude.ai/code/session_01SampleFreightQuotes" target="_blank" rel="noopener" aria-label="Open in Claude"');
+    // It needs nothing: the Needs you count is as before.
+    expect(h.match(/aria-label="Needs you"/g)?.length).toBe(1);
+  });
+
+  it('a session page shows its messages right under Open in Claude: subject, time, words with their line breaks, and why they were not sent', () => {
+    const h = html({ page: 'session', cse: 'session_01SampleFreightQuotes', from: 'sessions' }, one());
+    expect(h).toContain('<h1 class="page-title">Freight quotes</h1><span class="chip">Idle</span>');
+    const m = part(h, '<section class="sec msgs"');
+    expect(m).toContain('<h2 class="sub-h" id="msgs-h">Messages</h2>');
+    expect(m.match(/<article class="card msg">/g)?.length).toBe(2);
+    expect(m.indexOf('Freight quotes are in')).toBeLessThan(m.indexOf('Crate size from the supplier'));
+    expect(m).toMatch(/<div class="msg-subj">Freight quotes are in<\/div><div class="msg-at">\d+:\d\d [AP]M<\/div>/);
+    expect(m).toContain('<p class="msg-text">Three forwarders answered for the laminator crate (2.4 x 1.6 x 1.9 m, 1,850 kg):\n\n1. Ocean, door to door, 34 days: $2,180\n');
+    expect(m).toContain('<p class="why">Not sent: alerts are off on your Mac. Messages stay here and in the Kit on your Mac.</p>');
+    // Alerts off is a choice: no warning or bad colors.
+    expect(m).not.toMatch(/warn|bad|fail/);
+    // Placed high: after Open in Claude, before effort.
+    expect(h.indexOf('data-k="open"')).toBeLessThan(h.indexOf('id="msgs-h"'));
+    expect(h.indexOf('id="msgs-h"')).toBeLessThan(h.indexOf('id="eff-h"'));
+    // Open in Claude stays the one green button.
+    expect(h.match(/class="btn full"/g)?.length).toBe(1);
+  });
+
+  it('a message the person replied to themselves: You replied and its time, as a good status, and its row says so first', () => {
+    const h = html({ page: 'session', cse: 'session_01SampleFreightQuotes', from: 'sessions' }, one());
+    const m = part(h, '<section class="sec msgs"');
+    // only the newest one was answered; the older one has no such line
+    expect(m.match(/class="msg-rep"/g)?.length).toBe(1);
+    expect(m).toContain('<p class="msg-text">Three forwarders');
+    expect(m).toMatch(/Reply in the session with the one to book\.<\/p><div class="msg-rep"><span class="chip good">You replied 11:15 AM<\/span><\/div><\/article>/);
+    // never a warning: it is done
+    expect(m).not.toMatch(/warn|bad|fail/);
+    const g = part(html({ page: 'sessions' }, one()), '<section class="grp" aria-label="Idle with a message">');
+    expect(g).toContain('<div class="sub"><span class="rep">You replied 11:15 AM</span> · Message: Freight quotes are in</div>');
+  });
+
+  it('a message from a Kit before it, or one not answered, shows no You replied', () => {
+    const k = one();
+    const row = k.snaps[PRO].rows.find((r) => r.cse === 'session_01SampleFreightQuotes')!;
+    delete row.messages![0].replied;
+    const h = html({ page: 'session', cse: 'session_01SampleFreightQuotes', from: 'sessions' }, k);
+    expect(h).not.toContain('You replied');
+    expect(html({ page: 'sessions' }, k)).toContain('<div class="sub">Message: Freight quotes are in</div>');
+  });
+
+  it('shows messages on a row of any group, before Needs you', () => {
+    const h = html({ page: 'session', cse: 'session_01SampleOrderLogin', from: 'sessions' }, one());
+    expect(h).toContain('<span class="chip warn">Needs you</span>');
+    expect(h).toContain('<div class="msg-subj">Plan ready for your go-ahead</div>');
+    expect(h.indexOf('id="msgs-h"')).toBeLessThan(h.indexOf('id="needs-h"'));
+    // A session with no message has no Messages section.
+    expect(html({ page: 'session', cse: 'session_01SamplePressColor', from: 'sessions' }, one())).not.toContain('msgs-h');
+  });
+
+  it('says the newest message’s reason in the Mac’s words, and escapes every word', () => {
+    const k = one();
+    const row = k.snaps[PRO].rows.find((r) => r.cse === 'session_01SampleFreightQuotes')!;
+    row.messages![0].why = 'Alerts are off for this session.';
+    row.messages![0].subject = '<b>x</b>';
+    row.messages![0].text = '<script>alert(1)</script>\nsecond line';
+    const h = html({ page: 'session', cse: 'session_01SampleFreightQuotes', from: 'sessions' }, k);
+    expect(h).toContain('Not sent: alerts are off for this session on your Mac. Messages stay here and in the Kit on your Mac.');
+    expect(h).toContain('<div class="msg-subj">&lt;b&gt;x&lt;/b&gt;</div>');
+    expect(h).toContain('<p class="msg-text">&lt;script&gt;alert(1)&lt;/script&gt;\nsecond line</p>');
+    expect(h).not.toContain('<script>alert');
+  });
+
+  it('the waits note says the message stays in the Kit while alerts are off, and Reach me by while they are on', () => {
+    const v: View = { page: 'session', cse: 'session_01SampleLaminator', from: 'sessions' };
+    const off = html(v, one());
+    expect(off).toContain('Then its message stays in the Kit on this session, since alerts are off in Reach me by on your Mac. Its other waits stay open.');
+    expect(off).not.toContain('the way you set in Reach me by');
+    const on = html(v, noAlertsOff(one()));
+    expect(on).toContain('Then it tells you the way you set in Reach me by on your Mac. Its other waits stay open.');
+    expect(on).not.toContain('alerts are off');
+  });
+
+  it('Menu says, quietly under the switch, that the Macs send no notices when every live Mac has alerts off', () => {
+    const menu = (k: Kit) => html({ page: 'menu' }, k);
+    // MacBook Pro is the one live Mac, with alerts off; Mac mini is asleep.
+    const h = menu(kit());
+    expect(h).toContain('</div><p class="why" id="notices-alerts">MacBook Pro sends no notices while its alerts are off in Reach me by on the Mac.</p></section>');
+    expect(h).toContain('aria-describedby="notices-line notices-alerts"');
+    expect(part(h, '<section class="m-sec" aria-labelledby="notices-h">')).not.toMatch(/warn|bad/);
+    // Alerts on, or no live Mac: no line.
+    expect(menu(noAlertsOff(kit()))).not.toContain('notices-alerts');
+    const asleep = kit({}, [{ id: PRO, name: 'MacBook Pro', state: 'asleep', last_seen: AT, kit: '1.140' }]);
+    expect(menu(asleep)).not.toContain('notices-alerts');
+    // Two live Macs: only when both have alerts off, and it names both.
+    const two = (miniOff: boolean) => {
+      const k = kit({}, [
+        { id: PRO, name: 'MacBook Pro', state: 'live', last_seen: AT, kit: '1.140' },
+        { id: MINI, name: 'Mac mini', state: 'live', last_seen: AT, kit: '1.139' },
+      ]);
+      if (miniOff) k.snaps[MINI].flags.alerts_off = true;
+      return menu(k);
+    };
+    expect(two(false)).not.toContain('notices-alerts');
+    expect(two(true)).toContain('MacBook Pro and Mac mini send no notices while their alerts are off in Reach me by on the Mac.');
+  });
+});
+
 describe('BASE_PATH', () => {
   it('puts every link and form under the base', () => {
     const k = kit({ base: '/kit' });
@@ -330,6 +774,14 @@ describe('times', () => {
     expect(when(AT, AT, 'America/New_York')).toMatch(/^\d+:\d\d [AP]M$/);
     expect(when(AT + 3 * 86400, AT, 'America/New_York')).toMatch(/^[A-Z][a-z]{2} \d+:\d\d [AP]M$/);
     expect(when(AT + 40 * 86400, AT, 'America/New_York')).toMatch(/^[A-Z][a-z]{2} \d+$/);
+  });
+  it('says an agent’s span in whole units, as the window does', () => {
+    expect(ago(59)).toBe('just now');
+    expect(ago(-5)).toBe('just now');
+    expect(ago(6 * 60 + 59)).toBe('6 min');
+    expect(ago(65 * 60)).toBe('1 hr');
+    expect(ago(47 * 3600)).toBe('47 hr');
+    expect(ago(3 * 86400)).toBe('3 days');
   });
 });
 
@@ -372,5 +824,14 @@ describe('the data from the database', () => {
     expect(db().prepare("SELECT who, action, mac_name FROM records WHERE action = 'remove_mac'").get()).toEqual({ who: 'avery.stone@sttark.com', action: 'remove_mac', mac_name: 'Mac mini' });
     expect(db().prepare('SELECT COUNT(*) AS n FROM snapshots WHERE mac_id = ?').get(MINI)).toEqual({ n: 0 });
     expect(db().prepare('SELECT COUNT(*) AS n FROM usage_lists WHERE mac_id = ?').get(MINI)).toEqual({ n: 0 });
+  });
+});
+
+describe('Usage bars', () => {
+  it('keep the class .ag to themselves: no other rule in app.css styles it', () => {
+    // The agent lines once used .ag too, and stretched every bar to 28 px.
+    const css = readFileSync(new URL('../src/styles/app.css', import.meta.url), 'utf8');
+    const rules = css.split('\n').filter((l) => /\.ag(?![\w-])/.test(l));
+    expect(rules.every((l) => l.includes('.bys-'))).toBe(true);
   });
 });

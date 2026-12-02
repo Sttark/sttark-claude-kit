@@ -1,8 +1,9 @@
 #!/usr/bin/python3
 """Add the effort hook to Claude Code's settings (~/.claude/settings.json), or
-take it out with --remove: on each prompt, after each step (in the background), and before the Agent tool starts
-a subagent (PreToolUse, matcher Agent|Task), to pick that agent's level. Run by the Sttark Claude Kit app on every launch, so a
-hook that went missing comes back.
+take it out with --remove: on each prompt, after each step (in the background), before the Agent tool starts
+a subagent (PreToolUse, matcher Agent|Task), to pick that agent's level, and when a subagent starts and ends
+(SubagentStart, SubagentStop, in the background), for the session's list of its agents. Run by the Sttark Claude Kit
+app on every launch, so a hook that went missing comes back.
 
 --names on|off adds or removes the session naming hook ("Name sessions
 automatically"), --profile on|off the profile instructions hook (the "Sync Claude
@@ -35,6 +36,13 @@ SubagentStop), which denies pushes to main, merges, deploys and production migra
 Every run without a switch, and --orchestrator on|off, takes out the hook entries of the Orchestrator's old browser
 lock (browser-lock.py, at any path), so a settings.json from an older build loses them. The browser guard took its
 place: it gives each agent a Claude window of its own.
+The same work check (same-work.py) also goes in with the effort hook, always: a UserPromptSubmit entry (it looks only
+at a session's first prompt) and a PostToolUse entry for AskUserQuestion (the answer to its question). It reads the
+"One session for the same work" switch itself on each call, for the same reason.
+The check-in timer hook (checkin-timer.py) also goes in with the effort hook, always: a PostToolUse entry for Agent,
+Bash, CronCreate and CronDelete (it asks the session to set its own check-in timer when its work goes to the
+background, and records the timer), and a UserPromptSubmit entry (what runs, when the timer's check-in comes). It reads
+the "Check-ins in the session" switch itself on each call, for the same reason.
 --defaults turns on Claude Code's phone notices (inputNeededNotifEnabled: a notice when Claude waits on you;
 agentPushNotifEnabled: Claude may send one, which claude-notify's "Claude app" way needs) when the key is missing;
 a value the person set, true or false, is never changed.
@@ -45,6 +53,8 @@ the person removes later stays removed, and --remove takes out only a true the K
 --bypass-defaults on sets permissions.defaultMode to bypassPermissions and skipDangerousModePermissionPrompt to
 true, each only when missing, and records what it set in kit-settings.json in the Kit's folder; --bypass-defaults off
 takes out only what it recorded, when the value is still the one it set.
+On install it also puts the tools a session could archive a session with in permissions.deny (set_no_archive):
+only the person archives a session, by hand in the Claude app.
 --status prints which are on. Other settings and hooks are left as they are, and a backup is saved
 before any change.
 """
@@ -54,6 +64,7 @@ SETTINGS = os.path.expanduser('~/.claude/settings.json')
 HOOK = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'effort-hook.py')
 COMMAND = f'"{HOOK}"'
 AGENT_MATCHER = 'Agent|Task'
+AGENT_EVENTS = ('SubagentStart', 'SubagentStop')  # in the background: the agent's id and end in the session's list
 BYPASS = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'bypass-hook.sh')
 
 
@@ -105,6 +116,7 @@ def set_rules(hooks, on):
 
 WORKING = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'working-rules-hook.py')
 WORKING_OFF = os.path.expanduser('~/Library/Application Support/SttarkClaudeKit/working-rules.off')
+WORKING_PARTS = 3  # working-rules-hook.py's PARTS: one UserPromptSubmit entry per part
 
 
 def is_working(cmd):
@@ -122,7 +134,8 @@ def set_working(hooks, on):
         if on and event == 'UserPromptSubmit':
             after = [i for i, g in enumerate(groups) if any(is_profile(h.get('command', '')) for h in g['hooks'])]
             groups.insert(after[0] + 1 if after else 0,
-                          {'hooks': [{'type': 'command', 'command': f'"{WORKING}"', 'timeout': 10}]})
+                          {'hooks': [{'type': 'command', 'command': f'"{WORKING}" {i}', 'timeout': 10}
+                                     for i in range(1, WORKING_PARTS + 1)]})
         if on and event == 'Stop':
             groups.append({'hooks': [{'type': 'command', 'command': f'"{WORKING}" --check', 'timeout': 60,
                                       'async': True}]})
@@ -138,9 +151,10 @@ LIMIT_HOLD = 8 * 24 * 3600  # --hold: a session that holds at its own N% waits i
 NOTIFY = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'notify.py')
 WAIT = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'wait.py')
 MIGRATE = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'migrate.py')
+MAIL = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'mail.py')
 # commands in ~/.local/bin, next to claude, and the script each points at
 LINKS = {'claude-limit-wait': LIMIT, 'claude-limit-mode': LIMIT, 'claude-notify': NOTIFY, 'claude-wait': WAIT,
-         'claude-migrate': MIGRATE}
+         'claude-migrate': MIGRATE, 'claude-mail': MAIL}
 
 
 def is_limit(cmd):
@@ -524,9 +538,63 @@ def set_guard(hooks, on):
             hooks.pop(event, None)
 
 
+SAME = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'same-work.py')
+SAME_ASK = 30      # seconds: a first prompt's check, one short Haiku call beside the effort check
+SAME_ANSWER = 90   # seconds: the answer "Send to", which starts the other session with the prompt (wait.py bring_back())
+
+
+def is_same(cmd):
+    return 'same-work.py' in cmd
+
+
+def set_same(hooks, on):
+    """One session for the same work: on every message (it looks only at a session's first, and asks Claude to ask
+    the person when an open session does that work), and after AskUserQuestion (the person's answer: the prompt goes
+    to that session, or stays)."""
+    for event in ('UserPromptSubmit', 'PostToolUse'):
+        groups = hooks.get(event, [])
+        for g in groups:
+            g['hooks'] = [h for h in g.get('hooks', []) if not is_same(h.get('command', ''))]
+        groups = [g for g in groups if g.get('hooks')]
+        if on:
+            h = {'type': 'command', 'command': f'"{SAME}"', 'timeout': SAME_ASK if event == 'UserPromptSubmit' else SAME_ANSWER}
+            groups.append({'hooks': [h]} if event == 'UserPromptSubmit' else {'matcher': 'AskUserQuestion', 'hooks': [h]})
+        if groups:
+            hooks[event] = groups
+        else:
+            hooks.pop(event, None)
+
+
+TIMER = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'checkin-timer.py')
+TIMER_MATCHER = 'Agent|Task|Bash|CronCreate|CronDelete'
+
+
+def is_timer(cmd):
+    return 'checkin-timer.py' in cmd
+
+
+def set_timer(hooks, on):
+    """Check-ins in the session: after the session sends work to the background (an agent, a Bash command), and after
+    CronCreate and CronDelete (its timer set or deleted); and on every message (the timer's check-in, and a timer
+    left set with no work). Not in the background: its answer goes to the session."""
+    for event in ('PostToolUse', 'UserPromptSubmit'):
+        groups = hooks.get(event, [])
+        for g in groups:
+            g['hooks'] = [h for h in g.get('hooks', []) if not is_timer(h.get('command', ''))]
+        groups = [g for g in groups if g.get('hooks')]
+        if on:
+            h = {'type': 'command', 'command': f'"{TIMER}"', 'timeout': 10 if event == 'PostToolUse' else 20}
+            groups.append({'matcher': TIMER_MATCHER, 'hooks': [h]} if event == 'PostToolUse' else {'hooks': [h]})
+        if groups:
+            hooks[event] = groups
+        else:
+            hooks.pop(event, None)
+
+
 def set_links(on):
-    """claude-limit-wait and claude-limit-mode (links to limit-hook.py), claude-notify (notify.py), claude-wait (wait.py) and
-    claude-migrate (migrate.py) in ~/.local/bin, next to claude. Removed on --remove, only when they point at this kit's copy."""
+    """claude-limit-wait and claude-limit-mode (links to limit-hook.py), claude-notify (notify.py), claude-wait (wait.py),
+    claude-migrate (migrate.py) and claude-mail (mail.py) in ~/.local/bin, next to claude. Removed on --remove, only
+    when they point at this kit's copy."""
     home_bin = os.path.expanduser('~/.local/bin')
     for name, script in LINKS.items():
         target = os.path.realpath(script)
@@ -565,6 +633,43 @@ def set_rc_startup(s, on):
         if s.get('remoteControlAtStartup') is True:
             s.pop('remoteControlAtStartup')
         os.remove(RC_SET)
+
+
+NO_ARCHIVE = ('mcp__claude-code-remote__archive_session', 'mcp__ccd_session_mgmt__archive_session')
+
+
+def set_no_archive(s, on):
+    """Only the person archives a session, by hand in the Claude app: the tools a session could archive another
+    session with (or itself) go in permissions.deny, which holds even in bypass mode. Added when missing, on every
+    launch; --remove takes out only the ones the Kit added (recorded in kit-settings.json)."""
+    rec_path = os.path.join(KIT_DIR, 'kit-settings.json')
+    try:
+        with open(rec_path) as f:
+            rec = json.load(f)
+    except (OSError, ValueError):
+        rec = {}
+    perms = s.get('permissions') if isinstance(s.get('permissions'), dict) else {}
+    deny = perms.get('deny') if isinstance(perms.get('deny'), list) else []
+    added = list(rec.get('permissions.deny') or [])
+    if on:
+        missing = [t for t in NO_ARCHIVE if t not in deny]
+        if not missing:
+            return
+        s['permissions'] = dict(perms, deny=deny + missing)
+        rec['permissions.deny'] = added + [t for t in missing if t not in added]
+    else:
+        if not added:
+            return
+        left = [t for t in deny if t not in added]
+        perms = dict(perms, deny=left) if left else {k: v for k, v in perms.items() if k != 'deny'}
+        if perms:
+            s['permissions'] = perms
+        else:
+            s.pop('permissions', None)
+        rec.pop('permissions.deny', None)
+    os.makedirs(KIT_DIR, exist_ok=True)
+    with open(rec_path, 'w') as f:
+        json.dump(rec, f)
 
 
 def ours(cmd):
@@ -627,6 +732,7 @@ def main():
     if '--status' in sys.argv:
         print(json.dumps({'effort': has(s, 'UserPromptSubmit', ours),
                           'agent_effort': has(s, 'PreToolUse', ours),
+                          'agent_list': has(s, 'SubagentStart', ours) and has(s, 'SubagentStop', ours),
                           'bypass': has(s, 'PermissionRequest', is_bypass),
                           'profile': has(s, 'UserPromptSubmit', is_profile),
                           'names': has(s, 'UserPromptSubmit', is_names),
@@ -644,7 +750,10 @@ def main():
                           'rotation': has(s, 'UserPromptSubmit', is_rotation),
                           'prod': has(s, 'PreToolUse', is_prod) and has(s, 'UserPromptSubmit', is_prod)
                                   and has(s, 'SubagentStop', is_prod),
-                          'remote_control_at_startup': s.get('remoteControlAtStartup')}))
+                          'same_work': has(s, 'UserPromptSubmit', is_same) and has(s, 'PostToolUse', is_same),
+                          'checkin_timer': has(s, 'UserPromptSubmit', is_timer) and has(s, 'PostToolUse', is_timer),
+                          'remote_control_at_startup': s.get('remoteControlAtStartup'),
+                          'no_archive': all(t in ((s.get('permissions') or {}).get('deny') or []) for t in NO_ARCHIVE)}))
         return
     if '--orchestrator' in sys.argv:
         on = sys.argv[sys.argv.index('--orchestrator') + 1] == 'on'
@@ -735,6 +844,8 @@ def main():
     set_rules(hooks, not remove)
     set_limit(hooks, not remove)
     set_guard(hooks, not remove)
+    set_same(hooks, not remove)
+    set_timer(hooks, not remove)
     set_inline(hooks, orchestrator_on() and not remove)
     set_subrules(hooks, orchestrator_on() and not remove)
     set_uicheck(hooks, orchestrator_on() and not remove)
@@ -746,14 +857,15 @@ def main():
     set_links(not remove)
     set_working(hooks, not remove and not os.path.exists(WORKING_OFF))
     set_rc_startup(s, not remove)
-    for event in ('UserPromptSubmit', 'PostToolUse', 'PreToolUse'):
+    set_no_archive(s, not remove)
+    for event in ('UserPromptSubmit', 'PostToolUse', 'PreToolUse') + AGENT_EVENTS:
         groups = hooks.get(event, [])
         for g in groups:  # drop every copy, old paths included
             g['hooks'] = [h for h in g.get('hooks', []) if not ours(h.get('command', ''))]
         groups = [g for g in groups if g.get('hooks')]
         if not remove:
             h = {'type': 'command', 'command': COMMAND}
-            h.update({'async': True} if event == 'PostToolUse' else {'timeout': 40})
+            h.update({'async': True} if event == 'PostToolUse' or event in AGENT_EVENTS else {'timeout': 40})
             # PreToolUse: before a subagent starts, to pick its effort (Agent; Task is its older name)
             groups.append({'matcher': AGENT_MATCHER, 'hooks': [h]} if event == 'PreToolUse' else {'hooks': [h]})
         if groups:

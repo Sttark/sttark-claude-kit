@@ -7,7 +7,9 @@
 // code. Pure: no database, no DOM.
 
 export type Level = 'low' | 'medium' | 'high' | 'xhigh' | 'max';
-export type Group = 'needs_you' | 'working' | 'waiting' | 'held';
+/** The four groups, and idle: a session that needs nothing now but has a
+ *  message kept in the Kit in the last 24 hours (only those go up). */
+export type Group = 'needs_you' | 'working' | 'waiting' | 'held' | 'idle';
 export type MacState = 'live' | 'updating' | 'asleep' | 'quit' | 'not_heard';
 
 export type Wait = {
@@ -20,7 +22,19 @@ export type Wait = {
   checks: string | null;
   failing: boolean;
   failing_since: number | null;
+  /** On an email reply: when the person replied in its thread themselves.
+   *  The wait goes on: it still waits for the other person. A Kit from
+   *  before it sends none. */
+  replied?: number;
 };
+
+/** A message the session or the Kit would have sent to the person (email,
+ *  Chat, a text, a notice), kept in the Kit instead: Alerts are off in Reach
+ *  me by on the Mac, or for this session. why is the Mac's words for that.
+ *  replied: when the person answered it themselves, where it is about (the
+ *  same email thread, Chat space or Asana task); it is handled then. No link
+ *  and no address ever comes up. */
+export type KeptMessage = { at: number; subject: string; text: string; why: string; replied?: number };
 
 export type Row = {
   id: string;
@@ -44,10 +58,81 @@ export type Row = {
     turn_at: number | null;
   } | null;
   background: { agents: number; bash: number; what: string; since: number | null } | null;
+  /** The latest progress check-in of the work that runs now (Claude working
+   *  only): the Kit's short note and when it wrote it. A Kit from before it
+   *  sends none. */
+  checkin?: { note: string; at: number } | null;
   waits: Wait[];
   hold: { hold: boolean; at: number | null; percent: number | null; limit: string; since: number | null; until: number | null; agents: number } | null;
   limit_mode: { mode: 'follow' | 'credits' | 'hold'; at: number | null };
+  /** At most 3, newest first; only when there is one. */
+  messages?: KeptMessage[];
+  /** The session's alerts: true only when the person turned them on for it;
+   *  every session starts off. A Kit from before the switch sends none: on,
+   *  since it had no switch. */
+  alerts?: boolean;
+  /** The folder it works in, its own name only (src), when the Mac knows
+   *  it. A Kit from before it sends none. */
+  folder?: string;
+  /** The session waits on someone else and is archived: its page offers Unarchive. */
+  archived?: boolean;
+  /** The agents it started, as the Mac window lists them: running first,
+   *  then finished, newest first. At most 30; only when there is one. A Kit
+   *  from before it sends none. */
+  agents?: Agent[];
 };
+
+/** One agent under its session (schema $defs/agent). */
+export type Agent = {
+  id: string;
+  /** As the window shows it: Fork, Agent, or Claude Code's name (Explore). */
+  type: string;
+  /** What it does; empty when it had no description (show the type). */
+  task: string;
+  level: Level | null;
+  state: 'running' | 'done' | 'ended';
+  started: number;
+  /** When it finished; null while running and when ended. */
+  done: number | null;
+};
+
+/** A session's finished agents that show as lines of their own on its
+ *  page; more than this fold into one line, "8 finished agents", that opens
+ *  them (Agents.inline in the Kit). */
+export const AGENTS_INLINE = 2;
+/** At most this many running agents show under a row on Sessions; the
+ *  rest are one line, "2 more running". */
+export const AGENTS_ON_ROW = 3;
+export const agentRuns = (a: Agent) => a.state === 'running';
+/** A session's agents as its page lists them: the running ones, then the
+ *  finished ones; fold: their count when there are more than AGENTS_INLINE,
+ *  so they fold into one line that opens them (null: each shows as a line of
+ *  its own). The same rule as the Mac window (Agents.listed). */
+export function agentsListed(agents: Agent[]): { running: Agent[]; finished: Agent[]; fold: number | null } {
+  const running = agents.filter(agentRuns);
+  const finished = agents.filter((a) => !agentRuns(a));
+  return { running, finished, fold: finished.length > AGENTS_INLINE ? finished.length : null };
+}
+/** The running agents a row on Sessions shows: all of them when they fit,
+ *  else the first AGENTS_ON_ROW and how many more run. A "1 more" line never
+ *  stands where the agent itself fits. */
+export function agentsOnRow(agents: Agent[] | undefined): { shown: Agent[]; more: number } {
+  const running = (agents ?? []).filter(agentRuns);
+  if (running.length <= AGENTS_ON_ROW + 1) return { shown: running, more: 0 };
+  return { shown: running.slice(0, AGENTS_ON_ROW), more: running.length - AGENTS_ON_ROW };
+}
+/** "2 running · 8 finished", "3 running", "1 finished". */
+export function agentCounts(agents: Agent[]): string {
+  const r = agents.filter(agentRuns).length;
+  const f = agents.length - r;
+  return [r ? `${r} running` : '', f ? `${f} finished` : ''].filter(Boolean).join(' · ');
+}
+
+/** A session's alerts, as its Mac says them (on for a Kit that sends none). */
+export const alertsOn = (row: Row) => row.alerts !== false;
+
+/** The Reach me by ways, as the Kit's Settings name them. */
+export const REACH_WAYS = { email: 'Email', push: 'Claude app', chat: 'Google Chat', text: 'Text message', mac: 'Mac notice' } as const;
 
 export type Bar = { kind: string; name: string; percent: number; resets: number | null };
 export type Usage = { at: number | null; bars: Bar[]; reached: { name: string; until: number | null } | null };
@@ -56,7 +141,9 @@ export type Snapshot = {
   v: 1;
   at: number;
   mac: { name: string; kit: string; tz: string; account: string };
-  flags: { paused: boolean; credits_all: boolean };
+  /** alerts_off: true only while Alerts are off in Reach me by on that Mac
+   *  (absent from a Kit before it, and while they are on). */
+  flags: { paused: boolean; credits_all: boolean; alerts_off?: boolean };
   reach: string[];
   usage: Usage;
   rows: Row[];
@@ -70,8 +157,12 @@ export type ChangeRecord = { at: number; mac: string; cse: string; act: string; 
 
 /** Usage by session (schema/usage.v1.json): each session's share of the
  *  person's use on one Mac in one period, in percent, and the part its
- *  agents did. A share is never a percent of the usage limit. */
-export type UsageRow = { title: string; cse: string | null; share: number; agent_share: number; last_active: number | null; agents: number };
+ *  agents did. A share is never a percent of the usage limit. human_hours,
+ *  the human work estimate, comes only from a Kit that knows it. */
+export type UsageRow = { title: string; cse: string | null; share: number; agent_share: number; last_active: number | null; agents: number; human_hours?: number };
+/** A kind of work and its factor: the hours a person needs for each hour
+ *  Claude was at work on it. */
+export type WorkFactor = { name: string; x: number };
 export type UsageList = {
   v: 1;
   /** today, 7d, 30d, or a range of days: 2026-11-01..2026-11-10. */
@@ -80,11 +171,13 @@ export type UsageList = {
   to: string;
   /** When the Mac made it. */
   at: number;
-  total: { sessions: number; tokens: number; agent_share: number; usd: number };
+  total: { sessions: number; tokens: number; agent_share: number; usd: number; human_hours?: number };
   /** The biggest share first; at most 100. */
   rows: UsageRow[];
   /** The sessions after the first 100, together. */
-  more: { sessions: number; share: number };
+  more: { sessions: number; share: number; human_hours?: number };
+  /** The factors human_hours uses, for the note. */
+  factors?: WorkFactor[];
 };
 
 /** What the Usage tab's By session list shows: the period picked (Custom
@@ -179,9 +272,9 @@ export type Ui = {
   result: Result | null;
   /** The Mac whose Remove asks to confirm. */
   confirm: string | null;
-  /** Search words (Sessions, Archived). */
+  /** The search's words, on Sessions: every session, archived ones too. */
   q: string;
-  /** Sessions: the search field shows. */
+  /** Sessions: the search field shows (the top bar's Search). */
   find: boolean;
   /** Menu: Needs you notices on this phone, once the page checked its
    *  browser; until then Menu draws what the server knows (Kit.notices). */
@@ -189,12 +282,14 @@ export type Ui = {
   /** Usage: when the page asked the Macs for their list (Unix seconds); a
    *  live Mac that has not answered in 15 seconds is said so. */
   usageAsked?: number | null;
+  /** One session: its finished agents are open under the fold line. */
+  agentsOpen: boolean;
 };
 
 export type Reason = 'ok' | 'gone' | 'not_now' | 'not_here' | 'bad' | 'offline' | 'timeout' | 'denied';
-export type Result = { scope: string; sec: 'top' | 'waits' | 'effort' | 'limit'; reason: Reason; words: string };
+export type Result = { scope: string; sec: 'top' | 'waits' | 'effort' | 'limit' | 'alerts'; reason: Reason; words: string };
 
-export const emptyUi = (): Ui => ({ notes: [], sending: null, result: null, confirm: null, q: '', find: false, notices: null });
+export const emptyUi = (): Ui => ({ notes: [], sending: null, result: null, confirm: null, q: '', find: false, notices: null, agentsOpen: false });
 
 /** Menu's notices before the page checked its browser: what the server knows
  *  of this sign-in. */
@@ -205,11 +300,12 @@ export function noticesOf(k: Kit, ui: Ui): Notices {
   return { state: n?.mine?.on ? 'on' : 'off', since: n?.mine?.since ?? null, problem: null, device: 'phone' };
 }
 
-export const GROUPS: { key: Group; label: string; icon: 'bell' | 'activity' | 'hourglass' | 'circle-pause'; col: string }[] = [
+export const GROUPS: { key: Group; label: string; icon: 'bell' | 'activity' | 'hourglass' | 'circle-pause' | 'mail'; col: string }[] = [
   { key: 'needs_you', label: 'Needs you', icon: 'bell', col: 'Waiting for' },
   { key: 'working', label: 'Claude working', icon: 'activity', col: 'Working for' },
   { key: 'waiting', label: 'Waiting on someone else', icon: 'hourglass', col: 'Deadline' },
   { key: 'held', label: 'Held at usage limit', icon: 'circle-pause', col: 'Goes on' },
+  { key: 'idle', label: 'Idle with a message', icon: 'mail', col: 'Message' },
 ];
 
 export const LEVELS: { key: Level; label: string }[] = [
@@ -228,11 +324,12 @@ export const isLive = (m: MacInfo) => m.state === 'live';
 export const multi = (k: Kit) => k.macs.length > 1;
 export const macById = (k: Kit, id: string) => k.macs.find((m) => m.id === id);
 export const liveMacs = (k: Kit) => k.macs.filter(isLive);
-/** Macs that are not live: their sessions leave the four groups. */
+/** Macs that are not live: their sessions leave the groups. */
 export const awayMacs = (k: Kit) => k.macs.filter((m) => !isLive(m));
 
 /** The rows of these Macs, each group in time order: the longest waiting
- *  or working first, the nearest deadline or end of hold first. */
+ *  or working first, the nearest deadline or end of hold first, the newest
+ *  kept message first. */
 export function rowsOf(k: Kit, macs: MacInfo[]): Placed[] {
   const out: Placed[] = [];
   for (const mac of macs) {
@@ -240,7 +337,7 @@ export function rowsOf(k: Kit, macs: MacInfo[]): Placed[] {
     if (!snap) continue;
     for (const row of snap.rows) out.push({ row, mac, snap });
   }
-  const order = (p: Placed) => p.row.time_at ?? Number.MAX_SAFE_INTEGER;
+  const order = (p: Placed) => (p.row.group === 'idle' ? -(p.row.time_at ?? 0) : (p.row.time_at ?? Number.MAX_SAFE_INTEGER));
   return out.sort((a, b) => order(a) - order(b));
 }
 export const liveRows = (k: Kit) => rowsOf(k, liveMacs(k));
@@ -250,6 +347,43 @@ export const needsCount = (k: Kit) => liveRows(k).filter((p) => p.row.group === 
  *  Mac's last list. */
 export function findRow(k: Kit, cse: string): Placed | null {
   return rowsOf(k, liveMacs(k)).find((p) => p.row.cse === cse) ?? rowsOf(k, awayMacs(k)).find((p) => p.row.cse === cse) ?? null;
+}
+
+// ---------- the search ----------
+// One search, from the top bar on every page, over every session the phone
+// has: the rows of the live Macs and every Mac's archived sessions. Each word
+// must be in what the phone knows of a session, with case and accents
+// ignored: its name, the words on its row, its folder, its Mac's name, what
+// each wait is for, why then and from whom, what each of its agents does,
+// its last check-in and its kept messages; for an archived session, its
+// name, its folder and its Mac's name.
+// The window's search does the same over what the Mac has (Sources/Search.swift).
+
+/** Case and accents ignored: "Café" and "cafe" are the same word. */
+export const fold = (s: string) => s.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase();
+/** The words typed, folded; none for spaces only. */
+export const searchWords = (q: string) => fold(q).split(/\s+/).filter(Boolean);
+/** What a session row is found by, folded. */
+export function searchText(p: Placed): string {
+  const { row, mac } = p;
+  const parts = [row.title, row.sub, row.sub_strong, row.sub_warn, row.folder, mac.name, row.session?.reason, row.session?.why, row.background?.what, row.checkin?.note];
+  for (const w of row.waits) parts.push(w.what, w.why, w.from);
+  for (const m of row.messages ?? []) parts.push(m.subject, m.text);
+  for (const a of row.agents ?? []) parts.push(a.task);
+  return fold(parts.filter(Boolean).join('\n'));
+}
+/** What an archived session is found by, folded. */
+export const archivedText = (a: PlacedArchived) => fold([a.item.title, a.item.folder, a.mac.name].filter(Boolean).join('\n'));
+const matches = (text: string, words: string[]) => words.every((w) => text.includes(w));
+
+/** What a search found: the rows that match, the live Macs' first, then
+ *  those of the Macs that are away (their last list), and the archived
+ *  sessions that match, newest first. */
+export function searchAll(k: Kit, q: string): { rows: Placed[]; archived: PlacedArchived[] } {
+  const words = searchWords(q);
+  if (!words.length) return { rows: [], archived: [] };
+  const rows = [...liveRows(k), ...rowsOf(k, awayMacs(k))].filter((p) => matches(searchText(p), words));
+  return { rows, archived: archivedOf(k).filter((a) => matches(archivedText(a), words)) };
 }
 
 export type PlacedArchived = { item: ArchivedItem; mac: MacInfo; tz: string };

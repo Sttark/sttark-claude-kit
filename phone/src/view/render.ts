@@ -9,7 +9,13 @@ import {
   FALLBACK_WORDS,
   GROUPS,
   LEVELS,
+  REACH_WAYS,
   STATE_WORD,
+  agentCounts,
+  agentRuns,
+  agentsListed,
+  agentsOnRow,
+  alertsOn,
   archivedOf,
   awayMacs,
   findArchived,
@@ -18,20 +24,24 @@ import {
   levelLabel,
   limitChoices,
   limitValue,
+  liveMacs,
   liveRows,
   macById,
   multi,
   noticesOf,
   periodOf,
   rowsOf,
+  searchAll,
   sessionLink,
   tzOf,
   usageBlocks,
   waitsInWords,
+  type Agent,
   type Kit,
   type MacInfo,
   type Notices,
   type Placed,
+  type PlacedArchived,
   type Result,
   type Row,
   type Ui,
@@ -41,13 +51,14 @@ import {
   type UsageView,
   type Wait,
 } from './model.ts';
-import { clock, dayKey, dayLabel, dayWords, span, until, when, whenFull } from './time.ts';
+import { ago, clock, dayKey, dayLabel, dayWords, span, until, when, whenFull } from './time.ts';
+import { humanNote, peopleWords, personWords } from './human.ts';
 
 export type View =
   | { page: 'sessions' }
   | { page: 'session'; cse: string; from: string }
   | { page: 'archived' }
-  | { page: 'archived-item'; cse: string }
+  | { page: 'archived-item'; cse: string; from?: string }
   | { page: 'usage'; usage?: UsageView }
   | { page: 'mac'; id: string }
   | { page: 'menu' };
@@ -85,6 +96,8 @@ const backOf = (k: Kit, from: string): { href: string; label: string; tab: Drawn
   }
   if (from === 'usage') return { href: L(k, '/usage'), label: 'Usage', tab: 'usage' };
   if (from === 'archived') return { href: L(k, '/archived'), label: 'Archived', tab: 'archived' };
+  // what a search found, on Sessions: back goes to it (the page's script goes back in the history, to the words typed)
+  if (from === 'search') return { href: L(k, '/?find=1'), label: 'Search', tab: 'sessions' };
   return { href: L(k, '/'), label: 'Sessions', tab: 'sessions' };
 };
 const crumbs = (href: string, label: string) => `<nav class="crumbs" aria-label="Back"><a href="${esc(href)}" data-act="back">${ic('chevron-left')}${esc(label)}</a></nav>`;
@@ -132,32 +145,136 @@ function rowTime(row: Row, now: number, tz: string): string {
   return when(row.time_at, now, tz);
 }
 
-function rowSub(k: Kit, p: Placed): string {
-  const { row, mac } = p;
+/** When the person replied themselves where a row's item is about, or
+ *  null: an idle row's newest kept message (it is handled), or the newest
+ *  reply in a wait's thread (the wait still waits for the other person). */
+export function repliedOf(row: Row): number | null {
+  if (row.group === 'idle') return row.messages?.[0]?.replied ?? null;
+  if (row.group === 'waiting') {
+    const at = row.waits.reduce((a, w) => Math.max(a, w.replied ?? 0), 0);
+    return at || null;
+  }
+  return null;
+}
+
+function rowSub(k: Kit, p: Placed, now: number): string {
+  const { row, mac, snap } = p;
   let out = '';
   if (row.sub_warn) out += `<span class="warn">${esc(row.sub_warn)}</span> · `;
   if (multi(k)) out += `<span class="mac">${esc(mac.name)}</span> · `;
+  // first, so the line's end never cuts it: the person answered it, so it no longer reads as open
+  const rep = repliedOf(row);
+  if (rep) out += `<span class="rep">You replied ${esc(whenFull(rep, now, snap.mac.tz))}</span> · `;
   return out + esc(row.sub);
+}
+
+/** The latest progress check-in of a working row, or null: the Kit writes
+ *  one every 15 minutes while the work runs, and drops it when the work ends. */
+const checkinOf = (row: Row) => (row.group === 'working' && row.checkin?.note ? row.checkin : null);
+/** "Check-in 12 min ago", "Check-in just now". */
+const checkinAge = (at: number, now: number) => (now - at < 60 ? 'Check-in just now' : `Check-in ${span(now - at)} ago`);
+/** After the name of a session whose alerts are off: a bell with a line
+ *  through it, with its words for screen readers. */
+const ALERTS_OFF = `<span class="alerts-off">${ic('bell-off')}<span class="vh">Alerts off</span></span>`;
+
+// ---------- agents ----------
+// A session's agents, as the Mac window lists them under its row: one step
+// in, behind a thin line; a running one with a blue dot, in ink; a finished
+// one with a check, in steel.
+
+/** An agent's time, as the Mac window says it: long ("running 6 min",
+ *  "done 12 min ago", "ended") and short for a phone's narrow line ("6 min",
+ *  "12 min ago"), where the dot or the check says which. */
+export function agentTime(a: Agent, now: number): { long: string; short: string } {
+  if (a.state === 'ended') return { long: 'ended', short: 'ended' };
+  if (a.state === 'running') {
+    const w = ago(now - a.started);
+    return w === 'just now' ? { long: 'started just now', short: w } : { long: `running ${w}`, short: w };
+  }
+  if (a.done == null) return { long: 'done', short: 'done' };
+  const w = ago(now - a.done);
+  return w === 'just now' ? { long: 'done just now', short: w } : { long: `done ${w} ago`, short: `${w} ago` };
+}
+
+/** One agent: its mark, what it does (its type when it had no task), its
+ *  type in steel (on a phone only a fork's: the task needs the room), its
+ *  effort as the session rows show theirs, and its time. */
+function agentLine(a: Agent, now: number): string {
+  const runs = agentRuns(a);
+  const t = agentTime(a, now);
+  const fork = a.type.toLowerCase() === 'fork';
+  return (
+    `<li class="agl${runs ? '' : ' fin'}"><span class="ag-mark">${runs ? '<span class="dot"></span>' : ic('check')}<span class="vh">${runs ? 'Running' : 'Finished'}:</span></span>` +
+    `<span class="ag-task">${esc(a.task || a.type)}</span>` +
+    (a.task ? `<span class="ag-type${fork ? ' fork' : ''}">${esc(a.type)}</span>` : '') +
+    (a.level ? `<span class="lvl">${esc(levelLabel(a.level))}</span>` : '') +
+    `<span class="ag-time"><span class="long">${esc(t.long)}</span><span class="short">${esc(t.short)}</span></span></li>`
+  );
+}
+
+/** Under a row on Sessions: only what runs now (its page lists the finished
+ *  ones), at most AGENTS_ON_ROW lines and how many more. */
+function rowAgents(row: Row, now: number): string {
+  const { shown, more } = agentsOnRow(row.agents);
+  if (!shown.length) return '';
+  return (
+    `<ul class="ag-lines" aria-label="Agents running">${shown.map((a) => agentLine(a, now)).join('')}` +
+    (more ? `<li class="agl more">${more} more running</li>` : '') +
+    `</ul>`
+  );
+}
+
+/** On the session's page: every agent, running first; more than
+ *  AGENTS_INLINE finished fold into one line, "8 finished agents", that
+ *  opens them in place. */
+function agentsHtml(row: Row, now: number, ui: Ui): string {
+  const all = row.agents ?? [];
+  if (!all.length) return '';
+  const open = ui.agentsOpen;
+  const l = agentsListed(all);
+  const lines = (list: Agent[], attrs = '') => `<ul class="ag-list"${attrs}>${list.map((a) => agentLine(a, now)).join('')}</ul>`;
+  let body = l.running.length ? lines(l.running) : '';
+  if (l.fold !== null) {
+    body += `<button type="button" class="ag-fold" data-act="agents" data-k="agents" aria-expanded="${open}" aria-controls="ag-fin">${ic(open ? 'chevron-down' : 'chevron-right')}${l.fold} finished agents</button>`;
+  }
+  if (l.finished.length) body += lines(l.finished, l.fold === null ? '' : ` id="ag-fin"${open ? '' : ' hidden'}`);
+  return (
+    `<section class="sec" aria-labelledby="ag-h"><div class="sub-h"><h2 class="l" id="ag-h">Agents</h2><span class="ag-n">${esc(agentCounts(all))}</span></div>` +
+    `<div class="ag-lines">${body}</div></section>`
+  );
 }
 
 function sessionRow(k: Kit, p: Placed, from: string, stale: boolean): string {
   const { row, snap } = p;
   const now = stale ? snap.at : k.now;
   const lvl = row.group === 'working' && row.session?.level ? `<span class="lvl${row.session.manual ? ' manual' : ''}">${esc(levelLabel(row.session.level))}</span>` : '';
+  const off = alertsOn(row) ? '' : ALERTS_OFF;
+  const ck = checkinOf(row);
   return (
-    `<li><a class="row" href="${esc(sessionHref(k, row.cse, from))}"><div class="row-main"><div class="name-line"><span class="name">${esc(row.title)}</span>${lvl}</div>` +
-    `<div class="sub">${rowSub(k, p)}</div></div><span class="time${row.late && !stale ? ' late' : ''}">${esc(rowTime(row, now, snap.mac.tz))}</span></a>` +
+    // a Mac's last list, in gray (among what a search found, the row alone)
+    `<li${stale ? ' class="stale"' : ''}><a class="row" href="${esc(sessionHref(k, row.cse, from))}"><div class="row-main"><div class="name-line"><span class="name">${esc(row.title)}</span>${lvl}${off}</div>` +
+    `<div class="sub">${rowSub(k, p, now)}</div>` +
+    `</div><span class="time${row.late && !stale ? ' late' : ''}">${esc(rowTime(row, now, snap.mac.tz))}</span>` +
+    // under the name and the time, the row's whole width, so more of the note shows
+    (ck ? `<div class="ck">${ic('message-square-text')}<span class="ck-text"><span class="ck-age">${esc(checkinAge(ck.at, now))}:</span> ${esc(ck.note)}</span></div>` : '') +
+    // what runs now under it, one step in, as in the Mac window
+    rowAgents(row, now) +
+    `</a>` +
     `${openLink(row.url, '', false)}</li>`
   );
 }
 
-function groupsHtml(k: Kit, list: Placed[], from: string, stale = false): string {
+/** The groups, each with its count. `stale`: every row is a Mac's last list
+ *  (an away Mac's page); `mixed`: the search, where only an away Mac's rows
+ *  are, each in gray as of its Mac's last list. */
+function groupsHtml(k: Kit, list: Placed[], from: string, stale: boolean | 'mixed' = false): string {
+  const old = (p: Placed) => (stale === 'mixed' ? !isLive(p.mac) : stale);
   return GROUPS.map((g) => {
     const rows = list.filter((p) => p.row.group === g.key);
     if (!rows.length) return '';
     return (
-      `<section class="grp" aria-label="${esc(g.label)}"><h2 class="grp-h ${g.key}">${ic(g.icon)}${esc(g.label)} <span class="n">${rows.length}</span><span class="col">${stale ? '' : esc(g.col)}</span></h2>` +
-      `<ul class="rows">${rows.map((p) => sessionRow(k, p, from, stale)).join('')}</ul></section>`
+      `<section class="grp" aria-label="${esc(g.label)}"><h2 class="grp-h ${g.key}">${ic(g.icon)}${esc(g.label)} <span class="n">${rows.length}</span><span class="col">${stale === true ? '' : esc(g.col)}</span></h2>` +
+      `<ul class="rows">${rows.map((p) => sessionRow(k, p, from, old(p))).join('')}</ul></section>`
     );
   }).join('');
 }
@@ -206,17 +323,49 @@ function awayHead(m: MacInfo): string {
 
 // ---------- Sessions ----------
 
+/** An archived session's row: a tap opens its page, with Unarchive. On
+ *  the Archived tab the day is the heading over it, so the row says the
+ *  time; among what a search found, the day too. */
+function archivedRow(k: Kit, a: PlacedArchived, search: boolean): string {
+  const t = a.item.archived_at;
+  return (
+    `<li><a class="row" href="${esc(L(k, `/archived/${enc(a.item.cse)}${search ? '?from=search' : ''}`))}"><div class="row-main"><div class="name-line"><span class="name">${esc(a.item.title)}</span></div>` +
+    (multi(k) ? `<div class="sub"><span class="mac">${esc(a.mac.name)}</span></div>` : '') +
+    `</div><span class="time">${t ? esc(search ? when(t, k.now, a.tz) : clock(t, a.tz)) : ''}</span></a>${openLink(a.item.url, '', false)}</li>`
+  );
+}
+
+/** What the search found: the sessions in their groups (a Mac that is away:
+ *  its last list, in gray), then Archived, every Mac's archived sessions,
+ *  newest first; each group with its count. A row opens the session's page,
+ *  whose way back is the search. */
+function searchList(k: Kit, ui: Ui): string {
+  const f = searchAll(k, ui.q);
+  const q = ui.q.trim();
+  // a live Mac with archived sessions whose list the server has not sent yet: the page asked for it
+  const waiting = k.macs.filter((m) => isLive(m) && !k.archived[m.id] && (k.snaps[m.id]?.archived_count ?? 0) > 0);
+  const note = waiting.length ? `<p class="quiet">Getting the archived sessions from ${esc(waiting.map((m) => m.name).join(' and '))}...</p>` : '';
+  if (!f.rows.length && !f.archived.length) {
+    return note + emptyHtml('search', `No session matches “${q}”`, 'Search looks at each session’s name, folder, waits, agents, last check-in and messages, archived sessions too.');
+  }
+  let html = note + groupsHtml(k, f.rows, 'search', 'mixed');
+  if (f.archived.length) {
+    html +=
+      `<section class="grp" aria-label="Archived"><h2 class="grp-h">${ic('archive')}Archived <span class="n">${f.archived.length}</span><span class="col">Archived</span></h2>` +
+      `<ul class="rows">${f.archived.map((a) => archivedRow(k, a, true)).join('')}</ul></section>`;
+  }
+  return html;
+}
+
 function sessionsList(k: Kit, ui: Ui): string {
   if (!k.macs.length) return noMacHtml('Your Claude sessions show here: the ones that need you, the ones Claude works on, and the ones that wait.');
-  const all = liveRows(k);
-  const q = ui.q.trim().toLowerCase();
-  const shown = q ? all.filter((p) => p.row.title.toLowerCase().includes(q) || p.mac.name.toLowerCase().includes(q)) : all;
+  if (ui.q.trim()) return searchList(k, ui);
+  const shown = liveRows(k);
   let html = '';
-  if (q && !shown.length) html += emptyHtml('search', `No session matches “${ui.q.trim()}”`, 'Search looks at session names.');
-  else if (!shown.length && !k.macs.some(isLive)) html += emptyHtml('moon', 'No Mac is live now', 'The last list of each Mac is under Macs away. Actions work when a Mac is back.');
+  if (!shown.length && !k.macs.some(isLive)) html += emptyHtml('moon', 'No Mac is live now', 'The last list of each Mac is under Macs away. Actions work when a Mac is back.');
   else if (!shown.length) html += emptyHtml('inbox', 'Nothing needs you', 'No session works, waits or holds now.');
   html += groupsHtml(k, shown, 'sessions');
-  const away = q ? [] : awayMacs(k);
+  const away = awayMacs(k);
   if (away.length) {
     html +=
       `<section class="grp" aria-label="Macs away"><h2 class="grp-h">${ic('moon')}Macs away <span class="n">${away.length}</span></h2><ul class="rows">` +
@@ -259,6 +408,7 @@ function stripHtml(k: Kit): string {
 
 function pageSessions(k: Kit, ui: Ui): Drawn {
   const find = ui.find || !!ui.q;
+  // the top bar's Search: one search over every session, archived ones too
   const field = find
     ? `<div class="search-row" role="search"><div class="search-field">${ic('search')}<input id="sq" type="search" name="q" placeholder="Search sessions" aria-label="Search sessions" value="${esc(ui.q)}" autocomplete="off" data-form-type="other" data-1p-ignore data-lpignore="true"></div>` +
       `<button type="button" class="close-search" data-act="close-search" aria-label="Close search">${ic('x')}</button></div>`
@@ -286,6 +436,8 @@ function waitCard(k: Kit, w: Wait, ro: boolean, ui: Ui, tz: string, now: number)
   const by = w.by ? `Deadline ${when(w.by, now, tz)} · ${until(w.by, now)}` : 'No deadline';
   return (
     `<div class="card wait"><div><div class="w-what">${esc(w.what)}</div><div class="w-by">${esc(by)}</div>` +
+    // the person replied in its thread themselves: the wait goes on, for the other person's reply
+    (w.replied ? `<div class="w-rep">${esc(`You replied ${whenFull(w.replied, now, tz)}. It still waits for their reply.`)}</div>` : '') +
     (w.checks ? `<div class="w-how">${esc(w.checks)}</div>` : '') +
     (w.failing ? `<div class="w-fail">Check failing${w.failing_since ? ` since ${esc(whenFull(w.failing_since, k.now, tz))}` : ''}</div>` : '') +
     `</div>` +
@@ -311,6 +463,33 @@ function changesHtml(k: Kit, cse: string): string {
   );
 }
 
+/** The messages the Kit kept for this session instead of sending them,
+ *  newest first, each with its subject, time and words (their line breaks
+ *  kept), then one line on why: the newest one's reason, in the Mac's
+ *  words. Alerts off is the person's choice, so the line is steel, never a
+ *  warning. */
+function messagesHtml(k: Kit, row: Row, tz: string): string {
+  const list = row.messages ?? [];
+  if (!list.length) return '';
+  const why = lowerFirst(noStop(list[0].why.trim()));
+  return (
+    `<section class="sec msgs" aria-labelledby="msgs-h"><h2 class="sub-h" id="msgs-h">Messages</h2>` +
+    list
+      .map((m) => {
+        const text = m.text.replace(/^\n+|\s+$/g, '');
+        return (
+          `<article class="card msg"><div class="msg-subj">${esc(m.subject)}</div><div class="msg-at">${esc(whenFull(m.at, k.now, tz))}</div>` +
+          (text ? `<p class="msg-text">${esc(text)}</p>` : '') +
+          // the person answered it themselves, where it is about: it is handled (a status, with its words)
+          (m.replied ? `<div class="msg-rep">${chip('good', `You replied ${whenFull(m.replied, k.now, tz)}`)}</div>` : '') +
+          `</article>`
+        );
+      })
+      .join('') +
+    `<p class="why">${esc(`${why ? `Not sent: ${why} on your Mac.` : 'Not sent.'} Messages stay here and in the Kit on your Mac.`)}</p></section>`
+  );
+}
+
 function pageSession(k: Kit, cse: string, from: string, ui: Ui): Drawn {
   const p = findRow(k, cse);
   if (!p) {
@@ -331,18 +510,24 @@ function pageSession(k: Kit, cse: string, from: string, ui: Ui): Drawn {
         ? chip('info', 'Claude working')
         : row.group === 'held'
           ? chip('', 'Held')
-          : failing
-            ? chip('warn', 'Check failing')
-            : chip('', 'Waiting');
+          : row.group === 'idle'
+            ? chip('', 'Idle')
+            : failing
+              ? chip('warn', 'Check failing')
+              : chip('', 'Waiting');
   let html = crumbs(back.href, back.label) + `<div class="title-row"><h1 class="page-title">${esc(row.title)}</h1>${head}</div>`;
-  if (multi(k)) html += `<p class="page-sub">On ${esc(mac.name)}</p>`;
+  // its Mac (with several), and the folder it works in, which the search finds it by
+  const where = [multi(k) ? `On ${esc(mac.name)}` : '', row.folder ? `Folder <span class="folder">${esc(row.folder)}</span>` : ''].filter(Boolean);
+  if (where.length) html += `<p class="page-sub">${where.join(' · ')}</p>`;
   if (ro) html += `<div class="card away-head">${ic('moon')}<span><b>${esc(awayHead(mac))}</b> Actions work when this Mac is back.</span></div>`;
   const effortHere = !ro && !!row.session;
   const waitsHere = row.group === 'waiting' && row.waits.length > 0;
   const r = ui.result && ui.result.scope === cse ? ui.result : null;
   // An answer shows where it was asked, or at the top when that part is gone.
-  if (r && (r.sec === 'top' || (r.sec === 'waits' && !waitsHere) || (r.sec === 'effort' && !effortHere) || (r.sec === 'limit' && ro))) html += resultHtml(r);
+  if (r && (r.sec === 'top' || (r.sec === 'waits' && !waitsHere) || (r.sec === 'effort' && !effortHere) || ((r.sec === 'limit' || r.sec === 'alerts') && ro))) html += resultHtml(r);
   html += openLink(row.url, 'btn full', true);
+  // Reading the message is why the person opened the page: right under Open in Claude.
+  html += messagesHtml(k, row, tz);
 
   if (row.group === 'needs_you') {
     html +=
@@ -352,21 +537,38 @@ function pageSession(k: Kit, cse: string, from: string, ui: Ui): Drawn {
       `</div><p class="why">Answer it in Claude. Opening it there clears it from Needs you.</p></section>`;
   } else if (row.group === 'working') {
     const since = row.session?.turn_at ?? row.time_at;
+    const ck = checkinOf(row);
     html +=
       `<div class="sec"><div class="card facts"><div class="f"><span>Working for</span><span>${esc(since ? span(now - since) : '')}</span></div>` +
       (row.background ? `<div class="f"><span>Still runs</span><span>${esc(stillRuns(row.background))}</span></div>` : '') +
       `</div></div>`;
+    if (ck) {
+      html +=
+        `<section class="sec" aria-labelledby="ck-h"><h2 class="sub-h" id="ck-h">Last check-in</h2>` +
+        `<div class="card ck-card"><p>${esc(ck.note)}</p><p class="ck-when">${esc(`${now - ck.at < 60 ? 'Just now' : `${span(now - ck.at)} ago`}, at ${clock(ck.at, tz)}`)}</p></div>` +
+        `<p class="why">A new one every 15 min while the work runs.</p></section>`;
+    }
   } else if (waitsHere) {
     const many = row.waits.length > 1;
     html +=
       `<section class="sec" aria-labelledby="waits-h"><div class="sub-h"><h2 class="l" id="waits-h">Waits on ${esc(waitsInWords(row.waits))}</h2>${infoBtn(ui, 'waits', 'About these waits')}</div>` +
-      noteHtml(ui, 'waits', `It comes back when any one wait ends: when the thing occurs, or at its deadline. Then it tells you the way you set in Reach me by on your Mac.${many ? ' Its other waits stay open.' : ''}`) +
+      noteHtml(
+        ui,
+        'waits',
+        `It comes back when any one wait ends: when the thing occurs, or at its deadline. ${
+          snap.flags.alerts_off
+            ? 'Then its message stays in the Kit on this session, since alerts are off in Reach me by on your Mac.'
+            : !alertsOn(row)
+              ? 'Then its message stays in the Kit on this session, since its alerts are off.'
+              : 'Then it tells you the way you set in Reach me by on your Mac.'
+        }${many ? ' Its other waits stay open.' : ''}`,
+      ) +
       resultAt(ui, cse, 'waits') +
       row.waits.map((w) => waitCard(k, w, ro, ui, tz, now)).join('');
     if (!ro) {
       html +=
-        `<div class="btn-row">${actBtn(ui, 'bring', 'Bring it back now', 'data-act="bring"')}` +
-        `${actBtn(ui, 'stopall', 'Stop waiting', 'data-act="stopall"')}</div>`;
+        `<div class="btn-row">${row.archived ? actBtn(ui, 'unarchive', 'Unarchive', 'data-act="unarchive"') : ''}` +
+        `${actBtn(ui, 'stopall', 'Stop watching', 'data-act="stopall"')}</div>`;
     }
     html += `</section>`;
   } else if (row.group === 'held' && row.hold) {
@@ -378,6 +580,9 @@ function pageSession(k: Kit, cse: string, from: string, ui: Ui): Drawn {
       (h.agents ? `<div class="f"><span>Agents</span><span>${h.agents} ${h.agents === 1 ? 'agent holds' : 'agents hold'} too</span></div>` : '') +
       `</div><p class="why">It uses no credits while it holds. To let it go on now, set At the usage limit to Always use credits.</p></div>`;
   }
+
+  // Its agents: what each one does and how long it runs or since it finished.
+  html += agentsHtml(row, now, ui);
 
   // Effort.
   if (row.session) {
@@ -425,23 +630,45 @@ function pageSession(k: Kit, cse: string, from: string, ui: Ui): Drawn {
       resultAt(ui, cse, 'limit') +
       `<p class="why">${esc(settings)}</p></section>`;
   }
+
+  // Alerts: whether this session may reach the person the Reach me by ways.
+  const on = alertsOn(row);
+  if (ro) {
+    html += `<section class="sec" aria-labelledby="al-h"><h2 class="sub-h" id="al-h">Alerts</h2><div class="card readout"><span>${on ? 'On' : 'Off'}</span></div></section>`;
+  } else {
+    const ways = snap.reach.map((w) => REACH_WAYS[w as keyof typeof REACH_WAYS] ?? w);
+    const list = ways.length > 1 ? `${ways.slice(0, -1).join(', ')} and ${ways[ways.length - 1]}` : ways[0];
+    html +=
+      `<section class="sec" aria-labelledby="al-h"><div class="eff-h"><h2 class="sub-h" id="al-h">Alerts</h2>` +
+      `<button type="button" class="switch" role="switch" aria-checked="${on}" aria-labelledby="al-h" data-act="alerts" data-k="alerts"${ui.sending ? ' aria-disabled="true"' : ''}>` +
+      `${ui.sending === 'alerts' ? 'Sending...' : on ? 'On' : 'Off'} <span class="track"></span></button></div>` +
+      resultAt(ui, cse, 'alerts') +
+      `<p class="why">${esc(
+        !on
+          ? 'Off, as each session starts: nothing about it goes out, not even a Needs you notice. Its messages stay here and in the Kit on your Mac.'
+          : snap.flags.alerts_off
+            ? 'On, but alerts are off for every session in Reach me by on your Mac, so its messages stay in the Kit.'
+            : list
+              ? `On: it reaches you by ${list}, as set in Reach me by on your Mac.`
+              : 'On, but no way is checked in Reach me by on your Mac.',
+      )}</p></section>`;
+  }
   html += changesHtml(k, cse);
   return { title: row.title, tab: back.tab, status: 200, html };
 }
 
 // ---------- Archived ----------
 
-function archivedList(k: Kit, ui: Ui): string {
+function archivedList(k: Kit): string {
   if (!k.macs.length) return noMacHtml('Your archived sessions show here, so you can find an old session and bring it back.');
-  const all = archivedOf(k);
+  const list = archivedOf(k);
   // A live Mac that has archived sessions but whose list the server does
   // not have yet: the server asks it when this tab opens.
   const waiting = k.macs.filter((m) => isLive(m) && !k.archived[m.id] && (k.snaps[m.id]?.archived_count ?? 0) > 0);
   const note = waiting.length ? `<p class="quiet">Getting the list from ${esc(waiting.map((m) => m.name).join(' and '))}...</p>` : '';
-  if (!all.length) return note + (waiting.length ? '' : emptyHtml('archive', 'No archived sessions', 'Sessions you archive in the Claude app show here.'));
-  const q = ui.q.trim().toLowerCase();
-  const list = q ? all.filter((a) => a.item.title.toLowerCase().includes(q) || a.item.folder.toLowerCase().includes(q)) : all;
-  if (!list.length) return note + emptyHtml('search', `No archived session matches “${ui.q.trim()}”`, 'Search looks at names and folders.');
+  // A session that waits on someone else is under Sessions, archived or not,
+  // so it is never in this list; the top bar's Search finds both.
+  if (!list.length) return note + (waiting.length ? '' : emptyHtml('archive', 'No archived sessions', 'Sessions you archive in the Claude app show here.'));
   const days: { key: string; label: string; rows: typeof list }[] = [];
   for (const a of list) {
     const t = a.item.archived_at;
@@ -456,48 +683,42 @@ function archivedList(k: Kit, ui: Ui): string {
       .map(
         (d) =>
           `<section class="grp" aria-label="${esc(d.label)}"><h2 class="grp-h">${esc(d.label)} <span class="n">${d.rows.length}</span><span class="col">Archived</span></h2><ul class="rows">` +
-          d.rows
-            .map(
-              (a) =>
-                `<li><a class="row" href="${esc(L(k, `/archived/${enc(a.item.cse)}`))}"><div class="row-main"><div class="name-line"><span class="name">${esc(a.item.title)}</span></div>` +
-                (multi(k) ? `<div class="sub"><span class="mac">${esc(a.mac.name)}</span></div>` : '') + `</div>` +
-                `<span class="time">${a.item.archived_at ? esc(clock(a.item.archived_at, a.tz)) : ''}</span></a>${openLink(a.item.url, '', false)}</li>`,
-            )
-            .join('') +
+          d.rows.map((a) => archivedRow(k, a, false)).join('') +
           `</ul></section>`,
       )
       .join('')
   );
 }
 
-function pageArchived(k: Kit, ui: Ui): Drawn {
-  const field =
-    // The field's own clear button (type=search) empties it.
-    `<div class="search-row" role="search"><div class="search-field">${ic('search')}<input id="aq" type="search" name="q" placeholder="Search archived sessions" aria-label="Search archived sessions" value="${esc(ui.q)}" autocomplete="off" data-form-type="other" data-1p-ignore data-lpignore="true"></div></div>`;
-  return { title: 'Archived', tab: 'archived', status: 200, html: `<h1 class="vh">Archived</h1>${k.macs.length ? field : ''}<div id="list">${archivedList(k, ui)}</div>` };
+/** Archived: the list, by day. The top bar's Search finds archived sessions
+ *  with every other session, so this tab has no search of its own. */
+function pageArchived(k: Kit): Drawn {
+  return { title: 'Archived', tab: 'archived', status: 200, html: `<h1 class="vh">Archived</h1><div id="list">${archivedList(k)}</div>` };
 }
 
 function pageArchivedItem(k: Kit, cse: string, ui: Ui, from = 'archived'): Drawn {
   const a = findArchived(k, cse);
+  // the way back: the Archived tab, or where the page was opened from (what the search found, Usage, a Mac)
+  const way = from === 'sessions' ? 'archived' : from;
   if (!a) {
     // Brought back: it is in the list again, on its own page.
-    if (findRow(k, cse)) return pageSession(k, cse, 'archived', ui);
-    return gone(k, 'archived', ui, cse);
+    if (findRow(k, cse)) return pageSession(k, cse, way, ui);
+    return gone(k, way, ui, cse);
   }
-  const back = backOf(k, from === 'sessions' ? 'archived' : from);
+  const back = backOf(k, way);
   const { item, mac, tz } = a;
   const live = isLive(mac);
   let html =
     crumbs(back.href, back.label) +
     `<div class="title-row"><h1 class="page-title">${esc(item.title)}</h1>${chip('', 'Archived')}</div>` +
-    // Any answer for it: also Stop waiting's, after which it shows here.
+    // Any answer for it: also Stop watching's, after which it shows here.
     (ui.result && ui.result.scope === cse ? resultHtml(ui.result) : '') +
     `<div class="card facts">` +
     (item.archived_at ? `<div class="f"><span>Archived</span><span>${esc(`${dayLabel(item.archived_at, k.now, tz)}, ${clock(item.archived_at, tz)}`)}</span></div>` : '') +
     `<div class="f"><span>Folder</span><span class="folder">${esc(item.folder)}</span></div>` +
     (multi(k) ? `<div class="f"><span>Mac</span><span>${esc(mac.name)}</span></div>` : '') +
     `</div>`;
-  // The Mac said its conversation is not there: Bring it back cannot work.
+  // The Mac said its conversation is not there: Unarchive cannot work.
   const cannot = ui.result?.scope === cse && ui.result.reason === 'not_here';
   if (live && !cannot) {
     const sending = ui.sending === 'unarchive';
@@ -505,7 +726,7 @@ function pageArchivedItem(k: Kit, cse: string, ui: Ui, from = 'archived'): Drawn
       `<div class="sec">${
         sending
           ? `<button type="button" class="btn full sending" aria-disabled="true" data-k="unarchive">Sending...</button>`
-          : `<button type="button" class="btn full" data-act="unarchive" data-k="unarchive"${ui.sending ? ' aria-disabled="true"' : ''}>${ic('rotate-ccw')}Bring it back</button>`
+          : `<button type="button" class="btn full" data-act="unarchive" data-k="unarchive"${ui.sending ? ' aria-disabled="true"' : ''}>${ic('rotate-ccw')}Unarchive</button>`
       }` +
       `<p class="why">It goes back to your list on the same link, and Claude goes on with it.</p>` +
       `${openLink(item.url, 'btn ghost full open-second', true)}</div>`;
@@ -513,11 +734,11 @@ function pageArchivedItem(k: Kit, cse: string, ui: Ui, from = 'archived'): Drawn
     html += `<div class="sec">${openLink(item.url, 'btn full', true)}</div>`;
   } else {
     html +=
-      `<div class="sec"><div class="card away-head">${ic('moon')}<span><b>${esc(awayHead(mac))}</b> Bring it back works when this Mac is back.</span></div>` +
+      `<div class="sec"><div class="card away-head">${ic('moon')}<span><b>${esc(awayHead(mac))}</b> Unarchive works when this Mac is back.</span></div>` +
       `${openLink(item.url, 'btn full', true)}</div>`;
   }
   html += changesHtml(k, cse);
-  return { title: item.title, tab: 'archived', status: 200, html };
+  return { title: item.title, tab: back.tab, status: 200, html };
 }
 
 // ---------- Usage ----------
@@ -548,7 +769,9 @@ function meters(k: Kit, b: ReturnType<typeof usageBlocks>[number]): string {
 // part its agents did (schema/usage.v1.json), under the limits. A share is
 // never a percent of the limit, and the note says so. The session's part is
 // the info blue and its agents' a lighter tint of it (never green, which
-// means "do this" and "you are here"). No folder or path anywhere.
+// means "do this" and "you are here"). No folder or path anywhere. A Kit
+// that sends it adds the human work estimate (view/human.ts): a line under
+// the totals with its ⓘ, and the end of each row's line.
 
 const PICKS: [UsagePick, string][] = [
   ['today', 'Today'],
@@ -596,10 +819,15 @@ function rangeForm(k: Kit, u: UsageView): string {
   );
 }
 
+/** Words joined with " · ", each part kept whole when the line wraps. */
+const parts = (words: string[]) => words.map((w, i) => `<span>${esc(w)}${i < words.length - 1 ? ' ·' : ''}</span>`).join(' ');
+
 function usageRow(k: Kit, r: UsageRow, top: number, tz: string): string {
-  const meta = [r.last_active ? `last active ${when(r.last_active, k.now, tz)}` : '', r.agents ? `${r.agents} ${r.agents === 1 ? 'agent' : 'agents'}` : '']
-    .filter(Boolean)
-    .join(' · ');
+  const meta = [
+    r.last_active ? `last active ${when(r.last_active, k.now, tz)}` : '',
+    r.agents ? `${r.agents} ${r.agents === 1 ? 'agent' : 'agents'}` : '',
+    r.human_hours && r.human_hours > 0 ? `≈ ${personWords(r.human_hours)}` : '',
+  ].filter(Boolean);
   const own = Math.max(0, r.share - r.agent_share);
   const ag = Math.min(r.share, r.agent_share);
   const width = Math.max(1, Math.min(100, (r.share / top) * 100));
@@ -611,8 +839,21 @@ function usageRow(k: Kit, r: UsageRow, top: number, tz: string): string {
     `</div>`;
   return (
     `<li><div class="bys-main"><div class="bys-top"><span class="name">${esc(r.title)}</span><b class="bys-pct">${pct1(r.share)}</b></div>` +
-    (meta ? `<div class="sub">${esc(meta)}</div>` : '') +
+    (meta.length ? `<div class="sub bys-meta">${parts(meta)}</div>` : '') +
     `${bar}</div>${r.cse ? openLink(sessionLink(r.cse), '', false) : '<span class="open-none" aria-hidden="true"></span>'}</li>`
+  );
+}
+
+/** The human work estimate under the totals, with its ⓘ: only from a Kit
+ *  that sends it, and only when there was work. Each Mac has its own. */
+function humanLine(ui: Ui, mac: MacInfo, list: UsageList, live: boolean): string {
+  const h = list.total.human_hours ?? 0;
+  if (!(h > 0)) return '';
+  const key = `human-${mac.id}`;
+  return (
+    `<div class="bys-human${live ? '' : ' stale'}"><p><span>Human work ≈ <b>${esc(personWords(h))}</b> ·</span> <span>${esc(peopleWords(h, list.from, list.to, list.period))}</span></p>` +
+    `${infoBtn(ui, key, 'About human work')}</div>` +
+    noteHtml(ui, key, humanNote(list.factors))
   );
 }
 
@@ -638,6 +879,7 @@ function macUsage(k: Kit, ui: Ui, u: UsageView, mac: MacInfo, list: UsageList | 
   if (!list.rows.length) return `${html}<p class="quiet">No use in this period.</p>`;
   const t = list.total;
   html += `<p class="bys-tot">${t.sessions} ${t.sessions === 1 ? 'session' : 'sessions'} · ${tokensWords(t.tokens)} tokens · agents did <b>${pct0(t.agent_share)}</b> · worth ${usd(t.usd)} at API prices</p>`;
+  html += humanLine(ui, mac, list, live);
   const top = list.rows[0].share || 1;
   const shown = u.all ? list.rows : list.rows.slice(0, USAGE_SHOWN);
   html += `<div${live ? '' : ' class="stale"'}><ul class="bys-rows">${shown.map((r) => usageRow(k, r, top, tz)).join('')}</ul></div>`;
@@ -746,6 +988,20 @@ function pageMac(k: Kit, id: string, ui: Ui): Drawn {
 
 const WHEN_AWAY = 'one notice when a session waits 10 min for you and you are away from your Mac';
 
+/** "MacBook Pro", "MacBook Pro and Mac mini", "A, B and C". */
+const andList = (names: string[]) => (names.length < 2 ? names.join('') : `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}`);
+
+/** Under Needs you notices, when every live Mac has Alerts off in Reach me
+ *  by: those Macs send no notice (their messages stay in the Kit). Quiet
+ *  words, no warning: alerts off is the person's choice. */
+function alertsOffLine(k: Kit): string {
+  const live = liveMacs(k);
+  if (!live.length || !live.every((m) => k.snaps[m.id]?.flags.alerts_off === true)) return '';
+  const one = live.length === 1;
+  const who = `${andList(live.map((m) => m.name))} ${one ? 'sends' : 'send'}`;
+  return `<p class="why" id="notices-alerts">${esc(`${who} no notices while ${one ? 'its' : 'their'} alerts are off in Reach me by on the Mac.`)}</p>`;
+}
+
 /** The line under Needs you notices: what this phone gets now, or what keeps
  *  it from getting them and what to do. */
 function noticesLine(k: Kit, n: Notices): string {
@@ -784,11 +1040,12 @@ function noticesHtml(k: Kit, ui: Ui): string {
     ? `<div class="note result fail" role="status">${ic('circle-alert')}<div><b>Notices did not change.</b> ${esc(n.problem)}</div>` +
       `<button type="button" class="x" data-act="notices-clear" aria-label="Close">${ic('x')}</button></div>`
     : '';
+  const alerts = alertsOffLine(k);
   return (
     `<section class="m-sec" aria-labelledby="notices-h"><h2 class="sec" id="notices-h">Notices</h2>` +
     `<div class="card set-row" id="notices" data-state="${esc(n.state)}"><span class="s-l">Needs you notices<small id="notices-line">${noticesLine(k, n)}</small></span>` +
-    `<button type="button" class="switch" role="switch" aria-checked="${on}" aria-label="Needs you notices" aria-describedby="notices-line" data-act="notices" data-k="notices"` +
-    `${can ? '' : ' aria-disabled="true"'}${busy ? ' aria-busy="true"' : ''}><span class="track"></span></button></div>${problem}</section>`
+    `<button type="button" class="switch" role="switch" aria-checked="${on}" aria-label="Needs you notices" aria-describedby="notices-line${alerts ? ' notices-alerts' : ''}" data-act="notices" data-k="notices"` +
+    `${can ? '' : ' aria-disabled="true"'}${busy ? ' aria-busy="true"' : ''}><span class="track"></span></button></div>${alerts}${problem}</section>`
   );
 }
 
@@ -832,9 +1089,9 @@ export function draw(view: View, k: Kit, ui: Ui): Drawn {
     case 'session':
       return pageSession(k, view.cse, view.from, ui);
     case 'archived':
-      return pageArchived(k, ui);
+      return pageArchived(k);
     case 'archived-item':
-      return pageArchivedItem(k, view.cse, ui);
+      return pageArchivedItem(k, view.cse, ui, view.from);
     case 'usage':
       return pageUsage(k, ui, view.usage);
     case 'mac':
@@ -844,9 +1101,9 @@ export function draw(view: View, k: Kit, ui: Ui): Drawn {
   }
 }
 
-/** Only the list part of a page with search, drawn again as people type. */
+/** Only the list part of a page with search (Sessions), drawn again as
+ *  people type. */
 export function drawList(view: View, k: Kit, ui: Ui): string | null {
   if (view.page === 'sessions') return sessionsList(k, ui);
-  if (view.page === 'archived') return archivedList(k, ui);
   return null;
 }

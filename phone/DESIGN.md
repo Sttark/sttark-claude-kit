@@ -84,7 +84,7 @@ The contract is in this folder and is the source of truth for every message: `as
 - A ping every 25 seconds keeps the socket and the router's mapping open. It carries no data.
 - Before sleep, quit or an update the Kit sends `bye` with why (`sleep`, `quit`, `update`).
 
-**What.** The same rows the window draws: `Inbox.snapshot()`, reduced to the four groups the phone shows (Needs you, Claude working, Waiting on someone else, Held at usage limit). Idle and On this Mac only sessions are not sent, nor is a row with no Remote Control id (a held or waiting session that runs only in Terminal), since the schema needs each row's `cse` and claude.ai link. Each label is cut to 160 characters on the Mac, and the server's schema refuses any field it does not know.
+**What.** The same rows the window draws: `Inbox.snapshot()`, reduced to the four groups the phone shows (Needs you, Claude working, Waiting on someone else, Held at usage limit), and the idle sessions that have a message kept in the Kit in the last 24 hours (Idle with a message). Other idle sessions and On this Mac only sessions are not sent, nor is a row with no Remote Control id (a held or waiting session that runs only in Terminal), since the schema needs each row's `cse` and claude.ai link. Each label is cut to 160 characters on the Mac, and the server's schema refuses any field it does not know.
 
 | Field | What it is | Where the window gets it today |
 |---|---|---|
@@ -92,23 +92,31 @@ The contract is in this folder and is the source of truth for every message: `as
 | `mac.name`, `mac.kit`, `mac.tz` | Mac name, Kit version, time zone | |
 | `mac.account` | Short hash of the Claude Code login, to merge usage across Macs | `Reach.loginEmail` (`~/.claude.json`) |
 | `flags.paused`, `flags.credits_all` | Auto effort off; Use credits at the usage limit | `Inbox.Snapshot.paused`, `.creditsAll` (`paused`, `limit_credits_all`) |
+| `flags.alerts_off` | Sent, as true, only while Alerts are off in Reach me by: nothing alerts outside the Kit, and each message is kept in it. Absent: on | Reach me by's Alerts switch |
 | `reach` | The names of the Reach me by ways only | `Reach.summary()` (`reach.ways`) |
 | `usage.at`, `usage.bars[]` (`kind`, `name`, `percent`, `resets`) | The 5-hour and weekly bars | `Usage.read()` (`usage.json`) |
 | `usage.reached` (`name`, `until`) | At the limit now | `Limit.reached` |
 | `rows[].id`, `cse`, `sid` | Row id, Remote Control id, Claude Code session id | `Inbox.Row.id`, `.target` |
-| `rows[].group`, `title`, `sub`, `sub_strong`, `sub_warn`, `late` | Group and the row's words | `Inbox.snapshot()` |
+| `rows[].group`, `title`, `sub`, `sub_strong`, `sub_warn`, `late` | Group and the row's words. `idle`: a session the Claude app lists that needs nothing now but has a message kept in the Kit in the last 24 hours; its `sub` is "Message: " and the subject, its `time_at` when the newest one came | `Inbox.snapshot()` |
 | `rows[].time_at` | What the time column counts from or to | `waitingSince`, turn or background start, `wait.by`, `hold.until` |
 | `rows[].url` | The claude.ai link that Open in Claude uses | `Inbox.Row.url` |
 | `rows[].session` (`level`, `manual`, `reason`, `needs_you`, `why`, `waiting_since`, `turn_at`) | Effort and why it needs you | `State.sessions()` (`sessions[cse]`, `.app`, `app_list`) |
 | `rows[].background` (`agents`, `bash`, `what`, `since`) | What still runs after the turn | `Inbox.background()` |
-| `rows[].waits[]` (`id`, `kind`, `what`, `from`, `why`, `by`, `checks`, `failing`, `failing_since`) | Each wait, its deadline and how the Kit checks it | `Waits.list()` (`state.waits`), `Inbox.checks()` |
+| `rows[].checkin` (`note`, `at`) | Optional. The last progress check-in of the work that runs (Claude working only): the Kit's 2 or 3 sentences, cut to 400 characters, and when it wrote them. Null when there is none, and when the work ends; a Kit from before it sends none | `Checkins.latest()` (`checkins.json`, which `checkin.py` writes) |
+| `rows[].waits[]` (`id`, `kind`, `what`, `from`, `why`, `by`, `checks`, `failing`, `failing_since`, `replied`) | Each wait, its deadline and how the Kit checks it. `replied`, optional, on an email reply: when the person replied in its thread themselves (the wait goes on: it still waits for the other person); the page says "You replied" and the time, on the wait and first on its row. Never the thread or what they wrote | `Waits.list()` (`state.waits`, `replied` from the reply watch), `Inbox.checks()` |
 | `rows[].hold` (`hold`, `at`, `percent`, `limit`, `since`, `until`, `agents`) | Held at the limit, or at its own percentage | `Limit.waiting` (`limit_pauses` with a live process) |
 | `rows[].limit_mode` (`mode`, `at`) | At the usage limit setting | `Limit.mode(target)` (`limit_modes`) |
+| `rows[].messages[]` (`at`, `subject`, `text`, `why`, `replied`) | Optional, on a row of any group: at most 3 messages, newest first, from the last 24 hours, that the session (`claude-notify`) or the Kit would have sent and kept in the Kit instead. `text` at most 1000 characters with its line breaks; `why` is the Mac's words for why it was not sent ("alerts are off", "this session's alerts are off"). `replied`, optional: when the person replied themselves where the message is about (its email thread, Chat space or Asana task), so it is handled; the page says "You replied" and the time on the message, and first on an idle row whose newest message it is. Never where, or what they wrote | The messages the Kit kept (`kept.json`, `replied` from the reply watch) |
+| `rows[].alerts` | The session's alerts: `true` only when the person turned them on for it; `false` for every other session, as each session starts off. Optional: a Kit from before the switch sends none, which reads as on, since it has no switch | `Alerts.on(cse)` (`alerts`) |
+| `rows[].folder` | Optional: the folder the session works in, its own name only (for example `src`), never the path, so the phone's search finds a session by it and its page shows it. None when the Mac does not know it, or for the home folder, whose name is the person's account on the Mac | `Inbox.Row.folder`: the last `cwd` of its saved conversation (`Folders`), its wait's `cwd`, or a session on this Mac only |
+| `rows[].agents[]` (`id`, `type`, `task`, `level`, `state`, `started`, `done`) | Optional, at most 30: the agents the session started, as the window lists them under its row, running first, then finished, newest first. `state` is `running`, `done` or `ended` (the Kit saw no end). Only when there is one; a Kit from before it sends none | `Inbox.Row.agents` (`Agents.read`) |
 | `archived_rev`, `archived_count` | The archived list's version and length; the list itself goes up only when the server asks (section 13) | `archived.json` (`rev`, `items`) |
 
-**Never leaves the Mac.** Prompts, replies, transcript lines, file contents, and the log. File and folder paths: transcripts, working folders, the server's folder. An archived session's folder goes up as its own name only (for example `src`), never the path. A wait's target (Gmail thread id, pull request), its check script and its output. A check-prompt's question: the phone shows "A yes/no check" unless the session gave `--what`. An email wait's sender address: `from` gets its domain only (sessions give `--from` as a full address). The Reach me by address, phone number and Chat webhook. Tokens and the Keychain. Idle and On this Mac only sessions.
+**Never leaves the Mac.** Prompts, replies, transcript lines, file contents, and the log. File and folder paths: transcripts, working folders, the server's folder. A session's folder, archived or not, goes up as its own name only (for example `src`), never the path. A wait's target (Gmail thread id, pull request), its check script and its output. A check-prompt's question: the phone shows "A yes/no check" unless the session gave `--what`. An email wait's sender address: `from` gets its domain only (sessions give `--from` as a full address). The Reach me by address, phone number and Chat webhook. Tokens and the Keychain. Idle sessions with no kept message, and On this Mac only sessions. A kept message's link, and any address it would have gone to.
 
-Some labels are short lines the Kit or Claude wrote about the work. They are not prompt or reply text, and the window already shows them: the effort reason, why a session needs you, an agent's task, a wait's what and why.
+Some labels are short lines the Kit or Claude wrote about the work. They are not prompt or reply text, and the window already shows them: the effort reason, why a session needs you, an agent's task, a wait's what and why, and a progress check-in (a Haiku summary of the work's steps, told to name no file path or id).
+
+A kept message's subject and text do go up (the last 24 hours, at most 3 per session). The session or the Kit wrote it to be sent to the person by email, Chat or a text, so it is not reply text; with Alerts off it stays in the Kit, and the phone is where the person reads it. Its link does not go up.
 
 **What the server keeps.** Only the last snapshot of each Mac, replaced each time, and deleted when the Mac is removed. No history of snapshots.
 
@@ -120,17 +128,18 @@ Some labels are short lines the Kit or Claude wrote about the work. They are not
 
 | Phone control | Action | `KitActions` (the window calls it too) | What runs |
 |---|---|---|---|
-| Bring it back now | `bring_back {wait}` | `bringBack(wait:origin:)` | `wait.py --now <id> --by <origin>`, `check(only=id)` |
-| Stop waiting | `stop_waits {waits}` | `stopWaits(_:origin:)` with each wait of the row | `wait.py --cancel <id> --by <origin>` for each |
+| (no button since Unarchive replaced it; a page from before can still send it) | `bring_back {wait}` | `bringBack(wait:origin:)` | `wait.py --now <id> --by <origin>`, `check(only=id)` |
+| Stop watching | `stop_waits {waits}` | `stopWaits(_:origin:)` with each wait of the row | `wait.py --cancel <id> --by <origin>` for each |
 | Stop (one wait) | `stop_waits {waits: [id]}` | `stopWaits(_:origin:)` with one id | `wait.py --cancel <id> --by <origin>` |
 | Effort level | `set_level {cse, level}` | `setLevel(cse:level:origin:)` | `effort-hook.py --set <cse> <level> --by <origin>`: Manual, then `apply_flag_settings` |
 | Auto | `set_auto {cse, on}` | `setAuto(cse:on:origin:)` | `State.setManual`: `sessions[cse].manual` |
 | At the usage limit | `set_limit {cse, sid, mode, at}` | `setLimit(cse:sid:mode:origin:)` | `Limit.setMode`: `limit_modes` |
-| Bring it back (archived) | `unarchive {cse}` | `unarchive(cse:origin:)` (section 13) | `wait.py --unarchive <cse> --by <origin>`, then the existing `bring_back(w, None)` |
+| Alerts | `set_alerts {cse, alerts}` | `setAlerts(cse:on:origin:)` | `Alerts.set`: `alerts[cse]`, `{on, at, by, title}`, which `notify.py` and `Waiting.notifyDue` read |
+| Unarchive (Archived, and an archived session that waits) | `unarchive {cse}` | `unarchive(cse:origin:)` (section 13) | `wait.py --unarchive <cse> --by <origin>`, then the existing `bring_back(w, None)` |
 | Open in Claude | none | `Waiting.open` | The phone opens the claude.ai link. Nothing runs on the Mac |
 | Use credits at the usage limit | none | `Menu.toggleCredits` | Read only on the phone: "Change it in Settings on your Mac" |
 
-No other action exists. The server sends no free text, no command and no prompt. A server that someone broke into can do only these seven things, and only to linked Macs, and each one is in the Mac's log.
+No other action exists. The server sends no free text, no command and no prompt. A server that someone broke into can do only these eight things, and only to linked Macs, and each one is in the Mac's log.
 
 **The flow.**
 1. The phone sends `action` with an id, the Mac, the action and the snapshot time it saw. The button says "Sending...".
@@ -143,9 +152,9 @@ No other action exists. The server sends no free text, no command and no prompt.
 - The wait is gone (it ended, or the person stopped it on the Mac): `gone`, "That wait already ended. Nothing was changed."
 - The session is in no group, idle included: `gone`, "This session is no longer on your Mac. It may be archived. Nothing was changed."
 - An effort change for a session that waits on someone else: `not_now`, "It does not run while it waits. Set the effort when it comes back."
-- A wait the phone did not show (added since) is never stopped by Stop waiting. The Mac stops only the ids the phone sent.
-- Bring it back for a session that is no longer archived: `gone`, "It is not archived now. It is in your list."
-- Bring it back for a session whose conversation is not on this Mac: `not_here`, "Its conversation is not on this Mac, so this Mac cannot bring it back."
+- A wait the phone did not show (added since) is never stopped by Stop watching. The Mac stops only the ids the phone sent.
+- Unarchive for a session that is no longer archived: `gone`, "It is not archived now. It is in your list."
+- Unarchive for a session whose conversation is not on this Mac: `not_here`, "Its conversation is not on this Mac, so this Mac cannot bring it back."
 
 The Mac always sends a new snapshot after, so the phone draws the truth.
 
@@ -165,23 +174,24 @@ The Mac always sends a new snapshot after, so the phone draws the truth.
 2. Same moment as today's Mac notice: once per reply, when a session that needs you has waited 10 minutes (`Waiting.notifyDue` with `waitingTold`).
 3. One place, chosen by the Mac. If the person is at the Mac (screen on and unlocked, input in the last 2 minutes), the Mac notice shows. If they are away, the phone push goes out. Never both. With no linked phone, or no socket, the Mac notice shows as today. The Mac knows how many phones can get a push from `welcome`'s `phones`, then from each `phones` message when it changes (a phone turns notices on or off, signs out, or its push service says it is gone).
 4. The Claude app's own push (`inputNeededNotifEnabled`) comes the moment Claude asks. The Kit's comes 10 minutes later and only if the session is still not opened, so it is a reminder, not a repeat.
-5. Reach me by: a session that sent a Reach me by message in the last 30 minutes gets no reminder, on the phone or the Mac. `notify.py` records the time in `reach_sent[cse]` in the state file.
+5. Reach me by: a session that sent a Reach me by message in the last 30 minutes gets no reminder, on the phone or the Mac. `notify.py` records the time in `reach_sent[cse]` in the state file. A session whose alerts are off gets none either: each session starts off, and only one the person turned on (`alerts[cse].on`) gets a reminder. Its row in Needs you is the reminder.
 6. A visible phone page gets no push. The page already shows it.
 7. Each push has the tag `needs-<cse>`, so a newer one replaces the old one. The server keeps the person, session and waiting time for 2 days, so a reconnect or two Macs never send it twice.
 8. Notices can be turned off per phone in Menu.
+9. Alerts off in Reach me by on a Mac: that Mac sends no `remind` and shows no Mac notice; the message is kept in the Kit and shows on the session (section 3, `rows[].messages`). When every live Mac has Alerts off, Menu says so in one quiet line under the notices switch.
 
 A subscription belongs to the address it was made at (its service worker is that address's). When the Kit moves, no page at the new address can turn the old one off, and a phone with notices on at both would get each notice twice. So at start the server ends each subscription made at another address, with a record, and the person turns notices on again at the new address.
 
 ## 6. Several Macs, sign out, a Mac that is away
 
-**Several Macs.** Link each one. Rows of all live Macs go into the same four groups. A row shows its Mac's name only when the person has more than one Mac. Usage shows one block per Claude account (the account hash), from the newest read. Menu > Macs lists each Mac, its state and when it was last seen.
+**Several Macs.** Link each one. Rows of all live Macs go into the same groups. A row shows its Mac's name only when the person has more than one Mac. Usage shows one block per Claude account (the account hash), from the newest read. Menu > Macs lists each Mac, its state and when it was last seen.
 
 **A Mac that is away.** The server knows each socket.
 - Live: connected, heard from in the last 60 seconds.
 - Updating: after `bye update`, for up to 2 minutes; no alarm.
 - Asleep: after `bye sleep`. Kit quit: after `bye quit`. Not heard from: 60 seconds of silence with no `bye`.
 
-A Mac that is not live is never drawn as live. Its sessions leave the four groups (a sleeping Mac runs nothing). One row stands for it under "Macs away": "Mac mini: asleep since 6:12 PM. 4 sessions then." A tap shows its last list, headed "As of 6:12 PM", in gray, with no buttons and the line "Actions work when this Mac is back." Its usage says "Read 6:12 PM". Open in Claude still works, since the session lives in the Claude app.
+A Mac that is not live is never drawn as live. Its sessions leave the groups (a sleeping Mac runs nothing). One row stands for it under "Macs away": "Mac mini: asleep since 6:12 PM. 4 sessions then." A tap shows its last list, headed "As of 6:12 PM", in gray, with no buttons and the line "Actions work when this Mac is back." Its usage says "Read 6:12 PM". Open in Claude still works, since the session lives in the Claude app.
 
 **Sign out.** Menu > **Sign out** ends this phone's sign-in and deletes its push subscription. Menu > Macs > **Sign out everywhere** ends every sign-in and push subscription of the person. Neither removes a Mac.
 
@@ -265,7 +275,7 @@ On by default, the Kit's rule: `KitDefaults` turns `phone` on at the first start
     - On your phone, open building.sttark.com/kit, add it to the Home Screen, and turn on notices.
     - When a session needs you for 10 minutes and you are away, your phone gets one notice.
 
-    ![The Kit on a phone: sessions in groups, one session with Bring it back now, and the usage bars.](kit-on-your-phone.png)
+    ![The Kit on a phone: sessions in groups, one session with Stop watching, and the usage bars.](kit-on-your-phone.png)
 
 Run `python3 tools/whats-new.py check` and `ste` on it, and check the words against the code.
 
@@ -322,8 +332,8 @@ Everything else follows the guide: the black top bar with the Sttark mark, "Clau
 
 | Tab | What it shows |
 |---|---|
-| Sessions | The four groups (Needs you, Claude working, Waiting on someone else, Held at usage limit), then "Macs away"; a compact 5-hour and weekly strip above the tab bar |
-| Archived | Archived sessions, newest first, with a search field (section 13) |
+| Sessions | The four groups (Needs you, Claude working, Waiting on someone else, Held at usage limit), then Idle with a message (an idle session with a message kept in the Kit; its page shows the messages under Open in Claude), then "Macs away"; a compact 5-hour and weekly strip above the tab bar |
+| Archived | Archived sessions, newest first (section 13). The top bar's search finds them with every other session (section 15) |
 | Usage | The 5-hour and weekly bars with reset times and the 60% and 80% marks, the held sessions and when each goes on, and By session: each session's share of your use in a period (section 14) |
 
 ![The phone screens: Sessions, One session, Usage and Archived, with the bottom tab bar](mockup.png)
@@ -340,7 +350,7 @@ The phone and the Mac window both list archived sessions, so a person can find a
 
 **Which sessions are listed.** A session is listed only when it is archived, is not a run of a scheduled task, its conversation is on this Mac, and it has no open Kit wait. A session with an open wait shows under "Waiting on someone else", so a session is never in two lists.
 
-**What goes up, and when.** The snapshot carries only `archived_rev` and `archived_count`. The Kit makes the rev itself from the items it sends (after it drops a session that has a wait, or that the Claude app lists again), so the rev always names the list sent, whatever `archived.json`'s own rev covers. The full list goes up only when the server asks with `want_archived {have}`, which it sends when a phone opens the Archived tab and its copy is older than the Mac's `archived_rev`. After that, the Mac sends changes as `archived_delta {base, rev, add, remove}` (`remove` is a list of `cse`). When the server does not have `base`, it asks for the full list again. Each item sent:
+**What goes up, and when.** The snapshot carries only `archived_rev` and `archived_count`. The Kit makes the rev itself from the items it sends (after it drops a session that has a wait, or that the Claude app lists again), so the rev always names the list sent, whatever `archived.json`'s own rev covers. The full list goes up only when the server asks with `want_archived {have}`, which it sends when a phone opens the Archived tab, or the search on Sessions, and its copy is older than the Mac's `archived_rev`. After that, the Mac sends changes as `archived_delta {base, rev, add, remove}` (`remove` is a list of `cse`). When the server does not have `base`, it asks for the full list again. Each item sent:
 
 | Field | What it is |
 |---|---|
@@ -361,7 +371,7 @@ Results:
 
 **On the server.** Table `archived`: one row per Mac with its `rev` and list, replaced at each update, deleted with the Mac.
 
-**On the phone.** The Archived tab sends `open_archived`; the server answers with `archived {mac, rev, items}` from its copy and asks the Mac for a newer one if needed. A search field at the top searches the names on the phone. Rows show the name, folder and when archived, with the ↗ button. A tap on a row opens its page with **Bring it back** and **Open in Claude**.
+**On the phone.** The Archived tab sends `open_archived`, and so does Sessions while its search shows (section 15); the server answers with `archived {mac, rev, items}` from its copy and asks the Mac for a newer one if needed. The tab has no search of its own: the top bar's search finds archived sessions with every other session. Rows show the name and when archived, with the ↗ button. A tap on a row opens its page with **Unarchive** and **Open in Claude**.
 
 ## 14. Usage by session
 
@@ -371,11 +381,25 @@ The Mac window's Usage page and the phone's Usage tab show how much of the perso
 
 **What goes up.** Only after `want_usage {period}`: `usage` (`schema/usage.v1.json`), for one period: `today`, `7d`, `30d` or a range of days (`2026-11-02..2026-11-09`), the days it covers, when it was made, the totals (sessions, tokens, the agents' share, the use in dollars at API prices), at most 100 rows (biggest share first), and the rest together. Each row: the session's name (cut to 160), its Remote Control id (or null: a session only on that Mac, the Kit's own checks, runs in temporary folders), its share and the part its agents did (percent of the person's use), when it was last active, and how many agents it started.
 
+**Human work.** A Kit that knows it also sends an estimate of what the same work takes people. The scanner counts the hours Claude was at work in each session (its agents too: model replies and tool runs; waits do not count: for the person, at the usage limit, for checks and timers), then counts each hour as the hours a person needs for that kind of work. The factor for each kind (software, design, browser and admin, small or mixed) lives only in the scanner and goes up in the list, so the note on the page never has a fixed number. All of these are optional, so a list from an older Kit, or one the server kept from before, still passes and shows as before: `total.human_hours`, each row's `human_hours`, `more.human_hours` (hours, to 0.1), and `factors` (at most 8: each kind's `name` and `x`, the hours a person needs for each hour Claude was at work on it). The page shows, under the totals, "Human work ≈ 1 person for 4.7 months · ≈ 20 people full time over these 7 days" with an ⓘ that opens the note in place, and ends each row's line with "· ≈ 1 person for 2.5 days". The Mac window says the same words by the same rule: `src/view/human.ts` here, with the same examples in the tests on both sides.
+
 **Never leaves the Mac.** Paths and folder names of sessions, prompts, replies, record lines, model names and the tokens of each session.
 
 **The flow.** The Usage tab sends `open_usage {period}` when it opens, shows again, changes its period, and every minute. The server answers with each Mac's kept list for that period (`usage {mac, list}`), and sends `want_usage {period}` to each live Mac (at most once for a period in 10 seconds). The Mac answers with `usage`; the server keeps it and sends it to the person's pages that show that period. A Mac that connects while a page shows Usage is asked at once. A Mac that is away shows its last list for the period, "As of" its time, in gray. A Kit from before this list never answers; the page says so after 15 seconds.
 
 **On the server.** Table `usage_lists`: one row per Mac and period, replaced at each update, only the newest range of days per Mac, deleted with the Mac.
+
+## 15. One search
+
+The window and the phone have one search each, over every session, so a person finds a session without knowing its group or whether it is archived.
+
+**Where.** On the phone, the top bar's Search on every page opens Sessions with the search field (`/?find=1`); the Archived tab has none of its own. In the Mac window, **Search sessions** sits at the top right of every page.
+
+**What it finds.** Each word typed must be in what the device knows of a session, in any order, with case and accents ignored: its name, the words on its row, its folder's own name (`rows[].folder`), its Mac's name, what each wait is for, why then and from whom, what each of its agents does (`rows[].agents[].task`), its last check-in and its kept messages; for an archived session, its name, its folder and its Mac's name. The window matches the same fields from the Mac's own data, except its agents' tasks, plus an archived session's summary of its last turn (`doing`, which stays on the Mac). Prompts and replies are never searched: the Kit keeps none for this, and none goes up.
+
+**What it shows.** The groups of Sessions, each with its count, then **Archived**, every Mac's archived sessions, newest first, each with the day and time. A Mac that is away has its rows in their groups too, in gray, as of its last list. A row opens the session's page (`?from=search`), whose way back returns to the search with its words (the page's script goes back in the history when the page before is Sessions). Nothing matches: "No session matches" and what the search looks at.
+
+**The data.** The rows are in each snapshot already. The archived lists come with `open_archived`, which the Sessions page sends once a connection while its search shows, as the Archived tab does; the server then sends each change. The phone searches its own copy as each key is typed: no message per key.
 
 ## Appendix: the two sockets
 
@@ -391,7 +415,7 @@ Every message is `{event, success, payload}`. Linking comes before `/mac`, over 
 | `/mac` | Mac | `archived` | `rev`, `items` (section 13) |
 | `/mac` | Mac | `archived_delta` | `base`, `rev`, `add`, `remove` |
 | `/mac` | server | `want_usage` | `period` (`today`, `7d`, `30d`, or `first..last`) |
-| `/mac` | Mac | `usage` | `v`, `period`, `from`, `to`, `at`, `total`, `rows`, `more` (section 14) |
+| `/mac` | Mac | `usage` | `v`, `period`, `from`, `to`, `at`, `total`, `rows`, `more`, and from a Kit with the human work estimate `factors` and the `human_hours` fields (section 14) |
 | `/mac` | server | `watching` | `on` |
 | `/mac` | server | `phones` | `phones` (how many can get a push, when it changes after `welcome`) |
 | `/mac` | server | `action` | `id`, `act`, `args`, `by` (email, name) |

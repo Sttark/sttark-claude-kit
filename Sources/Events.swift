@@ -5,13 +5,14 @@ import SwiftUI
 /// never shown as raw lines: each line becomes one sentence about one session, under the session's name.
 struct KitEvent: Identifiable, Equatable {
     enum Kind: String, CaseIterable {
-        case effort, limit, restart, name, wait, phone, update, check, app, problem
+        case effort, limit, restart, name, same, wait, phone, update, check, app, problem
         var title: String {
             switch self {
             case .effort: return "Effort and permissions"
             case .limit: return "Usage limit"
             case .restart: return "Sessions started again"
             case .name: return "Session names"
+            case .same: return "Same work"
             case .wait: return "Waits and messages"
             case .phone: return "Kit on your phone"
             case .update: return "Updates"
@@ -26,6 +27,7 @@ struct KitEvent: Identifiable, Equatable {
             case .limit: return "pause.circle"
             case .restart: return "arrow.clockwise.circle"
             case .name: return "tag"
+            case .same: return "arrow.triangle.merge"
             case .wait: return "hourglass"
             case .phone: return "iphone"
             case .update: return "arrow.down.circle"
@@ -195,6 +197,89 @@ enum Events {
         return out
     }
 
+    /// Where the person replied, as the reply watch logs it (`in the email thread "Lunch"`, `in the thread of its Chat
+    /// post`, `in a Chat space it posted in`, `on its Asana task 1220…`), in words with no id: `in the email thread
+    /// “Lunch”`, `on its Asana task`.
+    static func placeWords(_ place: String) -> String {
+        var p = place.trimmingCharacters(in: .whitespaces)
+        p = p.replacingOccurrences(of: #" \d{6,}$"#, with: "", options: .regularExpression)   // an Asana task's id: in the detail as a link
+        if let a = p.firstIndex(of: "\""), let b = p[p.index(after: a)...].firstIndex(of: "\"") {
+            p = String(p[..<a]) + "\u{201C}" + p[p.index(after: a)..<b] + "\u{201D}" + p[p.index(after: b)...]
+        }
+        return p
+    }
+
+    /// The reply watch saw the person's own reply where a session watches or waits (watch.py):
+    /// `replied <cse> "<title>" <where>, <time>: <their first words> | <what the Kit did>; <what the Kit did>`.
+    /// One row: what they replied and where, then each thing the Kit did, as a sentence. A bring-back with a note is a
+    /// row of Sessions started again; the rest are Waits and messages. Nothing about it alerts anyone.
+    static func ownReply(_ rest: String, _ e: inout KitEvent) {
+        e.kind = .wait
+        // what the Kit did: after the " | " that starts one of its phrases (the person's words may hold a " | " too)
+        let starts = ["its message in the Kit", "its wait ", "noted for", "brought back", "would come back", "not told", "comes back"]
+        var main = rest, did = ""
+        var from = rest.startIndex
+        while let r = rest.range(of: " | ", range: from..<rest.endIndex) {
+            if starts.contains(where: { rest[r.upperBound...].hasPrefix($0) }) {
+                main = String(rest[..<r.lowerBound]); did = String(rest[r.upperBound...]); break
+            }
+            from = r.upperBound
+        }
+        // after the session's name in quotes: where, then the time of the reply, then the person's first words
+        var tail = main
+        if let a = main.firstIndex(of: "\""), let b = main[main.index(after: a)...].firstIndex(of: "\"") {
+            tail = String(main[main.index(after: b)...]).trimmingCharacters(in: .whitespaces)
+        }
+        var place = tail, at = "", words = ""
+        if let t = tail.range(of: #", ((?:[A-Z][a-z]{2} (?:\d{1,2} )?)?\d{1,2}:\d\d [AP]M): "#, options: .regularExpression) {
+            place = String(tail[..<t.lowerBound])
+            at = String(tail[t]).trimmingCharacters(in: CharacterSet(charactersIn: ", :"))
+            words = String(tail[t.upperBound...]).trimmingCharacters(in: .whitespaces)
+        }
+        let task = place.range(of: #"\d{6,}$"#, options: .regularExpression).map { String(place[$0]) }
+        let whereWords = placeWords(place)
+        let brought = did.contains("brought back with a note")
+        e.kind = brought ? .restart : .wait
+        e.text = (brought ? "Brought back with a note: you replied " : "You replied ") + whereWords
+        if !words.isEmpty {
+            e.detail.append((at.isEmpty ? "You wrote: " : "At \(at) you wrote: ") + "\u{201C}" + words.prefix(160) + "\u{201D}")
+        } else if !at.isEmpty {
+            e.detail.append("You replied at \(at).")
+        }
+        if let g = task { e.detail.append("Asana task: https://app.asana.com/0/0/\(g)") }
+        var told = false
+        for raw in did.components(separatedBy: "; ") {
+            let x = raw.trimmingCharacters(in: .whitespaces)
+            let shows = x.range(of: "You replied ").map { String(x[$0.upperBound...]).replacingOccurrences(of: #" and still waits.*$"#, with: "", options: .regularExpression) } ?? ""
+            if x.hasPrefix("its message in the Kit") {
+                let subject = x.firstIndex(of: "\"").flatMap { a in x[x.index(after: a)...].firstIndex(of: "\"").map { String(x[x.index(after: a)..<$0]) } } ?? ""
+                e.detail.append("Its message in the Kit" + (subject.isEmpty ? "" : ", \u{201C}\(subject)\u{201D},")
+                                + " now shows \u{201C}You replied \(shows)\u{201D}: it is handled.")
+            } else if x.hasPrefix("its wait ") {
+                e.detail.append("Its email reply wait shows \u{201C}You replied \(shows)\u{201D} and still waits for the other person: your own reply does not end it.")
+            } else if x.hasPrefix("noted for") {
+                told = true
+                e.detail.append("The session gets a note about it with its next prompt.")
+            } else if x.hasPrefix("brought back with a note") {
+                told = true
+                let why = x.range(of: ": ").map { String(x[$0.upperBound...]) } ?? ""
+                e.detail.append("The Kit brought it back with a note" + (why.isEmpty ? "." : ", since \(why)."))
+            } else if x.hasPrefix("would come back") {
+                told = true
+                e.detail.append("Test run: it would come back with a note.")
+            } else if x.hasPrefix("not told") {
+                // why, as the log says it: it read the reply at a time, or it sent the mail itself
+                let why = x.range(of: ": ").map { String(x[$0.upperBound...]) } ?? ""
+                e.detail.append(why.isEmpty ? "Not told." : "Not told: \(why).")
+            } else if !x.isEmpty {
+                e.detail.append(x.prefix(1).uppercased() + x.dropFirst() + (x.hasSuffix(".") ? "" : "."))
+            }
+        }
+        if told { e.detail.append("No alert, and no message to anyone.") }
+        // the Kit only noted that it saw it: nothing changed for the session
+        if did.trimmingCharacters(in: .whitespaces).hasPrefix("not told") && !did.contains(";") { e.routine = true }
+    }
+
     static func kitLine(_ line: String, _ names: Names) -> KitEvent? {
         guard line.count > 20, let t = stamp.date(from: String(line.prefix(19))) else { return nil }
         let body = line.dropFirst(20)
@@ -218,6 +303,10 @@ enum Events {
         }
         func named(_ s: String) {
             if let q = quoted(s) { e.name = e.name ?? q; e.session = e.session ?? names.cseByName[q] }
+        }
+        func sentence(_ s: Substring) -> String {   // a reason from the log as a sentence of its own
+            let t = s.trimmingCharacters(in: .whitespaces)
+            return t.prefix(1).uppercased() + t.dropFirst() + (t.hasSuffix(".") ? "" : ".")
         }
         func promptDetail(_ p: String) {
             let clean = p.replacingOccurrences(of: "\n", with: " ").trimmingCharacters(in: .whitespaces)
@@ -265,13 +354,20 @@ enum Events {
             if tag == "keep", main.contains("\"") {
                 e.kind = .restart; e.routine = false
                 if levelWords[String(lv)] != nil { e.text = "Started again at \(level(lv)) effort" }
-                else if main.contains("archived or deleted") { e.text = "Archived in the Claude app, so the Kit stopped it" }
+                else if main.contains("archived or deleted") {
+                    e.text = main.contains("while it was stopped") ? "Archived in the Claude app while it was stopped, so the Kit left it archived"
+                        : "Archived in the Claude app, so the Kit stopped it"
+                }
                 else if let q = main.range(of: "\"", options: .backwards) {
                     let x = main[q.upperBound...].trimmingCharacters(in: .whitespaces)
                     e.text = x.prefix(1).uppercased() + x.dropFirst()
                 }
             }
-            if !reason.isEmpty { e.detail.append("Why: " + reason) }
+            if let r = reason.range(of: "not set now: ") {   // effort-hook.py typed_waits(): no change goes out now
+                e.detail.append("It needs \(level(w.last ?? "")), but the Kit did not set it now. " + sentence(reason[r.upperBound...]))
+            } else if let r = reason.range(of: "not checked now: ") {
+                e.detail.append("Not checked now. " + sentence(reason[r.upperBound...]))
+            } else if !reason.isEmpty { e.detail.append("Why: " + reason) }
             promptDetail(prompt)
         case "manual":
             e.kind = .effort
@@ -288,18 +384,47 @@ enum Events {
             let typ = w.count > 1 ? String(w[1]) : "agent"
             let what = desc.isEmpty ? (typ == "fork" ? "A fork" : "An agent") : (typ == "fork" ? "Fork" : "Agent") + " \u{201C}\(desc)\u{201D}"
             let tail = w.count > 2 ? String(w[2]) : ""
-            if tail == "kept" {
+            // where a level that the Kit replaced or left came from
+            let byCall = main.contains("(set in the call)"), byDefinition = main.contains("(set by its definition)")
+            func own(_ s: Substring) -> String {   // a level of the call's own: a level, or one step from the session's
+                s == "higher" ? "one step over the session's level" : s == "lower" ? "one step under the session's level" : level(s)
+            }
+            if tail == "kept" {   // older lines: the Kit kept a level that the call or the definition set
                 e.text = "\(what) keeps \(level(w.count > 3 ? w[3] : "")) effort"; e.routine = true
                 if !reason.isEmpty { e.detail.append(reason.prefix(1).uppercased() + reason.dropFirst() + ".") }
-            } else if typ == "fork", tail.contains("->") {
+            } else if tail == "replaced" {   // "… Explore replaced xhigh (set in the call) with low (1.9s) low - why | desc"
+                let old = w.count > 3 ? w[3] : ""
+                let new = w.firstIndex(of: "with").flatMap { $0 + 1 < w.count ? w[$0 + 1] : nil } ?? ""
+                let source = byDefinition ? "its definition" : "the call"
+                e.text = "\(what) set to \(level(new)) effort"
+                if !reason.isEmpty { e.detail.append("Why: " + reason) }
+                e.detail.append(old == new ? "The level of \(source) was \(level(old)) too." : "It replaces \(own(old)), the level of \(source).")
+                e.detail.append("Agent type: \(typ). It keeps this level until it finishes.")
+            } else if tail == "left" {   // "… Explore left at high (set in the call) - the session is on Manual | desc"
+                let lv = w.count > 4 ? w[4] : ""
+                e.text = levelWords[String(lv)] != nil ? "\(what) left at \(level(lv)) effort" : "\(what) left at the session's level"
+                e.routine = true
+                if !reason.isEmpty { e.detail.append("The Kit did not set it: " + reason + ".") }
+                e.detail.append(byCall ? "The call sets this level." : byDefinition ? "Its definition sets this level."
+                    : typ == "fork" ? "A fork runs at the session's level, also when that level changes."
+                    : "It runs at the session's level, also when that level changes.")
+            } else if typ == "fork", tail == "stopped" {   // "… fork stopped - start a briefed agent instead | desc"
+                e.text = "\(what) stopped"
+                e.detail.append("A fork runs at the session's level, so it cannot get a level for its own work.")
+                e.detail.append("Claude starts a new agent with a full brief in its place, and the Kit sets the level of that agent.")
+            } else if typ == "fork", tail.contains("->") {   // older lines: the Kit raised the session for a fork
                 let p = tail.split(separator: "-", omittingEmptySubsequences: false)
                 let to = level(p.last?.dropFirst() ?? "")
                 e.text = "Effort raised from \(level(p.first ?? "")) to \(to) so \(what.prefix(1).lowercased() + what.dropFirst()) starts at \(to)"
-                e.detail.append("A fork starts at the session's level and keeps it.")
+                e.detail.append("A fork runs at the session's level, also when that level changes. So the Kit does not set the session back.")
                 if !reason.isEmpty { e.detail.append("Why: " + reason) }
-            } else if typ == "fork" {
+            } else if typ == "fork" {   // older lines: a fork at the session's level
                 e.text = "\(what) starts at \(level(w.count > 3 ? w[3] : "")) effort, the session's level"; e.routine = true
-                if !reason.isEmpty { e.detail.append("It needs: " + reason) }
+                let needs = level(w.count > 5 ? w[5] : "")
+                if let r = reason.range(of: "not raised now: ") {
+                    e.detail.append("It needs \(needs), but the Kit did not raise the level now. " + sentence(reason[r.upperBound...]))
+                } else if !reason.isEmpty { e.detail.append("It needs \(needs): " + reason) }
+                e.detail.append("A fork runs at the session's level, also when that level changes.")
             } else {
                 e.text = "\(what) set to \(level(tail.replacingOccurrences(of: "->", with: ""))) effort"
                 if !reason.isEmpty { e.detail.append("Why: " + reason) }
@@ -315,18 +440,153 @@ enum Events {
             e.text = rest.contains("usage limit") ? "Effort not checked: at the usage limit" : "Effort not set: not a Remote Control session"
         case "paused":
             e.kind = .effort; e.text = "Auto effort is off"; e.routine = true
+        case "halt":   // effort-hook.py halt_copies(): the Mac shuts down
+            e.kind = .restart; e.routine = true
+            e.text = "The Mac shuts down, so the Kit stopped its sessions without archiving them"
         case "wake", "start", "reattach", "move", "handover", "standdown":
             e.kind = .restart
             who(first); named(rest)
             switch tag {
             case "wake": e.text = "Stopped while not archived, so the Kit started it again"
             case "start": e.text = "Had stopped, so the Kit started it again"
-            case "reattach": e.text = "Unarchived, so the Kit started it on the same link"
-                e.detail = ["The server does not start a session that was archived. The Kit runs it on its own, and it answers the messages sent after it was unarchived."]
-            case "move": e.text = "Moved to a new link, and the old entry archived"; e.level = .warn
-                e.detail = ["Claude Code could not keep its old link. Its Routines moved with it."]
-            case "handover": e.text = "The server runs it again, so the Kit closed its own copy"
+            case "reattach":
+                if rest.contains("wakes did not start it") {
+                    e.text = "The server did not start it, so the Kit started it on the same link"
+                    e.detail = ["The Kit asked the server to start it, and the server did not. The Kit runs it on its own, and it answers the messages sent while it was stopped."]
+                } else {
+                    e.text = "Unarchived, so the Kit started it on the same link"
+                    e.detail = ["The server does not start a session that was archived. The Kit runs it on its own, and it answers the messages sent after it was unarchived."]
+                }
+            case "move": e.text = "Moved to a new link; the old entry stays in your list"; e.level = .warn
+                e.detail = ["Claude Code could not keep its old link. Its Routines moved with it. The old entry has \"(old link)\" after its name; archive it in the Claude app when you want."]
+            case "handover", "standdown":
+                let other = tag == "handover" ? "The server runs it again" : "Taken over in another place"
+                if rest.contains("\" waits: ") {
+                    // "handover cse_… "Name" waits: the server runs it now, but the Kit's copy still works (<what>); the Kit waits …"
+                    e.text = "\(other), but the Kit's copy still works, so the Kit waits to close it"
+                    if let a = rest.range(of: "still works ("), let b = rest.range(of: "); the Kit waits", range: a.upperBound..<rest.endIndex) {
+                        let what = rest[a.upperBound..<b.lowerBound]
+                            .replacingOccurrences(of: #"\b[A-Za-z0-9]{8,} (?=")"#, with: "", options: .regularExpression)
+                            .replacingOccurrences(of: #""([^"]*)""#, with: "\u{201C}$1\u{201D}", options: .regularExpression)
+                        e.detail.append("Still at work: \(what).")
+                    }
+                    e.detail.append("The server's copy can fail as it starts, so the Kit waits 30 seconds at most. Then it closes its own copy, and a prompt from the Kit that has no answer goes again.")
+                } else {
+                    e.text = "\(other), so the Kit closed its own copy"
+                    if tag == "standdown" { e.level = .warn }
+                    if let r = rest.range(of: #"after it waited (\d+) seconds"#, options: .regularExpression) {
+                        let n = rest[r].filter(\.isNumber)
+                        e.detail.append("It waited \(n) seconds first, as the server's copy can fail as it starts.")
+                    }
+                }
             default: e.text = "Taken over in another place, so the Kit closed its own copy"; e.level = .warn
+            }
+        case "prompt":   // a prompt the Kit typed into its own copy of a session, until the session answers it
+            // (effort-hook.py confirm_typed(), lose_typed(); wait.py redeliver(), tell_typed()):
+            // "prompt lost   cse_… "Name" the copy that received the prompt the Kit typed in at 1:16 PM (same work) ended …"
+            if words.count > 1 { who(words[1]) }
+            named(rest)
+            let (main, prompt) = rest.range(of: " | ").map { (String(rest[..<$0.lowerBound]), String(rest[$0.upperBound...])) } ?? (rest, "")
+            let source = main.range(of: #"\((same work|a wait|new messages|the Kit)\)"#, options: .regularExpression)
+                .map { String(main[$0].dropFirst().dropLast()) } ?? "the Kit"
+            e.kind = source == "same work" ? .same : source == "the Kit" ? .restart : .wait
+            let from = ["same work": "a prompt you sent here from another session (Send to)", "a wait": "a wait that ended",
+                        "new messages": "new messages that came in"][source] ?? "the Kit's own message"
+            let at = main.range(of: #"\d{1,2}:\d\d [AP]M"#, options: .regularExpression).map { String(main[$0]) }
+            let tries = main.range(of: #"try \d of \d"#, options: .regularExpression).map { String(main[$0]) }
+            func after(_ mark: String) -> String? { main.range(of: mark).map { String(main[$0.upperBound...]) } }
+            switch String(first) {
+            case "in":
+                e.text = tries == nil ? "Answered the prompt the Kit typed in" : "Answered the prompt the Kit typed in again"
+                e.routine = tries == nil
+                e.detail.append("The Kit typed it in" + (at.map { " at \($0)" } ?? "") + ", for \(from).")
+            case "lost":
+                e.level = .warn
+                e.text = "The copy that received a prompt ended before it answered"
+                if let why = after("ended before it answered: ")?.components(separatedBy: "; ").first {
+                    e.detail.append("Why: " + why + ".")
+                }
+                e.detail.append("The Kit typed it in" + (at.map { " at \($0)" } ?? "") + ", for \(from).")
+                e.detail.append(main.contains("the Kit tells you") ? "It does not go again: the Kit tells you, with its text."
+                                : "The Kit types it in again in the copy that runs the session next.")
+            case "again":
+                e.text = "Typed a prompt in again"
+                e.detail.append("It first went in" + (at.map { " at \($0)" } ?? "") + ", for \(from), and had no answer." + (tries.map { " This was \($0)." } ?? ""))
+            case "waits":
+                e.text = "A prompt waits to go in again"
+                if let why = after("could not start it to type a prompt in again: ") {
+                    e.level = .warn
+                    e.detail.append("The Kit could not start the session: " + (why.components(separatedBy: "; ").first ?? why) + ". It tries again each minute.")
+                } else {
+                    e.detail.append(main.contains("agents") ? "It goes when the session's agents and background commands end."
+                                    : "It goes when the session's turn ends.")
+                }
+            case "failed":
+                e.kind = .problem; e.level = .error
+                e.text = "A prompt did not go in"
+                if let why = after("did not go in: ")?.components(separatedBy: "; ").first { e.detail.append("Why: " + why + ".") }
+                e.detail.append("The Kit typed it in" + (at.map { " at \($0)" } ?? "") + ", for \(from).")
+                e.detail.append(main.contains("kept a message") ? "The Kit kept a message with its text on the session, in the Kit app."
+                                : "The Kit sent you a message with its text. Send it again in the session if you still need it.")
+            default:
+                e.text = "Prompt: " + rest.prefix(160)
+            }
+            promptDetail(prompt)
+        case "work":   // what runs in a session's copy when the Kit would end it (effort-hook.py running_work()): a
+            // bring-back that waits for it (defer, done), work the Kit ended (kill) and the session told (told).
+            // "work   kill cse_… "Name" handover: 1 agent (a1b2… "Build the page"); the session is told at its next prompt"
+            e.kind = .restart
+            if words.count > 1 { who(words[1]) }
+            named(rest)
+            var after = rest
+            if let q = quoted(rest), let r = rest.range(of: "\"\(q)\" ") { after = String(rest[r.upperBound...]) }
+            let action = String(after.prefix { $0 != " " && $0 != ":" })
+            var list = after.range(of: ": ").map { String(after[$0.upperBound...]) } ?? ""
+            list = list.components(separatedBy: "; ").first ?? list
+            // the agents' and commands' own ids mean nothing to a person: their descriptions stay
+            let plain = list.replacingOccurrences(of: #"\b[A-Za-z0-9]{8,} (?=")"#, with: "", options: .regularExpression)
+                .replacingOccurrences(of: #""([^"]*)""#, with: "\u{201C}$1\u{201D}", options: .regularExpression)
+            switch String(first) {
+            case "defer":
+                e.text = "Comes back when its work ends"
+                e.detail = ["Still at work: \(plain).",
+                            "Bringing it back would end them, so the Kit tries again each minute. It brings it back when they end, at most 2 hours later."]
+            case "kill":
+                e.level = .warn
+                switch action {
+                case "handover": e.text = "Work stopped: the server took it over"
+                    e.detail = ["The server started its own copy of the session, so the Kit ended the copy it ran, and the work in it."]
+                case "standdown": e.text = "Work stopped: taken over in another place"
+                    e.detail = ["The Kit's copy stood down, so the Kit ended it, and the work in it."]
+                case "archived": e.text = "Work stopped: archived"
+                    e.detail = ["The Kit ended its copy, and the work in it."]
+                case "halt": e.text = "Work stopped: the Mac shut down"
+                    e.detail = ["The Kit ended its copy before the Mac shut down, so the session was not archived."]
+                default: e.text = "Work stopped: brought back after 2 hours"
+                    e.detail = ["The Kit waited 2 hours for the work to end, then brought the session back for what it waited on."]
+                }
+                e.detail.insert("Stopped: \(plain).", at: 0)
+                e.detail.append(rest.contains("told in the Kit's message") ? "The Kit's message tells the session what stopped, with each one's id, so it can go on."
+                                : "The session gets a list of what stopped, with each one's id, at its next prompt, so it can go on.")
+            case "told":
+                e.text = "Told the session what work stopped"
+                e.detail = [after.contains("in the Kit's message") ? "In the message the Kit brought it back with." : "With its next prompt."]
+            case "done":
+                e.routine = true
+                e.text = "Its agents and background commands ended, so the Kit brings it back"
+            default:
+                e.text = "Work: " + rest.prefix(160)
+            }
+        case "trust":   // effort-hook.py trust_folder(): a session's folder trusted in Claude Code before the Kit starts it there
+            e.kind = .restart
+            if let r = rest.range(of: " could not be marked trusted") {
+                e.text = "Could not trust a session's folder in Claude Code"; e.level = .warn
+                e.detail = ["Folder: " + rest[..<r.lowerBound],
+                            "Claude Code can ask whether to trust it, and in the Kit's screen nobody can answer, so the session does not start."]
+            } else {
+                e.text = "Trusted a session's folder in Claude Code"; e.routine = true
+                e.detail = ["Folder: " + (rest.range(of: " trusted in Claude Code").map { rest[..<$0.lowerBound] } ?? Substring(rest)),
+                            "The session ran there before. Now it starts there without Claude Code's trust question."]
             }
         case "migrate":   // Move a session to Remote Control (migrate.py)
             e.kind = .restart
@@ -452,17 +712,21 @@ enum Events {
                 e.kind = .restart
                 let from = main.contains("(phone)") ? "the phone" : "the Kit window"
                 if main.contains(" brought back from the archive") && !main.contains("not brought back") {
-                    e.text = "Brought back from the archive, on the same link"
-                    e.detail = ["Asked from \(from). It came back with its whole conversation."]
+                    e.text = "Unarchived, on the same link"
+                    e.detail = ["Asked from \(from). It came back with its whole conversation, and nothing was sent to it."]
                 } else {
                     e.kind = .problem; e.level = .warn
-                    e.text = main.contains("not archived now") ? "Not brought back: it is not archived now"
-                        : main.contains("not on this Mac") ? "Not brought back: its conversation is not on this Mac"
+                    e.text = main.contains("not archived now") ? "Not unarchived: it is not archived now"
+                        : main.contains("not on this Mac") ? "Not unarchived: its conversation is not on this Mac"
                         : main.contains("was not back after") ? "Started from the archive, but the Claude app did not show it back"
-                        : "Did not come back from the archive"
+                        : "Not unarchived: it did not come back"
                     e.detail = ["Asked from \(from)."]
                     if main.contains("not archived now") { e.level = .info; e.kind = .restart }
                 }
+            } else if main.contains("the Kit kept one in the Kit app") || main.contains(" kept the message from the Kit") {
+                e.text = main.contains("did not come back") ? "It could not come back; the Kit kept its message here"
+                                                            : "It sent no message after coming back; the Kit kept one here"
+                e.detail = ["Alerts are off, so nothing was sent. The message is on the session's panel on the Sessions page."]
             } else if main.contains(" brought ") { e.text = "Brought back: the wait ended" }
             else if main.contains(" cancelled") { e.text = "Wait cancelled" }
             else if main.contains("checked:") {
@@ -475,8 +739,309 @@ enum Events {
                 if let q = quoted(x) { x = x.replacingOccurrences(of: "\"\(q)\" ", with: "") }
                 e.text = x.prefix(1).uppercased() + x.dropFirst()
             }
+        case "watch":   // the reply watch (watch.py), and the working rules' reply wait check
+            e.kind = .wait
+            named(rest)   // the session's name in quotes; its id in the line is cut short, as in a wait line
+            let after = rest.firstIndex(of: ":").map { String(rest[rest.index(after: $0)...]).trimmingCharacters(in: .whitespaces) } ?? ""
+            // The check of a broad match (a new message on a channel that carries other work too):
+            // "skip|checked <cse> "<name>" <from>: [not] about this session's work: <first words> | <why>"
+            func checkDetail(_ marker: String) {
+                let (main, _, why) = split(rest)
+                guard let r = main.range(of: marker) else { return }
+                let head = main[..<r.lowerBound]
+                if let q = quoted(String(head)), let end = head.range(of: "\"\(q)\"") {
+                    let from = head[end.upperBound...].trimmingCharacters(in: .whitespaces)
+                    if !from.isEmpty { e.detail.append("From: " + from + ".") }
+                }
+                let words = main[r.upperBound...].trimmingCharacters(in: .whitespaces)
+                if !words.isEmpty { e.detail.append("Message: \u{201C}" + words.prefix(160) + "\u{201D}") }
+                if !why.isEmpty { e.detail.append("Why: " + why.prefix(200)) }
+            }
+            if rest.hasPrefix("replied ") {   // the person's own reply where the session watches or waits
+                ownReply(rest, &e)
+            } else if rest.hasPrefix("told ") && rest.contains(" of your reply ") {
+                e.routine = true
+                let inMessage = rest.hasSuffix(", in the Kit's message")
+                e.text = inMessage ? "Told of your reply, in the Kit's message" : "Told of your reply, with its next prompt"
+                if let r = rest.range(of: " of your reply ") {
+                    var place = String(rest[r.upperBound...])
+                    if let c = place.range(of: ", ", options: .backwards) { place = String(place[..<c.lowerBound]) }
+                    let words = Events.placeWords(place)
+                    if !words.isEmpty { e.detail.append("Where: " + words + ".") }
+                }
+                e.detail.append("No alert, and no message to anyone.")
+            } else if rest.contains(" not watched: archived with no wait") {
+                // an archived session with no open wait: the watch reads nothing for it (watch.py not_watched())
+                e.routine = true
+                e.text = "Not watched: it is archived and waits on no one"
+                e.detail.append("Answers to it do not bring it back. A session that waits on someone else is watched.")
+            } else if rest.contains(" not told of ") && rest.contains(": archived with no wait") {
+                e.text = "Not brought back: it is archived and waits on no one"
+                if let r = rest.range(of: ": archived with no wait: ") {
+                    e.detail.append("Messages: " + rest[r.upperBound...].prefix(300))
+                }
+                e.detail.append("Answers to it do not bring it back. A session that waits on someone else is watched.")
+            } else if rest.hasPrefix("skip ") && rest.contains(" you in Chat: not about this session's work: ") {
+                e.text = "Your Chat post was about other work, so the session was not told"
+                let (main, _, why) = split(rest)
+                if let r = main.range(of: ": not about this session's work: ") {
+                    let words = main[r.upperBound...].trimmingCharacters(in: .whitespaces)
+                    if !words.isEmpty { e.detail.append("You wrote: \u{201C}" + words.prefix(160) + "\u{201D}") }
+                }
+                if !why.isEmpty { e.detail.append("Why: " + why.prefix(200)) }
+                e.detail.append("The reply watch asked Haiku, because your post was in a Chat space the session posted in, not in the thread of its post.")
+            } else if rest.hasPrefix("checked ") && rest.contains(" you in Chat: about this session's work: ") {
+                e.kind = .check; e.routine = true
+                e.text = "Your Chat post is about its work"
+                checkDetail(": about this session's work: ")
+            } else if rest.hasPrefix("skip ") && rest.contains(": not about this session's work: ") {
+                e.text = "Not brought back: a new message was about other work"
+                checkDetail(": not about this session's work: ")
+                e.detail.append("The reply watch asked Haiku, because mail from this sender or a post in this Chat space can be about other work.")
+            } else if rest.hasPrefix("checked ") && rest.contains(": about this session's work: ") {
+                e.kind = .check; e.routine = true
+                e.text = "A new message is about its work"
+                checkDetail(": about this session's work: ")
+            } else if rest.contains(" could not check a message (") {
+                e.kind = .problem; e.level = .warn
+                e.text = "The reply watch could not check a message, so it brought the session back"
+                e.detail.append(String(rest.prefix(300)))
+            } else if rest.contains(" waits for the usage hold to end before the check") {
+                e.routine = true; e.text = "New messages wait for the usage hold to end before their check"
+            } else if rest.contains(" brought back for ") {
+                e.kind = .restart
+                e.text = "Brought back: new messages came in from someone it contacted"
+                if !after.isEmpty { e.detail.append("Messages: " + after.prefix(300)) }
+            } else if rest.contains(" would come back (dry)") {
+                e.routine = true; e.text = "Would bring it back for new messages (test run)"
+            } else if rest.contains(" is in a turn;") {
+                e.routine = true; e.text = "New messages came in; it comes back when its turn ends"
+            } else if rest.contains("the Kit kept the message in the Kit app") {
+                e.text = "New messages came in, but it could not come back; the Kit kept a message on the session"
+            } else if rest.contains("the Kit sent you the message") {
+                e.level = .warn; e.text = "New messages came in, but it could not come back; the Kit sent you a message"
+            } else if rest.contains(" could not come back") || rest.contains(" message failed") || rest.hasPrefix("could not read a step") {
+                e.kind = .problem; e.level = .warn; e.text = "The reply watch could not bring it back"
+                e.detail.append(String(rest.prefix(300)))
+            } else if rest.contains(" with no reply wait") {
+                e.kind = .check; who(first)
+                e.text = "Contacted someone and set no wait for the answer"
+                e.detail = [String(rest.dropFirst(first.count + 1).prefix(200)), "The session gets a note with its next prompt."]
+            } else if rest.contains(" read failed: ") {
+                e.kind = .problem; e.level = .warn
+                e.text = "The reply watch could not read " + String(first).trimmingCharacters(in: CharacterSet(charactersIn: ":"))
+                e.detail.append(after.isEmpty ? String(rest.prefix(300)) : String(rest[rest.range(of: " read failed: ")!.upperBound...].prefix(300)))
+            } else if rest.contains(" read (") {
+                e.kind = .check
+                e.routine = !rest.contains(" for a session") || rest.contains(", 0 for a session")
+                e.text = "Reply watch read " + String(first) + ": " + after
+            } else if rest.contains("cannot read this mailbox") {
+                e.kind = .check; e.level = .warn
+                e.text = "The reply watch cannot read " + String(first).trimmingCharacters(in: CharacterSet(charactersIn: ":"))
+                e.detail.append(String(rest.prefix(300)))
+            } else {
+                e.text = "Reply watch: " + rest.prefix(160)
+            }
+        case "same":   // One session for the same work (same-work.py): a new session's first prompt, the question, the answer
+            e.kind = .same
+            var body = rest
+            if first.hasPrefix("cse_") || first.hasPrefix("session_") { who(first); body = String(rest.dropFirst(first.count + 1)) }
+            // a line about the open session the prompt goes to: "<cse> "<name>" got the first prompt of <cse>…"
+            if body.hasPrefix("\""), let q = quoted(body) {
+                e.name = e.name ?? q; e.session = e.session ?? names.cseByName[q]
+                body = String(body.dropFirst(q.count + 2)).trimmingCharacters(in: .whitespaces)
+            }
+            let fromName: String? = body.range(of: #" of (cse|session)_[A-Za-z0-9]+"#, options: .regularExpression)
+                .flatMap { names.resolve(String(body[$0].dropFirst(4))).name }
+            let from = fromName.map { "From the new session \u{201C}\($0)\u{201D}." }
+            let dry = body.hasSuffix(" (dry: nothing sent)")
+            var main = body, prompt = ""
+            if let r = body.range(of: " | ") { main = String(body[..<r.lowerBound]); prompt = String(body[r.upperBound...]) }
+            func after(_ mark: String) -> String? { main.range(of: mark).map { String(main[$0.upperBound...]) } }
+            if main.hasPrefix("asks: ") {
+                let t = quoted(main) ?? "another session"
+                e.text = "Same work as \u{201C}\(t)\u{201D}: Claude asks where the prompt goes"
+                if let s = main.range(of: "\", started "), let end = main.range(of: " (", range: s.upperBound..<main.endIndex) {
+                    e.detail.append("\u{201C}\(t)\u{201D} started " + main[s.upperBound..<end.lowerBound] + ". The question offers Send to and Keep here.")
+                }
+                if let r = main.range(of: "s) - ") { e.detail.append("Why: " + main[r.upperBound...] + ".") }
+            } else if main.hasPrefix("no match among ") {
+                e.routine = true; e.text = "Same work check: no open session does this work"
+                if let n = main.split(separator: " ").dropFirst(3).first { e.detail.append("Compared with \(n) open session\(n == "1" ? "" : "s").") }
+                if let r = main.range(of: "s) - ") { e.detail.append("Why: " + main[r.upperBound...] + ".") }
+            } else if let why = after("no match: ") {
+                e.routine = true; e.text = "Same work check: no other open session to compare"
+                e.detail.append(why.prefix(1).uppercased() + why.dropFirst() + ".")
+            } else if let why = after("not checked: ") {
+                e.routine = true; e.text = "Same work check skipped"
+                e.detail.append(why.prefix(1).uppercased() + why.dropFirst() + ".")
+            } else if let why = after("check failed: ") {
+                e.kind = .problem; e.level = .warn; e.text = "The same work check could not run"
+                e.detail.append(String(why.prefix(300)))
+            } else if main.hasPrefix("keeps its first prompt here") {
+                e.text = "The prompt stays here: Keep here" + (quoted(main).map { ", not \u{201C}\($0)\u{201D}" } ?? "")
+            } else if main.hasPrefix("answered the same work question") {
+                e.text = "The same work question got another answer; nothing was sent"
+                if let a = after("sends nothing: ") { e.detail.append("Answer: \u{201C}" + a + "\u{201D}") }
+            } else if main.hasPrefix("got the first prompt of ") {
+                e.routine = dry
+                e.text = (main.contains(", which waited ") ? "Got a new session's first prompt after its turn ended"
+                          : "Got a new session's first prompt (Send to)") + (dry ? " (test run)" : "")
+                if let w = after(", which waited ") { e.detail.append("It waited " + w.replacingOccurrences(of: " (dry: nothing sent)", with: "") + ".") }
+                e.detail.append("It runs here as the person's own message.")
+            } else if main.hasPrefix("gets the first prompt of ") {
+                if let why = after("it could not start now: ") {
+                    e.level = .warn; e.text = "A new session's first prompt waits: this session could not start"
+                    e.detail.append(why.prefix(1).uppercased() + why.dropFirst() + ". The Kit tries again each minute.")
+                } else {
+                    e.text = "A new session's first prompt waits for the turn to end"
+                }
+            } else if main.hasPrefix("could not start for the first prompt of ") {
+                e.level = .warn; e.text = "A new session's first prompt waits: this session could not start"
+                if let r = main.range(of: #"_[A-Za-z0-9]+: "#, options: .regularExpression) { e.detail.append(String(main[r.upperBound...])) }
+            } else if main.hasPrefix("could not get the first prompt of ") || main.hasPrefix("never got the first prompt of ") {
+                e.kind = .problem; e.level = .warn
+                e.text = main.hasPrefix("never") ? "A new session's first prompt never went" : "A new session's first prompt could not go"
+                if let r = main.range(of: #"_[A-Za-z0-9]+: "#, options: .regularExpression) { e.detail.append(String(main[r.upperBound...])) }
+            } else {
+                e.kind = .problem; e.level = .warn; e.text = "The same work check failed"
+                e.detail.append(String(rest.prefix(300)))
+            }
+            if let from, e.text.contains("new session") { e.detail.append(from) }
+            promptDetail(prompt)
+        case "checkin":   // the progress check-ins (checkin.py): a note on a session's long work, shown in the Kit app;
+                          // and the check-in timer in the session (checkin-timer.py), named by its cse or conversation id
+            e.kind = .wait
+            if first.hasPrefix("cse_") || first.count == 36 { who(first) }
+            named(rest)
+            var after = rest
+            if let q = quoted(rest), let r = rest.range(of: "\"\(q)\" ") { after = String(rest[r.upperBound...]) }
+            // "<status> | <subject> | <note>"; the status is "shown in the Kit", then "; no summary (…)" when it applies,
+            // or "written (dry)". Lines from before the check-in timer can add "; in the chat", "; would go in the chat"
+            // (dry) or "; not in the chat: <why>". Lines from before check-ins stayed in the Kit app say "sent by …",
+            // "would send (dry)" or "not sent (…)", with "; not by …"
+            let fields = after.components(separatedBy: " | ")
+            let items = fields[0].components(separatedBy: "; ")
+            let subject = fields.count > 1 ? fields[1] : ""
+            let note = fields.count > 2 ? fields[2...].joined(separator: " | ") : ""
+            if items[0].hasPrefix("timer ") {
+                // the check-in timer in the session (checkin-timer.py): "timer <what> [<job>] | <detail>"
+                let w = items[0].dropFirst(6).split(separator: " ", maxSplits: 1).map(String.init)
+                let what = w.first ?? "", job = w.count > 1 ? w[1] : ""
+                let detail = fields.count > 1 ? fields[1...].joined(separator: " | ") : ""
+                e.routine = true
+                switch what {
+                case "asked":
+                    e.text = "Check-in timer asked for"
+                    e.detail = ["Work runs in the background (\(detail)), so the Kit asked the session to set its check-in timer."]
+                case "set":
+                    e.text = "Check-in timer set"
+                    e.detail = ["The session set its check-in timer, job \(job): \(detail)."]
+                case "check-in":
+                    e.routine = false
+                    e.text = "Check-in in the session's chat"
+                    if detail.hasPrefix("no work runs") {
+                        e.detail = ["The Kit saw no agent or background command at work, so it told the session to delete the timer."]
+                    } else if detail.hasPrefix("check-ins in the session are off") {
+                        e.detail = ["Check-ins in the session are off, so the Kit told the session to delete the timer."]
+                    } else if detail.hasPrefix("could not read its work") {
+                        e.level = .warn
+                        e.detail = ["The Kit " + detail + ". The session answers from what it knows."]
+                    } else {
+                        e.detail = ["What runs: \(detail). The Kit gave the session this list for its answer of one or two lines."]
+                    }
+                case "reminder":
+                    e.text = "Check-in timer: the Kit told the session to delete it"
+                    e.detail = [detail.hasPrefix("check-ins in the session are off")
+                                ? "Check-ins in the session are off." : "The timer was still set, and no agent or background command was at work."]
+                case "ended":
+                    e.text = "Check-in timer deleted"
+                    e.detail = ["The session deleted its check-in timer, job \(job)."]
+                case "second":
+                    e.text = "A second check-in timer: the Kit told the session to delete it"
+                    e.detail = [detail.prefix(1).uppercased() + detail.dropFirst() + "."]
+                case "error:":
+                    e.kind = .problem; e.level = .warn; e.routine = false
+                    e.text = "The check-in timer hook failed"
+                    e.detail = [String(items[0].dropFirst(13).prefix(300))]
+                default:
+                    e.text = "Check-in timer: " + what
+                }
+                break
+            }
+            if !note.isEmpty { e.detail.append("\u{201C}" + note + "\u{201D}") }
+            var inChat = false
+            for x in items.dropFirst() {
+                if x.hasPrefix("not by ") { e.level = .warn; e.detail.append("Not sent by " + x.dropFirst(7) + ".") }
+                else if x.hasPrefix("no summary") { e.detail.append("Haiku gave no summary" + x.dropFirst(10) + ", so the note gives the count of steps.") }
+                else if x == "in the chat" {
+                    inChat = true
+                    e.detail.append("The Kit typed it into the session as a prompt, and the session answers it in its chat.")
+                } else if x == "would go in the chat" {
+                    e.detail.append("Test run: it would go in the session's chat, and nothing was typed.")
+                } else if x.hasPrefix("not in the chat: ") {
+                    let why = String(x.dropFirst(17))
+                    e.detail.append("Not in the chat: " + why + (why.hasSuffix(".") ? "" : "."))
+                    if why.hasPrefix("the Kit could not type") { e.level = .warn }
+                }
+            }
+            if items[0].hasPrefix("shown") {
+                e.text = (inChat ? "Progress check-in, also in the chat" : "Progress check-in") + (subject.isEmpty ? "" : ": " + subject)
+            } else if items[0].hasPrefix("written (dry)") {
+                e.routine = true; e.text = "Progress check-in written, not kept (test run)" + (subject.isEmpty ? "" : ": " + subject)
+            } else if items[0].hasPrefix("sent by ") {
+                e.text = "Progress check-in sent by " + items[0].dropFirst(8) + (subject.isEmpty ? "" : ": " + subject)
+            } else if items[0].hasPrefix("would send") {
+                e.routine = true; e.text = "Progress check-in written, not sent (test run)" + (subject.isEmpty ? "" : ": " + subject)
+            } else if items[0].hasPrefix("not sent") {
+                e.level = .warn
+                e.text = "Progress check-in not sent" + (subject.isEmpty ? "" : ": " + subject)
+                if let r = items[0].range(of: "not sent (") { e.detail.insert(String(items[0][r.upperBound...].dropLast()), at: 0) }
+                else if let r = items[0].range(of: "not sent: ") { e.text = "Progress check-in not sent: " + items[0][r.upperBound...] }
+            } else if items[0].hasPrefix("skipped: ") {
+                e.routine = true; e.text = "Progress check-in skipped: " + items[0].dropFirst(9)
+            } else if items[0].hasPrefix("work ended") {
+                e.routine = true
+                e.text = "Long work ended" + items[0].dropFirst(10) + (items.count > 1 ? "; " + items[1] : "")
+            } else {
+                e.kind = .problem; e.level = .warn
+                e.text = "A progress check-in failed"
+                e.detail.append(String(after.prefix(300)))
+            }
+        case "notify" where rest.hasPrefix("alerts on for ") || rest.hasPrefix("alerts off for "):
+            // "alerts off for cse_… "Order page" (window)": the person turned a session's alerts off or on (Alerts.set)
+            let on = rest.hasPrefix("alerts on")
+            if let id = words.dropFirst(3).first { who(id) }
+            named(rest)
+            e.kind = .wait
+            e.text = on ? "Alerts turned on" : "Alerts turned off"
+            e.detail.append((rest.hasSuffix("(phone)") ? "From your phone. " : "From the Kit window. ")
+                            + (on ? "It reaches you the ways set in Reach me by." : "Nothing about it goes out; its messages are kept on the session."))
+        case "notify" where rest.hasPrefix("alerts of each session are off unless turned on"):
+            // once, after the update (Alerts.migrate): "… unless turned on: kept 1 turned off and 1 turned on by hand"
+            e.kind = .wait
+            e.routine = true
+            e.text = "Alerts of each session are off until you turn them on"
+            if let r = rest.range(of: ": kept ") {
+                e.detail = ["Your choices stay: kept " + rest[r.upperBound...] + ". Every other session's alerts are off."]
+            }
         case "notify":
             e.kind = .wait
+            // kept in the Kit app (notify.py keep_in_kit()): "<name> kept <id>: <why> | <subject>"
+            if let k = rest.range(of: #" kept [0-9a-f]{12}: "#, options: .regularExpression) {
+                let title = String(rest[..<k.lowerBound]), id = String(rest[k].dropFirst(6).prefix(12))
+                let tail = rest[k.upperBound...]
+                let why = tail.range(of: " | ").map { String(tail[..<$0.lowerBound]) } ?? String(tail)
+                let subject = tail.range(of: " | ").map { String(tail[$0.upperBound...]) } ?? ""
+                if title != "-" { e.name = title; e.session = names.cseByName[title] }
+                let m = Kept.find(id)
+                if let m, !m.cse.isEmpty { e.session = m.cse }
+                e.text = "Message kept in the Kit, not sent" + (subject.isEmpty ? "" : ": " + (m?.subject ?? subject))
+                e.detail = ["Not sent: \(why). It is on the session's panel on the Sessions page."]
+                if let m, !m.body.isEmpty { e.detail.append("\u{201C}" + m.body.replacingOccurrences(of: "\n\n", with: " ") + "\u{201D}") }
+                if why.contains("no way") { e.level = .warn }
+                break
+            }
             let (main, _, subject) = split(rest)
             let ok = main.contains(" ok")
             let way = ["email", "chat", "text", "push", "app", "notice"].first { main.lowercased().contains(" \($0) ") } ?? ""
@@ -502,12 +1067,28 @@ enum Events {
             } else if rest.hasPrefix("waiting notice: ") {
                 let q = String(rest.dropFirst(16)); e.name = q; e.session = names.cseByName[q]
                 e.kind = .wait; e.text = "Notice: it has waited on you for 10 minutes"
-            } else if rest.hasPrefix("waiting notice skipped: ") {
-                // "waiting notice skipped: Order page login: it sent a Reach me by message in the last 30 min"
-                let body = rest.dropFirst(24)
-                let q = body.range(of: ": it sent").map { String(body[..<$0.lowerBound]) } ?? String(body)
+            } else if rest.hasPrefix("waiting notice skipped: "), rest.hasSuffix(": alerts are off") {
+                // "waiting notice skipped: Order page login: alerts are off"
+                let q = String(rest.dropFirst(24).dropLast(16))
                 e.name = q; e.session = names.cseByName[q]
-                e.kind = .wait; e.text = "No reminder: it sent you a Reach me by message in the last 30 minutes"
+                e.kind = .wait; e.text = "No reminder: alerts are off"
+                e.detail = ["It has waited on you for 10 minutes. It shows under Needs you on the Sessions page."]
+            } else if rest.hasPrefix("notice not shown, alerts are off: ") {
+                // "notice not shown, alerts are off: <title> | <body>": the Kit's own notice (Updater.post)
+                let x = rest.dropFirst(34)
+                let r = x.range(of: " | ")
+                e.text = "Notice not shown, alerts are off: " + (r.map { String(x[..<$0.lowerBound]) } ?? String(x))
+                if let r { e.detail = [String(x[r.upperBound...])] }
+            } else if rest.hasPrefix("waiting notice skipped: ") {
+                // "waiting notice skipped: Order page login: it sent a Reach me by message in the last 30 min", or
+                // "…: its alerts are off"
+                let body = rest.dropFirst(24)
+                let off = body.hasSuffix(": its alerts are off")
+                let q = (body.range(of: ": it sent") ?? body.range(of: ": its alerts are off")).map { String(body[..<$0.lowerBound]) } ?? String(body)
+                e.name = q; e.session = names.cseByName[q]
+                e.kind = .wait
+                e.text = off ? "No reminder: its alerts are off" : "No reminder: it sent you a Reach me by message in the last 30 minutes"
+                if off { e.detail = ["It has waited on you for 10 minutes. It shows under Needs you on the Sessions page."] }
             } else if rest.hasPrefix("window:") || tag == "window" || rest.hasPrefix("what's new") {
                 e.routine = true
                 e.text = tag == "window" ? rest.replacingOccurrences(of: "Claude window: ", with: "Claude window in Chrome ") : rest.prefix(1).uppercased() + rest.dropFirst()
@@ -557,8 +1138,9 @@ enum Events {
                 let asker = parts.first ?? "", reason = parts.count > 1 ? parts[1] : "", said = parts.count > 2 ? parts[2...].joined(separator: ": ") : ""
                 if head.count > 1, head[1] != "-" { who(head[1]) }
                 e.text = "From the phone: " + (said.isEmpty ? "the Kit did not run it" : said)
-                let asked = ["bring_back": "Bring it back now", "stop_waits": "Stop waiting", "set_level": "an effort level",
-                             "set_auto": "Auto effort", "set_limit": "At the usage limit", "unarchive": "Bring it back, from Archived"][String(head.first ?? "")]
+                let asked = ["bring_back": "Bring it back now", "stop_waits": "Stop watching", "set_level": "an effort level",
+                             "set_auto": "Auto effort", "set_limit": "At the usage limit", "set_alerts": "Alerts",
+                             "unarchive": "Unarchive"][String(head.first ?? "")]
                 e.detail = ["Asked by \(asker)" + (asked.map { ", with \($0)" } ?? "") + "."]
                 if reason == "bad" { e.level = .warn }
             } else if rest.hasPrefix("linked to ") {
@@ -708,32 +1290,68 @@ struct EventsPage: View {
     }
 }
 
+/// The Events page's filters: Kind, Session, Problems only, Routine checks and its own filter of words, which looks in
+/// the events (the top bar's search finds sessions). One row when the page is wide enough, else two.
 struct EventFilters: View {
     @ObservedObject var model: KitModel
     var body: some View {
-        HStack(spacing: 10) {
-            Picker("Kind", selection: $model.eventKind) {
-                Text("All kinds").tag(KitEvent.Kind?.none)
-                ForEach(KitEvent.Kind.allCases, id: \.self) { k in Label(k.title, systemImage: k.icon).tag(KitEvent.Kind?.some(k)) }
-            }
-            .fixedSize()
-            Picker("Session", selection: $model.eventSession) {
-                Text("All sessions").tag(String?.none)
-                ForEach(model.eventSessionNames, id: \.self) { Text($0).tag(String?.some($0)) }
-            }
-            .frame(maxWidth: K.z(260))
-            Toggle("Problems only", isOn: $model.eventProblems).toggleStyle(.checkbox)
-            Toggle("Routine checks", isOn: $model.eventRoutine).toggleStyle(.checkbox)
-                .help("Checks that run all the time and change nothing, such as a reply check that passed")
-            Spacer()
-            if model.eventFiltered {
-                Button("Clear filters") { model.clearEventFilters() }.buttonStyle(.link)
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 10) { kind; session; checks; words; Spacer(minLength: 0); clear }
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(spacing: 10) { kind; session; Spacer(minLength: 0); clear }
+                HStack(spacing: 10) { checks; words; Spacer(minLength: 0) }
             }
         }
         .font(K.font(13))
         .controlSize(K.control)
         .padding(.horizontal, K.z(20))
         .padding(.vertical, K.z(10))
+    }
+
+    var kind: some View {
+        Picker("Kind", selection: $model.eventKind) {
+            Text("All kinds").tag(KitEvent.Kind?.none)
+            ForEach(KitEvent.Kind.allCases, id: \.self) { k in Label(k.title, systemImage: k.icon).tag(KitEvent.Kind?.some(k)) }
+        }
+        .fixedSize()
+    }
+
+    var session: some View {
+        Picker("Session", selection: $model.eventSession) {
+            Text("All sessions").tag(String?.none)
+            ForEach(model.eventSessionNames, id: \.self) { Text($0).tag(String?.some($0)) }
+        }
+        .frame(minWidth: K.z(140), idealWidth: K.z(180), maxWidth: K.z(260), alignment: .leading)
+    }
+
+    @ViewBuilder var checks: some View {
+        Toggle("Problems only", isOn: $model.eventProblems).toggleStyle(.checkbox).fixedSize()
+        Toggle("Routine checks", isOn: $model.eventRoutine).toggleStyle(.checkbox).fixedSize()
+            .help("Checks that run all the time and change nothing, such as a reply check that passed")
+    }
+
+    /// Words in the events: a filter of this list, not the top bar's search, which finds sessions.
+    var words: some View {
+        HStack(spacing: 5) {
+            Image(systemName: "line.3.horizontal.decrease").foregroundColor(K.steel)
+            TextField("Filter events", text: $model.eventSearch).textFieldStyle(.plain).font(K.font(13))
+                .accessibilityLabel("Filter events by words")
+            if !model.eventSearch.isEmpty {
+                Button { model.eventSearch = "" } label: { Image(systemName: "xmark.circle.fill").foregroundColor(K.steel) }
+                    .buttonStyle(.plain).accessibilityLabel("Clear the filter")
+            }
+        }
+        .padding(.horizontal, 8)
+        .frame(width: K.z(170), height: K.z(26))
+        .background(K.card, in: RoundedRectangle(cornerRadius: 6))
+        .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(K.gray))
+        .help("Shows only the events with these words. The search at the top finds sessions.")
+    }
+
+    @ViewBuilder var clear: some View {
+        if model.eventFiltered {
+            Button("Clear filters") { model.clearEventFilters() }.buttonStyle(.link).fixedSize()
+        }
     }
 }
 
