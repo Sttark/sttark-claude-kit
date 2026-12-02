@@ -170,7 +170,7 @@ def plausible(value):
 
 
 TEMPLATE_NAMES = ('.env.example', '.env.sample', '.env.template')   # .env files with no values: their contents are scanned, their names are not flagged
-TEMPLATE_LINE = re.compile(r'^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_.\-]*)\s*=\s*(.*?)\s*$')
+TEMPLATE_LINE = re.compile(r'^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_.\-]*)\s*=(.*)$')   # no lazy group before \s*$: a line of spaces cannot make it slow
 SECRET_NAME = re.compile(r'password|passwd|secret|token|key', re.I)
 PUBLIC_NAME = re.compile(r'public|publishable', re.I)   # a public key, a publishable key: public on purpose
 NOT_A_VALUE = re.compile(r'<[^>]*>|\$\{[^}]*\}|\$\w+|\{\{.*\}\}|x{3,}.*|[\W_]+', re.I)   # <...>, ${VAR}, $VAR, {{ ... }}, xxx, *** and ...

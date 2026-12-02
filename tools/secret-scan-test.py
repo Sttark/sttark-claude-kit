@@ -294,6 +294,15 @@ branch(WORK, 'feat-tval-other-file')
 commit(WORK, {'settings.txt': 'DB_PASSWORD=hunter2\nSECRET_KEY=' + rnd(16) + '\n', 'docker-compose.yml': 'POSTGRES_PASSWORD=hunter2\n'}, 'values in other files')
 check('the same lines in a file that is not a template are not stopped by this rule', allowed('git push origin HEAD', WORK))
 g(WORK, 'checkout', '-q', 'main')
+# a template line with a run of 19,000 spaces is read in linear time (a lazy pattern took a second for each such line)
+branch(WORK, 'feat-tval-spaces')
+commit(WORK, {'.env.example': ('SECRET_KEY=x' + ' ' * 19000 + 'y\n') * 4}, 'long runs of spaces')
+t_spaces = time.time()
+out, rc = run(pre('git push origin HEAD', cwd=WORK))
+t_spaces = time.time() - t_spaces
+check('a template with four lines of 19,000 spaces is read in under 2 seconds (%.1f s) and raises no alarm' % t_spaces,
+      out is None and rc == 0 and t_spaces < 2.0)
+g(WORK, 'checkout', '-q', 'main')
 
 # a file that was deleted is not scanned as a name
 branch(WORK, 'feat-del')
