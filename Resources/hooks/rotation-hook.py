@@ -8,16 +8,22 @@ Two signals:
   (input + cache read + cache creation). The window is 1,000,000 when a model name has [1m] or the usage is
   already over 200,000, else 200,000. The window is the point where Claude Code compacts, so the reminder
   comes first. In order: STTARK_CONTEXT_WINDOW; the auto-compact window the person set (env
-  CLAUDE_CODE_AUTO_COMPACT_WINDOW, then the same name in a settings `env`, then `modelSettings[model].autoCompactWindow`
-  and `autoCompactWindow` in the project's settings.local.json, the project's settings.json and the user's
-  settings.json, $CLAUDE_CONFIG_DIR or ~/.claude; capped at 200,000 with CLAUDE_CODE_DISABLE_1M_CONTEXT); else the
-  model's default: native 1M models (Fable, Sonnet 5+, Haiku 5.5, Opus 4.7+, found from the transcript's model id)
-  compact near 400,000, so 400,000; a [1m] name (Opus/Sonnet 4.6) in the configured model (hook input `model`,
-  ANTHROPIC_MODEL, then "model" in those settings files, the first set) gives 1,000,000; anything else, unknown
-  models too, 200,000. Usage past a default moves it up (200,000, 400,000, 1,000,000), so a resumed long session
-  or a wrong guess still gets a reminder. For 60% at 600,000 the person sets the auto-compact window to
-  1,000,000 (`/autocompact 1M`, or "autoCompactWindow": 1000000 in ~/.claude/settings.json); /model and the app's
-  model picker need no setting here, the transcript names the model.
+  CLAUDE_CODE_AUTO_COMPACT_WINDOW, under 100,000 counts as 100,000; then the same name in a settings `env`; then
+  `modelSettings[model].autoCompactWindow` and `autoCompactWindow` in the project's settings.local.json, the
+  project's settings.json and the user's settings.json, $CLAUDE_CONFIG_DIR or ~/.claude; the first usable one
+  wins; a model's entry of "auto" stops the search and the default is used; `--autocompact` is not read). The set
+  value is capped at the model's own window, as Claude Code does: 1,000,000 for native 1M models and [1m] names,
+  else 200,000, and 200,000 with CLAUDE_CODE_DISABLE_1M_CONTEXT. So a top-level "autoCompactWindow": 1000000 is
+  safe: it gives 200,000 on a 200k model. Else the model's default: native 1M models (Fable, Sonnet 5+, Haiku 5.5,
+  Opus 4.7+, found from the transcript's model id, with a date, @date, Bedrock or Vertex forms; Opus 4 and its
+  8-digit dates are not native) compact near 400,000, so 400,000 ([1m] changes nothing there); a [1m] name
+  (Opus/Sonnet 4.6) in the configured model (hook input `model`, ANTHROPIC_MODEL, then "model" in those settings
+  files, the first set) gives 1,000,000; anything else, unknown models too, 200,000. Usage past a default moves it
+  up (200,000, 400,000, 1,000,000), so a resumed long session or a wrong guess still gets a reminder. A 4.6 [1m]
+  chosen only in the picker is seen as 200k until usage passes it, so it gets an early "Rotation now", never a
+  missed one. For 60% at 600,000 on a native model the person runs `/autocompact 1M` (saves for the current
+  model only). The thresholds are 60% and 80% of the window; on a 200,000 window 80% is 160,000 and compaction is
+  at about 167,000, a narrow margin.
 - Topic: the name hook (name-hook.py) renames a session it named when the work moves to another topic. The new
   name arrives as `session_title`; a change from the last name seen here, to a name the name hook chose
   (state.json "auto_names"), is a rename.
@@ -81,7 +87,13 @@ def usage(path):
     return None
 
 
-NATIVE_1M = re.compile(r'fable|claude-sonnet-([5-9]|\d\d)|claude-haiku-(5-[5-9]|[6-9]|\d\d)|claude-opus-(4-([7-9]|\d\d)|[5-9]|\d\d)')
+_END = r'(?=$|-\d{8}|@|\[|-v|:)'            # what may follow a version: the end, a date, @date, [1m], -v1:0, :0
+_MINOR = r'(?:[5-9]|[1-9]\d)'
+NATIVE_1M = re.compile(
+    r'fable'
+    r'|claude-(?:sonnet|opus)-(?:[5-9]|[1-9]\d)(?:-\d{1,2})?' + _END +      # Sonnet 5+ and Opus 5+, with a minor or none
+    r'|claude-opus-4-(?:[7-9]|[1-9]\d)' + _END +                                    # Opus 4.7 and later
+    r'|claude-haiku-5-' + _MINOR + _END + r'|claude-haiku-(?:[6-9]|[1-9]\d)')   # Haiku 5.5 and later
 STEPS = (200_000, 400_000, 1_000_000)   # the windows a session can compact at, smallest first
 MAX_WINDOW = 1_000_000
 
@@ -129,11 +141,20 @@ def parse_tokens(v, env=False):
                 n *= 1000
         else:
             return None
-        if n != n or n < 100_000:
+        if n != n or n <= 0 or (n < 100_000 and not env):
             return None
-        return int(min(n, MAX_WINDOW))
+        return int(min(max(n, 100_000), MAX_WINDOW))   # the variable under 100k counts as 100k, as in Claude Code
     except (ValueError, OverflowError):
         return None
+
+
+def key_matches(key, model):
+    """A modelSettings key names the model: the model id is the key, or the key with a date, @date, [1m], -v1:0 or
+    :0 after it, or with a provider prefix (us.anthropic.<key>-v1:0). A key that is a prefix of another version
+    (claude-opus-5 for claude-opus-5-5) does not match."""
+    if not key:
+        return False
+    return re.search(r'(?:^|[./])' + re.escape(key.lower()) + _END, str(model).lower()) is not None
 
 
 def autocompact_window(model, files):
@@ -149,14 +170,13 @@ def autocompact_window(model, files):
         n = parse_tokens(e.get('CLAUDE_CODE_AUTO_COMPACT_WINDOW'), env=True) if isinstance(e, dict) else None
         if n:
             return n
-    ids = str(model).lower().replace('[1m]', '')
     for d in files:
         ms = d.get('modelSettings')
         if isinstance(ms, dict):
-            for k, v in ms.items():
-                if isinstance(k, str) and k and k.lower() in ids and isinstance(v, dict) and 'autoCompactWindow' in v:
-                    n = parse_tokens(v['autoCompactWindow'])
-                    return n   # a model's own entry (or "auto") beats the top-level key in its file
+            keys = [k for k, v in ms.items() if isinstance(k, str) and key_matches(k, model)
+                    and isinstance(v, dict) and 'autoCompactWindow' in v]
+            if keys:   # a model's own entry ("auto" too: it stops the search) beats the top-level key in its file
+                return parse_tokens(ms[max(keys, key=len)]['autoCompactWindow'])
         n = parse_tokens(d.get('autoCompactWindow'))
         if n:
             return n
@@ -184,19 +204,13 @@ def window(tokens, model, chosen='', cwd=''):
     except (KeyError, ValueError):
         pass
     files = settings_files(cwd)
-    cap = 200_000 if disable_1m(files) else MAX_WINDOW
+    names = f'{model} {chosen or configured_model(cwd, files)}'.lower()
+    native = NATIVE_1M.search(str(model).lower()) is not None
+    cap = 200_000 if disable_1m(files) else MAX_WINDOW if native or '[1m]' in names else 200_000
     n = autocompact_window(model, files)
     if n:
-        return min(n, cap)
-    names = f'{model} {chosen or configured_model(cwd, files)}'.lower()
-    if cap == 200_000:
-        base = 200_000
-    elif NATIVE_1M.search(str(model).lower()):
-        base = 400_000   # [1m] changes nothing on these
-    elif '[1m]' in names:
-        base = 1_000_000
-    else:
-        base = 200_000
+        return min(n, cap)   # Claude Code caps the window at the model's own
+    base = 400_000 if native and cap > 200_000 else 1_000_000 if cap > 200_000 else 200_000   # [1m] changes nothing on native
     return next((w for w in STEPS if w >= base and tokens <= w), MAX_WINDOW)
 
 

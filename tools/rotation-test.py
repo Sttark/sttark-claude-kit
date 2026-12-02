@@ -19,7 +19,8 @@ os.makedirs(KIT)
 HOME = os.path.join(tmp, 'home')
 os.makedirs(os.path.join(HOME, '.claude'))
 ENV = dict(os.environ, STTARK_KIT_DIR=KIT, STTARK_KIT_LOG=LOG, HOME=HOME)
-for k in ('STTARK_CONTEXT_WINDOW', 'ANTHROPIC_MODEL', 'CLAUDE_CONFIG_DIR'):
+for k in ('STTARK_CONTEXT_WINDOW', 'ANTHROPIC_MODEL', 'CLAUDE_CONFIG_DIR', 'CLAUDE_CODE_AUTO_COMPACT_WINDOW',
+          'CLAUDE_CODE_DISABLE_1M_CONTEXT'):
     ENV.pop(k, None)
 
 
@@ -199,6 +200,59 @@ for i, bad in enumerate(['abc', -5, 50, 'auto', None, [], {}, True, '1e99', 1e99
 check('bad window values: rc 0, no stderr', bad_ok)
 open(S2, 'w').write('not json')
 check('bad settings file: no crash', pct(says(240_000, 'w10', cwd=proj, env=CFG2)) == '60')
+
+
+# the set window is capped at the model's own window; the variable under 100k is 100k
+json.dump({'autoCompactWindow': 1_000_000}, open(S2, 'w'))
+check('cap: 1M set on sonnet-4-5, 150k reminds (base 200k)', pct(says(150_000, 'c1', model='claude-sonnet-4-5', cwd=proj, env=CFG2)) == '75')
+check('cap: 1M set on opus-4-6, 150k reminds (base 200k)', pct(says(150_000, 'c2', model='claude-opus-4-6', cwd=proj, env=CFG2)) == '75')
+check('cap: 1M set on opus-4-6[1m], 600k is 60%', pct(says(600_000, 'c3', model='claude-opus-4-6[1m]', cwd=proj, env=CFG2)) == '60')
+json.dump({'autoCompactWindow': 1_000_000}, open(os.path.join(proj, '.claude', 'settings.json'), 'w'))
+json.dump({'model': 'opus[1m]'}, open(S2, 'w'))
+check('cap: 1M set, 4.6 with only a [1m] user setting: 1M, 600k is 60%',
+      pct(says(600_000, 'c4', model='claude-opus-4-6', cwd=proj, env=CFG2)) == '60')
+os.remove(os.path.join(proj, '.claude', 'settings.json'))
+check('native model + [1m] setting keeps 400k: 240k is 60%', pct(says(240_000, 'c5', cwd=proj, env=CFG2)) == '60')
+json.dump({}, open(S2, 'w'))
+check('variable under 100k is 100k: 60k is 60%', pct(says(60_000, 'c6', cwd=proj, env=dict(CFG2, CLAUDE_CODE_AUTO_COMPACT_WINDOW='50000'))) == '60')
+
+# modelSettings keys match the model id exactly or with a date, @, [, -v or a provider prefix; never a prefix of it
+def ms(key, window=200_000):
+    return {'modelSettings': {key: {'autoCompactWindow': window}}}
+
+
+json.dump(ms('claude-opus-5'), open(S2, 'w'))
+check('modelSettings claude-opus-5 is not claude-opus-5-5: 240k is 60% of 400k', pct(says(240_000, 'm1', cwd=proj, env=CFG2)) == '60')
+for i, mid in enumerate(['claude-opus-5-5', 'claude-opus-5-5-20251101', 'claude-opus-5-5@20251101', 'claude-opus-5-5[1m]',
+                         'us.anthropic.claude-opus-5-5-v1:0', 'anthropic.claude-opus-5-5-20251101-v1:0']):
+    json.dump(ms('claude-opus-5-5', 500_000), open(S2, 'w'))
+    check(f'modelSettings key matches {mid}: 300k is 60% of 500k', pct(says(300_000, f'm2{i}', model=mid, cwd=proj, env=CFG2)) == '60')
+json.dump(ms('claude-opus-5-5', 500_000), open(os.path.join(proj, '.claude', 'settings.json'), 'w'))
+json.dump(ms('claude-opus-5', 200_000), open(S2, 'w'))
+check('modelSettings: a wrong key in the user file does not matter', pct(says(300_000, 'm3', cwd=proj, env=CFG2)) == '60')
+json.dump(ms('claude-opus-5-5', 1_000_000), open(S2, 'w'))
+json.dump(ms('claude-opus-5', 200_000), open(os.path.join(proj, '.claude', 'settings.json'), 'w'))
+check('modelSettings: a wrong key in the project file does not shadow the user key', pct(says(600_000, 'm4', cwd=proj, env=CFG2)) == '60')
+os.remove(os.path.join(proj, '.claude', 'settings.json'))
+
+# which model ids are native 1M (400k default) and which are 200k
+FORMS = ['{}', '{}-20250514', '{}@20250514', 'anthropic.{}-v1:0', 'anthropic.{}-20250514-v1:0', 'us.anthropic.{}-v1:0']
+json.dump({}, open(S2, 'w'))
+n = 0
+for base in ['claude-opus-4', 'claude-opus-4-1', 'claude-opus-4-5', 'claude-opus-4-6', 'claude-sonnet-4', 'claude-sonnet-4-5',
+             'claude-sonnet-4-6', 'claude-haiku-4-5', 'claude-3-7-sonnet']:
+    res = []
+    for f in FORMS:
+        n += 1
+        res.append(pct(says(120_000, f'k{n}', model=f.format(base), cwd=proj, env=CFG2)) == '60')   # 60% of 200k
+    check(f'not native (200k): {base}, all forms', all(res))
+for base in ['claude-opus-4-7', 'claude-opus-4-8', 'claude-opus-5', 'claude-opus-5-5', 'claude-sonnet-5', 'claude-sonnet-5-5',
+             'claude-haiku-5-5', 'claude-fable-1']:
+    res = []
+    for f in FORMS:
+        n += 1
+        res.append(says(120_000, f'k{n}', model=f.format(base), cwd=proj, env=CFG2) is None)   # 30% of 400k: silent
+    check(f'native (400k): {base}, all forms', all(res))
 
 env = dict(ENV, STTARK_CONTEXT_WINDOW='100000')
 t = run(transcript(70_000), 'e', env=env)
