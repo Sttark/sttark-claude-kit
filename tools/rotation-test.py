@@ -33,7 +33,7 @@ def state(**kw):
     json.dump(s, open(p, 'w'))
 
 
-def transcript(tokens, model='claude-opus-4-7', name='t.jsonl'):
+def transcript(tokens, model='claude-sonnet-4-5', name='t.jsonl'):
     p = os.path.join(tmp, name)
     third = tokens // 3
     with open(p, 'w') as f:
@@ -74,9 +74,9 @@ check('81%: the now text', bool(t) and t.startswith('Rotation now (Sttark orches
 check('85%: not again', run(transcript(170_000), 'a') is None)
 check('another session starts fresh', bool(run(transcript(122_000), 'b')))
 
-check('1M model by name: 250k is 25%, nothing', run(transcript(250_000, 'claude-opus-4-7[1m]'), 'c') is None)
-t = run(transcript(650_000, 'claude-opus-4-7[1m]'), 'c')
-check('1M model by name: 650k is 65%', bool(t) and 'context 65% used' in t)
+check('1M (4.6 [1m]) by name: 250k is 25%, nothing', run(transcript(250_000, 'claude-opus-4-6[1m]'), 'c') is None)
+t = run(transcript(650_000, 'claude-opus-4-6[1m]'), 'c')
+check('1M (4.6 [1m]) by name: 650k is 65%', bool(t) and 'context 65% used' in t)
 t = run(transcript(650_000), 'd')
 check('1M window from usage over 200k: 650k is 65%', bool(t) and 'context 65% used' in t)
 
@@ -89,29 +89,29 @@ os.makedirs(os.path.join(proj, '.claude'))
 
 def one_m(label, sid, env=None, cwd=None, **extra):
     extra = dict(extra, cwd=cwd or proj)
-    check(label + ': 130k is 13%, nothing', run(transcript(130_000, 'claude-opus-5-5'), sid, env=env, **extra) is None)
-    t = run(transcript(600_000, 'claude-opus-5-5'), sid, env=env, **extra)
+    check(label + ': 130k is 13%, nothing', run(transcript(130_000, 'claude-opus-4-6'), sid, env=env, **extra) is None)
+    t = run(transcript(600_000, 'claude-opus-4-6'), sid, env=env, **extra)
     check(label + ': 600k is 60%', bool(t) and 'context 60% used' in t and t.startswith('Rotation (Sttark'))
-    t = run(transcript(800_000, 'claude-opus-5-5'), sid, env=env, **extra)
+    t = run(transcript(800_000, 'claude-opus-4-6'), sid, env=env, **extra)
     check(label + ': 800k is Rotation now', bool(t) and t.startswith('Rotation now') and 'context 80% used' in t)
 
 
-check('200k session, no setting: 120k reminds', 'context 60% used' in (run(transcript(120_000, 'claude-opus-5-5'), 'p1') or ''))
+check('200k session, no setting: 120k reminds', 'context 60% used' in (run(transcript(120_000, 'claude-opus-4-6'), 'p1') or ''))
 json.dump({'model': 'opus[1m]'}, open(SETTINGS, 'w'))
 one_m('user settings model opus[1m]', 'p2')
 json.dump({'model': 'opus'}, open(SETTINGS, 'w'))
-check('user settings model opus: 120k still reminds', 'context 60% used' in (run(transcript(120_000, 'claude-opus-5-5'), 'p3', cwd=proj) or ''))
+check('user settings model opus: 120k still reminds', 'context 60% used' in (run(transcript(120_000, 'claude-opus-4-6'), 'p3', cwd=proj) or ''))
 os.remove(SETTINGS)
 json.dump({'model': 'sonnet[1m]'}, open(os.path.join(proj, '.claude', 'settings.local.json'), 'w'))
 one_m('project local settings model sonnet[1m]', 'p4')
 os.remove(os.path.join(proj, '.claude', 'settings.local.json'))
-one_m('ANTHROPIC_MODEL with [1m]', 'p5', env=dict(ENV, ANTHROPIC_MODEL='claude-opus-5-5[1m]'))
-one_m('model field in the hook input', 'p6', model='claude-opus-5-5[1m]')
-t = run(transcript(130_000, 'claude-opus-5-5'), 'p7', model='claude-opus-5-5')
+one_m('ANTHROPIC_MODEL with [1m]', 'p5', env=dict(ENV, ANTHROPIC_MODEL='claude-opus-4-6[1m]'))
+one_m('model field in the hook input', 'p6', model='claude-opus-4-6[1m]')
+t = run(transcript(130_000, 'claude-opus-4-6'), 'p7', model='claude-opus-4-6')
 check('hook input model without [1m]: 200k window', 'context 65% used' in (t or ''))
 json.dump({'model': 'opus[1m]'}, open(SETTINGS, 'w'))
 env = dict(ENV, STTARK_CONTEXT_WINDOW='200000')
-t = run(transcript(130_000, 'claude-opus-5-5'), 'p8', env=env, cwd=proj)
+t = run(transcript(130_000, 'claude-opus-4-6'), 'p8', env=env, cwd=proj)
 check('env override beats a 1M setting', 'context 65% used' in (t or ''))
 os.remove(SETTINGS)
 # precedence: the first configured model wins; a 1M user setting does not beat a 200k choice above it
@@ -135,6 +135,70 @@ json.dump({'model': 'opus[1m]'}, open(os.path.join(tmp, 'cfg', 'settings.json'),
 one_m('CLAUDE_CONFIG_DIR settings', 'q5', env=dict(ENV, CLAUDE_CONFIG_DIR=os.path.join(tmp, 'cfg')))
 os.remove(SETTINGS)
 check('a non-string cwd is no cwd', 'context 75% used' in (run(transcript(150_000, 'claude-sonnet-4-5'), 'q6', cwd=5) or ''))
+
+# Native 1M models (no [1m]) compact near 400k by default (about 367k), so the reminder is based on 400k;
+# the auto-compact window the person sets (env, then settings, one winner) is the base instead.
+NAT = 'claude-opus-5-5'
+
+
+def says(tokens, sid, model=NAT, **kw):
+    return run(transcript(tokens, model), sid, **kw)
+
+
+def pct(t):
+    return None if t is None else t.split('context ')[1].split('%')[0]
+
+
+check('native 1M, no setting: 240k reminds (60% of 400k)', pct(says(240_000, 'n1', cwd=proj)) == '60')
+check('native 1M, no setting: 320k is Rotation now', (says(320_000, 'n1', cwd=proj) or '').startswith('Rotation now'))
+check('native 1M, no setting: 200k is silent', says(200_000, 'n2', cwd=proj) is None)
+check('native 1M, resumed past 400k: window 1M, 450k silent', says(450_000, 'n3', cwd=proj) is None)
+check('Sonnet 5 and Fable are native too', pct(says(240_000, 'n4', model='claude-sonnet-5', cwd=proj)) == '60'
+      and pct(says(240_000, 'n5', model='claude-fable-1', cwd=proj)) == '60')
+check('unknown model: 200k base, 120k reminds', pct(says(120_000, 'n6', model='my-gateway-model', cwd=proj)) == '60')
+check('native 1M with DISABLE_1M: 200k base, 120k reminds',
+      pct(says(120_000, 'n7', cwd=proj, env=dict(ENV, CLAUDE_CODE_DISABLE_1M_CONTEXT='1'))) == '60')
+os.makedirs(os.path.join(tmp, 'cfg2'))
+CFG2 = dict(ENV, CLAUDE_CONFIG_DIR=os.path.join(tmp, 'cfg2'))
+S2 = os.path.join(tmp, 'cfg2', 'settings.json')
+
+
+def window_cases(label, sid, env, cwd):
+    check(label + ': 400k silent', says(400_000, sid, cwd=cwd, env=env) is None)
+    check(label + ': 600k is 60%', pct(says(600_000, sid, cwd=cwd, env=env)) == '60')
+    t = says(800_000, sid, cwd=cwd, env=env)
+    check(label + ': 800k is Rotation now', bool(t) and t.startswith('Rotation now'))
+
+
+json.dump({'autoCompactWindow': 1_000_000}, open(S2, 'w'))
+window_cases('user autoCompactWindow 1000000', 'w1', CFG2, proj)
+json.dump({'modelSettings': {'claude-opus-5-5': {'autoCompactWindow': 1_000_000}}}, open(S2, 'w'))
+window_cases('modelSettings for the model', 'w2', CFG2, proj)
+json.dump({'autoCompactWindow': 1_000_000, 'modelSettings': {'claude-opus-5-5': {'autoCompactWindow': 'auto'}}}, open(S2, 'w'))
+check('modelSettings auto beats top-level: 240k reminds', pct(says(240_000, 'w3', cwd=proj, env=CFG2)) == '60')
+json.dump({'autoCompactWindow': 500_000}, open(os.path.join(proj, '.claude', 'settings.json'), 'w'))
+json.dump({'autoCompactWindow': 1_000_000}, open(S2, 'w'))
+check('project setting beats user: 300k is 60% of 500k', pct(says(300_000, 'w4', cwd=proj, env=CFG2)) == '60')
+os.remove(os.path.join(proj, '.claude', 'settings.json'))
+json.dump({'env': {'CLAUDE_CODE_AUTO_COMPACT_WINDOW': '1M'}}, open(S2, 'w'))
+window_cases('settings env CLAUDE_CODE_AUTO_COMPACT_WINDOW 1M', 'w5', CFG2, proj)
+json.dump({'autoCompactWindow': 200_000}, open(S2, 'w'))
+window_cases('env var wins over settings', 'w6', dict(CFG2, CLAUDE_CODE_AUTO_COMPACT_WINDOW='1000000'), proj)
+check('env value with k suffix: 300k is 60% of 500k', pct(says(300_000, 'w7', cwd=proj, env=dict(CFG2, CLAUDE_CODE_AUTO_COMPACT_WINDOW='500k'))) == '60')
+json.dump({'autoCompactWindow': 1_000_000}, open(S2, 'w'))
+check('STTARK_CONTEXT_WINDOW beats the auto-compact window', pct(says(70_000, 'w8', cwd=proj, env=dict(CFG2, STTARK_CONTEXT_WINDOW='100000'))) == '70')
+check('window is capped at 200k with DISABLE_1M', pct(says(120_000, 'w9', cwd=proj, env=dict(CFG2, CLAUDE_CODE_DISABLE_1M_CONTEXT='1'))) == '60')
+bad_ok = True
+for i, bad in enumerate(['abc', -5, 50, 'auto', None, [], {}, True, '1e99', 1e99]):
+    json.dump({'autoCompactWindow': bad, 'modelSettings': {'claude-opus-5-5': bad}, 'env': 5}, open(S2, 'w'))
+    for envv in (None, 'zzz', '-1', '0', ''):
+        e = dict(CFG2, CLAUDE_CODE_AUTO_COMPACT_WINDOW=envv) if envv is not None else CFG2
+        d = dict(hook_event_name='UserPromptSubmit', session_id=f'bad{i}{envv}', transcript_path=transcript(240_000, NAT), cwd=proj)
+        r = subprocess.run([sys.executable, HOOK], input=json.dumps(d), capture_output=True, text=True, env=e)
+        bad_ok = bad_ok and r.returncode == 0 and not r.stderr
+check('bad window values: rc 0, no stderr', bad_ok)
+open(S2, 'w').write('not json')
+check('bad settings file: no crash', pct(says(240_000, 'w10', cwd=proj, env=CFG2)) == '60')
 
 env = dict(ENV, STTARK_CONTEXT_WINDOW='100000')
 t = run(transcript(70_000), 'e', env=env)

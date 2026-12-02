@@ -6,13 +6,18 @@ snapshot, then /clear. No model calls.
 Two signals:
 - Context: the latest main-thread assistant message in the transcript gives the tokens in the window
   (input + cache read + cache creation). The window is 1,000,000 when a model name has [1m] or the usage is
-  already over 200,000, else 200,000. The transcript records the base model id without [1m], so the 1M choice
-  is read from one configured model: the hook input's `model` (if Claude Code sends one), else ANTHROPIC_MODEL,
-  else "model" in the project's settings.local.json, the project's settings.json, and the user's settings.json
-  ($CLAUDE_CONFIG_DIR or ~/.claude), the order in Claude Code's model-config docs. A 1M model chosen only in the
-  Claude app's model picker or with /model is not seen (no [1m] reaches the hook) until usage passes 200,000;
-  for that case set STTARK_CONTEXT_WINDOW=1000000 in the `env` of ~/.claude/settings.json. STTARK_CONTEXT_WINDOW
-  always wins.
+  already over 200,000, else 200,000. The window is the point where Claude Code compacts, so the reminder
+  comes first. In order: STTARK_CONTEXT_WINDOW; the auto-compact window the person set (env
+  CLAUDE_CODE_AUTO_COMPACT_WINDOW, then the same name in a settings `env`, then `modelSettings[model].autoCompactWindow`
+  and `autoCompactWindow` in the project's settings.local.json, the project's settings.json and the user's
+  settings.json, $CLAUDE_CONFIG_DIR or ~/.claude; capped at 200,000 with CLAUDE_CODE_DISABLE_1M_CONTEXT); else the
+  model's default: native 1M models (Fable, Sonnet 5+, Haiku 5.5, Opus 4.7+, found from the transcript's model id)
+  compact near 400,000, so 400,000; a [1m] name (Opus/Sonnet 4.6) in the configured model (hook input `model`,
+  ANTHROPIC_MODEL, then "model" in those settings files, the first set) gives 1,000,000; anything else, unknown
+  models too, 200,000. Usage past a default moves it up (200,000, 400,000, 1,000,000), so a resumed long session
+  or a wrong guess still gets a reminder. For 60% at 600,000 the person sets the auto-compact window to
+  1,000,000 (`/autocompact 1M`, or "autoCompactWindow": 1000000 in ~/.claude/settings.json); /model and the app's
+  model picker need no setting here, the transcript names the model.
 - Topic: the name hook (name-hook.py) renames a session it named when the work moves to another topic. The new
   name arrives as `session_title`; a change from the last name seen here, to a name the name hook chose
   (state.json "auto_names"), is a rename.
@@ -22,7 +27,7 @@ Last-seen name and last step said are kept per session in state.json under "rota
 Log lines start with `rotate` (STTARK_KIT_DIR and STTARK_KIT_LOG point it at a test folder and log).
 Any error is logged and the hook says nothing; it never blocks a prompt.
 """
-import fcntl, json, os, sys, time
+import fcntl, json, os, re, sys, time
 from contextlib import contextmanager
 
 DIR = os.environ.get('STTARK_KIT_DIR') or os.path.expanduser('~/Library/Application Support/SttarkClaudeKit')
@@ -76,40 +81,128 @@ def usage(path):
     return None
 
 
-def configured_model(cwd):
+NATIVE_1M = re.compile(r'fable|claude-sonnet-([5-9]|\d\d)|claude-haiku-(5-[5-9]|[6-9]|\d\d)|claude-opus-(4-([7-9]|\d\d)|[5-9]|\d\d)')
+STEPS = (200_000, 400_000, 1_000_000)   # the windows a session can compact at, smallest first
+MAX_WINDOW = 1_000_000
+
+
+def settings_files(cwd):
+    cfg = os.environ.get('CLAUDE_CONFIG_DIR') or os.path.expanduser('~/.claude')
+    paths = [os.path.join(cwd, '.claude', n) for n in ('settings.local.json', 'settings.json')] if cwd else []
+    out = []
+    for p in paths + [os.path.join(cfg, 'settings.json')]:
+        try:
+            d = json.load(open(p))
+        except (OSError, ValueError):
+            continue
+        if isinstance(d, dict):
+            out.append(d)
+    return out
+
+
+def configured_model(cwd, files=None):
     """The one model the person configured, by Claude Code's order (docs: model-config, "Setting your model"):
     ANTHROPIC_MODEL, then "model" in the project's settings.local.json, the project's settings.json, and the
     user's settings.json ($CLAUDE_CONFIG_DIR or ~/.claude). The first one set wins; '' if none."""
     if os.environ.get('ANTHROPIC_MODEL'):
         return os.environ['ANTHROPIC_MODEL']
-    cfg = os.environ.get('CLAUDE_CONFIG_DIR') or os.path.expanduser('~/.claude')
-    paths = [os.path.join(cwd, '.claude', n) for n in ('settings.local.json', 'settings.json')] if cwd else []
-    for p in paths + [os.path.join(cfg, 'settings.json')]:
-        try:
-            m = json.load(open(p)).get('model')
-        except (OSError, ValueError, AttributeError):
-            continue
+    for d in settings_files(cwd) if files is None else files:
+        m = d.get('model')
         if isinstance(m, str) and m:
             return m
     return ''
 
 
-def window(tokens, model, chosen=''):
-    """The transcript records the base model id, never [1m], so the 1M choice comes from `chosen` (the hook
-    input's model, else the configured model) as well as the transcript's model name."""
+def parse_tokens(v, env=False):
+    """A window size as tokens, or None. Numbers and strings like 500000, 500k, 1M; a bare number from 100 to
+    1000 means thousands, except in the env variable, where a bare number is tokens. 'auto' and bad values: None."""
+    if isinstance(v, bool):
+        return None
+    try:
+        if isinstance(v, (int, float)):
+            n = float(v)
+        elif isinstance(v, str):
+            t = v.strip().lower()
+            mult = 1000 if t.endswith('k') else 1_000_000 if t.endswith('m') else 1
+            n = float(t[:-1] if mult > 1 else t) * mult
+            if mult == 1 and not env and 100 <= n <= 1000:
+                n *= 1000
+        else:
+            return None
+        if n != n or n < 100_000:
+            return None
+        return int(min(n, MAX_WINDOW))
+    except (ValueError, OverflowError):
+        return None
+
+
+def autocompact_window(model, files):
+    """The auto-compact window the person set, in tokens, or None for the model's default ('auto' counts as
+    unset). Order (docs: model-config, "Set the auto-compact window"): CLAUDE_CODE_AUTO_COMPACT_WINDOW in the
+    environment, then in a settings file's `env`; then, file by file (project local, project, user), the
+    model's entry in `modelSettings`, then the top-level `autoCompactWindow`. The first usable value wins."""
+    n = parse_tokens(os.environ.get('CLAUDE_CODE_AUTO_COMPACT_WINDOW'), env=True)
+    if n:
+        return n
+    for d in files:
+        e = d.get('env')
+        n = parse_tokens(e.get('CLAUDE_CODE_AUTO_COMPACT_WINDOW'), env=True) if isinstance(e, dict) else None
+        if n:
+            return n
+    ids = str(model).lower().replace('[1m]', '')
+    for d in files:
+        ms = d.get('modelSettings')
+        if isinstance(ms, dict):
+            for k, v in ms.items():
+                if isinstance(k, str) and k and k.lower() in ids and isinstance(v, dict) and 'autoCompactWindow' in v:
+                    n = parse_tokens(v['autoCompactWindow'])
+                    return n   # a model's own entry (or "auto") beats the top-level key in its file
+        n = parse_tokens(d.get('autoCompactWindow'))
+        if n:
+            return n
+    return None
+
+
+def disable_1m(files):
+    vals = [os.environ.get('CLAUDE_CODE_DISABLE_1M_CONTEXT')]
+    for d in files:
+        e = d.get('env')
+        vals.append(e.get('CLAUDE_CODE_DISABLE_1M_CONTEXT') if isinstance(e, dict) else None)
+    v = next((str(x) for x in vals if x not in (None, '')), '')
+    return v.strip().lower() in ('1', 'true', 'yes', 'on')
+
+
+def window(tokens, model, chosen='', cwd=''):
+    """The size the percentages are of: the point where Claude Code compacts, so the reminder comes first.
+    STTARK_CONTEXT_WINDOW wins. Else the auto-compact window the person set (see autocompact_window). Else the
+    model's default: native 1M models (Fable, Sonnet 5+, Haiku 5.5, Opus 4.7+) compact near 400,000 (about 367,000),
+    200,000 with CLAUDE_CODE_DISABLE_1M_CONTEXT; a [1m] name (4.6) gives 1,000,000; other and unknown models
+    give 200,000. Usage already past a default moves it up (200,000, 400,000, 1,000,000), because a session
+    resumed past 400,000 runs to 1M and an unknown model may not compact where we think."""
     try:
         return int(os.environ['STTARK_CONTEXT_WINDOW'])
     except (KeyError, ValueError):
         pass
-    if '[1m]' in f'{model} {chosen}'.lower() or tokens > 200_000:
-        return 1_000_000
-    return 200_000
+    files = settings_files(cwd)
+    cap = 200_000 if disable_1m(files) else MAX_WINDOW
+    n = autocompact_window(model, files)
+    if n:
+        return min(n, cap)
+    names = f'{model} {chosen or configured_model(cwd, files)}'.lower()
+    if cap == 200_000:
+        base = 200_000
+    elif NATIVE_1M.search(str(model).lower()):
+        base = 400_000   # [1m] changes nothing on these
+    elif '[1m]' in names:
+        base = 1_000_000
+    else:
+        base = 200_000
+    return next((w for w in STEPS if w >= base and tokens <= w), MAX_WINDOW)
 
 
 def chosen_model(data):
-    cwd = data.get('cwd')
     m = data.get('model')
-    return m if isinstance(m, str) and m else configured_model(cwd if isinstance(cwd, str) else '')
+    return m if isinstance(m, str) else ''
 
 
 def saved_note(cwd):
@@ -154,7 +247,7 @@ def main():
         u = None   # first prompt of a session: no transcript yet
     pct = 0
     if u:
-        pct = int(u[0] * 100 / window(u[0], u[1], chosen_model(data)))
+        pct = int(u[0] * 100 / window(u[0], u[1], chosen_model(data), data['cwd'] if isinstance(data.get('cwd'), str) else ''))
     step = pct // 10 * 10 if pct >= 60 else 0
     fire = False
     moved = False
