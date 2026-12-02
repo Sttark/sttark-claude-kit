@@ -404,9 +404,7 @@ enum Server {
 
     /// Fixes the Kit makes by itself, so no one has to press a button.
     enum Fix {
-        /// No Claude Code at ~/.local/bin/claude: links a copy installed another way (Homebrew, npm), else runs the
-        /// official installer (`curl -fsSL https://claude.ai/install.sh | bash`, which installs to ~/.local/bin and
-        /// needs no password). At most once every 6 hours; the server starts when it is there.
+        /// Links `other` at <bin>/claude, first removing a dangling link or a file that can't run there. True when it runs.
         static func link(_ other: String, in bin: URL) -> Bool {
             let fm = FileManager.default
             let at = bin.appendingPathComponent("claude").path
@@ -417,6 +415,9 @@ enum Server {
             return fm.isExecutableFile(atPath: at)
         }
 
+        /// No Claude Code at ~/.local/bin/claude: links a copy installed another way (Homebrew, npm) at each check, else
+        /// runs the official installer (`curl -fsSL https://claude.ai/install.sh | bash`, which installs to ~/.local/bin
+        /// and needs no password). The installer runs at most once every 6 hours; the server starts when it is there.
         static func installClaude() {
             guard ProcessInfo.processInfo.environment["STTARK_CLAUDE_KIT_TEST"] == nil, !Setup.claudeFound else { return }
             let fm = FileManager.default
