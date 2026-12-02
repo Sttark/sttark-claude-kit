@@ -11,8 +11,12 @@ conflict fix, are not shown by git and so not read, but the commits it merges ar
 change. For an MCP tool that writes files to GitHub (a name with push_files or create_or_update_file) it scans the
 content in the tool input. What it looks for:
   - tokens and keys: GitHub (ghp_, gho_, ghu_, ghs_, ghr_, github_pat_), AWS access keys, Slack, Google API keys,
-    Anthropic (sk-ant-), OpenAI-style (sk-), private key blocks
+    Stripe live keys (sk_live_, rk_live_, in quotes or not), Anthropic (sk-ant-), OpenAI-style (sk-), private key blocks
   - a password, secret, token or api_key set to a long quoted value (placeholders and paths do not count)
+  - in a template (.env.example, .env.sample, .env.template): a line NAME=value, in quotes or not, where the name holds
+    password, passwd, secret, token or key (and not public or publishable) and the value is no placeholder. A value
+    counts when it holds a letter and also a digit or a symbol. Empty, changeme, your-..., <...>, xxx, ${VAR}, a word,
+    a number, a path, a URL and a file name do not count. The rule is for the three templates only
   - a high-entropy string of 40 characters or more (not a hash, not in a lock file, not a table of characters, a public
     key, a PEM block that is not a private key or a Google client id: public things that are long on purpose)
   - file names .env, .env.*, *.pem, *.p12, id_rsa, id_ed25519 (a deleted file does not count). The three templates
@@ -21,7 +25,8 @@ content in the tool input. What it looks for:
 When `gitleaks` is on PATH, it runs on the same commit range, and its hits are merged in (a hit on the same file and
 line counts once). Any gitleaks failure is logged and ignored.
 A hit denies the call (never "ask": the kit's Bypass hook approves ask prompts). The message gives file:line, what it is
-and the value masked (its first 4 characters, then ***), at most 10 hits and a count of the rest.
+and the value masked (its first 4 characters, then ***; a short value in a template line shows a third at most), at
+most 10 hits and a count of the rest.
 The scan stops at MAX_BYTES of diff text or BUDGET seconds (the hook entry allows 10) and logs a `secret capped` line. The
 time limit counts when it kills a git that hangs, when a git call times out or cannot run, and when the last read ends
 past it. A scan that stopped after a hit denies as usual, and its message says that later changes were not scanned. A scan
@@ -119,11 +124,12 @@ TOKENS = [   # (what it is, pattern); the first that matches a line names it
     ('AWS access key', re.compile(r'\b(?:AKIA|ASIA)[A-Z0-9]{16}\b')),
     ('Slack token', re.compile(r'\b(?:xox[abposr]-[A-Za-z0-9-]{10,}|xapp-[0-9]-[A-Za-z0-9-]{10,})')),
     ('Google API key', re.compile(r'\bAIza[0-9A-Za-z_\-]{35}(?![0-9A-Za-z_\-])')),
+    ('Stripe live key', re.compile(r'\b[sr]k_live_(?![xX]{8})[A-Za-z0-9]{20,}')),   # not a run of x: that is the placeholder in the docs
     ('Anthropic API key', re.compile(r'\bsk-ant-[A-Za-z0-9_\-]{20,}')),
     ('OpenAI-style API key', re.compile(r'\bsk-(?:proj-[A-Za-z0-9_\-]{40,}|[A-Za-z0-9]{20,})')),
     ('private key block', re.compile(r'-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY(?: BLOCK)?-----')),
 ]
-TOKEN_HINT = re.compile(r'gh[pousr]_|github_pat_|AKIA|ASIA|xox|xapp-|AIza|sk-|-----BEGIN')
+TOKEN_HINT = re.compile(r'gh[pousr]_|github_pat_|AKIA|ASIA|xox|xapp-|AIza|sk-|[sr]k_live_|-----BEGIN')
 END_KEY = re.compile(r'-----END (?:[A-Z0-9]+ )*PRIVATE KEY(?: BLOCK)?-----')
 PEM_BEGIN = re.compile(r'-----BEGIN [A-Z0-9 ]+-----')   # any other block (a public key, a certificate): its body is base64, not a secret
 PEM_END = re.compile(r'-----END [A-Z0-9 ]+-----')
@@ -163,6 +169,24 @@ def plausible(value):
 
 
 TEMPLATE_NAMES = ('.env.example', '.env.sample', '.env.template')   # .env files with no values: their contents are scanned, their names are not flagged
+TEMPLATE_LINE = re.compile(r'^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_.\-]*)\s*=\s*(.*?)\s*$')
+SECRET_NAME = re.compile(r'password|passwd|secret|token|key', re.I)
+PUBLIC_NAME = re.compile(r'public|publishable', re.I)   # a public key, a publishable key: public on purpose
+NOT_A_VALUE = re.compile(r'<[^>]*>|\$\{[^}]*\}|\$\w+|\{\{.*\}\}|x{3,}.*|[\W_]+', re.I)   # <...>, ${VAR}, $VAR, {{ ... }}, xxx, *** and ...
+
+
+def template_value(value):
+    """The value after NAME= in a template, or None when there is none or it is a placeholder. A value that counts holds a
+    letter and also a digit or a symbol. A word, a number, a path, a URL, a file name, ${VAR} and <...> do not count."""
+    value = re.split(r'(?:^|\s)#', value, 1)[0].strip()   # a comment after the value
+    if len(value) > 1 and value[0] == value[-1] and value[0] in '"\'':
+        value = value[1:-1].strip()
+    low = value.lower()
+    if not value or any(w in low for w in PLACEHOLDERS) or NOT_A_VALUE.fullmatch(value):
+        return None
+    if value.startswith(('/', './', '../', '~/')) or '://' in value or re.fullmatch(r'[\w\-]+\.[A-Za-z]{2,5}', value):
+        return None
+    return value if re.search(r'[A-Za-z]', value) and re.search(r'[^A-Za-z\-_. ]', value) else None
 
 
 def secret_name(path):
@@ -213,6 +237,12 @@ def scan_line(path, text, flags):
         for m in GENERIC.finditer(text):
             if plausible(m.group(1)):
                 return 'password or secret in an assignment', m.group(1)
+    if os.path.basename(path) in TEMPLATE_NAMES:   # a template holds no value: a value after a secret-like name is a leak
+        m = TEMPLATE_LINE.match(text)
+        if m and SECRET_NAME.search(m.group(1)) and not PUBLIC_NAME.search(m.group(1)):
+            value = template_value(m.group(2))
+            if value:
+                return 'password or secret in an assignment', value[:len(value) // 3]   # a short value shows a third at most
     if len(text) >= MIN_LENGTH and not NO_ENTROPY_FILE.search(path) and not NO_ENTROPY_LINE.search(text):
         for m in HIGH.finditer(text):
             tok = m.group(0)

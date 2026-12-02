@@ -54,6 +54,9 @@ KINDS = {
     'google api key': ('AI' + 'za' + rnd(35, ALNUM + '_-'), 'key: %s', 'Google API key'),
     'anthropic key': ('sk' + '-ant-api03-' + rnd(80, ALNUM + '_-'), '%s', 'Anthropic API key'),
     'openai key': ('sk' + '-' + rnd(20) + '7' + rnd(27), '%s', 'OpenAI-style API key'),
+    'stripe live key': ('sk' + '_live_' + rnd(24), 'STRIPE_SECRET_KEY=%s', 'Stripe live key'),                # unquoted, in a file with no quotes
+    'stripe restricted key': ('rk' + '_live_' + rnd(32), 'export STRIPE_RESTRICTED=%s', 'Stripe live key'),
+    'stripe live key, quoted': ('sk' + '_live_' + rnd(99), 'stripe.api_key = "%s"', 'Stripe live key'),      # the long form that Stripe issues now
     'private key block': ('-----BEGIN ' + 'RSA PRIVATE KEY-----', '%s', 'private key block'),
     'generic password': (rnd(14), 'password = "%s"', 'password or secret in an assignment'),
     'generic api_key': (rnd(20), "api_key: '%s'", 'password or secret in an assignment'),
@@ -237,6 +240,60 @@ for name in ('.env.examples', '.env.example.bak', '.env.sampled', '.env.template
     out, _ = run(pre('git push origin HEAD', cwd=WORK))
     check('file name %s: not a template name, still denied by name' % name, denied(out) and name in reason(out) and 'file name' in reason(out))
     g(WORK, 'checkout', '-q', 'main')
+
+# a Stripe key that is not in quotes is found; text that only looks like one is not
+branch(WORK, 'feat-stripe-lookalike')
+commit(WORK, {'stripe.md': 'STRIPE_KEY=sk_live_abc\nrisk_live_status_flag = 1\ntask_live_update = 2\nkey: sk_live_' + 'x' * 24 + '\n'}, 'Stripe look-alikes')
+out, rc = run(pre('git push origin HEAD', cwd=WORK))
+check('a short sk_live_ text, a name that ends in sk_live_ and a placeholder raise no alarm: %s' % (reason(out)[:300] if out else ''),
+      out is None and rc == 0)
+g(WORK, 'checkout', '-q', 'main')
+
+# in a template, NAME=value with a secret-like name and a value that is no placeholder is a leak: quoted or not
+TEMPLATE_VALUES = [   # the line, and the first characters that the message may show (a short value shows a third at most)
+    ('DB_PASSWORD=hunter2', 'hu***'),
+    ('ADMIN_PASSWD=Sup3r-S3cret!', 'Sup3***'),
+    ('export SECRET_KEY=' + rnd(8) + '7' + rnd(7), None),
+    ('API_TOKEN=' + rnd(10) + '3' + rnd(9), None),
+    ('JWT_SECRET="' + rnd(8) + '5' + rnd(7) + '"', None),
+    ("PRIVATE_KEY='" + rnd(10) + '9' + rnd(9) + "'", None),
+    ('SESSION_KEY = ' + rnd(12) + '2' + rnd(11), None),
+    ('DB_PASSWORD=' + rnd(24) + '4' + rnd(23), None),   # long: the rule names it before the entropy check does
+]
+for i, (line, shown) in enumerate(TEMPLATE_VALUES):
+    name = TEMPLATES[i % len(TEMPLATES)]
+    value = re.split(r'=\s*', line, 1)[1].strip('"\'')
+    branch(WORK, 'feat-tval-%d' % i)
+    commit(WORK, {name: 'PORT=3000\n%s\n' % line}, 'a value in ' + name)
+    out, _ = run(pre('git push origin HEAD', cwd=WORK))
+    text = reason(out)
+    check('%s: a value after %s is denied at its line, as a password or secret' % (name, re.split(r'\s*=', line.replace('export ', ''), 1)[0]),
+          denied(out) and '%s:2' % name in text and 'password or secret in an assignment' in text and 'file name' not in text and len(bullets(out)) == 1)
+    check('%s: the value is masked, never in full (%s)' % (name, shown or value[:4] + '***'),
+          (shown or value[:4] + '***') in text and value not in text and value[:6] not in text)
+    g(WORK, 'checkout', '-q', 'main')
+TEMPLATE_QUIET = [
+    'DB_PASSWORD=', 'API_KEY=', 'API_KEY=changeme', 'API_KEY=change_me', 'API_KEY=your-api-key', 'API_KEY=your_api_key_here',
+    'API_KEY=YOUR_KEY_HERE', 'SECRET_KEY=<generate with openssl rand -hex 32>', 'SECRET_KEY=<your key>', 'AUTH_SECRET=xxxxxxxx',
+    'AUTH_TOKEN=xxx', 'AUTH_TOKEN=XXXX-XXXX', 'AUTH_TOKEN=***', 'AUTH_TOKEN=...', 'SECRET_KEY=${SECRET_KEY}', 'DB_PASSWORD=$DB_PASSWORD',
+    'DB_PASSWORD=${DB_PASSWORD:-}', 'SECRET={{ vault_secret }}', 'DB_PASSWORD=password', 'POSTGRES_PASSWORD=postgres',
+    'REDIS_PASSWORD=my-redis-password', 'ADMIN_PASSWORD=Admin', 'TOKEN_TTL=3600', 'KEY_VERSION=1.2.3', 'KEY_FILE=./certs/key.pem',
+    'SSL_KEY=/etc/ssl/private/server.key', 'SSL_KEY_FILE=server.pem', 'TOKEN_URL=https://example.com/oauth/token',
+    'ENABLE_KEY_AUTH=true', 'KEY_ROTATION=False', 'PORT=3000', 'DATABASE_URL=postgres://app:pa55word@localhost:5432/app',
+    'COMPANY_NAME=Sttark Labels', 'KEYBOARD_LAYOUT=us', 'MONKEY_COUNT=12', '# SECRET_KEY=abc123xyz789', 'API_KEY=   # your key goes here',
+    'API_KEY=changeme   # set it', 'PUBLIC_API_KEY=pk_live_' + rnd(12), 'NEXT_PUBLIC_STRIPE_KEY=pk_live_' + rnd(8),
+]
+for name in TEMPLATES[:3]:
+    branch(WORK, 'feat-tquiet-' + re.sub(r'\W', '-', name))
+    commit(WORK, {name: '\n'.join(TEMPLATE_QUIET) + '\n'}, 'placeholders in ' + name)
+    out, rc = run(pre('git push origin HEAD', cwd=WORK))
+    check('%s: %d lines with no value, a placeholder, a number, a path, a word or a public key raise no alarm: %s'
+          % (name, len(TEMPLATE_QUIET), reason(out)[:300] if out else ''), out is None and rc == 0)
+    g(WORK, 'checkout', '-q', 'main')
+branch(WORK, 'feat-tval-other-file')
+commit(WORK, {'settings.txt': 'DB_PASSWORD=hunter2\nSECRET_KEY=' + rnd(16) + '\n', 'docker-compose.yml': 'POSTGRES_PASSWORD=hunter2\n'}, 'values in other files')
+check('the same lines in a file that is not a template are not stopped by this rule', allowed('git push origin HEAD', WORK))
+g(WORK, 'checkout', '-q', 'main')
 
 # a file that was deleted is not scanned as a name
 branch(WORK, 'feat-del')
@@ -530,6 +587,9 @@ for tname in ('.env.example', '.env.sample', '.env.template', 'config/.env.examp
     out, _ = run(pre(tool='mcp__github__create_or_update_file', tool_input=dict(tmpl, content='A=\n%s\n' % tok)))
     check('MCP: a file named %s with a token in it is stopped for its content, not for its name' % tname,
           denied(out) and '%s:2' % tname in reason(out) and 'file name' not in reason(out) and tok not in reason(out))
+out, _ = run(pre(tool='mcp__github__create_or_update_file', tool_input=dict(named, path='config/.env.template', content='A=\nDB_PASSWORD=hunter2\n')))
+check('MCP: a template with a value after a secret-like name is stopped for its content (line 2, masked)',
+      denied(out) and 'config/.env.template:2' in reason(out) and 'hu***' in reason(out) and 'hunter2' not in reason(out))
 check('MCP: other GitHub tools are not scanned (reads, issues)',
       quiet(pre(tool='mcp__github__get_file_contents', tool_input=one))
       and quiet(pre(tool='mcp__github__create_issue', tool_input=one))
