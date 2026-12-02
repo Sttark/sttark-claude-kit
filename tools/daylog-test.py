@@ -112,6 +112,25 @@ sp = cli('state-path', '--repo', 'bins')[1]
 check('state-path', sp == os.path.join(KIT, 'orchestrator', 'state', 'bins.md') and os.path.isdir(os.path.dirname(sp)))
 check('state-path defaults to the cwd repo', cli('state-path', cwd=LABELS)[1].endswith('state/labels.md'))
 
+# ---- synced ----
+rc, out, err = cli('synced', '2026-11-09')
+t = day()
+check('synced sets asana-synced: yes for that day and keeps the lines',
+      rc == 0 and 'asana-synced: yes' in t and 'Fix label count rounding' in t and '## General' in t and '2026-11-09' in out)
+check('synced twice is harmless', cli('synced', '2026-11-09')[0] == 0 and day().count('asana-synced: yes') == 1)
+rc, out, err = cli('synced', '2026-10-01')
+check('synced on a day with no file fails and creates nothing', rc == 1 and 'no day log' in err.lower() and day('2026-10-01') is None)
+check('synced rejects a bad date', cli('synced', 'tomorrow')[0] == 1 and cli('synced')[0] == 1)
+cli('add', '--repo', 'bins', '--kind', 'decision', '--text', 'D2 | why: w | by: you')
+check('a decision after synced keeps the flag', 'asana-synced: yes' in day())
+cli('add', '--repo', 'bins', '--kind', 'done', '--text', 'After sync | chore | PASS | evidence: e')
+check('add Done after synced resets the flag to no', 'asana-synced: no' in day() and 'asana-synced: yes' not in day())
+odd = os.path.join(KIT, 'daylog', '2026-13-45.md')
+open(odd, 'w').write('# Day log 2026-13-45\nasana-synced: no\n')
+rc, _, err = cli('synced', '2026-13-45')
+check('synced rejects an impossible date even when a file exists', rc == 1 and 'YYYY-MM-DD' in err and 'no' in open(odd).read())
+os.remove(odd)
+
 # ---- carry forward ----
 cli('open', '--repo', 'bins', '--item', 'Carry me | feature | state: grilling')
 cli('open', '--repo', 'General', '--item', 'Gen item | chore | state: s')
