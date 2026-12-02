@@ -29,7 +29,7 @@ Orchestrator switch is on, and come out when it is off and with --remove (--stat
 (subagent-rules-hook.py: SubagentStart), which gives subagents the worker rules, and the page-check guard
 (ui-check-guard.py: SubagentStop, matcher implementer), which blocks an implementer once when it changed
 UI files and reports no page-check output. So does the day log (daylog.py --hook: SubagentStop, Stop, SessionStart, PostToolUse with matcher AskUserQuestion and UserPromptSubmit), which
-records the validator's verdict, blocks a turn until the day log has the entry, saves questions and agent findings, and restores them and the state after /clear.
+records the validator's verdict, blocks a turn until the day log has the entry, saves questions and agent findings, and at every start (startup, clear, compact, resume: one SessionStart entry) gives back the repo's state file, the day log's open items and the saved questions and findings. It also moves old day logs and findings to the Trash, once a day. An old entry of the retired rotation hook (rotation-hook.py), or of an old clear-only restore, is taken out or replaced on each run.
 So does the production guard (prod-guard.py: PreToolUse with a matcher for Bash and MCP tools, UserPromptSubmit and
 SubagentStop), which denies pushes to main, merges, deploys and production migrations until the person types
 `approve <action>`.
@@ -504,25 +504,32 @@ def set_daylog_allow(s, on):
         pass
 
 
-ROTATION = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'rotation-hook.py')
+def is_old_rotation(cmd):
+    """rotation-hook.py as a whole file name, at any path (not `my-rotation-hook.py.sh`)."""
+    i = cmd.find('rotation-hook.py')
+    while i >= 0:
+        before, after = cmd[i - 1:i], cmd[i + 16:i + 17]
+        if (not before or before in '/"\' \t') and (not after or after in '"\' \t'):
+            return True
+        i = cmd.find('rotation-hook.py', i + 1)
+    return False
 
 
-def is_rotation(cmd):
-    return 'rotation-hook.py' in cmd
-
-
-def set_rotation(hooks, on):
-    """The rotation reminder at UserPromptSubmit, with the Orchestrator switch on."""
-    groups = hooks.get('UserPromptSubmit', [])
-    for g in groups:
-        g['hooks'] = [h for h in g.get('hooks', []) if not is_rotation(h.get('command', ''))]
-    groups = [g for g in groups if g.get('hooks')]
-    if on:
-        groups.append({'hooks': [{'type': 'command', 'command': f'"{ROTATION}"', 'timeout': 10}]})
-    if groups:
-        hooks['UserPromptSubmit'] = groups
-    else:
-        hooks.pop('UserPromptSubmit', None)
+def drop_old_rotation(hooks):
+    """Takes out the Orchestrator's old rotation hook (rotation-hook.py, at any path), from every event. The file
+    is gone: auto-compact does the job, as Claude Code sets it."""
+    for event in list(hooks):
+        groups = hooks.get(event)
+        if not isinstance(groups, list) or not any(
+                is_old_rotation(h.get('command', '')) for g in groups for h in g.get('hooks', [])):
+            continue
+        for g in groups:
+            g['hooks'] = [h for h in g.get('hooks', []) if not is_old_rotation(h.get('command', ''))]
+        groups = [g for g in groups if g.get('hooks')]
+        if groups:
+            hooks[event] = groups
+        else:
+            hooks.pop(event, None)
 
 
 def same_tree(a, b):
@@ -775,7 +782,6 @@ def main():
                           'daylog': all(has(s, e, is_daylog) for e in ('SubagentStop', 'Stop', 'SessionStart', 'PostToolUse',
                                                                  'PostToolUseFailure', 'UserPromptSubmit')),
                           'daylog_allow': ALLOW_RULE in ((s.get('permissions') or {}).get('allow') or []),
-                          'rotation': has(s, 'UserPromptSubmit', is_rotation),
                           'prod': has(s, 'PreToolUse', is_prod) and has(s, 'UserPromptSubmit', is_prod)
                                   and has(s, 'SubagentStop', is_prod),
                           'same_work': has(s, 'UserPromptSubmit', is_same) and has(s, 'PostToolUse', is_same),
@@ -795,11 +801,11 @@ def main():
         drop_old_lock(s['hooks'])
         set_daylog(s['hooks'], on)
         set_daylog_allow(s, on)
-        set_rotation(s['hooks'], on)
+        drop_old_rotation(s['hooks'])
         set_prod(s['hooks'], on)
         save(s, before, None)
         state_word = 'on' if on else 'off'
-        print((word + '; ' if word else '') + f'inline {state_word}, subrules {state_word}, uicheck {state_word}, daylog {state_word}, rotation {state_word}, prod {state_word}')
+        print((word + '; ' if word else '') + f'inline {state_word}, subrules {state_word}, uicheck {state_word}, daylog {state_word}, prod {state_word}')
         return
     remove = '--remove' in sys.argv
     before = json.dumps(s, sort_keys=True)
@@ -882,7 +888,7 @@ def main():
     drop_old_lock(hooks)
     set_daylog(hooks, orchestrator_on() and not remove)
     set_daylog_allow(s, orchestrator_on() and not remove)
-    set_rotation(hooks, orchestrator_on() and not remove)
+    drop_old_rotation(hooks)
     set_prod(hooks, orchestrator_on() and not remove)
     set_links(not remove)
     set_working(hooks, not remove and not os.path.exists(WORKING_OFF))

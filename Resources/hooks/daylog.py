@@ -1,6 +1,6 @@
 #!/usr/bin/python3
 """The orchestrator's day log and state file: a command (the app links it as `claude-daylog` in ~/.local/bin
-while the Orchestrator switch is on) and three Claude Code hooks (`daylog.py --hook`, added by install-hooks.py
+while the Orchestrator switch is on) and Claude Code hooks (`daylog.py --hook`, added by install-hooks.py
 only while the switch is on). No model calls. Python 3.9, no third-party imports.
 
 KIT is STTARK_KIT_DIR or ~/Library/Application Support/SttarkClaudeKit.
@@ -62,13 +62,28 @@ Hooks (`daylog.py --hook`, event from the input; each does nothing while the swi
   (FAIL) for a line whose item field (the first field after the time) matches, ignoring case and spaces. Found:
   dropped from pending. Missing: blocks the turn and gives the claude-daylog command to run. An item blocks at
   most 2 times (stop_hook_active still checks and counts); after that it is logged and dropped. Any error: allow.
-- SessionStart (startup, clear, compact, resume): adds the pending questions and findings (capture, see README item 41). Source `clear` also adds this repo's state file and today's Open items.
-  With nothing to restore it says nothing.
+- SessionStart (matcher startup|clear|compact|resume, one entry): the same restore at every start, for the
+  session's repo: the state file, today's Open items, the pending questions (unanswered first) and the latest
+  findings (capture, see README item 41). It is capped: the state file at STATE_CAP characters, the Open items
+  at OPEN_CAP, and the whole text at TOTAL_CAP; what is cut says which file holds the rest. Two hook entries
+  that run for one start (the same session, source and text within SEEN_SECS seconds) give the text once.
+  With nothing to restore it says nothing. A missing or broken file leaves out only its own part.
+- Clean-up (from the SessionStart and Stop hooks, at most once a day, kept as `daylog_cleanup_day` in the kit's
+  state.json): moves to the Trash (a move into ~/.Trash with a name that is not taken, Python only, no Finder;
+  STTARK_TRASH_DIR names another folder, for tests) the day log files and KIT/orchestrator/state/<repo>/findings/*.md
+  files that are more than `daylog_keep_days` days old (state.json, a whole number, default 30). Never the
+  current day. When Asana sync is in use (`asana_sync_used` in state.json, saved by `claude-daylog synced` and by
+  the clean-up when it sees any day log marked synced, so the sign outlives the synced logs), never a day log with
+  Done work that is not marked synced for every repo with Done entries; a day log with no Done entries has nothing
+  for Asana and goes. The newest earlier day log is first carried into
+  today's file when it holds Open items and today's file does not exist yet. It also trims every
+  <repo>.pending.md: all open items stay, and the last KEEP_ANSWERED answered ones (older go to the archive).
 
-Logged to ~/Library/Logs/sttark-claude-kit.log, with lines starting `daylog`. STTARK_KIT_DIR and STTARK_KIT_LOG
-point it at a test folder and a test log; STTARK_DAYLOG_DATE (YYYY-MM-DD) sets today's date (tests use it).
+Logged to ~/Library/Logs/sttark-claude-kit.log, with lines starting `daylog`. STTARK_KIT_DIR, STTARK_KIT_LOG and
+STTARK_TRASH_DIR point it at a test folder, a test log and a test Trash; STTARK_DAYLOG_DATE (YYYY-MM-DD) sets
+today's date (tests use it).
 """
-import argparse, datetime, fcntl, json, os, re, shlex, subprocess, sys, time
+import argparse, datetime, errno, fcntl, hashlib, json, os, re, shlex, shutil, subprocess, sys, time
 from contextlib import contextmanager
 
 DIR = os.environ.get('STTARK_KIT_DIR') or os.path.expanduser('~/Library/Application Support/SttarkClaudeKit')
@@ -83,6 +98,12 @@ SUBS = ['Done', 'Kicked back', 'Decisions', 'Dropped', 'Open']   # the order in 
 GENERAL = 'General'
 MAX_BLOCKS = 2        # times the Stop hook blocks for one item
 KEEP = 172800         # seconds a pending item is kept
+KEEP_DAYS = 30        # days a day log and a findings report are kept, when state.json has no daylog_keep_days
+SYNC_FLAG = 'asana_sync_used'   # in state.json: Asana sync was used (set by `synced`, and by the clean-up that sees a synced day log)
+STATE_CAP = 1500      # characters of the state file in the restore
+OPEN_CAP = 1000       # characters of today's Open items in the restore
+TOTAL_CAP = 6000      # characters of the whole restore
+SEEN_SECS = 10        # two hook entries for one start give the restore once, within this many seconds
 VERDICT_RE = re.compile(r'^VERDICT:\s*(PASS|FAIL)\s*\|\s*(.*?)\s*(?:\|\s*(.*?))?\s*$')
 DAY_FILE_RE = re.compile(r'^\d{4}-\d\d-\d\d\.md$')
 
@@ -306,8 +327,27 @@ def cmd_synced(a):
         if bad or not pick:
             raise Fail('no Done entries on %s for: %s' % (a.day, ', '.join(bad) or 'any repo'))
         m[0] = synced_text(synced_set(m[0], m[1]) | pick, m[1])
+    mark_sync_used()
     log('synced %s %s' % (a.day, ', '.join(sorted(pick)) or 'no repos'))
     print('Marked %s as synced to Asana (%s): %s' % (a.day, ', '.join(sorted(pick)) or 'no repos with Done entries', day_path(a.day)))
+
+
+def mark_sync_used():
+    """Saves `asana_sync_used: true` in the kit state file, so the clean-up keeps guarding unsynced days after the
+    synced day logs are gone. A state file that cannot be read is left as it is (and logged)."""
+    try:
+        try:
+            ok = isinstance(json.load(open(STATE)), dict)
+        except FileNotFoundError:
+            ok = True
+        except (OSError, ValueError):
+            ok = False
+        if not ok:
+            return log('error sync flag: the kit state file cannot be read, not saved')
+        with kit_state() as st:
+            st[SYNC_FLAG] = True
+    except OSError as e:
+        log('error sync flag: %s' % e)
 
 
 def cmd_state_path(a):
@@ -510,42 +550,124 @@ def on_stop(data):
         print(json.dumps({'decision': 'block', 'reason': '\n'.join(reasons)}))
 
 
+def cut_lines(text, cap, tail):
+    """The text, or when it is longer than cap its first lines and then `tail` (which says where the rest is)."""
+    if len(text) <= cap:
+        return text
+    room = max(0, cap - len(tail) - 1)
+    out, used = [], 0
+    for ln in text.splitlines():
+        if used + len(ln) + 1 > room:
+            break
+        out.append(ln)
+        used += len(ln) + 1
+    return '\n'.join(out or [text[:room].rstrip()]) + '\n' + tail
+
+
+def restored_state(repo):
+    """The repo's state file, at most STATE_CAP characters ('' when there is none)."""
+    path = state_path(repo)
+    try:
+        text = open(path, encoding='utf-8', errors='replace').read().replace('\x00', '').strip()
+    except OSError:
+        return ''
+    if not text:
+        return ''
+    return 'State file (%s):\n%s' % (path, cut_lines(text, STATE_CAP, '(cut here; the rest is in %s)' % path))
+
+
+def restored_open(repo):
+    """Today's Open items of the repo, at most OPEN_CAP characters ('' when there are none)."""
+    opens = load()[1].get(repo, {}).get('Open', [])
+    if not opens:
+        return ''
+    head = "Today's open items (%s):" % repo
+
+    def more(n):
+        return '(%d more open items: claude-daylog show --open --repo %s, or %s)' % (n, shlex.quote(repo), day_path())
+
+    room = OPEN_CAP - len(head) - len(more(len(opens))) - 2
+    out, used = [], 0
+    for i, x in enumerate(opens):
+        line = '- ' + (x if len(x) <= 400 else x[:400].rstrip() + ' ...')
+        if used + len(line) + 1 > room:
+            out.append(more(len(opens) - i))
+            break
+        out.append(line)
+        used += len(line) + 1
+    return head + '\n' + '\n'.join(out)
+
+
+def part(what, fn, *args):
+    """One part of the restore; a missing or broken file leaves out this part only."""
+    try:
+        return fn(*args)
+    except Exception as e:
+        log('error restore %s: %s %s' % (what, type(e).__name__, str(e)[:160]))
+        return ''
+
+
+SEEN = os.path.join(DIR, 'orchestrator', 'restore-seen.json')
+
+
+def already_given(sid, source, text):
+    """True when this session just got the same restore for the same source (two hook entries ran for one start).
+    Records the restore when not. Without a session id two starts cannot be told apart: False."""
+    if not sid:
+        return False
+    key = hashlib.sha1(('%s|%s|%s' % (sid, source, text)).encode('utf-8', 'replace')).hexdigest()
+    now = time.time()
+    try:
+        os.makedirs(os.path.dirname(SEEN), exist_ok=True)
+        with open(SEEN + '.lock', 'w') as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            try:
+                seen = json.load(open(SEEN))
+            except (OSError, ValueError):
+                seen = {}
+            seen = {k: t for k, t in seen.items() if isinstance(t, (int, float)) and now - t < SEEN_SECS} \
+                if isinstance(seen, dict) else {}
+            if key in seen:
+                return True
+            seen[key] = now
+            tmp = '%s.tmp%d' % (SEEN, os.getpid())
+            with open(tmp, 'w') as f:
+                json.dump(seen, f)
+            os.replace(tmp, SEEN)
+    except Exception:
+        pass
+    return False
+
+
 def on_session_start(data):
-    """Sources startup, clear, compact and resume: the pending items and findings. Source clear also: the
-    state file and today's Open items."""
+    """Every start (startup, clear, compact, resume): the repo's state file, today's Open items, the pending
+    questions and the latest findings, at most TOTAL_CAP characters in all."""
     repo = repo_of(data.get('cwd'))
-    clear = data.get('source') == 'clear'
-    parts, opens, has_state = [], [], False
-    block = restore_block(repo)
-    if block:
-        parts.append(block)
-    if clear:
-        try:
-            st = open(state_path(repo)).read().strip()
-            if st:
-                has_state = True
-                parts.append('State file (%s):\n%s' % (state_path(repo), st))
-        except OSError:
-            pass
-        opens = load()[1].get(repo, {}).get('Open', [])
-        if opens:
-            parts.append("Today's open items (%s):\n%s" % (repo, '\n'.join('- ' + x for x in opens)))
+    source = data.get('source') or 'start'
+    state = part('state file', restored_state, repo)
+    opens = part('open items', restored_open, repo)
+    lead = 'Restored at session start (%s) (Sttark orchestrator):\n' % source
+    room = TOTAL_CAP - len(lead) - 6 - len(state) - len(opens)   # what the pending items may use
+    block = part('pending items', restore_block, repo, max(0, min(INJECT_CAP, room)))
+    parts = [x for x in (block, state, opens) if x]
     if not parts:
         return log('restore %s: nothing to restore' % repo)
-    text = ('Restored after /clear' if clear else 'Restored at session start (%s)' % data.get('source')) \
-        + ' (Sttark orchestrator):\n' + '\n\n'.join(parts)
+    text = (lead + '\n\n'.join(parts))[:TOTAL_CAP]
+    if already_given(data.get('session_id'), source, text):
+        return log('restore %s: the same text was just given for this start, not repeated' % repo)
     print(json.dumps({'hookSpecificOutput': {'hookEventName': 'SessionStart', 'additionalContext': text}}))
-    log('restore %s: state %s, %d open items, pending %s' % (repo, 'yes' if has_state else 'no', len(opens),
-                                                             'yes' if block else 'no'))
+    log('restore %s (%s): state %s, open items %s, pending %s, %d characters' % (
+        repo, source, 'yes' if state else 'no', 'yes' if opens else 'no', 'yes' if block else 'no', len(text)))
 
 
-# ---- capture: questions and findings saved by hooks, restored after /clear ----
+# ---- capture: questions and findings saved by hooks, restored at every start ----
 # Kept in KIT/orchestrator/state/<repo>.pending.md (next to the state file, which the orchestrator overwrites
 # with its Write tool and so would wipe a section kept inside it). Older entries go to <repo>.archive.md.
 PENDING, FINDINGS = 'Pending with Cole', 'Findings'
 SECTIONS = (PENDING, FINDINGS)
-KEEP_ENTRIES = 20     # entries kept per section; older ones move to the archive file
-INJECT_CAP = 4000     # characters of pending items and findings injected at SessionStart
+KEEP_ENTRIES = 20     # Findings entries kept; older ones move to the archive file
+KEEP_ANSWERED = 50    # answered Pending entries kept (all open ones stay); older ones move to the archive file
+INJECT_CAP = 4000     # characters of pending items and findings at SessionStart, when the state file and Open items leave room
 EXCERPT_LINES = 15
 PROMPT_CHARS = 300
 NEED_RE = re.compile(r'what i need from you', re.I)
@@ -578,7 +700,7 @@ def stamp():
 def read_sections(path):
     secs, sec = {s: [] for s in SECTIONS}, None
     try:
-        text = open(path).read()
+        text = open(path, encoding='utf-8', errors='replace').read()
     except OSError:
         return secs
     for ln in text.splitlines():
@@ -608,6 +730,25 @@ def trim_archive(path, new):
         f.write(''.join('\n'.join(b) + '\n' for b in blocks[-KEEP_ARCHIVE:]))
 
 
+def too_long(secs):
+    return sum(1 for e in secs[PENDING] if not is_open(e)) > KEEP_ANSWERED or len(secs[FINDINGS]) > KEEP_ENTRIES
+
+
+def trim_sections(secs):
+    """Keeps every open Pending entry and the last KEEP_ANSWERED answered ones, and the last KEEP_ENTRIES Findings.
+    Returns the removed entries, as archive text."""
+    old = []
+    answered = [i for i, e in enumerate(secs[PENDING]) if not is_open(e)]
+    drop = set(answered[:-KEEP_ANSWERED]) if len(answered) > KEEP_ANSWERED else set()
+    if drop:
+        old += ['(%s)\n%s' % (PENDING, e) for i, e in enumerate(secs[PENDING]) if i in drop]
+        secs[PENDING] = [e for i, e in enumerate(secs[PENDING]) if i not in drop]
+    if len(secs[FINDINGS]) > KEEP_ENTRIES:
+        old += ['(%s)\n%s' % (FINDINGS, e) for e in secs[FINDINGS][:-KEEP_ENTRIES]]
+        secs[FINDINGS] = secs[FINDINGS][-KEEP_ENTRIES:]
+    return old
+
+
 @contextmanager
 def locked_pending(repo):
     """The repo's sections ({section: [entry text]}) under a lock; trimmed and written back on exit."""
@@ -617,11 +758,7 @@ def locked_pending(repo):
         fcntl.flock(lock, fcntl.LOCK_EX)
         secs = read_sections(path)
         yield secs
-        old = []
-        for k in SECTIONS:
-            if len(secs[k]) > KEEP_ENTRIES:
-                old += ['(%s)\n%s' % (k, e) for e in secs[k][:-KEEP_ENTRIES]]
-                secs[k] = secs[k][-KEEP_ENTRIES:]
+        old = trim_sections(secs)
         if old:
             trim_archive(archive_path(repo), old)
         out = ['# Pending with Cole and findings: ' + repo]
@@ -872,8 +1009,8 @@ def resolve_prompt(data):
         log('capture %s: %d questions marked answered' % (repo, n))
 
 
-def restore_block(repo):
-    """The pending items (unanswered first) and the last 5 findings pointers, capped at INJECT_CAP characters."""
+def restore_block(repo, cap=INJECT_CAP):
+    """The pending items (unanswered first) and the last 5 findings pointers, capped at `cap` characters."""
     secs = read_sections(pending_path(repo))
     items = [e for e in secs[PENDING] if is_open(e)] + [e for e in secs[PENDING] if not is_open(e)][::-1]
     finds = [e.split('\n', 1)[0] for e in secs[FINDINGS][-5:]][::-1]
@@ -882,8 +1019,8 @@ def restore_block(repo):
     head = ['Pending with Cole (saved automatically; %s). Raise unanswered items before new work.' % pending_path(repo)]
     out, used = list(head), len(head[0])
     for e in items:
-        if used + len(e) + 1 > INJECT_CAP - 600:   # leave room for the findings pointers
-            e = e[:max(0, INJECT_CAP - 600 - used - 1)].rstrip()
+        if used + len(e) + 1 > cap - 600:   # leave room for the findings pointers
+            e = e[:max(0, cap - 600 - used - 1)].rstrip()
             if len(e) < 80:
                 out.append('(more entries in %s)' % pending_path(repo))
                 break
@@ -893,7 +1030,195 @@ def restore_block(repo):
     if finds:
         out.append('Latest findings (full reports are files):')
         out += finds
-    return '\n'.join(out)[:INJECT_CAP]
+    return '\n'.join(out)[:cap]
+
+
+# ---- clean-up: old day logs and findings go to the Trash, once a day ----
+
+def keep_days(st):
+    """daylog_keep_days from the kit state file: a whole number of days, 0 or more (also as text); else KEEP_DAYS."""
+    v = st.get('daylog_keep_days')
+    if isinstance(v, str) and v.strip().isdigit():
+        v = int(v)
+    if isinstance(v, float) and v.is_integer():
+        v = int(v)
+    return v if isinstance(v, int) and not isinstance(v, bool) and v >= 0 else KEEP_DAYS
+
+
+def trash_dir():
+    return os.environ.get('STTARK_TRASH_DIR') or os.path.expanduser('~/.Trash')
+
+
+def to_trash(path):
+    """Moves a file into the Trash folder under a name that is not taken. Python only, never Finder."""
+    d = trash_dir()
+    os.makedirs(d, exist_ok=True)
+    stem, ext = os.path.splitext(os.path.basename(path))
+    dest, n = os.path.join(d, stem + ext), 1
+    while os.path.lexists(dest):
+        n += 1
+        dest = os.path.join(d, '%s %s%s%s' % (stem, time.strftime('%H.%M.%S'), '' if n == 2 else '-%d' % (n - 1), ext))
+    try:
+        os.rename(path, dest)
+    except OSError as e:
+        if e.errno != errno.EXDEV:
+            raise
+        shutil.copy2(path, dest)   # another disk: copy, then remove the original
+        try:
+            os.unlink(path)
+        except OSError:
+            os.unlink(dest)
+            raise
+
+
+def days_old(day_text, today_text):
+    a, b = (datetime.date(*map(int, t.split('-'))) for t in (today_text, day_text))
+    return (a - b).days
+
+
+def day_fully_synced(asana, repos):
+    """Marked synced to Asana, with every repo that has Done entries in it."""
+    return asana != 'no' and done_repos(repos) <= synced_set(asana, repos)
+
+
+def sync_used_flag():
+    try:
+        return json.load(open(STATE)).get(SYNC_FLAG) is True
+    except (OSError, ValueError, AttributeError):
+        return False
+
+
+def clean_day_logs(day, keep):
+    """Day logs more than `keep` days old to the Trash. Never today's. When Asana sync is in use (the saved flag, or
+    any day log marked synced, which also saves the flag before anything moves), only the ones that are fully synced,
+    or have no Done entries in any repo (nothing for Asana). Returns how many."""
+    try:
+        names = sorted(f for f in os.listdir(DAYLOG) if DAY_FILE_RE.match(f))
+    except OSError:
+        return 0
+    info = {}
+    for f in names:
+        path = os.path.join(DAYLOG, f)
+        try:
+            if not os.path.isfile(path):
+                continue
+            asana, repos = parse(open(path, encoding='utf-8', errors='replace').read())
+            info[f] = (days_old(f[:-3], day), asana, repos)
+        except (OSError, ValueError):
+            continue   # unreadable, or not a date: left alone
+    saved = sync_used_flag()
+    seen_synced = any(a not in ('', 'no') for _, a, _ in info.values())
+    if seen_synced and not saved:
+        mark_sync_used()   # the sign must outlive the synced day logs, which this run moves
+    sync_in_use = saved or seen_synced
+    move = [f for f, (age, a, r) in sorted(info.items())
+            if f != day + '.md' and age > keep
+            and (not sync_in_use or not done_repos(r) or day_fully_synced(a, r))]
+    earlier = [f for f in names if f[:-3] < day]
+    if move and earlier and earlier[-1] in move and not os.path.exists(day_path(day)) \
+            and info[earlier[-1]][2] and any(x.get('Open') for x in info[earlier[-1]][2].values()):
+        try:
+            with locked_day(day):   # today's file takes over the Open items before their day log goes
+                pass
+        except OSError as e:
+            log('error cleanup: could not carry the Open items to %s, keeping %s: %s' % (day, earlier[-1], e))
+            move.remove(earlier[-1])
+    n = 0
+    for f in move:
+        try:
+            to_trash(os.path.join(DAYLOG, f))
+        except OSError as e:
+            log('error cleanup: could not move %s to the Trash: %s' % (f, e))
+            break
+        n += 1
+        try:
+            os.remove(os.path.join(DAYLOG, f + '.lock'))   # the empty lock file of that day
+        except OSError:
+            pass
+    return n
+
+
+def finding_age(name, path, day):
+    """Days since the report was made: the older of the date in its name (YYYYMMDD-HHMMSS-...) and its file date."""
+    ages = []
+    m = re.match(r'^(\d{4})(\d\d)(\d\d)-\d{6}', name)
+    if m:
+        try:
+            ages.append(days_old('%s-%s-%s' % m.groups(), day))
+        except ValueError:
+            pass
+    ages.append(days_old(datetime.date.fromtimestamp(os.stat(path).st_mtime).isoformat(), day))
+    return max(ages)
+
+
+def clean_findings(day, keep):
+    """findings/*.md reports of every repo that are more than `keep` days old to the Trash. Returns how many."""
+    n = 0
+    try:
+        repos = sorted(os.listdir(STATE_FILES))
+    except OSError:
+        return 0
+    for r in repos:
+        fd = os.path.join(STATE_FILES, r, 'findings')
+        try:
+            names = sorted(f for f in os.listdir(fd) if f.endswith('.md'))
+        except OSError:
+            continue
+        for f in names:
+            path = os.path.join(fd, f)
+            try:
+                if not os.path.isfile(path) or finding_age(f, path, day) <= keep:
+                    continue
+            except OSError:
+                continue   # cannot be read: left alone
+            try:
+                to_trash(path)
+            except OSError as e:
+                log('error cleanup: could not move %s to the Trash: %s' % (path, e))
+                return n
+            n += 1
+    return n
+
+
+def trim_pending_files():
+    """Every <repo>.pending.md that holds more than the limits: older answered entries go to the archive."""
+    n = 0
+    try:
+        names = sorted(f for f in os.listdir(STATE_FILES) if f.endswith('.pending.md'))
+    except OSError:
+        return 0
+    for f in names:
+        try:
+            if too_long(read_sections(os.path.join(STATE_FILES, f))):
+                with locked_pending(f[:-len('.pending.md')]):
+                    pass
+                n += 1
+        except Exception as e:
+            log('error cleanup: could not trim %s: %s %s' % (f, type(e).__name__, str(e)[:120]))
+    return n
+
+
+def cleanup():
+    """At most once a day: old day logs and findings to the Trash, and the pending files trimmed."""
+    try:
+        if json.load(open(STATE)).get('daylog_cleanup_day') == today():
+            return   # done today: no lock, no write
+    except (OSError, ValueError, AttributeError):
+        return
+    day = today()
+    with kit_state() as st:
+        if st.get('daylog_cleanup_day') == day:
+            return
+        st['daylog_cleanup_day'] = day
+        keep = keep_days(st)
+    counts = []
+    for what, fn in (('day logs', lambda: clean_day_logs(day, keep)), ('findings reports', lambda: clean_findings(day, keep)),
+                     ('pending files trimmed', trim_pending_files)):
+        try:
+            counts.append('%d %s' % (fn(), what))
+        except Exception as e:
+            log('error cleanup %s: %s %s' % (what, type(e).__name__, str(e)[:160]))
+    log('cleanup (keep %d days): %s' % (keep, ', '.join(counts)))
 
 
 def hook():
@@ -922,6 +1247,11 @@ def hook():
             on_session_start(data)
     except Exception as e:   # never stop a session because of this hook
         log('error %s: %s, allowed' % (type(e).__name__, str(e)[:160]))
+    if data.get('hook_event_name') in ('SessionStart', 'Stop'):
+        try:
+            cleanup()
+        except Exception as e:
+            log('error cleanup %s: %s' % (type(e).__name__, str(e)[:160]))
 
 
 if __name__ == '__main__':

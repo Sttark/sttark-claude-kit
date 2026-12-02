@@ -101,7 +101,7 @@ check('--orchestrator on: old lock entries removed (any path)', lock_gone())
 check('--orchestrator on: browser guard still installed', guard_in())
 check('--orchestrator on: own hooks kept', own_kept())
 check('--orchestrator on: output has no browser word',
-      'browser' not in out and out.endswith('inline on, subrules on, uicheck on, daylog on, rotation on, prod on'))
+      'browser' not in out and out.endswith('inline on, subrules on, uicheck on, daylog on, prod on'))
 status = json.loads(install('--status'))
 check('--status: no browser key', 'browser' not in status)
 check('--status: browser guard on', status.get('guard') is True)
