@@ -16,8 +16,11 @@ tmp = tempfile.mkdtemp(prefix='rotation-test-')
 KIT = os.path.join(tmp, 'kit')
 LOG = os.path.join(tmp, 'kit.log')
 os.makedirs(KIT)
-ENV = dict(os.environ, STTARK_KIT_DIR=KIT, STTARK_KIT_LOG=LOG)
-ENV.pop('STTARK_CONTEXT_WINDOW', None)
+HOME = os.path.join(tmp, 'home')
+os.makedirs(os.path.join(HOME, '.claude'))
+ENV = dict(os.environ, STTARK_KIT_DIR=KIT, STTARK_KIT_LOG=LOG, HOME=HOME)
+for k in ('STTARK_CONTEXT_WINDOW', 'ANTHROPIC_MODEL', 'CLAUDE_CONFIG_DIR'):
+    ENV.pop(k, None)
 
 
 def state(**kw):
@@ -44,8 +47,8 @@ def transcript(tokens, model='claude-opus-4-7', name='t.jsonl'):
     return p
 
 
-def run(path, sid='s1', title='', env=None):
-    data = dict(hook_event_name='UserPromptSubmit', session_id=sid, transcript_path=path, prompt='x')
+def run(path, sid='s1', title='', env=None, **extra):
+    data = dict(hook_event_name='UserPromptSubmit', session_id=sid, transcript_path=path, prompt='x', **extra)
     if title:
         data['session_title'] = title
     r = subprocess.run([sys.executable, HOOK], input=json.dumps(data), capture_output=True, text=True, env=env or ENV)
@@ -76,6 +79,41 @@ t = run(transcript(650_000, 'claude-opus-4-7[1m]'), 'c')
 check('1M model by name: 650k is 65%', bool(t) and 'context 65% used' in t)
 t = run(transcript(650_000), 'd')
 check('1M window from usage over 200k: 650k is 65%', bool(t) and 'context 65% used' in t)
+
+# The transcript records the base model id (no [1m]); the 1M choice is read from the settings, the
+# environment and the hook input instead.
+SETTINGS = os.path.join(HOME, '.claude', 'settings.json')
+proj = os.path.join(tmp, 'proj')
+os.makedirs(os.path.join(proj, '.claude'))
+
+
+def one_m(label, sid, env=None, cwd=None, **extra):
+    extra = dict(extra, cwd=cwd or proj)
+    check(label + ': 130k is 13%, nothing', run(transcript(130_000, 'claude-opus-5-5'), sid, env=env, **extra) is None)
+    t = run(transcript(600_000, 'claude-opus-5-5'), sid, env=env, **extra)
+    check(label + ': 600k is 60%', bool(t) and 'context 60% used' in t and t.startswith('Rotation (Sttark'))
+    t = run(transcript(800_000, 'claude-opus-5-5'), sid, env=env, **extra)
+    check(label + ': 800k is Rotation now', bool(t) and t.startswith('Rotation now') and 'context 80% used' in t)
+
+
+check('200k session, no setting: 120k reminds', 'context 60% used' in (run(transcript(120_000, 'claude-opus-5-5'), 'p1') or ''))
+json.dump({'model': 'opus[1m]'}, open(SETTINGS, 'w'))
+one_m('user settings model opus[1m]', 'p2')
+json.dump({'model': 'opus'}, open(SETTINGS, 'w'))
+check('user settings model opus: 120k still reminds', 'context 60% used' in (run(transcript(120_000, 'claude-opus-5-5'), 'p3', cwd=proj) or ''))
+os.remove(SETTINGS)
+json.dump({'model': 'sonnet[1m]'}, open(os.path.join(proj, '.claude', 'settings.local.json'), 'w'))
+one_m('project local settings model sonnet[1m]', 'p4')
+os.remove(os.path.join(proj, '.claude', 'settings.local.json'))
+one_m('ANTHROPIC_MODEL with [1m]', 'p5', env=dict(ENV, ANTHROPIC_MODEL='claude-opus-5-5[1m]'))
+one_m('model field in the hook input', 'p6', model='claude-opus-5-5[1m]')
+t = run(transcript(130_000, 'claude-opus-5-5'), 'p7', model='claude-opus-5-5')
+check('hook input model without [1m]: 200k window', 'context 65% used' in (t or ''))
+json.dump({'model': 'opus[1m]'}, open(SETTINGS, 'w'))
+env = dict(ENV, STTARK_CONTEXT_WINDOW='200000')
+t = run(transcript(130_000, 'claude-opus-5-5'), 'p8', env=env, cwd=proj)
+check('env override beats a 1M setting', 'context 65% used' in (t or ''))
+os.remove(SETTINGS)
 
 env = dict(ENV, STTARK_CONTEXT_WINDOW='100000')
 t = run(transcript(70_000), 'e', env=env)
