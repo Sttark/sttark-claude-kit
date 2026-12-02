@@ -15,6 +15,8 @@
 //   whats-new/check-ins-in-the-chat.png a still: a session's chat, the Kit's check-in as a prompt in it, and the one-line answer
 //   whats-new/archived-stays-archived.png a still: an answer comes for three sessions; the one archived with no wait stays archived
 //   whats-new/check-ins-in-every-session.png a still: a session sets its check-in timer, the timer's prompt, the one-line answer
+//   whats-new/secret-scan.png         a still: a clean push goes out, a push with a GitHub token is stopped, and the way past it
+//   whats-new/production-guard-switch.png a still: the Production guard switch on (summary, then approve push-main) and off
 // Each also as <slug>-dark.gif, in the dark tokens, which the app shows in dark mode.
 // Run from the repo root:
 //   swiftc -o /tmp/pictures tools/whats-new-pictures.swift && /tmp/pictures [slug ...]   (slugs draw only those)
@@ -601,6 +603,9 @@ func archivedWatchPicture() -> NSBitmapImageRep {
         }
         text("Archive a session with no wait, and an answer to it does not return it to your list.", 20, 228,
              size: 14, bold: true, width: W - 40)
+    }
+}
+
 // MARK: check-ins in every session's chat
 
 /// A still: a session's chat in the Claude app. The session started an agent and set its check-in timer (a tool step,
@@ -641,6 +646,67 @@ func chatTimerPicture() -> NSBitmapImageRep {
     }
 }
 
+// MARK: secret scan, Production guard switch
+
+func monoFont(_ size: CGFloat) -> NSFont { NSFont(name: "Menlo", size: size) ?? .monospacedSystemFont(ofSize: size, weight: .regular) }
+
+/// A command in the mono font, top left at a point.
+func command(_ s: String, _ x: CGFloat, _ y: CGFloat, size: CGFloat = 13) {
+    let a = NSAttributedString(string: s, attributes: [.font: monoFont(size), .foregroundColor: C.ink])
+    a.draw(at: NSPoint(x: x, y: y))
+}
+
+/// A still: two pushes. The first has nothing in it and goes out. The second adds a GitHub token to a file, so the Kit
+/// stops it before it leaves the Mac and shows the file, the line and the key masked. The way past a false alarm is
+/// under them.
+func secretScanPicture() -> NSBitmapImageRep {
+    frame(260) {
+        text("The Kit reads every push before it leaves the Mac", 20, 16, size: 13, color: C.steel)
+        let a = NSRect(x: 20, y: 40, width: W - 40, height: 40)
+        card(a)
+        command("git push origin supplier-quote", a.minX + 14, a.midY - 8)
+        chip("Sent", right: a.maxX - 10, midY: a.midY, good: true)
+        let b = NSRect(x: 20, y: 92, width: W - 40, height: 92)
+        card(b)
+        command("git push origin press-schedule", b.minX + 14, b.minY + 12)
+        chip("Stopped", right: b.maxX - 10, midY: b.minY + 20, good: false)
+        C.line.setFill(); NSRect(x: b.minX + 1, y: b.minY + 40, width: b.width - 2, height: 1).fill()
+        text("config/press-schedule.js, line 12", b.minX + 14, b.minY + 50, size: 13, bold: true)
+        text("GitHub token: ghp_***", b.minX + 14, b.minY + 68, size: 13, color: C.steel)
+        text("If the push is safe, type \"approve push\" in the session to send it once.", 20, 200, size: 14, bold: true, width: W - 40)
+    }
+}
+
+/// A still: the Production guard switch in Settings, on and off, and what a push to main does with each.
+func prodGuardPicture() -> NSBitmapImageRep {
+    func toggle(_ on: Bool, x: CGFloat, y: CGFloat) {
+        let r = NSRect(x: x, y: y, width: 36, height: 20)
+        (on ? C.green : C.gray).setFill()
+        NSBezierPath(roundedRect: r, xRadius: 10, yRadius: 10).fill()
+        NSColor.white.setFill()
+        NSBezierPath(ovalIn: NSRect(x: on ? r.maxX - 18 : r.minX + 2, y: y + 2, width: 16, height: 16)).fill()
+    }
+    return frame(280) {
+        text("Production guard, under Orchestrator in Settings", 20, 16, size: 13, color: C.steel)
+        let on = NSRect(x: 20, y: 40, width: W - 40, height: 108)
+        card(on, radius: 8)
+        toggle(true, x: on.minX + 14, y: on.minY + 14)
+        text("On", on.minX + 60, on.minY + 15, size: 14, bold: true)
+        command("git push origin main", on.minX + 14, on.minY + 50, size: 12)
+        var y = on.minY + 15
+        for s in ["1  A summary of the change", "2  You type approve push-main", "3  The push goes"] {
+            y += text(s, on.minX + 190, y, size: 13) + 8
+        }
+        let off = NSRect(x: 20, y: 160, width: W - 40, height: 76)
+        card(off, radius: 8)
+        toggle(false, x: off.minX + 14, y: off.minY + 14)
+        text("Off", off.minX + 60, off.minY + 15, size: 14, bold: true)
+        command("git push origin main", off.minX + 14, off.minY + 50, size: 12)
+        text("The push goes at once, with no summary and no approval.", off.minX + 190, off.minY + 15, size: 13, width: off.width - 204)
+        text("A merge works the same way.", 20, 250, size: 13, color: C.steel)
+    }
+}
+
 func png(_ rep: NSBitmapImageRep, to path: String) {
     try! rep.representation(using: .png, properties: [:])!.write(to: URL(fileURLWithPath: path))
     print("wrote \(path)")
@@ -667,4 +733,6 @@ for dark in [false, true] {
     if wanted("check-ins-in-the-chat") { png(chatCheckinPicture(), to: "whats-new/check-ins-in-the-chat" + (dark ? "-dark.png" : ".png")) }
     if wanted("archived-stays-archived") { png(archivedWatchPicture(), to: "whats-new/archived-stays-archived" + (dark ? "-dark.png" : ".png")) }
     if wanted("check-ins-in-every-session") { png(chatTimerPicture(), to: "whats-new/check-ins-in-every-session" + (dark ? "-dark.png" : ".png")) }
+    if wanted("secret-scan") { png(secretScanPicture(), to: "whats-new/secret-scan" + (dark ? "-dark.png" : ".png")) }
+    if wanted("production-guard-switch") { png(prodGuardPicture(), to: "whats-new/production-guard-switch" + (dark ? "-dark.png" : ".png")) }
 }
