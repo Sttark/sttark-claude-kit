@@ -298,10 +298,13 @@ def cmd_synced(a):
         raise Fail('no day log for %s' % a.day)
     with locked_day(a.day) as m:
         have = done_repos(m[1])
+        for r in (a.repo or []):
+            if ',' in r or r.strip().lower() in ('yes', 'no'):
+                raise Fail('the repo name %r cannot be used with synced (no comma, not yes or no)' % r)
         pick = set(a.repo) if a.repo else have
         bad = sorted(pick - have)
-        if bad:
-            raise Fail('no Done entries on %s for: %s' % (a.day, ', '.join(bad)))
+        if bad or not pick:
+            raise Fail('no Done entries on %s for: %s' % (a.day, ', '.join(bad) or 'any repo'))
         m[0] = synced_text(synced_set(m[0], m[1]) | pick, m[1])
     log('synced %s %s' % (a.day, ', '.join(sorted(pick)) or 'no repos'))
     print('Marked %s as synced to Asana (%s): %s' % (a.day, ', '.join(sorted(pick)) or 'no repos with Done entries', day_path(a.day)))

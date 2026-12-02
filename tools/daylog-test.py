@@ -163,6 +163,27 @@ cli('add', '--repo', 'beta', '--kind', 'done', '--text', 'New | chore | PASS | e
 check('old format: a Done in beta leaves alpha synced', 'asana-synced: alpha\n' in day('2026-11-16'), day('2026-11-16'))
 os.remove(old)
 
+# ---- synced: odd repo names, no Done ----
+E17 = dict(ENV, STTARK_DAYLOG_DATE='2026-11-17')
+d17 = lambda: day('2026-11-17')
+cli('add', '--repo', 'my repo', '--kind', 'done', '--text', 'S1 | chore | PASS | evidence: e', env=E17)
+cli('add', '--repo', 'a,b', '--kind', 'done', '--text', 'C1 | chore | PASS | evidence: e', env=E17)
+cli('add', '--repo', 'yes', '--kind', 'done', '--text', 'Y1 | chore | PASS | evidence: e', env=E17)
+cli('add', '--repo', 'No', '--kind', 'done', '--text', 'N1 | chore | PASS | evidence: e', env=E17)
+before = d17()
+for bad in ('a,b', 'yes', 'No', 'YES'):
+    rc, out, err = cli('synced', '2026-11-17', '--repo', bad, env=E17)
+    check('synced rejects the repo name %r, no change' % bad, rc == 1 and err and d17() == before, err)
+rc, out, err = cli('synced', '2026-11-17', '--repo', 'my repo', env=E17)
+check('synced accepts a repo name with a space', rc == 0 and 'asana-synced: my repo\n' in d17(), out + err + d17())
+cli('add', '--repo', 'my repo', '--kind', 'decision', '--text', 'D | why: w | by: you', env=E17)
+check('a name with a space survives a later add', 'asana-synced: my repo\n' in d17())
+E18 = dict(ENV, STTARK_DAYLOG_DATE='2026-11-18')
+cli('add', '--repo', 'alpha', '--kind', 'decision', '--text', 'D | why: w | by: you', env=E18)
+b18 = day('2026-11-18')
+rc, out, err = cli('synced', '2026-11-18', env=E18)
+check('synced with no --repo and no Done entries exits 1 and changes nothing', rc == 1 and 'Done' in err and day('2026-11-18') == b18, err)
+
 # ---- carry forward ----
 cli('open', '--repo', 'bins', '--item', 'Carry me | feature | state: grilling')
 cli('open', '--repo', 'General', '--item', 'Gen item | chore | state: s')
