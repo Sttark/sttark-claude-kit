@@ -1,9 +1,11 @@
 ---
 name: asana-sync
-description: Turn an OnShape Time Tracker day file (otr-asana-<day>.json, kind otr-asana-payload, v 3) or a kit day log into Asana comments, logged time and new tasks. Proposed first, written only after the person approves. Use when the person gives you an otr-asana-*.json file, or asks to update Asana or sync a day to Asana. Replaces the org skill onshape-asana-update.
+description: Turn an OnShape Time Tracker day file (otr-asana-<day>.json, kind otr-asana-payload, v 3) or a kit day log into Asana comments, logged time and new tasks. Proposed first, written only after the person approves. Use when the person gives you an otr-asana-*.json file, or asks to update Asana or sync a day to Asana. Replaces the org skill onshape-asana-update. Run it only through the asana-update-specialist agent; in the main thread it gives the plan only.
 ---
 
 # Asana sync
+
+**Run this skill only through the `asana-update-specialist` agent.** The production guard covers that agent, not the main thread. If you are in the main thread, do steps 0 to 6 and give the plan only. Write nothing until the person types the exact words `approve pass2`.
 
 The OnShape Time Tracker extension records where CAD time went. It never contacts Asana. Its **Ready to update Asana** button saves one day as `otr-asana-<day>.json` (`kind: "otr-asana-payload"`, `v: 3`).
 
@@ -40,7 +42,7 @@ Asana is reached only through the Sttark Workrouter tools. OnShape is never cont
 ## 0. Scope: one day, and the other days for information
 
 - **Default scope is only the day in the given file** (`payload.day`). Work on other days only when the person asks.
-- Also list the other days whose kit day log still says `asana-synced: no`, for information only. Day logs are `~/Library/Application Support/SttarkClaudeKit/daylog/YYYY-MM-DD.md`. List the folder, read the second line of each file (`asana-synced: yes|no`), and skip `payload.day`. Show the days in one line, for example "Claude Code work not yet synced: 2026-11-06, 2026-11-09". Do not propose or write anything for them. If the folder is missing or all days are synced, say nothing.
+- Also list the other days whose kit day log still says `asana-synced: no`, for information only. Day logs are `~/Library/Application Support/SttarkClaudeKit/daylog/YYYY-MM-DD.md`. List the folder, use only the files that end in `.md` (the folder also holds `*.md.lock` files), read the second line of each (`asana-synced: yes`, `no`, or a list of the synced repos), and skip `payload.day`. A day with Done work in a repo that is not in the list is not fully synced. Show the days in one line, for example "Claude Code work not yet synced: 2026-11-06, 2026-11-09". Do not propose or write anything for them. If the folder is missing or all days are synced, say nothing.
 - This list is about Claude Code work only. See "Two records, kept apart".
 
 ## 1. Load and check the payload
@@ -203,7 +205,7 @@ Finish with one line, e.g. "Posted 4 comments and logged 1h 12m." List anything 
 
 ## 8. Hand the record back to the extension
 
-Give the user this JSON as a file, `otr-asana-run-<day>.json` (not inline), with one line: "Paste this into *Import an Asana pass record* in the report." That stores the confirmed folder → subtask pairings, so next time they match automatically, and it lets the next pass check that today's entries landed.
+Put this JSON in your report, as one code block, named `otr-asana-run-<day>.json`. You have no Write tool (the asana-update-specialist has none): the orchestrator writes the file. With one line: "Paste this into *Import an Asana pass record* in the report." That stores the confirmed folder → subtask pairings, so next time they match automatically, and it lets the next pass check that today's entries landed.
 
 ```json
 {
@@ -219,22 +221,23 @@ Give the user this JSON as a file, `otr-asana-run-<day>.json` (not inline), with
 
 - `pairings`: every bucket whose target was approved, including name matches the user accepted, new subtasks you created and new top-level tasks you created (with the new task's URL and name), so next time they match directly. Use the document `did` and bucket `id` exactly as given in the payload.
 - `tasks`: the main task(s) used per umbrella, keyed by the umbrella's `did`, so the extension learns them if they weren't linked. A new top-level task is its own main task: add it under its umbrella's `did` too.
+- If you can write files (main thread), write `otr-asana-run-<day>.json` yourself instead of putting it inline.
 - In a dry run, emit the record with `"posted": []` and say it is for testing the import only.
 
 ## 9. Day log flag
 
-Only for a Claude Code day log sync (see below), never for an OnShape file. After every approved write for that day succeeded, set the flag for that day only:
+Only for a Claude Code day log sync (see below), never for an OnShape file. After every approved write for that day succeeded, set the flag for that day and those repos only:
 
-`claude-daylog synced YYYY-MM-DD`
+`claude-daylog synced YYYY-MM-DD --repo <repo>` (one `--repo` for each repo you synced; leave out `--repo` only if every repo with Done work was synced)
 
-If you have no Bash tool (the asana-update-specialist has none), do not set it. Put the exact command in your report, so the caller runs it. If any write failed, was skipped or was a dry run, do not set the flag. An OnShape file sync never sets it. New work logged for that day later sets the flag back to no, so the day shows again as not synced.
+If you have no Bash tool (the asana-update-specialist has none), do not set it. Put the exact command in your report, so the caller runs it. If any write failed, was skipped or was a dry run, do not set the flag. An OnShape file sync never sets it. New Done work in a repo later takes only that repo out of the flag, so that repo shows again as not synced and the other repos stay synced.
 
 ## Day log input
 
 Use this when the person asks to sync a day and gives no OnShape file.
 
 1. **Scope.** The day the person names. The default is the day of the request. Other days only when asked. List the other unsynced days for information, as in step 0.
-2. **Read** `~/Library/Application Support/SttarkClaudeKit/daylog/YYYY-MM-DD.md`. If it is missing, say so and stop. If it says `asana-synced: yes`, say the day is already synced and stop, unless the person asks for more.
+2. **Read** `~/Library/Application Support/SttarkClaudeKit/daylog/YYYY-MM-DD.md`. If it is missing, say so and stop. The line `asana-synced:` says `yes` (every repo synced), `no`, or the repos already synced, such as `alpha, beta`. If it says `yes`, say the day is already synced and stop, unless the person asks for more. Otherwise sync only the repos with Done lines that are not in the list.
 3. **Map the work.** Each `## <repo>` section is one repo. Its **Done** lines are the work to report (`HH:MM | item | kind | PASS | evidence | pr: <url> | asana: <task or none>`). Use **Decisions** only for context. Do not report Kicked back, Dropped or Open lines as done work.
 4. **Find the task.** Use the `asana:` field when it has a task URL or gid. Today nothing fills it, so usually it says `none`. Then search with `asana_search_tasks` (same rules as step 3: assignee is the person, not completed) using the repo name and the item words. One clear task: use it. Several or none: list them and ask. **The day log holds no time and usually no task link, so it often cannot map work to a task.** When that is so, say it plainly, write the comment anyway, and ask the person to point at the task. Never guess. If the person says no task fits, propose a top-level task by step 5, item 7.
 5. **Propose, per repo, one comment per task.** Use the plan shape of step 6. A repo with several Done lines gets one comment that sums them up. Comment first line: `Claude Code · <Mon Nov 9> · <repo>`. Second line: one or two plain sentences on what was done, in the style of the step 6 rules (high level, no ids, describe changes, do not claim them). Add the PR link when there is one. **Log no time.** The day log holds none. Ask the person for minutes if they want time logged.
