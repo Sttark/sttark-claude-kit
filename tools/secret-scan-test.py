@@ -444,6 +444,32 @@ check('a file name with a line break or 400 characters cannot add lines or lengt
       and max(len(l) for l in reason(out).splitlines()) < 400)
 g(WORK, 'checkout', '-q', 'main')
 
+# ---- other ways to write `git push`: an alias for it, and xargs ----
+AL = make_repo('aliased')
+branch(AL, 'feat-alias')
+ALTOK = KINDS['github ghp'][0]
+commit(AL, {'cfg.txt': filler(ALTOK)}, 'a secret to push through an alias')
+g(AL, 'config', 'alias.pp', 'push')
+g(AL, 'config', 'alias.sh', '!git push origin HEAD')
+for c in ('git pp origin HEAD', 'git -c alias.p=push p origin HEAD', 'git sh', 'git -C %s pp origin HEAD' % AL,
+          'git config alias.zz push && git zz origin HEAD', 'xargs git push origin HEAD', 'echo HEAD | xargs -n1 git push origin',
+          'echo | xargs git push', 'xargs -I{} git push origin {} < /dev/null'):
+    out, _ = run(pre(c, cwd=tmp if '-C' in c else AL))
+    check('the scan reads this push: %s' % c, denied(out) and 'cfg.txt:3' in reason(out) and ALTOK not in reason(out))
+run(pre('git pp origin HEAD', cwd=AL))                  # denied: the session's last denial
+run(prompt('approve push', cwd=AL))
+check('`approve push` lets a push through an alias pass once', allowed('git pp origin HEAD', AL) and not allowed('git pp origin HEAD', AL))
+AL2 = make_repo('aliased-clean')
+branch(AL2, 'feat-alias-clean')
+commit(AL2, {'ok.txt': filler()}, 'nothing in it')
+g(AL2, 'config', 'alias.pp', 'push')
+check('a clean push through an alias or xargs passes', allowed('git pp origin HEAD', AL2) and allowed('xargs git push origin HEAD', AL2)
+      and allowed('git -c alias.p=push p origin HEAD', AL2))
+log_before = len(log_lines())
+check('a command with git and no push passes and leaves no line in the log',
+      allowed('git status', AL) and allowed('git log --oneline | xargs -n1 git show', AL) and allowed('git pp --dry-run origin HEAD', AL)
+      and allowed('git nosuchcommand', AL) and len(log_lines()) == log_before)
+
 # ---- line numbers of a changed file, and the number of hits shown ----
 branch(WORK, 'feat-lines')
 rows = ['row %d' % i for i in range(1, 31)]

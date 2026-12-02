@@ -167,6 +167,42 @@ check('quoted text is not a merge or deploy', allowed('git commit -m "gh pr merg
 check('not a command: grep for text', allowed('grep -rn "git push origin main" docs'))
 check('not a git push: --dry-run to main is allowed', allowed('git push --dry-run', cwd=ON_MAIN))
 
+# ---- aliases and xargs: other ways to write `git push` ----
+ALIASED = git_repo('aliased', 'feature-x')
+for k, v in (('pp', 'push'), ('pf', 'push --force'), ('PushIt', 'push origin'), ('sh', '!git push origin main'),
+             ('shf', '!git push origin feature-x'), ('a1', 'a2'), ('a2', 'push'), ('loop', 'loop'), ('st', 'status'),
+             ('status', 'push')):   # the last one hides a git command: git ignores an alias like that
+    g(ALIASED, 'config', 'alias.' + k, v)
+for c in ('git -c alias.p=push p origin main', 'git -c "alias.p=push origin" p main', 'git -c alias.Zz=push zz origin main',
+          'git -c alias.a=b -c alias.b=push a origin main', 'git -c alias.p=push -c user.name=x p origin HEAD:main',
+          'git -c alias.p="push --force" p origin main', 'git -c alias.p=push p --all',
+          'git pp origin main', 'git pf origin main', 'git PushIt main', 'git pushit main', 'git sh', 'git a1 origin main',
+          'git pp origin HEAD:refs/heads/main', 'cd %s && git pp origin main' % ALIASED):
+    check('push-main denies an alias for push: ' + c, blocked(c, 'push-main', cwd=ALIASED if 'cd ' not in c else ON_FEAT))
+check('push-main denies an alias in the folder given with -C', blocked('git -C %s pp origin main' % ALIASED, 'push-main', cwd=ON_FEAT))
+check('push-main denies an alias for push with no refspec, on main',
+      blocked('git -c alias.p=push p', 'push-main', cwd=ON_MAIN))
+for c in ('git config alias.zz push && git zz origin main', 'git config --global alias.zz push; git zz origin main',
+          'git config --local --add alias.zz push\ngit zz origin main', 'git config alias.zz "push origin" && git zz main',
+          'git config set alias.zz push && git zz origin main'):
+    check('push-main denies an alias that the same command line sets: ' + c.replace('\n', ' + newline '), blocked(c, 'push-main', cwd=ON_FEAT))
+for c in ('git -c alias.p=push p origin feature-x', 'git -c alias.p=push p --dry-run origin main', 'git -c alias.p=status p',
+          'git -c alias.x=push status', 'git pp origin feature-x', 'git pf origin feature-x', 'git shf', 'git st', 'git status',
+          'git loop', 'git nosuchcommand', 'git -c alias.a=b a origin main', 'git config alias.zz status && git zz origin main',
+          'git config alias.zz push && git status', 'git config --get alias.zz && git zz origin main'):
+    check('no push to main, so allowed: ' + c, allowed(c, cwd=ALIASED))
+for c in ('echo main | xargs git push origin', 'printf "origin main" | xargs git push', 'xargs git push origin main < refs.txt',
+          'echo main | xargs -I{} git push origin {}', 'echo main | xargs -n 1 -P 2 git push origin', 'cat refs | xargs -t git push origin feature-x',
+          'echo main | xargs --max-args=1 git push origin', 'echo main | xargs -I {} git -C . push origin {}',
+          'echo main | xargs -a refs.txt git push origin', 'echo main | xargs -0 -r git push', 'echo main | xargs --max-procs 2 git push',
+          'echo main | xargs -n1 npx git push origin', 'echo main | xargs git -c alias.p=push p origin'):
+    check('push-main denies a push that xargs hands words to: ' + c, blocked(c, 'push-main', cwd=ON_FEAT))
+for c in ('ls | xargs git add', 'git branch --list | xargs git log --oneline', 'echo main | xargs git push --dry-run origin',
+          'echo hi | xargs echo git push origin main', 'find . -name x | xargs rm', 'echo a | xargs -n 1 git status'):
+    check('xargs with no push: ' + c, allowed(c, cwd=ON_FEAT))
+check('xargs hands words to gh pr merge: merge denied', blocked('echo 12 | xargs gh pr merge', 'merge'))
+check('xargs hands words to a deploy: deploy denied', blocked('echo x | xargs -n1 npx vercel --prod', 'deploy'))
+
 # ---- merge ----
 for c in ('gh pr merge 12', 'gh pr merge --squash --auto 12', 'gh pr merge -R Sttark/x 12', 'gh -R Sttark/x pr merge 12',
           'gh api -X PUT repos/Sttark/x/pulls/12/merge', 'gh api --method PUT /repos/o/r/pulls/3/merge -f merge_method=squash',

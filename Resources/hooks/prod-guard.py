@@ -17,7 +17,12 @@ PreToolUse denies these actions (never "ask": the kit's Bypass hook approves ask
 A command with --dry-run is let through. Commands are split with shell_commands.py (quote-aware, same prefixes),
 so a commit message that names `git push origin main` is not a push. The body of a heredoc is data, except when a
 shell reads it (`bash <<EOF`); the commands on the line that opens it are checked. `eval` and shell keywords (if, then, do)
-are looked through.
+are looked through. So are `npx`, `bundle exec`, `pnpm dlx` and the like, and `xargs [options] <command>`: the input of
+xargs can name any branch, so `xargs git push` is read as `git push --all`.
+A git alias for push is followed: `git -c alias.p=push p ...`, an alias in git's config (looked up with `git config
+--get alias.<name>` for a name that is no git command, in the folder of the command), an alias that the same command line
+sets (`git config alias.p push && git p ...`) and a shell alias that runs git (`!git push ...`). A script file that
+pushes is not read.
 
 UserPromptSubmit: a prompt that is exactly `approve <action>` (push-main, merge, deploy, migrate, pass2) records
 the approval for the session. It covers one denied action within 10 minutes (APPROVAL_SECONDS); using it removes
@@ -138,6 +143,16 @@ WORD_RE = re.compile(r'[A-Z]+(?=[A-Z][a-z])|[A-Z]?[a-z]+|[A-Z]+|\d+')
 GIT_VALUE = {'-C', '-c', '--git-dir', '--work-tree', '--namespace', '--exec-path'}
 PUSH_VALUE = {'-o', '--push-option', '--receive-pack', '--exec', '--repo'}
 WRAPPERS = {'npx', 'bunx', 'pnpx'}
+XARGS_VALUE = {'-E', '-I', '-J', '-L', '-n', '-P', '-R', '-S', '-s', '-a', '-d',   # xargs options that take a value in the next word
+               '--arg-file', '--delimiter', '--max-args', '--max-chars', '--max-procs', '--process-slot-var'}
+GIT_BUILTINS = frozenset((   # git ignores an alias that has the name of one of its commands, so these are never looked up
+    'add am annotate apply archive bisect blame branch bundle cat-file check-attr check-ignore checkout cherry cherry-pick clean '
+    'clone commit commit-tree config count-objects describe diff diff-files diff-index diff-tree difftool fetch filter-branch '
+    'for-each-ref format-patch fsck gc gitk grep hash-object help init log ls-files ls-remote ls-tree maintenance merge '
+    'merge-base mergetool mv name-rev notes pack-objects prune pull push range-diff read-tree rebase reflog remote repack '
+    'replace request-pull reset restore rev-list rev-parse revert rm send-email shortlog show show-branch show-ref '
+    'sparse-checkout stash status submodule switch symbolic-ref tag update-index update-ref var verify-commit verify-tag '
+    'version whatchanged worktree write-tree').split())
 
 
 def now():
@@ -211,12 +226,19 @@ def words_of(part):
 
 
 def unwrap(words):
-    """The words of the command a wrapper runs: npx x, bunx x, bundle exec x, pnpm dlx|exec x, yarn dlx|exec x."""
+    """(the words of the command a wrapper runs, True when xargs hands that command more words from its input). The
+    wrappers: npx x, bunx x, bundle exec x, pnpm dlx|exec x, yarn dlx|exec x, xargs [options] x."""
+    fed = False
     for _ in range(3):
         if not words:
             break
         w0 = os.path.basename(words[0])
         rest = words[1:]
+        if w0 == 'xargs':
+            while rest and rest[0].startswith('-') and rest[0] != '--':
+                rest = rest[2:] if rest[0] in XARGS_VALUE else rest[1:]
+            words, fed = (rest[1:] if rest[:1] == ['--'] else rest), True
+            continue
         if w0 in WRAPPERS or (w0 in ('pnpm', 'yarn') and rest[:1] in (['dlx'], ['exec'])) or (w0 == 'bundle' and rest[:1] == ['exec']):
             if w0 not in WRAPPERS:
                 rest = rest[1:]
@@ -225,7 +247,7 @@ def unwrap(words):
             words = rest
             continue
         break
-    return words
+    return words, fed
 
 
 def positionals(words):
@@ -254,20 +276,59 @@ def current_branch(cwd):
         return ''
 
 
-def git_split(words):
-    """(folder given with -C or None, subcommand, the words after it) for a git command line."""
-    i, cwd = 1, None
+def git_split(words, folder=None, aliases=None, depth=0):
+    """(folder given with -C or None, subcommand, the words after it) for a git command line. A subcommand that is an
+    alias gives the command it stands for. The aliases come from `-c alias.x=...` in the line, from `aliases` (set earlier
+    in the same Bash command line, see line_aliases) and, for a name that is no git command, from git's config in `folder`
+    (with no folder, git's config is not read). A shell alias that runs git (`!git push ...`) gives that git command."""
+    i, cwd, known = 1, None, dict(aliases or {})
     while i < len(words):
         w = words[i]
         if w in GIT_VALUE and i + 1 < len(words):
             if w == '-C':
                 cwd = words[i + 1] if cwd is None else os.path.join(cwd, words[i + 1])
+            elif w == '-c':
+                name, eq, value = words[i + 1].partition('=')
+                if eq and name.lower().startswith('alias.'):
+                    known[name[6:].lower()] = value
             i += 2
         elif w.startswith('-'):
             i += 1
         else:
-            return cwd, w, words[i + 1:]
+            return follow_alias(cwd, w, words[i + 1:], known, folder, depth)
     return cwd, '', []
+
+
+def follow_alias(cwd, sub, args, known, folder, depth):
+    """git_split's last step: (cwd, subcommand, args) after the aliases that `sub` stands for, up to 5 in a row."""
+    for _ in range(5):
+        if not sub or sub.lower() in GIT_BUILTINS:
+            break
+        value = known.get(sub.lower())
+        if value is None and folder is not None:
+            value = git_out(os.path.join(folder, cwd) if cwd else folder, 'config', '--get', 'alias.' + sub)
+        if not value:
+            break
+        if value.startswith('!'):   # a shell alias: its command, with the words after it
+            nested = words_of(value[1:]) + args
+            if depth < 3 and nested and os.path.basename(nested[0]) == 'git':
+                ncwd, sub, args = git_split(nested, folder, known, depth + 1)
+                return (os.path.join(cwd, ncwd) if cwd and ncwd else ncwd or cwd), sub, args
+            return cwd, '', []
+        try:
+            words = shlex.split(value)
+        except ValueError:
+            words = value.split()
+        if not words:
+            break
+        sub, args = words[0], words[1:] + args
+    return cwd, sub, args
+
+
+def fed_args(args):
+    """The words after `git push` when xargs hands it more words from its input: they can name any branch, so the guard
+    reads the push as `git push --all`."""
+    return args + ['--all']
 
 
 def push_args(args):
@@ -485,15 +546,15 @@ def gh_view(t):
     return v if isinstance(v, dict) else None
 
 
-def part_actions(part, cwd):
-    words = unwrap(words_of(part))
+def part_actions(part, cwd, aliases=None):
+    words, fed = unwrap(words_of(part))
     if not words:
         return set()
     prog = os.path.basename(words[0])
     if prog == 'git':
-        gcwd, sub, args = git_split(words)
+        gcwd, sub, args = git_split(words, cwd, aliases)
         if sub == 'push':
-            return push_actions(args, os.path.join(cwd, gcwd) if gcwd else cwd)
+            return push_actions(fed_args(args) if fed else args, os.path.join(cwd, gcwd) if gcwd else cwd)
         return set()
     if has_flag(words, ('--dry-run',)):
         return set()
@@ -531,27 +592,58 @@ def iter_parts(cmd, cwd, note=None):
         yield part, here
 
 
+def line_aliases(cmd, cwd, note=None):
+    """{name: value} for each `git config [options] alias.<name> <value>` in a Bash command line. The line runs it before
+    the commands after it, so a later `git <name>` is that alias, though git's config does not hold it yet."""
+    out = {}
+    if not isinstance(cmd, str) or 'alias.' not in cmd.lower():
+        return out
+    for part, _ in iter_parts(cmd, cwd, note):
+        words, _ = unwrap(words_of(part))
+        if not words or os.path.basename(words[0]) != 'git':
+            continue
+        _, sub, args = git_split(words)
+        if sub != 'config':
+            continue
+        pos, i = [], 0
+        while i < len(args):
+            if args[i] in ('-f', '--file', '--blob') and i + 1 < len(args):
+                i += 2
+            elif args[i].startswith('-'):
+                i += 1
+            else:
+                pos.append(args[i])
+                i += 1
+        if pos[:1] == ['set']:   # `git config set alias.x push`
+            pos = pos[1:]
+        if len(pos) >= 2 and pos[0].lower().startswith('alias.'):
+            out[pos[0][6:].lower()] = pos[1]
+    return out
+
+
 def command_actions(cmd, cwd):
     """The set of actions a Bash command line takes."""
     if not isinstance(cmd, str):
         return set()
-    out = set()
+    out, aliases = set(), line_aliases(cmd, cwd)
     for part, here in iter_parts(cmd, cwd):
-        out |= part_actions(part, here)
+        out |= part_actions(part, here, aliases)
     return out
 
 
 def command_pushes(cmd, cwd, note=None):
-    """(folder, the words after `push`) for each `git push` in a Bash command line. secret-scan.py uses it."""
+    """(folder, the words after `push`) for each `git push` in a Bash command line, as the guard reads it (an alias for
+    push is followed; a push that xargs hands words to is read as `--all`). secret-scan.py uses it."""
     out = []
     if not isinstance(cmd, str):
         return out
+    aliases = line_aliases(cmd, cwd, note)
     for part, here in iter_parts(cmd, cwd, note):
-        words = unwrap(words_of(part))
+        words, fed = unwrap(words_of(part))
         if words and os.path.basename(words[0]) == 'git':
-            gcwd, sub, args = git_split(words)
+            gcwd, sub, args = git_split(words, here, aliases)
             if sub == 'push':
-                out.append((os.path.join(here, gcwd) if gcwd else here, args))
+                out.append((os.path.join(here, gcwd) if gcwd else here, fed_args(args) if fed else args))
     return out
 
 
@@ -561,16 +653,19 @@ def command_items(cmd, cwd):
     out = {'push-main': [], 'merge': []}
     if not isinstance(cmd, str):
         return out
+    aliases = line_aliases(cmd, cwd)
     for part, here in iter_parts(cmd, cwd):
-        words = unwrap(words_of(part))
+        words, fed = unwrap(words_of(part))
         if not words:
             continue
         prog = os.path.basename(words[0])
         if prog == 'git':
-            gcwd, sub, args = git_split(words)
+            gcwd, sub, args = git_split(words, here, aliases)
             folder = os.path.join(here, gcwd) if gcwd else here
-            if sub == 'push' and 'push-main' in push_actions(args, folder):
-                out['push-main'].append(push_plan(args, folder, protected=True))
+            if sub == 'push':
+                args = fed_args(args) if fed else args
+                if 'push-main' in push_actions(args, folder):
+                    out['push-main'].append(push_plan(args, folder, protected=True))
         elif prog == 'gh' and not has_flag(words, ('--dry-run',)) and 'merge' in gh_actions(words):
             out['merge'].append(merge_target(words, here))
     return out

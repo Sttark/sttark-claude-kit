@@ -3,8 +3,9 @@
 it has no switch: it runs with the Orchestrator and the Production guard on or off. It applies to the main thread and to
 every subagent. It makes no model calls and no network calls.
 
-PreToolUse, for a Bash `git push` (the matcher is Bash and MCP tools): it reads which commits the push sends, with
-prod-guard.py's push_plan() (each refspec's local ref against its remote-tracking ref; with no tracking ref, the commits
+PreToolUse, for a Bash `git push` (the matcher is Bash and MCP tools; a command with `git` or `push` in it is read, so a
+push through an alias or xargs is found too, see prod-guard.py's command_pushes()): it reads which commits the push sends,
+with prod-guard.py's push_plan() (each refspec's local ref against its remote-tracking ref; with no tracking ref, the commits
 that no remote-tracking ref has), and scans the lines those commits add (`git log -p -U0`, one commit after the other,
 so a secret that is added and removed again inside one push is still found; a merge commit's own lines, such as a
 conflict fix, are not shown by git and so not read, but the commits it merges are) and the names of the files they add or
@@ -547,7 +548,7 @@ def on_tool(data):
     ti = ti if isinstance(ti, dict) else {}
     if tool == 'Bash':
         cmd = ti.get('command')
-        if not isinstance(cmd, str) or 'push' not in cmd:
+        if not isinstance(cmd, str) or ('push' not in cmd and 'git' not in cmd):   # `git` too: an alias can stand for push
             return
         pg = load_guard()
         if pg.SC is None:
