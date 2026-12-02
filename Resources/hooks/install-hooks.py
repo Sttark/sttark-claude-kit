@@ -36,6 +36,9 @@ SubagentStop), which denies pushes to main, merges, deploys and production migra
 Every run without a switch, and --orchestrator on|off, takes out the hook entries of the Orchestrator's old browser
 lock (browser-lock.py, at any path), so a settings.json from an older build loses them. The browser guard took its
 place: it gives each agent a Claude window of its own.
+The parallel reminder (parallel-hook.py: SubagentStart, SubagentStop and Stop; --status calls it "parallel") also goes in
+only while the Orchestrator switch is on, and comes out when it is off and with --remove. It reminds the orchestrator to
+start more agents when its turn ends while only 1 or 2 run.
 The same work check (same-work.py) also goes in with the effort hook, always: a UserPromptSubmit entry (it looks only
 at a session's first prompt) and a PostToolUse entry for AskUserQuestion (the answer to its question). It reads the
 "One session for the same work" switch itself on each call, for the same reason.
@@ -347,6 +350,30 @@ def set_uicheck(hooks, on):
         hooks['SubagentStop'] = groups
     else:
         hooks.pop('SubagentStop', None)
+
+
+PARALLEL = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'parallel-hook.py')
+PARALLEL_EVENTS = ('SubagentStart', 'SubagentStop', 'Stop')
+
+
+def is_parallel(cmd):
+    return 'parallel-hook.py' in cmd
+
+
+def set_parallel(hooks, on):
+    """The parallel reminder: SubagentStart and SubagentStop keep the session's count of running agents, and Stop
+    (main agent) reminds the orchestrator to start more, with the Orchestrator switch on."""
+    for event in PARALLEL_EVENTS:
+        groups = hooks.get(event, [])
+        for g in groups:
+            g['hooks'] = [h for h in g.get('hooks', []) if not is_parallel(h.get('command', ''))]
+        groups = [g for g in groups if g.get('hooks')]
+        if on:
+            groups.append({'hooks': [{'type': 'command', 'command': f'"{PARALLEL}"', 'timeout': 10}]})
+        if groups:
+            hooks[event] = groups
+        else:
+            hooks.pop(event, None)
 
 
 def is_old_lock(cmd):
@@ -744,6 +771,7 @@ def main():
                           'inline': has(s, 'PreToolUse', is_inline),
                           'subrules': has(s, 'SubagentStart', is_subrules),
                           'uicheck': has(s, 'SubagentStop', is_uicheck),
+                          'parallel': all(has(s, e, is_parallel) for e in PARALLEL_EVENTS),
                           'daylog': all(has(s, e, is_daylog) for e in ('SubagentStop', 'Stop', 'SessionStart', 'PostToolUse',
                                                                  'PostToolUseFailure', 'UserPromptSubmit')),
                           'daylog_allow': ALLOW_RULE in ((s.get('permissions') or {}).get('allow') or []),
@@ -763,6 +791,7 @@ def main():
         set_inline(s.setdefault('hooks', {}), on)
         set_subrules(s['hooks'], on)
         set_uicheck(s['hooks'], on)
+        set_parallel(s['hooks'], on)
         drop_old_lock(s['hooks'])
         set_daylog(s['hooks'], on)
         set_daylog_allow(s, on)
@@ -849,6 +878,7 @@ def main():
     set_inline(hooks, orchestrator_on() and not remove)
     set_subrules(hooks, orchestrator_on() and not remove)
     set_uicheck(hooks, orchestrator_on() and not remove)
+    set_parallel(hooks, orchestrator_on() and not remove)
     drop_old_lock(hooks)
     set_daylog(hooks, orchestrator_on() and not remove)
     set_daylog_allow(s, orchestrator_on() and not remove)

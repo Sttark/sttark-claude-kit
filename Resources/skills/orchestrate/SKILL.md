@@ -56,6 +56,12 @@ Run these phases in order. Small tasks compress several into one pass; hard-to-r
 
 **7. Report with evidence.** Use the Sttark asks table: each ask is done, open or dropped, with the reason, plus an Evidence column (test counts, commands run, what you observed). Give the shortest reply that fully answers, in ASD-STE100 Simplified Technical English, with no recap. "Done" without evidence is confident guessing. If something was skipped or a test failed, say so plainly.
 
+## Parallel check
+
+Keep a list of the independent items: the units that do not wait on the result of another unit. When your turn ends while only 1 or 2 agents run, a hook gives you one more step with a reminder: "You run N agents. If independent items wait in your plan, start an agent for each now. If not, say in one line why not."
+
+When the reminder comes, start an agent for each item on your list that does not wait on another. If none can start, give the reason in one line, for example "item 2 needs the test result of item 1". The reminder comes once. It comes again only after all your agents end and then 2 new ones start.
+
 ## Day log and state
 
 Only you, the orchestrator, write the day log (`claude-daylog`), never a subagent. Write it only at these checkpoints:
