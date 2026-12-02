@@ -350,7 +350,8 @@ enum Server {
     static var lastSkip = ""
 
     /// At launch and every hour: sets the server up for a person who never turned it off, so sessions they start from
-    /// the Claude app run on this Mac without finding the switch. Tells them once, with a notice.
+    /// the Claude app run on this Mac without finding the switch. Tells them once, with a notice. It also installs
+    /// Claude Code when it is missing, for a person who turned the server off too.
     static func autoStart() {
         let home = FileManager.default.homeDirectoryForCurrentUser
         let step = decide(installed: installed, elsewhere: otherRunning, turnedOff: turnedOff, claudeFound: Setup.claudeFound,
@@ -406,6 +407,16 @@ enum Server {
         /// No Claude Code at ~/.local/bin/claude: links a copy installed another way (Homebrew, npm), else runs the
         /// official installer (`curl -fsSL https://claude.ai/install.sh | bash`, which installs to ~/.local/bin and
         /// needs no password). At most once every 6 hours; the server starts when it is there.
+        static func link(_ other: String, in bin: URL) -> Bool {
+            let fm = FileManager.default
+            let at = bin.appendingPathComponent("claude").path
+            try? fm.createDirectory(at: bin, withIntermediateDirectories: true)
+            // a dangling link or a file that can't run is in the way: the link would fail and the check would find nothing again
+            if !fm.isExecutableFile(atPath: at), (try? fm.attributesOfItem(atPath: at)) != nil { try? fm.removeItem(atPath: at) }
+            try? fm.createSymbolicLink(atPath: at, withDestinationPath: other)
+            return fm.isExecutableFile(atPath: at)
+        }
+
         static func installClaude() {
             guard ProcessInfo.processInfo.environment["STTARK_CLAUDE_KIT_TEST"] == nil, !Setup.claudeFound else { return }
             let fm = FileManager.default
@@ -414,10 +425,12 @@ enum Server {
             let other = ["/opt/homebrew/bin/claude", "/usr/local/bin/claude", home.appendingPathComponent(".npm-global/bin/claude").path,
                          home.appendingPathComponent(".claude/local/claude").path].first { fm.isExecutableFile(atPath: $0) }
             if let other {
-                try? fm.createDirectory(at: bin, withIntermediateDirectories: true)
-                try? fm.createSymbolicLink(atPath: bin.appendingPathComponent("claude").path, withDestinationPath: other)
-                logLine("server", "found Claude Code at \(other), linked it to ~/.local/bin/claude")
-                DispatchQueue.main.async { autoStart() }
+                if link(other, in: bin) {
+                    logLine("server", "found Claude Code at \(other), linked it to ~/.local/bin/claude")
+                    DispatchQueue.main.async { autoStart() }
+                } else {
+                    logLine("server", "found Claude Code at \(other), but couldn't link it to ~/.local/bin/claude")
+                }
                 return
             }
             let d = UserDefaults.standard
