@@ -450,6 +450,39 @@ summarize(req_of(out))
 approve('push-main')
 check('a summary and an approval for the newest head let it through', allowed(CMD, cwd=WORK))
 
+# the request binds the base too (the remote ref's old value): a force push after the remote moved needs a new summary
+WORKB = make_work('workb')
+OTHER = os.path.join(tmp, 'workb-other')
+subprocess.run(['git', 'clone', '-q', os.path.join(tmp, 'workb.git'), OTHER], check=True, capture_output=True, env=GENV)
+
+
+def remote_moves(text):
+    """Someone else pushes a commit to main of the remote, and the clone fetches it."""
+    commit(OTHER, 'other-%s.txt' % text, text + '\n', 'another commit on main: ' + text)
+    g(OTHER, 'push', '-q', 'origin', 'main')
+    g(WORKB, 'fetch', '-q', 'origin')
+
+
+FORCE = 'git push --force origin feat:main'
+rq1 = req_of(run(pre(FORCE, cwd=WORKB))[0])
+summarize(rq1)
+check('force push: the summary and the approval are accepted', ctx_of(approve('push-main')) == APPROVED)
+remote_moves('one')
+check('the remote moved and was fetched: the base of the push changed', g(WORKB, 'rev-parse', 'origin/main') != rq1['base'])
+out = run(pre(FORCE, cwd=WORKB))[0]
+rq2 = req_of(out)
+check('force push after the remote moved: denied, with a new request (new id and base, the same head)',
+      denied(out) and rq2['id'] != rq1['id'] and rq2['base'] != rq1['base'] and rq2['head'] == rq1['head'] and 'summary' not in rq2)
+check('and the approval of the old base is gone', 'push-main' not in approvals_of())
+summarize(rq2)
+remote_moves('two')
+check('the remote moves after the summary, before the person approves: refused, the note says the branch changed',
+      refused(words=('changed',)))
+rq3 = req_of(run(pre(FORCE, cwd=WORKB))[0])
+summarize(rq3)
+check('a new summary for the new base: the approval is accepted, and the push goes through once',
+      ctx_of(approve('push-main')) == APPROVED and allowed(FORCE, cwd=WORKB) and blocked(FORCE, 'push-main', cwd=WORKB))
+
 # the wrong action, and no request at all (sessions of their own, so no earlier request can answer)
 run(pre(CMD, cwd=WORK, sid='only-push'))
 check('approve merge while only a push to main waits: refused, the note says no merge was stopped',
@@ -552,7 +585,47 @@ check('merge: gh cannot read the PR at approval time: refused (fail closed) when
 json.dump(dict(number=7, headRefOid=HB, baseRefName='main'), open(GH_VIEW, 'w'))
 check('merge: with the head the same, the approval is accepted, and the merge goes through once',
       ctx_of(approve('merge')) == 'Approved merge for one use in the next 10 minutes.'
-      and allowed('gh pr merge 7 -R Sttark/x', cwd=WORK) and blocked('gh pr merge 7 -R Sttark/x', 'merge', cwd=WORK))
+      and allowed('gh pr merge 7 -R Sttark/x --match-head-commit ' + HB, cwd=WORK)
+      and blocked('gh pr merge 7 -R Sttark/x --match-head-commit ' + HB, 'merge', cwd=WORK))
+
+# an approved merge must carry --match-head-commit <the head that the summary was made for>
+HC = 'c' * 40
+MERGE8 = 'gh pr merge 8 -R Sttark/x'
+json.dump(dict(number=8, headRefOid=HC, baseRefName='main'), open(GH_VIEW, 'w'))
+summarize(req_of(run(pre(MERGE8, cwd=WORK))[0]))
+check('merge with a known head: the approval is accepted', ctx_of(approve('merge')) == 'Approved merge for one use in the next 10 minutes.')
+out = run(pre(MERGE8, cwd=WORK))[0]
+check('merge, approved, with no --match-head-commit: denied, the message gives the exact flag and the head, and the approval stays',
+      denied(out) and ('--match-head-commit %s' % HC) in reason(out) and 'is approved' in reason(out)
+      and 'PR 8' in reason(out) and 'approval is still good' in reason(out))
+out = run(pre(MERGE8 + ' --match-head-commit ' + HA, cwd=WORK))[0]
+check('merge, approved, with the head of another commit: denied, and the message gives the right head and the one it found',
+      denied(out) and ('--match-head-commit %s' % HC) in reason(out) and HA in reason(out))
+out = run(pre(MERGE8 + ' --match-head-commit ' + HC[:7], cwd=WORK))[0]
+check('merge, approved, with an abbreviated head: denied (the head must be the whole commit id)',
+      denied(out) and ('--match-head-commit %s' % HC) in reason(out))
+check('merge, approved: the denials did not use the approval', 'merge' in approvals_of())
+check('merge, approved, with the right head in the --match-head-commit=<sha> form: allowed, once',
+      allowed(MERGE8 + ' --match-head-commit=' + HC, cwd=WORK) and blocked(MERGE8 + ' --match-head-commit=' + HC, 'merge', cwd=WORK))
+rq = req_of(run(pre(MERGE8, cwd=WORK))[0])
+summarize(rq)
+approve('merge')
+check('merge, approved: the head may be in capitals, and the flag may come before the pull request',
+      allowed('gh pr merge --match-head-commit ' + HC.upper() + ' 8 -R Sttark/x', cwd=WORK))
+two = 'gh pr merge 8 -R Sttark/x && gh pr merge 9 -R Sttark/x'
+summarize(req_of(run(pre(two, cwd=WORK))[0]))
+approve('merge')
+out = run(pre('gh pr merge 8 -R Sttark/x --match-head-commit %s && gh pr merge 9 -R Sttark/x' % HC, cwd=WORK))[0]
+check('merge, two in one command, one with no flag: denied, and the message names the pull request that needs it',
+      denied(out) and 'PR 9' in reason(out) and 'PR 8' not in reason(out))
+check('merge, two in one command, both with the head: allowed, one approval takes both',
+      allowed('gh pr merge 8 -R Sttark/x --match-head-commit %s && gh pr merge 9 -R Sttark/x --match-head-commit %s' % (HC, HC), cwd=WORK)
+      and blocked(two, 'merge', cwd=WORK))
+json.dump(dict(number=12, headRefOid=HA, baseRefName='main'), open(GH_VIEW, 'w'))
+API12 = 'gh api -X PUT repos/Sttark/x/pulls/12/merge'
+summarize(req_of(run(pre(API12, cwd=WORK))[0]))
+approve('merge')
+check('merge by gh api is checked when it is approved only (it has no --match-head-commit): allowed with no flag', allowed(API12, cwd=WORK))
 json.dump(dict(number=31, headRefOid=HA, baseRefName='main'), open(GH_VIEW, 'w'))
 rq = req_of(run(pre('gh pr merge --squash', cwd=WORK))[0])
 check('merge with no PR named: the number is the current branch\'s PR, read with gh', rq['pr'] == 31 and rq['token'] == '31')

@@ -29,16 +29,20 @@ nothing to approve); `approve deploy`, `approve migrate` and `approve pass2` wor
 Change summary (push-main and merge only, and only with the Production guard on; deploy, migrate and pass2 keep the
 typed approval alone): when the guard denies a push to main or a merge, it writes a request file,
 orchestrator/state/prod/<id>.json in the app's folder
-(id: 12 hex characters from the action, the session, the repo, and the head or the pull request). The deny message
+(id: 12 hex characters from the action, the session, the repo, and the head and base of a push, or the head of a pull
+request). The deny message
 tells the orchestrator to start the agent `change-summary` with only that file path, so the summary does not come from
 the orchestrator's own description. The agent reads the request (repo, base and head commits, or the pull request) and
 returns at most 6 bullets with a last line `SUMMARY-FOR: <id> <head or PR number>`. The SubagentStop hook (agent type
 change-summary, and only with the Production guard on) records the bullets in the request file. `approve push-main`
 and `approve merge` are accepted only when
 the session's newest request for that action has a summary and its head has not changed since (a push: each pushed ref
-still has the commit of the request; a merge: gh reports the same head). Otherwise the prompt gets a note that says
-what is missing, and nothing is recorded. A new commit makes a new request: the approval holds for one head only, and
-using it checks the head again (a push). If the request file cannot be written, the guard falls back to the typed
+still has the commit of the request, and its remote-tracking ref still has the base; a merge: gh reports the same head).
+Otherwise the prompt gets a note that says what is missing, and nothing is recorded. A new commit, or a remote that
+moved, makes a new request: the approval holds for one head and base only, and using it checks them again (a push). An
+approved `gh pr merge` must carry `--match-head-commit <the head of the summary>`: without it, or with another commit, the
+guard denies it again, names the exact flag, and keeps the approval. A merge by `gh api` or an MCP tool has no such
+flag, so it is checked when it is approved only. If the request file cannot be written, the guard falls back to the typed
 approval alone and logs the error. push_plan() reads what a `git push` sends; secret-scan.py uses it too.
 
 Pass 1 of the two-pass specialists (TWO_PASS agent types) may not write: an MCP tool is denied until `approve pass2` unless its
@@ -425,14 +429,19 @@ def pull_target(sel, slug, folder):
 
 
 def merge_target(words, folder):
-    """What one `gh` merge command (gh pr merge, gh api ... pulls/N/merge, a GraphQL mergePullRequest) is about."""
-    slug, pos, i = None, [], 1
+    """What one `gh` merge command (gh pr merge, gh api ... pulls/N/merge, a GraphQL mergePullRequest) is about. The
+    target also says whether it is a `gh pr merge` (pr_merge) and which commit its --match-head-commit names (match)."""
+    slug, pos, i, match = None, [], 1, None
     while i < len(words):
         w = words[i]
         if w in ('-R', '--repo') and i + 1 < len(words):
             slug, i = words[i + 1], i + 2
         elif w.startswith('--repo='):
             slug, i = w[7:], i + 1
+        elif w == '--match-head-commit' and i + 1 < len(words):
+            match, i = words[i + 1], i + 2
+        elif w.startswith('--match-head-commit='):
+            match, i = w[len('--match-head-commit='):], i + 1
         elif w in GH_VALUE and i + 1 < len(words):
             i += 2
         elif w.startswith('-'):
@@ -448,7 +457,9 @@ def merge_target(words, folder):
         if m:
             sel = m.group(3)
             slug = slug or ('%s/%s' % (m.group(1), m.group(2)) if m.group(1) else None)
-    return pull_target(sel, slug, folder)
+    target = pull_target(sel, slug, folder)
+    target.update(pr_merge=pos[:2] == ['pr', 'merge'], match=match)
+    return target
 
 
 def mcp_merge_target(tool_input, folder):
@@ -652,11 +663,11 @@ def request_path(req):
 
 def push_request(sid, plans):
     """The request for the pushes to main of one command: every ref they send, and the first one with new commits as
-    its head. The id comes from the action, the session and each ref's repo, name on the remote and commit, so a new
-    commit is a new request."""
+    its head. The id comes from the action, the session and each ref's repo, name on the remote, commit and base (the
+    remote ref's old value), so a new commit, or a remote that moved, is a new request."""
     refs = [dict(r, repo=plan['repo']) for plan in plans for r in plan['refs']]
     first = next((r for r in refs if r['head'] and r['head'] != r['base']), refs[0] if refs else None)
-    ident = digest('push-main', sid, sorted((r['repo'], r['dst'], r['head'], r['delete']) for r in refs))
+    ident = digest('push-main', sid, sorted((r['repo'], r['dst'], r['head'], r['base'], r['delete']) for r in refs))
     return {'id': ident, 'key': ident, 'action': 'push-main', 'session': sid,
             'repo': first['repo'] if first else (plans[0]['repo'] if plans else ''),
             'head': first['head'] if first else '', 'base': first['base'] if first else '',
@@ -742,7 +753,8 @@ def request_reason(action, req, path):
                 'again within 10 minutes. The approval holds for %s only: a new commit needs a new summary.'
                 % (action, path, action, what))
     if action == 'merge' and req.get('head'):
-        text += ' When you merge with gh, add --match-head-commit %s, so GitHub refuses if the pull request moves.' % req['head']
+        text += (' A `gh pr merge` must carry --match-head-commit %s, so GitHub refuses if the pull request moves: after the '
+                 'approval the guard denies it without that flag.' % req['head'])
     return text
 
 
@@ -789,6 +801,39 @@ def drop_approval(s, sid, action):
         s.get('approvals', {}).pop(sid, None)
 
 
+def flag_problems(s, sid, req):
+    """The `gh pr merge` commands of an approved call that do not carry the head their summary was made for. The key of a
+    merge has no head, so the approval alone would merge a pull request that moved after the summary. The command must
+    have --match-head-commit <that head>, which makes GitHub refuse the merge when the pull request moved. Returns
+    [(target, head)] for each command that lacks it or names another commit. A merge by `gh api` or an MCP tool has no such
+    flag, so it is checked when it is approved only. Nothing to compare (no heads were saved) gives []."""
+    rec = ((s.get('approval_for') or {}).get(sid) or {}).get('merge')
+    heads = rec.get('heads') if isinstance(rec, dict) else None
+    targets = (req or {}).get('targets') or []
+    if not isinstance(heads, list) or len(heads) != len(targets):
+        return []
+    return [(t, h) for t, h in zip(targets, heads)
+            if h and t.get('pr_merge') and str(t.get('match') or '').lower() != str(h).lower()]
+
+
+def deny_head_flag(data, problems):
+    """Denies an approved merge that lacks --match-head-commit <head>. The approval is kept, so the same merge with the flag
+    goes through."""
+    sid = data.get('session_id', '')
+    parts = []
+    for t, head in problems:
+        who = 'PR %s' % t['pr'] if t.get('pr') is not None else 'this pull request'
+        found = ' (the command has %s)' % str(t['match'])[:64] if t.get('match') else ''
+        parts.append('%s: --match-head-commit %s%s' % (who, head, found))
+    reason = ('Production guard: the merge is approved, but it must carry the head that its summary was made for, so GitHub '
+              'refuses it if the pull request moved after the summary. Run it again with the flag, exact as written: %s. '
+              'The approval is still good for 10 minutes.' % '; '.join(parts))
+    who = data.get('agent_type') or ('agent' if data.get('agent_id') else 'main')
+    log(f'deny   {sid[:8]} {who} merge: approved, but --match-head-commit is missing or not the head of the summary')
+    print(json.dumps({'hookSpecificOutput': {'hookEventName': 'PreToolUse', 'permissionDecision': 'deny',
+                                             'permissionDecisionReason': reason}}))
+
+
 def on_tool(data):
     sid, tool = data.get('session_id', ''), data.get('tool_name') or ''
     agent, atype = data.get('agent_id'), data.get('agent_type') or ''
@@ -804,6 +849,7 @@ def on_tool(data):
                 reqs = build_requests(data, actions)
             except Exception as e:   # no request: the typed approval alone decides, as before
                 log(f'error  request {type(e).__name__}: {e}')
+        problems = []
         with state() as s:
             prune(s)
             for a in list(fresh(s.get('approvals') or {}, sid)):
@@ -813,10 +859,14 @@ def on_tool(data):
             have = fresh(s.get('approvals') or {}, sid)
             missing = [a for a in ACTIONS if a in actions and a not in have]
             if not missing:
-                for a in actions:
-                    drop_approval(s, sid, a)
-                log(f'use    {sid[:8]} {"+".join(sorted(actions))} (one approval used)')
-                return
+                problems = flag_problems(s, sid, reqs.get('merge')) if 'merge' in actions else []
+                if not problems:
+                    for a in actions:
+                        drop_approval(s, sid, a)
+                    log(f'use    {sid[:8]} {"+".join(sorted(actions))} (one approval used)')
+                    return
+        if problems:   # outside the lock: deny_head_flag writes the log only, and the approval stays
+            return deny_head_flag(data, problems)
         return deny(data, missing[0], why, reqs.get(missing[0]))
     if atype in TWO_PASS and agent and is_write(tool):
         with state() as s:
@@ -888,8 +938,13 @@ def head_problem(req):
                 return 'changed'
         return None
     for r in req.get('refs') or []:
-        if not r.get('delete') and commit_of(r.get('repo') or req.get('repo'), r.get('local') or '') != (r.get('head') or ''):
+        if r.get('delete'):
+            continue
+        repo = r.get('repo') or req.get('repo')
+        if commit_of(repo, r.get('local') or '') != (r.get('head') or ''):
             return 'changed'
+        if r.get('tracking') and commit_of(repo, r['tracking']) != (r.get('base') or ''):
+            return 'changed'   # the remote ref moved (and was fetched) after the summary was made
     return None
 
 
@@ -939,7 +994,10 @@ def on_prompt(data):
                 prune(s)
                 s.setdefault('approvals', {}).setdefault(sid, {})[action] = now()
                 if req:
-                    s.setdefault('approval_for', {}).setdefault(sid, {})[action] = {'id': req['id'], 'key': req['key']}
+                    rec = {'id': req['id'], 'key': req['key']}
+                    if action == 'merge':   # the heads the summary covers: the merge must carry them (flag_problems)
+                        rec['heads'] = [str(i.get('head') or '') for i in req.get('items') or []]
+                    s.setdefault('approval_for', {}).setdefault(sid, {})[action] = rec
                 else:
                     s.get('approval_for', {}).get(sid, {}).pop(action, None)
                 s.get('classic', {}).get(sid, {}).pop(action, None)
