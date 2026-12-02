@@ -6,11 +6,14 @@ functions. No model calls. Python 3.9, no third-party imports.
 
 KIT is STTARK_KIT_DIR or ~/Library/Application Support/SttarkClaudeKit.
 
-Data: KIT/orchestrator/state/<repo>.open.json. <repo> is the main repo's folder name (also in a worktree: its common git
-folder is <main>/.git), or the working folder's own name outside a repo. IDs count up for each repo and each kind (Q
-for a question, A for an action for the person, W for work) and are never used again, also after a close. Every write
-takes a lock (<file>.lock) and goes through a temp file, so two sessions never lose a change. A data file that cannot
-be read is never overwritten: the command says so (exit 1) and a hook logs an error and goes on.
+Data: KIT/orchestrator/state/<repo>-<8 hex digits>.open.json. <repo> is the main repo's folder name (also in a worktree:
+its common git folder is <main>/.git; for a git folder somewhere else, foo.git is the repo foo), or the working folder's
+own name outside a repo. The digits are a hash of the real path of the common git folder (of the working folder outside
+a repo): two clones with one name keep their own items, and a repo shares its items with all its worktrees. A file of
+the first version, <repo>.open.json, is moved to the new name once, when the repo has no file yet. IDs count up for each
+repo and each kind (Q for a question, A for an action for the person, W for work) and are never used again, also after
+a close. Every write takes a lock (<file>.lock) and goes through a temp file, so two sessions never lose a change. A data
+file that cannot be read is never overwritten: the command says so (exit 1) and a hook logs an error and goes on.
 
 Each item holds: id, kind (ask, todo, work), text, why (background of a question), rec (the recommendation), status
 (of work), session (the claude.ai id cse_..., found as claude-wait finds it, else the Claude Code id, else blank),
@@ -40,27 +43,32 @@ Commands (exit 0; an error goes to stderr with exit 1):
   claude-open work "<text>" --status "<status>"              a piece of work; prints W7
   claude-open edit <ID> [--text ...] [--why ...] [--rec ...] [--status ...]
   claude-open close <ID> [--answer "..."]                    by the agent
+  claude-open reopen <ID>                                    an item that was closed is open again (a wrong close)
   claude-open show                                           the open items as plain text
   claude-open link                                           the line to end a message with, for example
         [Open items: 2 questions, 1 for you, 3 in progress](OPEN.md)
-      with ` · [phone](<url>)` after it while "Links to files" is on: one stable claude-link URL for each OPEN.md.
+      with ` · [phone](<url>)` after it while "Links to files" is on: one stable claude-link URL for each OPEN.md,
+      which the 30-day clean-up of links leaves (file-links.py keep_link), so a bookmark on a phone keeps working.
 
 Hooks (functions daylog.py calls with the hook input; each logs its own error and returns, never raises out):
   hook_prompt    UserPromptSubmit: a line of the prompt that starts with the ID of an open Q or A item (after a list
-                 number), then `:`, `-` or a space and an answer, closes the item with that answer (by you). A line
-                 that ends in `?` closes nothing. The answer is the rest of the line up to the next ID, at most
-                 ANSWER_MAX characters. It returns one context line for each item closed.
+                 number), then `:`, `)`, `.` or ` -` and an answer, closes the item with that answer (by you). Only
+                 the first ID of a line counts, and the answer is the rest of that line (a later ID in it closes
+                 nothing), at most ANSWER_MAX characters. A bare `Q14 yes`, a line that ends in `?`, a line in a
+                 fenced code block and a quoted line (`>`) close nothing. It returns one context line for each item
+                 closed, with the way to undo it: claude-open reopen <ID>.
   hook_stop      Stop (main agent, never when stop_hook_active): the reason to block once when the last reply asks a
                  question and names no open Q ID, or when data exists and the reply does not end with a link to
                  OPEN.md.
   hook_ask       AskUserQuestion (PostToolUse, PostToolUseFailure): each question is a Q item; one that was answered
-                 is closed at once with the answer (history).
+                 is closed at once with the answer (history). Outside a git repo the item is kept in the data and no
+                 OPEN.md is made in that folder (a hook only keeps up one that a command made there).
   hook_restore   SessionStart: the open items as text, at most the characters given.
 
 Logged to ~/Library/Logs/sttark-claude-kit.log with lines starting `open`. STTARK_KIT_DIR and STTARK_KIT_LOG point it
 at a test folder and a test log; STTARK_OPEN_NOW (YYYY-MM-DD HH:MM:SS) sets the clock (tests use it).
 """
-import argparse, fcntl, importlib.util, json, os, re, subprocess, sys, time
+import argparse, fcntl, hashlib, importlib.util, json, os, re, subprocess, sys, time
 import urllib.parse
 from contextlib import contextmanager
 
@@ -84,9 +92,12 @@ CUT_TEXT, CUT_WHY, CUT_REC = 300, 400, 200   # characters of an item in the rest
 ASK_REASON = ('Put each question in OPEN.md with claude-open ask (question, --why, --rec), then end the message '
               'with the line from claude-open link.')
 LINK_REASON = 'End the message with the line that claude-open link prints. It is the link to OPEN.md.'
-ID_RE = re.compile(r'(?<![A-Za-z0-9_])([QA]\d+)(?![A-Za-z0-9_])')
-LIST_RE = re.compile(r'^(?:\d{1,3}[.)]\s*|[-*•]\s+)?')
-SEP_RE = re.compile(r'^(?:\s*[:\-]\s*|\s+)(.*)$', re.S)
+UNDO = 'If this was not an answer, run claude-open reopen %s.'
+# An answer in a prompt: a line that starts (after a list number or a bullet) with the ID of a Q or A item, then `:`, `)`,
+# `.` (not before a digit: Q1.5) or ` -`, then the answer, the rest of the line. A later ID in the line is part of it.
+LEAD_RE = re.compile(r'^(?:\d{1,3}[.)]\s*|[-*•]\s+)?')
+ANSWER_RE = re.compile(r'^([QqAa]\d+)(?![A-Za-z0-9_])(?::|\)|\.(?!\d)|\s+-)\s*(.*)$', re.S)
+FENCE_RE = re.compile(r'^\s{0,3}(`{3,}|~{3,})')
 LINK_END_RE = re.compile(r'\]\([^)\s]*OPEN\.md\)\s*$')
 ABBREV_RE = re.compile(r'(?:^|\s)(?:e\.g|i\.e|etc|vs|mr|mrs|ms|dr|approx|cf|[A-Za-z])\.$', re.I)
 
@@ -133,8 +144,24 @@ def kit_state():
 
 # ---- the repo, the data ----
 
+def safe(name):
+    return re.sub(r'[/\\:\x00]', '_', name).strip('.') or 'General'
+
+
+class Where:
+    """Where the open items of a working folder live: the repo's name (what people read), its top folder, its common git
+    folder ('' outside a repo) and the data file. The file is named <name>-<8 hex digits>.open.json: the digits are a hash
+    of the common git folder (of the folder itself outside a repo), so two clones with one name keep their own items,
+    and a repo shares its items with all its worktrees, also when its git folder is somewhere else."""
+    def __init__(self, name, top, common, legacy):
+        self.name, self.top, self.common, self.legacy = name, top, common, legacy
+        digits = hashlib.sha1((common or top).encode('utf-8', 'replace')).hexdigest()[:8]
+        self.key = '%s-%s' % (safe(name), digits)
+        self.path = os.path.join(STATES, self.key + '.open.json')
+
+
 def locate(cwd):
-    """(repo name, top folder, common git folder or '') of a working folder."""
+    """The Where of a working folder."""
     if not isinstance(cwd, str) or not cwd or not os.path.isdir(cwd):
         raise Fail('no such folder: %s' % (cwd if isinstance(cwd, str) else '(none)'))
     cwd = os.path.realpath(cwd)
@@ -145,36 +172,63 @@ def locate(cwd):
         if r.returncode == 0 and len(out) >= 2 and out[0].strip():
             top = os.path.realpath(out[0].strip())
             common = os.path.realpath(os.path.join(cwd, out[1].strip())) if out[1].strip() else ''
-            # a worktree uses the main repo's name: its common git folder is <main>/.git
-            name = os.path.basename(os.path.dirname(common)) if os.path.basename(common) == '.git' else os.path.basename(top)
-            return name or 'General', top, common
+            base = os.path.basename(common)
+            if base == '.git':   # the usual repo, and its worktrees: the common git folder is <main>/.git
+                name = os.path.basename(os.path.dirname(common))
+            elif common:         # a git folder somewhere else (foo.git): the repo is foo, in every worktree
+                name = base[:-4] if base.endswith('.git') and len(base) > 4 else base
+            else:
+                name = os.path.basename(top)
+            # what the first version called the repo (the main folder's name, else the top folder's)
+            legacy = os.path.basename(os.path.dirname(common)) if base == '.git' else os.path.basename(top)
+            return Where(name or 'General', top, common, legacy or 'General')
     except Exception:
         pass
-    return os.path.basename(cwd) or 'General', cwd, ''
+    name = os.path.basename(cwd) or 'General'
+    return Where(name, cwd, '', name)
 
 
-def data_path(name):
-    safe = re.sub(r'[/\\:\x00]', '_', name).strip('.') or 'General'
-    return os.path.join(STATES, safe + '.open.json')
+def migrate(where):
+    """A data file of the first version, <name>.open.json (one file for every repo with that name), becomes this repo's
+    file, once: it is moved to the new name when the repo has no file yet."""
+    old = os.path.join(STATES, safe(where.legacy) + '.open.json')
+    if old == where.path or os.path.exists(where.path) or not os.path.isfile(old):
+        return
+    try:
+        os.makedirs(STATES, exist_ok=True)
+        with open(where.path + '.lock', 'w') as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            if os.path.exists(where.path) or not os.path.isfile(old):   # another process did it
+                return
+            os.replace(old, where.path)
+        log('migrated %s to %s' % (os.path.basename(old), os.path.basename(where.path)))
+    except OSError as e:
+        log('error migrate %s: %s' % (os.path.basename(old), e))
+
+
+def place(cwd):
+    """locate(), and the data file of the first version moved to its new name when it is there."""
+    where = locate(cwd)
+    migrate(where)
+    return where
 
 
 def fresh(name):
     return {'version': 1, 'repo': name, 'counters': {}, 'items': [], 'tops': [], 'urls': {}, 'updated': ''}
 
 
-def load(name):
+def load(where):
     """The repo's data; a new one when there is no file. A file that cannot be read is Fail: it is never overwritten."""
-    path = data_path(name)
     try:
-        with open(path, encoding='utf-8') as f:
+        with open(where.path, encoding='utf-8') as f:
             d = json.load(f)
     except FileNotFoundError:
-        return fresh(name)
+        return fresh(where.name)
     except (OSError, ValueError):
         d = None
     if not isinstance(d, dict) or not isinstance(d.get('items', []), list) \
             or not all(isinstance(i, dict) for i in d.get('items', [])):
-        raise Fail('the data of %s cannot be read: %s (it is left as it is)' % (name, path))
+        raise Fail('the data of %s cannot be read: %s (it is left as it is)' % (where.name, where.path))
     d.setdefault('items', [])
     for k, t in (('counters', dict), ('urls', dict), ('tops', list)):
         if not isinstance(d.get(k), t):
@@ -184,12 +238,11 @@ def load(name):
     return d
 
 
-def save(name, d):
-    path = data_path(name)
-    tmp = '%s.tmp%d' % (path, os.getpid())
+def save(where, d):
+    tmp = '%s.tmp%d' % (where.path, os.getpid())
     with open(tmp, 'w', encoding='utf-8') as f:
         json.dump(d, f, indent=1, ensure_ascii=False)
-    os.replace(tmp, path)
+    os.replace(tmp, where.path)
 
 
 def foreign(top):
@@ -206,26 +259,29 @@ def foreign(top):
 
 class Tx:
     """One change of a repo's data, under its lock. Set `dirty` to save the data and write OPEN.md again."""
-    def __init__(self, cwd):
-        self.name, self.top, self.common = locate(cwd)
+    def __init__(self, cwd, make_md=True):
+        self.where = place(cwd)
+        self.name, self.top, self.common = self.where.name, self.where.top, self.where.common
         self.d = None
         self.dirty = False
         self.touch = True   # the change moves the Updated time of OPEN.md
+        self.make_md = make_md
 
 
 @contextmanager
-def transaction(cwd, strict=True, only_existing=False):
+def transaction(cwd, strict=True, only_existing=False, make_md=True):
     """The data of the working folder's repo under its lock. strict: an OPEN.md that this command did not make in the
     working folder's top folder is Fail before anything changes (hooks are not strict: they keep the data and skip
-    the file). only_existing: no data file means `tx.d` is None, and nothing is locked or made."""
-    tx = Tx(cwd)
-    if only_existing and not os.path.exists(data_path(tx.name)):
+    the file). only_existing: no data file means `tx.d` is None, and nothing is locked or made. make_md False (the
+    hooks): outside a git repo, no OPEN.md is made, and one that a command made is kept up to date."""
+    tx = Tx(cwd, make_md)
+    if only_existing and not os.path.exists(tx.where.path):
         yield tx
         return
     os.makedirs(STATES, exist_ok=True)
-    with open(data_path(tx.name) + '.lock', 'w') as lock:
+    with open(tx.where.path + '.lock', 'w') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
-        tx.d = load(tx.name)
+        tx.d = load(tx.where)
         if strict and foreign(tx.top):
             raise Fail('%s in %s was not made by claude-open, so it is not overwritten. Move or rename it, then run the '
                        'command again.' % (MD, tx.top))
@@ -246,10 +302,11 @@ def finish(tx):
     d['tops'] = [t for t in dict.fromkeys(tops) if os.path.isdir(t)]   # a folder that is gone is dropped, never made again
     if tx.touch or not d.get('updated'):
         d['updated'] = now()
-    save(tx.name, d)
+    save(tx.where, d)
     text = render(d)
     for t in d['tops']:
-        write_md(t, text)
+        if tx.make_md or tx.common or os.path.lexists(os.path.join(t, MD)):
+            write_md(t, text)
     if tx.common:
         ensure_exclude(tx.common, tx.name)
 
@@ -358,6 +415,22 @@ def close_item(d, item, answer, by):
     d['items'].append(item)   # the closed items stay in the order they were closed
 
 
+def number(i):
+    n = str(i.get('id', ''))[1:]
+    return int(n) if n.isdigit() else 0
+
+
+def reopen_item(d, item):
+    """A closed item is open again, as if it had not been closed: no answer, no closer, and its place among the open
+    items of its kind is the place of its ID. Its ID is the same."""
+    item.update(closed='', closed_by='', answer='')
+    d['items'].remove(item)
+    kind = str(item.get('id', ''))[:1]
+    at = next((k for k, i in enumerate(d['items'])
+               if is_open(i) and str(i.get('id', ''))[:1] == kind and number(i) > number(item)), len(d['items']))
+    d['items'].insert(at, item)
+
+
 def is_open(i, kind=None):
     return not i.get('closed') and (kind is None or i.get('kind') == kind)
 
@@ -458,8 +531,9 @@ def phone_url(d, top):
         if len(parts) == 2:
             held = os.path.join(fl.ROOT, parts[0], MD)
             if os.path.islink(held) and os.path.realpath(held) == os.path.realpath(path):
+                fl.keep_link(os.path.join(fl.ROOT, parts[0]))   # a link made by an older version lasts too
                 return url, False
-        url = fl.make_link(path)
+        url = fl.make_link(path, keep=True)   # the clean-up of old links never removes it: a phone bookmark keeps working
         if not url:
             return '', False
         d['urls'][top] = url
@@ -563,20 +637,35 @@ def cmd_close(a):
     print('%s closed' % iid)
 
 
+def cmd_reopen(a):
+    iid = item_id(a.id)
+    with transaction(os.getcwd()) as tx:
+        item = find(tx.d, iid)
+        if not item:
+            raise Fail('no item %s' % iid)
+        if not item.get('closed'):
+            print('%s is open already' % iid)
+            return
+        reopen_item(tx.d, item)
+        tx.dirty = True
+    log('reopen %s' % iid)
+    print('%s reopened' % iid)
+
+
 def cmd_show(a):
-    name, top, common = locate(os.getcwd())
-    print(show_text(load(name)))
+    where = place(os.getcwd())
+    print(show_text(load(where)))
 
 
 def cmd_link(a):
     cwd = os.getcwd()
     with transaction(cwd) as tx:
-        if not os.path.exists(data_path(tx.name)) or not os.path.exists(os.path.join(tx.top, MD)):
+        if not os.path.exists(tx.where.path) or not os.path.exists(os.path.join(tx.top, MD)):
             tx.touch = False   # making the file is not a change of the items
             finish(tx)         # a link must open something: the file is made before its phone URL
         url, changed = phone_url(tx.d, tx.top)
         if changed:
-            save(tx.name, tx.d)
+            save(tx.where, tx.d)
         line = link_line(tx.d, tx.top, cwd)
     print(line + (' \u00b7 [phone](%s)' % url if url else ''))
 
@@ -608,20 +697,22 @@ def parser():
     s = sub.add_parser('close', help='close an item, with the answer when there is one')
     s.add_argument('id')
     s.add_argument('--answer')
+    s = sub.add_parser('reopen', help='open a closed item again, to undo a close that was wrong')
+    s.add_argument('id')
     sub.add_parser('show', help='print the open items as plain text')
     sub.add_parser('link', help='print the line to end a message with: the link to OPEN.md')
     return p
 
 
-COMMANDS = {'ask': cmd_ask, 'todo': cmd_todo, 'work': cmd_work, 'edit': cmd_edit, 'close': cmd_close, 'show': cmd_show,
-            'link': cmd_link}
+COMMANDS = {'ask': cmd_ask, 'todo': cmd_todo, 'work': cmd_work, 'edit': cmd_edit, 'close': cmd_close, 'reopen': cmd_reopen,
+            'show': cmd_show, 'link': cmd_link}
 
 
 def cli(argv):
     try:
         a = parser().parse_args(argv)
         if not a.cmd:
-            raise Fail('give a command: ask, todo, work, edit, close, show or link (claude-open --help)')
+            raise Fail('give a command: ask, todo, work, edit, close, reopen, show or link (claude-open --help)')
         COMMANDS[a.cmd](a)
         return 0
     except Fail as e:
@@ -637,23 +728,26 @@ def cli(argv):
 # ---- hooks ----
 
 def answers_in(prompt):
-    """[(ID, answer)] from the lines of a prompt that start with the ID of a Q or A item (after a list number), then
-    `:`, `-` or a space and an answer. A line that ends in `?` is skipped. An answer ends at the next ID of the line."""
-    out = []
+    """[(ID, answer)] from the lines of a prompt that start with the ID of a Q or A item. Only the ID at the start of a
+    line counts (after a list number or a bullet), and only the first one: the answer is the rest of the line, and an ID
+    in it closes nothing. The ID is followed by `:`, `)`, `.` or ` -` (a bare `Q14 yes` is no answer). Lines in fenced
+    code blocks and lines that end in `?` are skipped. A quoted line (`>`) never starts with an ID, so it closes
+    nothing. An ID in lower case counts."""
+    out, fence = [], ''
     for line in str(prompt).splitlines():
+        f = FENCE_RE.match(line)
+        if f:   # ``` or ~~~ opens a code block, the same mark closes it
+            fence = '' if fence == f.group(1)[0] else (fence or f.group(1)[0])
+            continue
         s = line.strip()
-        if not s or s.endswith('?'):
+        if fence or not s or s.endswith('?'):
             continue
-        s = s[LIST_RE.match(s).end():]
-        marks = list(ID_RE.finditer(s))
-        if not marks or marks[0].start() != 0:
+        m = ANSWER_RE.match(s[LEAD_RE.match(s).end():])
+        if not m:
             continue
-        for k, m in enumerate(marks):
-            seg = s[m.end():marks[k + 1].start() if k + 1 < len(marks) else len(s)]
-            sm = SEP_RE.match(seg)
-            answer = sm.group(1).strip().rstrip(' ,;')[:ANSWER_MAX].rstrip() if sm else ''
-            if answer:
-                out.append((m.group(1), answer))
+        answer = m.group(2).strip().rstrip(' ,;')[:ANSWER_MAX].rstrip()
+        if answer:
+            out.append((m.group(1).upper(), answer))
     return out
 
 
@@ -665,15 +759,15 @@ def hook_prompt(data):
         if not found or not isinstance(cwd, str):
             return ''
         lines = []
-        with transaction(cwd, strict=False, only_existing=True) as tx:
+        with transaction(cwd, strict=False, only_existing=True, make_md=False) as tx:
             if tx.d is None:
                 return ''
             for iid, answer in found:
                 item = find(tx.d, iid)
                 if item and item.get('kind') in ('ask', 'todo') and not item.get('closed'):
                     close_item(tx.d, item, answer, 'you')
-                    lines.append('The person answered %s: %s%s It is closed in OPEN.md.' % (
-                        iid, item['answer'], '' if item['answer'].endswith(('.', '!', '?')) else '.'))
+                    lines.append('The person answered %s: %s%s It is closed in OPEN.md. %s' % (
+                        iid, item['answer'], '' if item['answer'].endswith(('.', '!', '?')) else '.', UNDO % iid))
                     log('close %s by you' % iid)
             tx.dirty = bool(lines)
         return '\n'.join(lines)
@@ -688,9 +782,9 @@ def hook_stop(data, reply, question):
     try:
         if data.get('stop_hook_active') or data.get('agent_id') or not isinstance(reply, str) or not reply.strip():
             return ''
-        name, top, common = locate(data.get('cwd'))
-        exists = os.path.exists(data_path(name))
-        d = load(name) if exists else None
+        where = place(data.get('cwd'))
+        exists = os.path.exists(where.path)
+        d = load(where) if exists else None
         reason = ''
         if question:
             named = set(re.findall(r'(?<![A-Za-z0-9_])(Q\d+)(?![A-Za-z0-9_])', reply))
@@ -701,7 +795,7 @@ def hook_stop(data, reply, question):
             if not LINK_END_RE.search(last):
                 reason = LINK_REASON
         if reason:
-            log('stop block %s: %s' % (name, 'a question with no open Q ID' if reason == ASK_REASON else 'no OPEN.md link at the end'))
+            log('stop block %s: %s' % (where.name, 'a question with no open Q ID' if reason == ASK_REASON else 'no OPEN.md link at the end'))
         return reason
     except Exception as e:
         log('error stop: %s %s' % (type(e).__name__, str(e)[:160]))
@@ -736,7 +830,7 @@ def hook_ask(data, questions, answers):
     An answered question is closed at once (history). Returns the number made."""
     try:
         made = 0
-        with transaction(data.get('cwd'), strict=False) as tx:
+        with transaction(data.get('cwd'), strict=False, make_md=False) as tx:
             sess = session_of_hook(data.get('session_id'))
             for q in questions:
                 text = clean(q.get('question'))
@@ -760,11 +854,11 @@ def hook_restore(cwd, cap):
     """The open items of the working folder's repo as text for the start of a session, at most `cap` characters ('' when
     nothing is open). What does not fit is left out, and the last line says where the rest is."""
     try:
-        name, top, common = locate(cwd)
-        if not os.path.exists(data_path(name)):
+        where = place(cwd)
+        if not os.path.exists(where.path):
             return ''
-        d = load(name)
-        path = os.path.join(top, MD)
+        d = load(where)
+        path = os.path.join(where.top, MD)
         head = 'Open items (saved automatically; the file is %s). Raise open questions before new work.' % path
         units = []   # one for each open item; the first of a section brings its heading
         for heading, its in sections(d):

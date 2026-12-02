@@ -856,7 +856,7 @@ def on_prompt(data):
     """A typed prompt with a line that starts with the ID of an open Q or A item closes it; the session gets one context
     line for each item closed."""
     prompt = data.get('prompt')
-    if not typed(prompt) or not re.search(r'(?<![A-Za-z0-9_])[QA]\d', str(prompt)):
+    if not typed(prompt) or not re.search(r'(?<![A-Za-z0-9_])[QAqa]\d', str(prompt)):
         return   # no machine message, and no ID in it: nothing to load, nothing to lock
     text = open_items().hook_prompt(data)
     if text:

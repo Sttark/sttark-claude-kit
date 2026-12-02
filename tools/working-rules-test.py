@@ -112,6 +112,14 @@ orchestrator(False)
 check('Orchestrator off again: the hook prints the rules with the asks table', any('give a table with each ask' in json.loads(o)['hookSpecificOutput']['additionalContext']
                                                                                    for o in [run(str(i)) for i in range(1, w.PARTS + 1)] if o))
 
+# The skills and notes that name the asks table also name OPEN.md: the asks table is the rule with Orchestrator off, and
+# OPEN.md the rule with it on, so a skill says both
+for rel in ('Resources/skills/validation-and-evidence/SKILL.md', 'Resources/skills/familiarize/SKILL.md',
+            'Resources/skills/UPSTREAM.md', 'Resources/hooks/subagent-rules-hook.py'):
+    lines = open(os.path.join(ROOT, rel), encoding='utf-8').read().splitlines()
+    bare = [l.strip()[:100] for i, l in enumerate(lines) if 'asks table' in l.lower() and 'OPEN.md' not in ' '.join(lines[i:i + 2])]
+    check('%s: each mention of the asks table also names OPEN.md (the rule with Orchestrator on)' % rel, not bare, bare)
+
 
 print('ok' if not fails else '%d failed' % len(fails))
 sys.exit(1 if fails else 0)

@@ -107,8 +107,9 @@ Then **create or augment the root `CLAUDE.md`**:
 
 ### Phase 7 — Brief the user
 
-Give a tight summary in the Sttark reply format (the asks table with an Evidence
-column, Simplified Technical English, no recap). Assume they want to act on it immediately:
+Give a tight summary in the Sttark reply format (each ask with its evidence: in the asks table with an Evidence
+column, or, with the Orchestrator on, in OPEN.md with `claude-open`; Simplified Technical English, no recap).
+Assume they want to act on it immediately:
 
 - What the project is; the stack + versions.
 - The structure, in 2–3 sentences.

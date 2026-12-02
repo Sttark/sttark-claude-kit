@@ -4,9 +4,9 @@ OPEN.md and the latest findings), on copies only: a temp kit folder, a temp log,
 transcripts. No model calls. Run: /usr/bin/python3 tools/capture-test.py
 
 Questions are open items now (README item 44, tools/open-items-test.py): an AskUserQuestion goes into
-<repo>.open.json, answered at once when it was answered. The plain-text questions and the "answered in prompt"
+<repo>-<hash>.open.json, answered at once when it was answered. The plain-text questions and the "answered in prompt"
 marking in <repo>.pending.md have stopped; its Findings part stays."""
-import json, os, shutil, subprocess, sys, tempfile
+import json, os, re, shutil, subprocess, sys, tempfile
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 HOOKS = os.path.join(REPO, 'Resources', 'hooks')
@@ -67,11 +67,20 @@ def pending(name='bins'):
     return open(p).read() if os.path.exists(p) else ''
 
 
+def dfile(name):
+    """The data file of the repo named `name`: <name>-<8 hex digits>.open.json in the state folder (None when there is none)."""
+    try:
+        found = sorted(f for f in os.listdir(STATES) if re.fullmatch(re.escape(name) + r'-[0-9a-f]{8}\.open\.json', f))
+    except OSError:
+        return None
+    return os.path.join(STATES, found[0]) if found else None
+
+
 def openq(name='bins'):
     """{ID: item} of the repo's open items file."""
     try:
-        return {i['id']: i for i in json.load(open(os.path.join(STATES, name + '.open.json'))).get('items', [])}
-    except (OSError, ValueError):
+        return {i['id']: i for i in json.load(open(dfile(name))).get('items', [])}
+    except (OSError, ValueError, TypeError):
         return {}
 
 
@@ -223,7 +232,7 @@ check('legacy: old open entries are not restored (the open items of OPEN.md take
 # ---- 7. worktree uses the main repo name ----
 ask([{'question': 'Worktree question?', 'options': []}], {'answers': {}}, cwd=WT)
 check('worktree: saved under the main repo name', 'Worktree question?' in text_of('mainrepo')
-      and not os.path.exists(os.path.join(STATES, 'feature-wt.open.json')))
+      and not [f for f in os.listdir(STATES) if f.startswith('feature-wt')])
 check('worktree: restore from the worktree', 'Worktree question?' in (start('clear', cwd=WT) or {'hookSpecificOutput': {'additionalContext': ''}})['hookSpecificOutput']['additionalContext'])
 
 # ================= round 2 =================
@@ -279,7 +288,7 @@ qe = next((i for i in openq('round2').values() if i.get('text') == 'QE unanswere
 prompt('Yes do QE.')
 check('P2-a: an unanswered AskUserQuestion question stays open after a prompt with no ID', qe and is_open(qe)
       and is_open(next(i for i in openq('round2').values() if i.get('text') == 'QE unanswered?')))
-prompt('%s Yes do QE.' % qe.get('id', 'Q0'))
+prompt('%s: Yes do QE.' % qe.get('id', 'Q0'))
 check('P2-a: and an ID line answers it', next((i.get('answer') for i in openq('round2').values() if i.get('text') == 'QE unanswered?'), None) == 'Yes do QE.')
 
 # ---- P2-b: empty agent_type ----
@@ -327,7 +336,7 @@ prompt('hello', cwd=R3)
 prompt('Q1: nothing is open', cwd=R3)
 check('P3: no data and no pending file, no lock file made', not [f for f in os.listdir(STATES) if f.startswith('round3')])
 ask([{'question': 'done q?', 'options': []}], {'answers': {'done q?': 'k'}}, cwd=R3)
-op = os.path.join(STATES, 'round3.open.json')
+op = dfile('round3') or os.path.join(STATES, 'round3.open.json')
 if os.path.exists(op):
     os.utime(op, (1000000000, 1000000000))
 prompt('another prompt', cwd=R3)
@@ -447,7 +456,8 @@ open(STATE7, 'wb').write(b'\xff\xfe\x00\x01 binary \xc3(')
 check('broken: the state file is binary: no crash, the open items still come', 'Only open item' in restored('resume', cwd=R7))
 open(os.path.join(STATES, 'restore7.pending.md'), 'wb').write(b'\xff\xfe\x00 garbage \x80')
 check('broken: the pending file is garbage: no crash, the open items still come', 'Only open item' in restored('compact', cwd=R7))
-open(os.path.join(STATES, 'restore7.open.json'), 'wb').write(b'\xff\xfe\x00 garbage \x80')
+ask([{'question': 'Question of restore seven?', 'options': []}], {'answers': {}}, cwd=R7)   # makes the open items file
+open(dfile('restore7') or os.path.join(STATES, 'restore7.open.json'), 'wb').write(b'\xff\xfe\x00 garbage \x80')
 check('broken: the open items file is garbage: no crash, the day log open items still come', 'Only open item' in restored('clear', cwd=R7))
 open(STATE7, 'w').write('# Orchestrator state: restore7\nnext command: State seven is fine\n')
 os.rename(os.path.join(DAYS, '2026-11-09.md'), os.path.join(DAYS, '2026-11-09.md.keep'))

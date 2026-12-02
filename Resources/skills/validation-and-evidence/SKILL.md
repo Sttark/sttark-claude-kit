@@ -44,7 +44,8 @@ Rules:
   DIDN'T fail, and why the fix changes the behavior, you don't have the mechanism yet. Keep
   digging before claiming done.
 - **Evidence is quoted, not summarized.** Paste the relevant lines of output into the report.
-  In the reply to the person, the evidence goes in the Evidence column of the Sttark asks table.
+  In the reply to the person, the evidence goes where the Sttark rules put the status of each ask: the Evidence
+  column of the asks table, or, with the Orchestrator on, the `--answer` of the OPEN.md item you close with `claude-open close`.
   "Tests pass" without the count and command is an assertion, not evidence.
 - **Run the app when the claim is behavioral.** In a Sttark app repo use `page-check`; elsewhere use the built-in `run` skill. It launches the
   app so you can observe the behavior — that observation is one evidence source under this standard.

@@ -5,7 +5,7 @@ switch is off.
 
 Subagents do not get the UserPromptSubmit working rules. On SubagentStart this hook adds the worker rules
 to the subagent's context: the rules about how to do the work. The rules about how to talk to the person
-(STE replies, the asks table, the two-line plan, answer first, shortest reply, end of turn, the manager
+(STE replies, the asks table or the OPEN.md rules, the two-line plan, answer first, shortest reply, end of turn, the manager
 rule) are left out, because a subagent's report goes to the main agent, not to the person.
 
 The rules come from RULES in working-rules-hook.py, picked by their opening words (WORKER below), so a
