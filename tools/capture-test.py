@@ -1,12 +1,12 @@
-"""Test the automatic capture of questions and agent findings (Resources/hooks/daylog.py hooks), the restore
-after /clear and the rotation message, on copies only: a temp kit folder, a temp log, temp git repos and fake
-transcripts. No model calls. Run: /usr/bin/python3 tools/capture-test.py"""
+"""Test the automatic capture of questions and agent findings (Resources/hooks/daylog.py hooks) and the restore
+at every start (startup, clear, compact, resume: the state file, today's Open items, the pending questions and
+the latest findings), on copies only: a temp kit folder, a temp log, temp git repos and fake transcripts. No model
+calls. Run: /usr/bin/python3 tools/capture-test.py"""
 import json, os, shutil, subprocess, sys, tempfile
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 HOOKS = os.path.join(REPO, 'Resources', 'hooks')
 DL = os.path.join(HOOKS, 'daylog.py')
-ROT = os.path.join(HOOKS, 'rotation-hook.py')
 passed, failed = [], []
 
 
@@ -21,11 +21,8 @@ LOG = os.path.join(tmp, 'kit.log')
 os.makedirs(KIT)
 json.dump({'orchestrator': True}, open(os.path.join(KIT, 'state.json'), 'w'))
 ENV = dict(os.environ, STTARK_KIT_DIR=KIT, STTARK_KIT_LOG=LOG, STTARK_DAYLOG_DATE='2026-11-09',
-           HOME=os.path.join(tmp, 'home'))   # a temp HOME and no model variables: the rotation checks use a 200k window
+           HOME=os.path.join(tmp, 'home'), STTARK_TRASH_DIR=os.path.join(tmp, 'trash'))   # a temp HOME and Trash
 os.makedirs(ENV['HOME'])
-for _k in ('STTARK_CONTEXT_WINDOW', 'ANTHROPIC_MODEL', 'CLAUDE_CONFIG_DIR', 'CLAUDE_CODE_AUTO_COMPACT_WINDOW',
-          'CLAUDE_CODE_DISABLE_1M_CONTEXT'):
-    ENV.pop(_k, None)
 G = dict(GIT_AUTHOR_NAME='t', GIT_AUTHOR_EMAIL='t@t', GIT_COMMITTER_NAME='t', GIT_COMMITTER_EMAIL='t@t')
 
 
@@ -145,8 +142,12 @@ check('prompt: first 300 chars of the prompt saved, not more', 'Use the Zebra. '
 check('prompt: unanswered AskUserQuestion entries are resolved too (4 entries in all)', 'Drop the dark mode toggle?' in p and 'status: unanswered' not in p)
 
 # ---- 5. SessionStart restore ----
+SIDS = iter(range(1, 10000))
+
+
 def start(source, cwd=BINS):
-    return hook(dict(hook_event_name='SessionStart', session_id='n1', source=source, cwd=cwd))
+    # a new session id each time: the same session, source and text twice count as one start (two hook entries)
+    return hook(dict(hook_event_name='SessionStart', session_id='n%d' % next(SIDS), source=source, cwd=cwd))
 
 
 out = start('clear')
@@ -168,30 +169,23 @@ ctx = o['hookSpecificOutput']['additionalContext']
 check('cap: injected text is about 4k chars', 0 < len(ctx) <= 4600)
 check('cap: unanswered items come first', 'Big question' in ctx)
 
-# ---- keep 20, archive ----
-for i in range(30):
+# ---- keep every open item and the last 50 answered, archive the rest ----
+for i in range(60):
     ask([{'question': 'Many %d?' % i, 'options': []}], {'answers': {'Many %d?' % i: 'ok'}})
 p = pending()
-check('keep: 20 entries in the Pending section', p.split('## Findings')[0].count('\n- [') == 20)
+pend_part = p.split('## Findings')[0]
+check('keep: all 15 open items stay, whatever their age', pend_part.count('status: unanswered') == 15)
+check('keep: the last 50 answered entries stay, no more', pend_part.count('\n- [') - 15 == 50)
 arch = os.path.join(STATES, 'bins.archive.md')
-check('keep: older entries moved to the archive file', os.path.exists(arch) and 'Many 0?' in open(arch).read()
-      and 'Many 0?' not in p)
+check('keep: older answered entries moved to the archive file', os.path.exists(arch) and 'Many 0?' in open(arch).read()
+      and 'Many 0?' not in p and 'Many 59?' in p and 'Many 10?' in p and 'Many 9?' not in p)
+check('keep: no open item went to the archive', 'status: unanswered' not in open(arch).read())
 
 # ---- 7. worktree uses the main repo name ----
 ask([{'question': 'Worktree question?', 'options': []}], {'answers': {'Worktree question?': 'yes'}}, cwd=WT)
 check('worktree: saved under the main repo name', 'Worktree question?' in pending('mainrepo')
       and not os.path.exists(os.path.join(STATES, 'feature-wt.pending.md')))
 check('worktree: restore from the worktree', 'Worktree question?' in (start('clear', cwd=WT) or {'hookSpecificOutput': {'additionalContext': ''}})['hookSpecificOutput']['additionalContext'])
-
-# ---- 6. rotation message ----
-tr = os.path.join(tmp, 'rot.jsonl')
-open(tr, 'w').write(json.dumps({'type': 'assistant', 'message': {'model': 'm', 'usage': {'input_tokens': 130000}}}) + '\n')
-r = subprocess.run([sys.executable, ROT], input=json.dumps(dict(session_id='r1', transcript_path=tr, cwd=BINS)),
-                   capture_output=True, text=True, env=ENV)
-t = json.loads(r.stdout)['hookSpecificOutput']['additionalContext'] if r.stdout.strip() else ''
-check('rotation: says questions and findings are saved automatically', 'saved automatically' in t)
-check('rotation: names the state file path', os.path.join(STATES, 'bins.md') in t)
-
 
 # ================= round 2 =================
 R2 = repo('round2')
@@ -283,7 +277,7 @@ fs = sorted(os.listdir(FD2))
 check('P3: findings folder keeps the newest 50', len(fs) == 50 and any(f.endswith('-Explore.md') for f in fs) and '202001010000000-old.md' not in fs)
 arch = os.path.join(STATES, 'round2.archive.md')
 open(arch, 'w').write(''.join('(Pending with Cole)\n- [2020-01-01 00:00] old %d\n  body\n' % i for i in range(600)))
-for i in range(25):
+for i in range(70):
     ask2([{'question': 'overflow %d?' % i, 'options': []}], {'answers': {'overflow %d?' % i: 'ok'}})
 a = open(arch).read()
 check('P3: archive capped at the newest 500 entries', a.count('\n- [') + (1 if a.startswith('- [') else 0) == 500 and 'old 0\n' not in a and 'old 599' in a)
@@ -319,11 +313,146 @@ rows2 = rows[:3] + [('assistant', [{'type': 'text', 'text': 'New turn.\nNew ques
 hook(dict(hook_event_name='Stop', session_id='s4', cwd=R4, transcript_path=tr_lines('f2.jsonl', rows2)))
 check('P3: text after the last typed message is saved', 'New question here?' in pending('round4') and 'Old question' not in pending('round4'))
 
-# ---- P3: rotation names the findings folder ----
-r = subprocess.run([sys.executable, ROT], input=json.dumps(dict(session_id='r2', transcript_path=tr, cwd=BINS)),
-                   capture_output=True, text=True, env=ENV)
-t = json.loads(r.stdout)['hookSpecificOutput']['additionalContext'] if r.stdout.strip() else ''
-check('P3: rotation names the findings folder', os.path.join(STATES, 'bins', 'findings') in t)
+# ================= restore at every start =================
+R5 = repo('restore5')
+DAYS = os.path.join(KIT, 'daylog')
+
+
+def dl(*args, cwd=R5):
+    r = subprocess.run([sys.executable, DL] + list(args), capture_output=True, text=True, cwd=cwd, env=ENV)
+    return r.stdout.strip()
+
+
+STATE5 = dl('state-path', '--repo', 'restore5')
+open(STATE5, 'w').write('# Orchestrator state: restore5\nupdated: 2026-11-09 10:00\nbranch: feat-labels\n'
+                        'next command: start the validator for the label count item\ncurrent item: Label count | bug | state: built\n')
+dl('open', '--repo', 'restore5', '--item', 'Bulk edit | feature | state: grilling round 2', '--item', 'Dark mode | feature | state: queued')
+ask([{'question': 'Which printer is the default at the press?', 'options': [{'label': 'Zebra'}, {'label': 'Epson'}]}], {'answers': {}}, cwd=R5)
+ask([{'question': 'Round down or up?', 'options': [{'label': 'Down'}]}], {'answers': {'Round down or up?': 'Down'}}, cwd=R5)
+hook(dict(hook_event_name='SubagentStop', session_id='s5', cwd=R5, agent_type='validator',
+          last_assistant_message='Checked.\nVERDICT: PASS | Label count | 48 tests'))
+
+
+def restored(source, cwd=R5):
+    o = start(source, cwd=cwd)
+    return o['hookSpecificOutput']['additionalContext'] if o else ''
+
+
+for src in ('startup', 'compact', 'resume', 'clear'):
+    c = restored(src)
+    check('%s: gives the state file' % src, 'next command: start the validator for the label count item' in c
+          and 'branch: feat-labels' in c and STATE5 in c)
+    check('%s: gives the day log open items' % src, '- Bulk edit | feature | state: grilling round 2' in c
+          and '- Dark mode | feature | state: queued' in c)
+    check('%s: gives the pending question and the latest finding' % src, 'Which printer is the default at the press?' in c
+          and '-validator.md' in c and 'Raise unanswered items before new work' in c)
+    check('%s: lead line names the source; no /clear text' % src, c.startswith('Restored at session start (%s) (Sttark orchestrator):' % src)
+          and 'after /clear' not in c)
+    check('%s: each part once (no duplicate text)' % src, c.count('branch: feat-labels') == 1 and c.count('Bulk edit | feature') == 1
+          and c.count('Which printer is the default at the press?') == 1 and c.count('Pending with Cole (saved') == 1)
+check('the unanswered question comes before the answered one', restored('startup').index('Which printer') < restored('startup').index('Round down or up?'))
+
+# two hook entries for one start: one block in all
+payload = json.dumps(dict(hook_event_name='SessionStart', session_id='twin1', source='compact', cwd=R5))
+procs = [subprocess.Popen([sys.executable, DL, '--hook'], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, env=ENV)
+         for _ in range(3)]
+outs = [p_.communicate(payload)[0] for p_ in procs]
+check('three entries for one start (parallel): the block comes once',
+      sum(1 for o in outs if o.strip()) == 1 and ''.join(outs).count('branch: feat-labels') == 1
+      and ''.join(outs).count('Which printer is the default at the press?') == 1)
+r1 = hook(dict(hook_event_name='SessionStart', session_id='twin2', source='startup', cwd=R5))
+r2 = hook(dict(hook_event_name='SessionStart', session_id='twin2', source='startup', cwd=R5))
+check('two entries one after the other: the second says nothing', r1 is not None and r2 is None)
+ask([{'question': 'A new question after the first block?', 'options': []}], {'answers': {}}, cwd=R5)
+r3 = hook(dict(hook_event_name='SessionStart', session_id='twin2', source='startup', cwd=R5))
+check('the same session and source with new text is not held back', r3 is not None and 'A new question after the first block?' in
+      r3['hookSpecificOutput']['additionalContext'])
+check('a start with no session id is never held back (cannot tell two starts apart)',
+      hook(dict(hook_event_name='SessionStart', source='startup', cwd=R5)) is not None
+      and hook(dict(hook_event_name='SessionStart', source='startup', cwd=R5)) is not None)
+
+# the cap
+R6 = repo('restore6')
+STATE6 = dl('state-path', '--repo', 'restore6', cwd=R6)
+open(STATE6, 'w').write('# Orchestrator state: restore6\n' + ''.join('line %03d of the state file %s\n' % (i, 'z' * 60) for i in range(400)))
+dl('open', '--repo', 'restore6', *sum((['--item', 'Open item %03d | feature | state: %s' % (i, 'q' * 80)] for i in range(80)), []), cwd=R6)
+for i in range(12):
+    ask([{'question': 'Big restore question %d? %s' % (i, 'y' * 700), 'options': [{'label': 'A'}]}], {'answers': {}}, cwd=R6)
+for src in ('startup', 'compact', 'resume', 'clear'):
+    c = restored(src, cwd=R6)
+    check('cap (%s): the whole restore is at most 6,000 characters' % src, 0 < len(c) <= 6000)
+    check('cap (%s): the cut state file says where the rest is' % src, 'line 000 of the state file' in c
+          and 'line 399 of the state file' not in c and STATE6 in c and 'cut' in c.lower())
+    check('cap (%s): the cut open items say where the rest is' % src, 'Open item 000' in c and 'Open item 079' not in c
+          and 'more open items' in c)
+    check('cap (%s): the pending questions still come, unanswered first' % src, 'Big restore question 11?' in c or 'Big restore question 0?' in c)
+big = ''.join('x%d ' % i for i in range(30000))
+open(STATE6, 'w').write(big)
+check('cap: a state file of one huge line is cut too', 0 < len(restored('startup', cwd=R6)) <= 6000)
+
+# missing or broken files never crash a hook
+R7 = repo('restore7')
+STATE7 = dl('state-path', '--repo', 'restore7', cwd=R7)
+dl('open', '--repo', 'restore7', '--item', 'Only open item | feature | state: x', cwd=R7)
+c = restored('startup', cwd=R7)
+check('missing: no state file and no pending file: the open items still come, no State file part',
+      'Only open item' in c and 'State file' not in c and 'Pending with Cole' not in c)
+os.makedirs(STATE7 + '.dir')
+os.rename(STATE7 + '.dir', STATE7)
+check('broken: the state file is a folder: no crash, the open items still come', 'Only open item' in restored('startup', cwd=R7))
+os.rmdir(STATE7)
+open(STATE7, 'wb').write(b'\xff\xfe\x00\x01 binary \xc3(')
+check('broken: the state file is binary: no crash, the open items still come', 'Only open item' in restored('resume', cwd=R7))
+open(os.path.join(STATES, 'restore7.pending.md'), 'wb').write(b'\xff\xfe\x00 garbage \x80')
+check('broken: the pending file is garbage: no crash, the open items still come', 'Only open item' in restored('compact', cwd=R7))
+open(STATE7, 'w').write('# Orchestrator state: restore7\nnext command: State seven is fine\n')
+os.rename(os.path.join(DAYS, '2026-11-09.md'), os.path.join(DAYS, '2026-11-09.md.keep'))
+os.makedirs(os.path.join(DAYS, '2026-11-09.md'))
+c = restored('startup', cwd=R7)
+check("broken: today's day log is a folder: no crash, the state file still comes, no Open items part",
+      'State seven is fine' in c and "Today's open items" not in c)
+os.rmdir(os.path.join(DAYS, '2026-11-09.md'))
+os.rename(os.path.join(DAYS, '2026-11-09.md.keep'), os.path.join(DAYS, '2026-11-09.md'))
+good = open(os.path.join(DAYS, '2026-11-09.md'), 'rb').read()
+open(os.path.join(DAYS, '2026-11-09.md'), 'wb').write(b'\xff\xfe\x00 not text \x80')
+c = restored('compact', cwd=R7)
+check("broken: today's day log is binary: no crash, the state file still comes", 'State seven is fine' in c)
+open(os.path.join(DAYS, '2026-11-09.md'), 'wb').write(good)
+check('missing, broken: every hook run so far exited 0', all(c_ == 0 for c_ in check_exit))
+
+# the daily clean-up trims a pending file of a repo nobody writes to
+KIT2 = os.path.join(tmp, 'kit2')
+os.makedirs(os.path.join(KIT2, 'orchestrator', 'state'))
+json.dump({'orchestrator': True}, open(os.path.join(KIT2, 'state.json'), 'w'))
+ENV2 = dict(ENV, STTARK_KIT_DIR=KIT2, STTARK_KIT_LOG=os.path.join(tmp, 'kit2.log'), STTARK_DAYLOG_DATE='2026-11-10')
+
+
+def pentry(i, status, section='asked'):
+    return '- [2026-11-0%d 10:%02d] asked (AskUserQuestion) | status: %s\n  question: dormant %s %d?\n  options: none\n  answer: %s' % (
+        1 + i // 60, i % 60, status, status.split()[0], i, 'ok' if status == 'answered' else 'unanswered')
+
+
+ents = []
+for i in range(70):
+    ents.append(pentry(i, 'answered'))
+    if i % 10 == 0:
+        ents.append(pentry(100 + i, 'unanswered'))
+finds = ['- [2026-11-01 10:%02d] validator | item: f%d | full report: /x/f%d.md\n  VERDICT: PASS | f%d | ok' % (i, i, i, i) for i in range(30)]
+dp = os.path.join(KIT2, 'orchestrator', 'state', 'dormant.pending.md')
+open(dp, 'w').write('# Pending with Cole and findings: dormant\n\n## Pending with Cole\n' + '\n'.join(ents) + '\n\n## Findings\n' + '\n'.join(finds) + '\n')
+small = os.path.join(KIT2, 'orchestrator', 'state', 'tidy.pending.md')
+open(small, 'w').write('# Pending with Cole and findings: tidy\n\n## Pending with Cole\n' + pentry(1, 'answered') + '\n\n## Findings\n')
+os.utime(small, (1000000000, 1000000000))
+r = subprocess.run([sys.executable, DL, '--hook'], input=json.dumps(dict(hook_event_name='SessionStart', session_id='k2', source='startup', cwd=tmp)),
+                   capture_output=True, text=True, env=ENV2)
+dt = open(dp).read()
+dpend = dt.split('## Findings')[0]
+check('clean-up: pending.md of another repo keeps all 7 open items', r.returncode == 0 and dpend.count('status: unanswered') == 7)
+check('clean-up: pending.md keeps the last 50 answered, the older 20 go to the archive',
+      dpend.count('status: answered') == 50 and 'dormant answered 19?' not in dpend and 'dormant answered 20?' in dpend
+      and 'dormant answered 69?' in dpend and 'dormant answered 19?' in open(os.path.join(KIT2, 'orchestrator', 'state', 'dormant.archive.md')).read())
+check('clean-up: the Findings section keeps its last 20', dt.split('## Findings')[1].count('\n- [') == 20 and 'f29' in dt and ' f9 ' not in dt)
+check('clean-up: a pending.md that is within the limits is not rewritten', int(os.path.getmtime(small)) == 1000000000)
 
 # ---- off switch and errors ----
 json.dump({'orchestrator': False}, open(os.path.join(KIT, 'state.json'), 'w'))

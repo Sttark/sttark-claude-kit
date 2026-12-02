@@ -63,11 +63,9 @@ Only you, the orchestrator, write the day log (`claude-daylog`), never a subagen
 - A validator verdict comes back: `claude-daylog add --repo R --kind done` for PASS (with the evidence), `--kind kicked` for FAIL (with the gap and retry yes or no).
 - The person settles a decision (a grilling round or a choice): `--kind decision`, with the reason.
 - The person drops an item: `--kind dropped`, with the reason.
-- Rotation, or the person says the day is done: `claude-daylog open --repo R --item "<item | kind | state: ...>"` for every unfinished item.
+- The person says the day is done: `claude-daylog open --repo R --item "<item | kind | state: ...>"` for every unfinished item.
 
-At each checkpoint, and before rotation, also overwrite the state file (`claude-daylog state-path --repo R`) with the Write tool: branch, worktrees, running agents, next command, current item, updated time. The Stop hook blocks the turn while a verdict has no day log entry.
-
-Rotation: when the rotation hook says so, wait for a clean stopping point (no running agents, no verdict without an entry). Write the state and the Open snapshot, then tell the person to run /clear. After /clear, read the restored state and go on.
+At each checkpoint, also overwrite the state file (`claude-daylog state-path --repo R`) with the Write tool: branch, worktrees, running agents, next command, current item, updated time. If an item started, finished or changed state, replace the Open list too. A hook gives the state file, today's open items and the saved questions and findings back at the start of every new chat in this repo (also after a compaction or a resume), so a new chat picks up where this one stopped. The Stop hook blocks the turn while a verdict has no day log entry.
 
 No Asana writes during work (D15).
 

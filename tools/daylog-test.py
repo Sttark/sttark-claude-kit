@@ -1,6 +1,8 @@
-"""Test the day log (Resources/hooks/daylog.py), its hooks, the inline-guard exemption and the install
-(install-hooks.py), on copies only: a temp kit folder, a temp log, temp git repos, fake transcripts and a temp
-HOME. No model calls. Run: /usr/bin/python3 tools/daylog-test.py"""
+"""Test the day log (Resources/hooks/daylog.py), its hooks, the restore at every start, the clean-up of old day
+logs and findings (to a test Trash), the inline-guard exemption and the install (install-hooks.py, also that an
+old rotation hook entry and an old clear-only restore entry go), on copies only: a temp kit folder, a temp log,
+a temp Trash, temp git repos, fake transcripts and a temp HOME. No model calls.
+Run: /usr/bin/python3 tools/daylog-test.py"""
 import json, os, shutil, subprocess, sys, tempfile
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -289,8 +291,12 @@ r = subprocess.run([sys.executable, DL, '--hook'], input='not json', capture_out
 check('bad input allows', r.returncode == 0 and not r.stdout.strip())
 
 # ---- SessionStart ----
-def start(source, cwd=BINS, sid='c1'):
-    return hook(dict(hook_event_name='SessionStart', session_id=sid, source=source, cwd=cwd))
+SIDS = iter(range(1, 10000))
+
+
+def start(source, cwd=BINS, sid=None):
+    # a new session id for each call: two starts of one session with the same text count as one (see below)
+    return hook(dict(hook_event_name='SessionStart', session_id=sid or 'c%d' % next(SIDS), source=source, cwd=cwd))
 
 
 cli('open', '--repo', 'bins', '--item', 'Bulk edit | feature | state: grilling round 2')
@@ -299,16 +305,287 @@ out = start('clear')
 ctx = out['hookSpecificOutput']['additionalContext']
 check('clear: lead line, state file and Open items',
       out['hookSpecificOutput']['hookEventName'] == 'SessionStart'
-      and ctx.startswith('Restored after /clear (Sttark orchestrator):') and 'next command: start validator' in ctx
+      and ctx.startswith('Restored at session start (clear) (Sttark orchestrator):') and 'next command: start validator' in ctx
       and '- Bulk edit | feature | state: grilling round 2' in ctx)
-check('startup, resume and compact: nothing to restore (no pending items), nothing said', all(start(s, cwd=NOREPO) is None for s in ('startup', 'resume', 'compact')))
+for s in ('startup', 'compact', 'resume'):
+    o = start(s)
+    c = o['hookSpecificOutput']['additionalContext'] if o else ''
+    check('%s: the same restore as clear (lead line, state file, Open items)' % s,
+          c.startswith('Restored at session start (%s) (Sttark orchestrator):' % s) and 'next command: start validator' in c
+          and '- Bulk edit | feature | state: grilling round 2' in c and "Today's open items (bins)" in c)
+check('outside a repo (General): startup, resume and compact give only the General Open items, no state file',
+      all('Gen item' in (start(s, cwd=NOREPO) or {'hookSpecificOutput': {'additionalContext': ''}})['hookSpecificOutput']['additionalContext']
+          and 'Bulk edit' not in start(s, cwd=NOREPO)['hookSpecificOutput']['additionalContext'] for s in ('startup', 'resume', 'compact')))
 ctx = start('clear', cwd=LABELS)['hookSpecificOutput']['additionalContext']
 check('clear in another repo: only its own Open items, no state file', 'Bulk edit' not in ctx and 'X | feature' in ctx
       and 'State file' not in ctx)
+check('startup in another repo: only its own Open items, no state file',
+      'Bulk edit' not in start('startup', cwd=LABELS)['hookSpecificOutput']['additionalContext'])
 check('clear with nothing to restore: nothing', start('clear', cwd=git_repo('empty')) is None)
+check('startup with nothing to restore: nothing', start('startup', cwd=git_repo('empty2')) is None)
 switch(False)
-check('switch off: nothing', start('clear') is None)
+check('switch off: nothing', start('clear') is None and start('startup') is None)
 switch(True)
+# two hook entries that both run for one start give the text once: the second one says nothing
+two = [subprocess.Popen([sys.executable, DL, '--hook'], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, env=ENV)
+       for _ in range(2)]
+payload = json.dumps(dict(hook_event_name='SessionStart', session_id='dup1', source='startup', cwd=BINS))
+outs = [p.communicate(payload)[0] for p in two]
+check('two entries for one start: the restore comes once (run in parallel)',
+      sum(1 for o in outs if o.strip()) == 1 and sum(o.count('next command: start validator') for o in outs) == 1)
+o1 = hook(dict(hook_event_name='SessionStart', session_id='dup2', source='resume', cwd=BINS))
+o2 = hook(dict(hook_event_name='SessionStart', session_id='dup2', source='resume', cwd=BINS))
+check('two entries, one after the other: the second says nothing', o1 is not None and o2 is None)
+o3 = hook(dict(hook_event_name='SessionStart', session_id='dup2', source='compact', cwd=BINS))
+check('the same session with another source is a new start', o3 is not None)
+check('one restore holds each part once', o1['hookSpecificOutput']['additionalContext'].count('Orchestrator state: bins') == 1
+      and o1['hookSpecificOutput']['additionalContext'].count('next command: start validator') == 1
+      and o1['hookSpecificOutput']['additionalContext'].count('- Bulk edit | feature | state: grilling round 2') == 1)
+
+# ---- clean-up of old day logs and findings ----
+import time as _time
+
+
+def stamp_of(d, hour=12):
+    y, m, dd = map(int, d.split('-'))
+    return _time.mktime((y, m, dd, hour, 0, 0, 0, 0, -1))
+
+
+class CKit:
+    """A kit folder, a Trash folder and a fake today of its own."""
+    def __init__(self, name, date='2026-11-09', state=None):
+        self.kit, self.trash = os.path.join(tmp, name), os.path.join(tmp, name + '-trash')
+        os.makedirs(os.path.join(self.kit, 'daylog'))
+        os.makedirs(self.trash)
+        self.date = date
+        self.write_state(dict({'orchestrator': True}, **(state or {})))
+
+    def write_state(self, st):
+        json.dump(st, open(os.path.join(self.kit, 'state.json'), 'w'))
+
+    def state(self):
+        return json.load(open(os.path.join(self.kit, 'state.json')))
+
+    def env(self, **kw):
+        e = dict(ENV, STTARK_KIT_DIR=self.kit, STTARK_TRASH_DIR=self.trash, STTARK_DAYLOG_DATE=self.date,
+                 STTARK_KIT_LOG=os.path.join(self.kit, 'kit.log'))
+        e.update(kw)
+        return {k: v for k, v in e.items() if v is not None}
+
+    def day(self, d, synced='no', done=(), opens=None, text=None):
+        lines = ['# Day log ' + d, 'asana-synced: ' + synced]
+        for r in done:
+            lines += ['', '## ' + r, '### Done', '- 10:00 | thing in %s | task | PASS | evidence: e' % r]
+        for r, items in (opens or {}).items():
+            lines += ['', '## ' + r, '### Open'] + ['- ' + i for i in items]
+        open(os.path.join(self.kit, 'daylog', d + '.md'), 'w').write(text if text is not None else '\n'.join(lines) + '\n')
+
+    def finding(self, repo, name, mtime=None):
+        fd = os.path.join(self.kit, 'orchestrator', 'state', repo, 'findings')
+        os.makedirs(fd, exist_ok=True)
+        path = os.path.join(fd, name)
+        open(path, 'w').write('# validator | item | 2026-01-01 10:00\n\nreport\n')
+        if mtime:
+            os.utime(path, (mtime, mtime))
+        return path
+
+    def run(self, event='SessionStart', cwd=BINS, source='startup', env=None):
+        d = dict(hook_event_name=event, session_id='ck%d' % next(SIDS), cwd=cwd)
+        if event == 'SessionStart':
+            d['source'] = source
+        return subprocess.run([sys.executable, DL, '--hook'], input=json.dumps(d), capture_output=True, text=True,
+                              env=env or self.env())
+
+    def days(self):
+        return sorted(f for f in os.listdir(os.path.join(self.kit, 'daylog')) if f.endswith('.md'))
+
+    def trashed(self):
+        return sorted(os.listdir(self.trash))
+
+    def findings(self, repo):
+        fd = os.path.join(self.kit, 'orchestrator', 'state', repo, 'findings')
+        return sorted(os.listdir(fd)) if os.path.isdir(fd) else []
+
+    def log(self):
+        p = os.path.join(self.kit, 'kit.log')
+        return open(p).read().splitlines() if os.path.exists(p) else []
+
+
+def rd(path):
+    try:
+        return open(path).read()
+    except OSError:
+        return ''
+
+
+def clean(r):
+    return r.returncode == 0 and 'Traceback' not in r.stderr
+
+
+ck = CKit('ck1')
+for d in ('2026-09-01', '2026-10-09', '2026-10-10', '2026-11-08', '2026-11-09'):
+    ck.day(d)
+r = ck.run()
+check('clean-up: day logs older than 30 days go to the Trash; 30 days old and newer stay',
+      ck.days() == ['2026-10-10.md', '2026-11-08.md', '2026-11-09.md'] and ck.trashed() == ['2026-09-01.md', '2026-10-09.md'])
+check('clean-up: the hook exits 0 and says nothing of it to the session', clean(r) and r.stdout.strip() == '')
+check('clean-up: the moved file is whole (a move, not a delete)',
+      rd(os.path.join(ck.trash, '2026-09-01.md')).startswith('# Day log 2026-09-01'))
+check('clean-up: the last-run date is saved in the kit state file', ck.state().get('daylog_cleanup_day') == '2026-11-09'
+      and ck.state().get('orchestrator') is True)
+check('clean-up: logged', any('daylog cleanup' in l and '2 day logs' in l for l in ck.log()))
+ck.day('2026-08-01')
+ck.run()
+check('clean-up: runs once a day (an old file made after the run stays, also at another start)', '2026-08-01.md' in ck.days())
+ck.run(event='Stop')
+check('clean-up: the Stop hook counts as the same run', '2026-08-01.md' in ck.days())
+ck.date = '2026-11-10'
+ck.run(event='Stop')
+check('clean-up: the next day it runs again (from the Stop hook too)',
+      ck.days() == ['2026-11-08.md', '2026-11-09.md'] and ck.state().get('daylog_cleanup_day') == '2026-11-10'
+      and len(ck.trashed()) == 4)
+
+# the Trash name is unique
+ck = CKit('ck2')
+ck.day('2026-09-01')
+open(os.path.join(ck.trash, '2026-09-01.md'), 'w').write('already in the Trash')
+ck.run()
+check('clean-up: a name already in the Trash is not overwritten (unique name)',
+      len(ck.trashed()) == 2 and open(os.path.join(ck.trash, '2026-09-01.md')).read() == 'already in the Trash'
+      and any(open(os.path.join(ck.trash, f)).read().startswith('# Day log 2026-09-01') for f in ck.trashed()))
+
+# daylog_keep_days
+ck = CKit('ck3', state={'daylog_keep_days': 7})
+for d in ('2026-11-01', '2026-11-02', '2026-11-08', '2026-10-01'):
+    ck.day(d)
+ck.run()
+check('daylog_keep_days 7: 8 days old goes, 7 days old stays', ck.days() == ['2026-11-02.md', '2026-11-08.md'])
+ck = CKit('ck4', state={'daylog_keep_days': 0})
+for d in ('2026-11-07', '2026-11-08', '2026-11-09'):
+    ck.day(d)
+ck.run()
+check('daylog_keep_days 0: every day before today goes, today never', ck.days() == ['2026-11-09.md'])
+for n, (label, val) in enumerate((('a word', 'abc'), ('negative', -3), ('true', True), ('a fraction', 0.5), ('null', None), ('a list', [1]))):
+    ck = CKit('ck5-%d' % n, state={'daylog_keep_days': val})
+    for d in ('2026-10-09', '2026-10-10'):
+        ck.day(d)
+    ck.run()
+    check('daylog_keep_days %s: the default of 30 is used' % label, ck.days() == ['2026-10-10.md'])
+ck = CKit('ck5-text', state={'daylog_keep_days': '10'})
+for d in ('2026-10-29', '2026-10-30'):
+    ck.day(d)
+ck.run()
+check('daylog_keep_days "10" (a number as text) counts', ck.days() == ['2026-10-30.md'])
+
+# switch off: nothing
+ck = CKit('ck6', state={'orchestrator': False})
+ck.day('2026-09-01')
+ck.run()
+check('clean-up: nothing with the Orchestrator switch off', ck.days() == ['2026-09-01.md'] and ck.trashed() == [])
+
+# Asana sync in use: only a day marked synced goes
+ck = CKit('ck7')
+ck.day('2026-09-01', synced='yes', done=['bins'])
+ck.day('2026-09-02', synced='no', done=['bins'])
+ck.day('2026-09-03', synced='bins', done=['bins', 'labels'])
+ck.day('2026-09-04', synced='no')
+ck.day('2026-09-05', synced='bins', done=['bins'])
+ck.day('2026-11-08', synced='no', done=['bins'])
+ck.run()
+check('sync in use: an old day marked synced goes; an unsynced one, a partly synced one and one with nothing marked stay',
+      ck.days() == ['2026-09-02.md', '2026-09-03.md', '2026-09-04.md', '2026-11-08.md']
+      and ck.trashed() == ['2026-09-01.md', '2026-09-05.md'])
+ck = CKit('ck8')
+ck.day('2026-09-02', synced='no', done=['bins'])
+ck.day('2026-11-08', synced='yes', done=['bins'])
+ck.run()
+check('sync in use (a recent day is marked): an old unsynced day stays', ck.days() == ['2026-09-02.md', '2026-11-08.md'])
+ck = CKit('ck9')
+ck.day('2026-09-02', synced='no', done=['bins'])
+ck.day('2026-09-04', synced='no')
+ck.day('2026-11-08', synced='no', done=['bins'])
+ck.run()
+check('no sync in use (no day marked): old unsynced days go', ck.days() == ['2026-11-08.md'] and len(ck.trashed()) == 2)
+
+# findings
+ck = CKit('ck10')
+ck.day('2026-11-09')
+ck.finding('bins', '20260901-101010-validator.md')
+ck.finding('bins', '20261105-101010-validator.md')
+ck.finding('bins', 'nodate-old.md', stamp_of('2026-09-03'))
+ck.finding('bins', 'nodate-new.md', stamp_of('2026-11-08'))
+ck.finding('labels', '20260801-101010-Explore.md')
+ck.finding('labels', '20260901-101010-validator.txt')
+ck.run()
+check('findings: old reports in every repo folder go to the Trash; recent ones and other file types stay',
+      ck.findings('bins') == ['20261105-101010-validator.md', 'nodate-new.md']
+      and ck.findings('labels') == ['20260901-101010-validator.txt']
+      and ck.trashed() == ['20260801-101010-Explore.md', '20260901-101010-validator.md', 'nodate-old.md'])
+ck = CKit('ck11', state={'daylog_keep_days': 5})
+ck.finding('bins', '20261103-101010-validator.md')
+ck.finding('bins', '20261105-101010-validator.md')
+ck.run()
+check('findings: daylog_keep_days counts too (6 days old goes, 4 days old stays)', ck.findings('bins') == ['20261105-101010-validator.md'])
+ck = CKit('ck12', state={'daylog_keep_days': 0})
+ck.finding('bins', '20261108-101010-validator.md')
+ck.finding('bins', '20261109-101010-validator.md')
+ck.run()
+check('findings: with 0 days, yesterday goes and today stays', ck.findings('bins') == ['20261109-101010-validator.md'])
+
+# the Open items of an old day are carried to today before the old file goes
+ck = CKit('ck13')
+ck.day('2026-09-01', opens={'bins': ['Old item | feature | state: waiting']})
+ck.run(cwd=NOREPO)
+check("carry-forward: the newest old day goes to the Trash, but today's file keeps its Open items",
+      ck.days() == ['2026-11-09.md'] and '- Old item | feature | state: waiting' in rd(os.path.join(ck.kit, 'daylog', '2026-11-09.md'))
+      and ck.trashed() == ['2026-09-01.md'])
+
+# the Trash is ~/.Trash of HOME when no test folder is named
+ck = CKit('ck14')
+ck.day('2026-09-01')
+h2 = os.path.join(tmp, 'home-trash')
+os.makedirs(h2)
+ck.run(env=ck.env(HOME=h2, STTARK_TRASH_DIR=None))
+check('Trash: with no test variable it is ~/.Trash', os.path.isdir(os.path.join(h2, '.Trash'))
+      and os.listdir(os.path.join(h2, '.Trash')) == ['2026-09-01.md'] and ck.days() == [])
+
+# missing or broken things never crash a hook
+ck = CKit('ck15')
+shutil.rmtree(os.path.join(ck.kit, 'daylog'))
+check('broken: no day log folder: exit 0, no output', clean(ck.run()) and ck.run().stdout.strip() == '')
+check('broken: no day log folder (Stop): exit 0', clean(ck.run(event='Stop')))
+ck = CKit('ck16')
+os.makedirs(os.path.join(ck.kit, 'daylog', '2026-01-01.md'))
+ck.day('2026-09-01')
+ck.day('2026-09-02', text='\x00 not a day log at all\n')
+open(os.path.join(ck.kit, 'daylog', '2026-09-03.md'), 'wb').write(b'\xff\xfe\x00 binary')
+ck.day('2026-09-04')
+os.chmod(os.path.join(ck.kit, 'daylog', '2026-09-04.md'), 0)
+ck.finding('bins', '2026-nonsense.md')
+ck.finding('bins', '20269999-999999-validator.md')
+r = ck.run()
+os.chmod(os.path.join(ck.kit, 'daylog', '2026-09-04.md'), 0o644)
+check('broken: a folder named like a day log, a garbled file and an unreadable one: exit 0, no traceback, the rest still works',
+      clean(r) and os.path.isdir(os.path.join(ck.kit, 'daylog', '2026-01-01.md'))
+      and '2026-09-01.md' in ck.trashed() and '2026-09-04.md' in ck.days())
+ck = CKit('ck17')
+ck.day('2026-09-01')
+shutil.rmtree(ck.trash)
+open(ck.trash, 'w').write('i am a file, not a folder')
+r = ck.run()
+check('broken: the Trash cannot be used: the file stays, exit 0, logged', clean(r) and ck.days() == ['2026-09-01.md']
+      and any('daylog' in l and 'cleanup' in l for l in ck.log()))
+ck = CKit('ck18')
+ck.day('2026-09-01')
+os.chmod(os.path.join(ck.kit, 'daylog'), 0o555)
+r = ck.run()
+os.chmod(os.path.join(ck.kit, 'daylog'), 0o755)
+check('broken: a day log folder that cannot be changed: exit 0', clean(r))
+ck = CKit('ck19')
+ck.day('2026-09-01')
+open(os.path.join(ck.kit, 'state.json'), 'w').write('{broken')
+r = ck.run()
+check('broken: a broken state file: exit 0, nothing moved', clean(r) and ck.days() == ['2026-09-01.md'])
 
 # ---- inline guard exemption ----
 def guard(cmd, sid='g1'):
@@ -355,7 +632,7 @@ check('switch off: no daylog entries', all(entries(e) == [] for e in ('SubagentS
 check('--status daylog false', json.loads(install('--status'))['daylog'] is False)
 stop_before = cmds('Stop')
 out = install('--orchestrator', 'on')
-check('--orchestrator on: output ends with daylog on, rotation on', out.endswith('daylog on, rotation on, prod on'))
+check('--orchestrator on: output ends with daylog on, prod on (no rotation word)', out.endswith('daylog on, prod on') and 'rotation' not in out)
 sg, st, ss = entries('SubagentStop'), entries('Stop'), entries('SessionStart')
 check('SubagentStop: one entry, no matcher (all agents), quoted command with --hook',
       len(sg) == 1 and 'matcher' not in sg[0] and sg[0]['hooks'][0]['command'].startswith('"')
@@ -373,7 +650,7 @@ check('launch run keeps one entry each', len(entries('SubagentStop')) == 1 and l
       and len(entries('SessionStart')) == 1)
 check('other hooks stay in order', cmds('Stop')[0] == 'other-stop.sh' and cmds('SubagentStop')[0] == 'other-hook.sh')
 out = install('--orchestrator', 'off')
-check('--orchestrator off: removed, output says daylog off, rotation off', out.endswith('daylog off, rotation off, prod off')
+check('--orchestrator off: removed, output says daylog off, prod off', out.endswith('daylog off, prod off') and 'rotation' not in out
       and all(entries(e) == [] for e in ('SubagentStop', 'Stop', 'SessionStart', 'PostToolUse', 'PostToolUseFailure', 'UserPromptSubmit')))
 check('other Stop and SubagentStop hooks left alone', cmds('Stop')[0] == 'other-stop.sh' and 'other-hook.sh' in cmds('SubagentStop'))
 check('the working-rules Stop hook is still there after off', any('working-rules-hook.py' in c for c in cmds('Stop')))
@@ -486,30 +763,88 @@ check('worktree: section is the main repo name, not the worktree folder', 'mainr
 check('worktree: all three runs land in one section', day().split('## mainrepo\n')[1].split('\n## ')[0].count('| WT ') == 3)
 check('worktree: --repo default and show work from the worktree', 'WT worktree' in cli('show', cwd=WT)[1] or 'WT worktree' in day())
 
-# ---- rotation install ----
+# ---- rotation hook is gone: install adds none and removes an old one ----
 def rot():
     return [c for c in cmds('UserPromptSubmit') if 'rotation-hook.py' in c]
 
 
-check('rotation: none after --remove; --status rotation false', rot() == [] and json.loads(install('--status'))['rotation'] is False)
 def others():
     return [c for c in cmds('UserPromptSubmit') if 'rotation-hook.py' not in c and 'daylog.py' not in c and 'inline-guard.py' not in c and 'prod-guard.py' not in c]
 
 
+check('rotation: the hook file and its test are gone', not os.path.exists(os.path.join(HOOKS, 'rotation-hook.py'))
+      and not os.path.exists(os.path.join(REPO, 'tools', 'rotation-test.py')))
 install()
 other_ups = others()
 install('--orchestrator', 'on')
-check('rotation: one quoted entry with the switch on; --status true',
-      len(rot()) == 1 and rot()[0].startswith('"') and rot()[0].endswith('rotation-hook.py"')
-      and json.loads(install('--status'))['rotation'] is True)
+check('rotation: the switch on adds no rotation hook; --status has no rotation key',
+      rot() == [] and 'rotation' not in json.loads(install('--status')))
+OLD_ROT = '"/old/kit/hooks/rotation-hook.py"'
+
+
+def put_old_rotation(also_other=True):
+    d = raw()
+    ups = d.setdefault('hooks', {}).setdefault('UserPromptSubmit', [])
+    ups.append({'hooks': [{'type': 'command', 'command': OLD_ROT, 'timeout': 10}]})
+    if also_other:
+        ups.append({'hooks': [{'type': 'command', 'command': 'my-rotation-notes.sh'}, {'type': 'command', 'command': OLD_ROT}]})
+    json.dump(d, open(SET, 'w'))
+
+
+for label, args in (('a launch run', ()), ('--orchestrator on', ('--orchestrator', 'on')),
+                    ('--orchestrator off', ('--orchestrator', 'off')), ('--remove', ('--remove',))):
+    install('--orchestrator', 'on')
+    put_old_rotation()
+    check('rotation: an old entry is there before %s' % label, len(rot()) == 2)
+    install(*args)
+    check('rotation: %s takes out an old entry (also one in a group with another hook)' % label,
+          rot() == [] and 'my-rotation-notes.sh' in cmds('UserPromptSubmit'))
+    d = raw()
+    d['hooks']['UserPromptSubmit'] = [g for g in d['hooks']['UserPromptSubmit']
+                                      if not any(h['command'] == 'my-rotation-notes.sh' for h in g['hooks'])]
+    json.dump(d, open(SET, 'w'))
+install('--orchestrator', 'on')
 install()
-check('rotation: launch run keeps one copy', len(rot()) == 1)
 check('rotation: other UserPromptSubmit hooks unchanged', others() == other_ups)
+d = raw()
+d['hooks']['UserPromptSubmit'].append({'hooks': [{'type': 'command', 'command': '/me/bin/my-rotation-hook.py.sh'}]})
+json.dump(d, open(SET, 'w'))
+install()
+check('rotation: a hook of the person with a similar name is left alone', '/me/bin/my-rotation-hook.py.sh' in cmds('UserPromptSubmit'))
+d = raw()
+d['hooks']['UserPromptSubmit'] = [g for g in d['hooks']['UserPromptSubmit'] if 'my-rotation-hook.py.sh' not in g['hooks'][0]['command']]
+json.dump(d, open(SET, 'w'))
 install('--orchestrator', 'off')
-check('rotation: removed with the switch off', rot() == [] and others() == other_ups)
+check('rotation: still none with the switch off; others unchanged', rot() == [] and others() == other_ups)
 install('--orchestrator', 'on')
 install('--remove')
-check('rotation: --remove removes it', rot() == [])
+check('rotation: --remove leaves none', rot() == [])
+
+# ---- the old clear-only SessionStart entry is replaced on install ----
+def sess():
+    return [g for g in raw().get('hooks', {}).get('SessionStart', []) if any('daylog.py' in h['command'] for h in g['hooks'])]
+
+
+install('--remove')
+d = raw()
+d.setdefault('hooks', {})['SessionStart'] = [
+    {'matcher': 'clear', 'hooks': [{'type': 'command', 'command': '"/old/kit/hooks/daylog.py" --hook', 'timeout': 10}]},
+    {'hooks': [{'type': 'command', 'command': 'other-start.sh'}]}]
+json.dump(d, open(SET, 'w'))
+install('--orchestrator', 'on')
+check('old clear-only entry: replaced by one entry with matcher startup|clear|compact|resume (path is the new one)',
+      len(sess()) == 1 and sess()[0]['matcher'] == 'startup|clear|compact|resume'
+      and '/old/kit/' not in sess()[0]['hooks'][0]['command'] and 'other-start.sh' in cmds('SessionStart'))
+install()
+check('old clear-only entry: a launch run keeps one entry', len(sess()) == 1)
+d = raw()
+d['hooks']['SessionStart'].append({'matcher': 'clear', 'hooks': [{'type': 'command', 'command': '"/older/daylog.py" --hook'}]})
+json.dump(d, open(SET, 'w'))
+install()
+check('old clear-only entry: one added later is replaced on the next run', len(sess()) == 1
+      and sess()[0]['matcher'] == 'startup|clear|compact|resume')
+install('--orchestrator', 'off')
+check('old clear-only entry: none with the switch off; other SessionStart hook stays', sess() == [] and 'other-start.sh' in cmds('SessionStart'))
 
 shutil.rmtree(tmp, ignore_errors=True)
 print('\n%d passed, %d failed' % (len(passed), len(failed)))

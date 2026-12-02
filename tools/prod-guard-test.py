@@ -412,7 +412,7 @@ def allg():
 install()
 check('install, switch off: no prod entries; --status prod false', allg() == [[], [], []] and json.loads(install('--status'))['prod'] is False)
 out = install('--orchestrator', 'on')
-check('--orchestrator on: output ends with "prod on"', out.endswith('rotation on, prod on'))
+check('--orchestrator on: output ends with "prod on"', out.endswith('daylog on, prod on'))
 pg, ug, sg = allg()
 check('PreToolUse: one entry, matcher covers Bash and mcp__.*, quoted command',
       len(pg) == 1 and pg[0]['matcher'] == '^(Bash|mcp__.*)$' and pg[0]['hooks'][0]['command'].endswith('prod-guard.py"'))
@@ -426,7 +426,7 @@ install()
 check('launch run keeps one copy of each', [len(x) for x in allg()] == [1, 1, 1])
 check('launch run with nothing new: unchanged', install() == 'unchanged')
 out = install('--orchestrator', 'off')
-check('--orchestrator off: removed, output ends with "prod off"', allg() == [[], [], []] and out.endswith('rotation off, prod off'))
+check('--orchestrator off: removed, output ends with "prod off"', allg() == [[], [], []] and out.endswith('daylog off, prod off'))
 check('other hooks left alone',
       all(any(h.get('command') == 'other-%s.sh' % e for g in json.load(open(SET))['hooks'][e] for h in g['hooks'])
           for e in ('PreToolUse', 'UserPromptSubmit', 'SubagentStop')))
