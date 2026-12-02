@@ -35,6 +35,11 @@ Commands (exit 0 with one line; errors go to stderr with exit 1; --repo defaults
   claude-daylog path [--create]                    today's file (--create makes it, with carried-forward Open items)
   claude-daylog show [--repo R] [--open]           the file, one repo's section, or only that repo's Open items
                                                    (--open without --repo uses the working folder's repo)
+  claude-daylog synced YYYY-MM-DD [--repo R ...]   marks the Done work of those repos (none named: every repo with Done
+                                                   entries) as in Asana, for that day only (the day's file must exist).
+                                                   The line says `yes` (all repos), `no`, or the synced repos.
+                                                   A later `add --kind done` in a repo takes only that repo out. OnShape days
+                                                   are tracked by the tracker's own run record, not by this flag.
   claude-daylog state-path --repo R                KIT/orchestrator/state/<repo>.md
 
 State file (one per repo, KIT/orchestrator/state/<repo>.md): the orchestrator overwrites it, never appends, with
@@ -63,7 +68,7 @@ Hooks (`daylog.py --hook`, event from the input; each does nothing while the swi
 Logged to ~/Library/Logs/sttark-claude-kit.log, with lines starting `daylog`. STTARK_KIT_DIR and STTARK_KIT_LOG
 point it at a test folder and a test log; STTARK_DAYLOG_DATE (YYYY-MM-DD) sets today's date (tests use it).
 """
-import argparse, fcntl, json, os, re, shlex, subprocess, sys, time
+import argparse, datetime, fcntl, json, os, re, shlex, subprocess, sys, time
 from contextlib import contextmanager
 
 DIR = os.environ.get('STTARK_KIT_DIR') or os.path.expanduser('~/Library/Application Support/SttarkClaudeKit')
@@ -158,6 +163,27 @@ def render(day, asana, repos):
     return '\n'.join(out) + '\n'
 
 
+def done_repos(repos):
+    return {r for r in repos if repos[r].get('Done')}
+
+
+def synced_set(asana, repos):
+    """The repos whose Done work is in Asana. `yes` (the old format) means every repo with Done entries."""
+    if asana == 'yes':
+        return done_repos(repos)
+    if asana in ('', 'no'):
+        return set()
+    return {x.strip() for x in asana.split(',') if x.strip()}
+
+
+def synced_text(synced, repos):
+    """`no`, `yes` (every repo with Done entries is synced) or the synced repos, comma separated."""
+    synced = synced & done_repos(repos)
+    if not synced:
+        return 'no'
+    return 'yes' if synced == done_repos(repos) else ', '.join(sorted(synced))
+
+
 def earlier_open(day):
     """{repo: Open lines} of the most recent day log before `day`."""
     try:
@@ -216,7 +242,11 @@ def cmd_add(a):
         raise Fail('--text is empty')
     repo = a.repo or repo_of()
     with locked_day() as (m):
+        was = synced_set(m[0], m[1])
         m[1].setdefault(repo, {}).setdefault(KINDS[a.kind], []).append('%s | %s' % (time.strftime('%H:%M'), text))
+        if a.kind == 'done':
+            was.discard(repo)   # new work after a sync: that repo is not synced any more, the others stay
+        m[0] = synced_text(was, m[1])
     log('add %s %s: %s' % (repo, a.kind, text[:80]))
     print('Added to %s, %s: %s' % (repo, KINDS[a.kind], day_path()))
 
@@ -259,6 +289,27 @@ def cmd_show(a):
         print(render(day, asana, repos).rstrip('\n'))
 
 
+def cmd_synced(a):
+    try:
+        datetime.datetime.strptime(a.day, '%Y-%m-%d')
+    except ValueError:
+        raise Fail('the day must look like YYYY-MM-DD')
+    if not os.path.exists(day_path(a.day)):
+        raise Fail('no day log for %s' % a.day)
+    with locked_day(a.day) as m:
+        have = done_repos(m[1])
+        for r in (a.repo or []):
+            if ',' in r or r.strip().lower() in ('yes', 'no'):
+                raise Fail('the repo name %r cannot be used with synced (no comma, not yes or no)' % r)
+        pick = set(a.repo) if a.repo else have
+        bad = sorted(pick - have)
+        if bad or not pick:
+            raise Fail('no Done entries on %s for: %s' % (a.day, ', '.join(bad) or 'any repo'))
+        m[0] = synced_text(synced_set(m[0], m[1]) | pick, m[1])
+    log('synced %s %s' % (a.day, ', '.join(sorted(pick)) or 'no repos'))
+    print('Marked %s as synced to Asana (%s): %s' % (a.day, ', '.join(sorted(pick)) or 'no repos with Done entries', day_path(a.day)))
+
+
 def cmd_state_path(a):
     os.makedirs(STATE_FILES, exist_ok=True)
     print(state_path(a.repo or repo_of()))
@@ -290,6 +341,10 @@ def cli(argv):
     s.add_argument('--repo')
     s.add_argument('--open', action='store_true')
     s.set_defaults(fn=cmd_show)
+    s = sub.add_parser('synced')
+    s.add_argument('day')
+    s.add_argument('--repo', action='append')
+    s.set_defaults(fn=cmd_synced)
     s = sub.add_parser('state-path')
     s.add_argument('--repo')
     s.set_defaults(fn=cmd_state_path)

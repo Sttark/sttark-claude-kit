@@ -10,9 +10,9 @@ GUARD = os.path.join(HOOKS, 'inline-guard.py')
 passed, failed = [], []
 
 
-def check(name, ok):
+def check(name, ok, detail=''):
     (passed if ok else failed).append(name)
-    print(('PASS  ' if ok else 'FAIL  ') + name)
+    print(('PASS  ' if ok else 'FAIL  ') + name + ('' if ok or not detail else '\n' + detail))
 
 
 tmp = tempfile.mkdtemp(prefix='daylog-test-')
@@ -111,6 +111,78 @@ check('show --open with nothing', cli('show', '--open', '--repo', 'zzz')[1] == '
 sp = cli('state-path', '--repo', 'bins')[1]
 check('state-path', sp == os.path.join(KIT, 'orchestrator', 'state', 'bins.md') and os.path.isdir(os.path.dirname(sp)))
 check('state-path defaults to the cwd repo', cli('state-path', cwd=LABELS)[1].endswith('state/labels.md'))
+
+# ---- synced ----
+rc, out, err = cli('synced', '2026-11-09')
+t = day()
+check('synced sets asana-synced: yes for that day and keeps the lines',
+      rc == 0 and 'asana-synced: yes' in t and 'Fix label count rounding' in t and '## General' in t and '2026-11-09' in out)
+check('synced twice is harmless', cli('synced', '2026-11-09')[0] == 0 and day().count('asana-synced: yes') == 1)
+rc, out, err = cli('synced', '2026-10-01')
+check('synced on a day with no file fails and creates nothing', rc == 1 and 'no day log' in err.lower() and day('2026-10-01') is None)
+check('synced rejects a bad date', cli('synced', 'tomorrow')[0] == 1 and cli('synced')[0] == 1)
+cli('add', '--repo', 'bins', '--kind', 'decision', '--text', 'D2 | why: w | by: you')
+check('a decision after synced keeps the flag', 'asana-synced: yes' in day())
+cli('add', '--repo', 'bins', '--kind', 'done', '--text', 'After sync | chore | PASS | evidence: e')
+check('add Done after synced: that repo is not synced, the others stay', 'asana-synced: labels' in day() and 'asana-synced: yes' not in day())
+odd = os.path.join(KIT, 'daylog', '2026-13-45.md')
+open(odd, 'w').write('# Day log 2026-13-45\nasana-synced: no\n')
+rc, _, err = cli('synced', '2026-13-45')
+check('synced rejects an impossible date even when a file exists', rc == 1 and 'YYYY-MM-DD' in err and 'no' in open(odd).read())
+os.remove(odd)
+
+# ---- synced per repo ----
+E15 = dict(ENV, STTARK_DAYLOG_DATE='2026-11-15')
+cli('add', '--repo', 'alpha', '--kind', 'done', '--text', 'A1 | chore | PASS | evidence: e', env=E15)
+cli('add', '--repo', 'beta', '--kind', 'done', '--text', 'B1 | chore | PASS | evidence: e', env=E15)
+cli('add', '--repo', 'beta', '--kind', 'decision', '--text', 'D | why: w | by: you', env=E15)
+d15 = lambda: day('2026-11-15')
+check('per repo: a new day says no', 'asana-synced: no' in d15())
+rc, out, err = cli('synced', '2026-11-15', '--repo', 'alpha')
+check('per repo: synced --repo A marks only A', rc == 0 and 'asana-synced: alpha\n' in d15(), out + err + d15())
+cli('add', '--repo', 'beta', '--kind', 'done', '--text', 'B2 | chore | PASS | evidence: e', env=E15)
+check('per repo: a Done in B leaves A synced', 'asana-synced: alpha\n' in d15(), d15())
+cli('add', '--repo', 'alpha', '--kind', 'done', '--text', 'A2 | chore | PASS | evidence: e', env=E15)
+check('per repo: a Done in A takes A out', 'asana-synced: no\n' in d15(), d15())
+rc, out, err = cli('synced', '2026-11-15', '--repo', 'alpha', '--repo', 'beta')
+check('per repo: two --repo flags mark both, line says yes', rc == 0 and 'asana-synced: yes\n' in d15(), d15())
+cli('add', '--repo', 'gamma', '--kind', 'done', '--text', 'G1 | chore | PASS | evidence: e', env=E15)
+check('per repo: a new repo with Done after yes is not synced, A and B stay', 'asana-synced: alpha, beta\n' in d15(), d15())
+cli('add', '--repo', 'alpha', '--kind', 'done', '--text', 'A3 | chore | PASS | evidence: e', env=E15)
+rc, out, err = cli('synced', '2026-11-15')
+check('per repo: no --repo marks every repo with Done entries', rc == 0 and 'asana-synced: yes\n' in d15(), d15())
+rc, out, err = cli('synced', '2026-11-15', '--repo', 'nosuch')
+check('per repo: a bad --repo fails and changes nothing', rc == 1 and 'nosuch' in err and 'asana-synced: yes\n' in d15())
+cli('add', '--repo', 'beta', '--kind', 'decision', '--text', 'D2 | why: w | by: you', env=E15)
+check('per repo: a decision keeps the flag', 'asana-synced: yes\n' in d15())
+old = os.path.join(KIT, 'daylog', '2026-11-16.md')
+open(old, 'w').write('# Day log 2026-11-16\nasana-synced: yes\n\n## alpha\n### Done\n- 10:00 | Old | chore | PASS | evidence: e\n\n## beta\n### Done\n- 10:01 | Old2 | chore | PASS | evidence: e\n')
+E16 = dict(ENV, STTARK_DAYLOG_DATE='2026-11-16')
+check('old format: yes reads as all repos synced (show keeps it)', 'asana-synced: yes\n' in cli('show', env=E16)[1] + '\n')
+cli('add', '--repo', 'beta', '--kind', 'done', '--text', 'New | chore | PASS | evidence: e', env=E16)
+check('old format: a Done in beta leaves alpha synced', 'asana-synced: alpha\n' in day('2026-11-16'), day('2026-11-16'))
+os.remove(old)
+
+# ---- synced: odd repo names, no Done ----
+E17 = dict(ENV, STTARK_DAYLOG_DATE='2026-11-17')
+d17 = lambda: day('2026-11-17')
+cli('add', '--repo', 'my repo', '--kind', 'done', '--text', 'S1 | chore | PASS | evidence: e', env=E17)
+cli('add', '--repo', 'a,b', '--kind', 'done', '--text', 'C1 | chore | PASS | evidence: e', env=E17)
+cli('add', '--repo', 'yes', '--kind', 'done', '--text', 'Y1 | chore | PASS | evidence: e', env=E17)
+cli('add', '--repo', 'No', '--kind', 'done', '--text', 'N1 | chore | PASS | evidence: e', env=E17)
+before = d17()
+for bad in ('a,b', 'yes', 'No', 'YES'):
+    rc, out, err = cli('synced', '2026-11-17', '--repo', bad, env=E17)
+    check('synced rejects the repo name %r, no change' % bad, rc == 1 and err and d17() == before, err)
+rc, out, err = cli('synced', '2026-11-17', '--repo', 'my repo', env=E17)
+check('synced accepts a repo name with a space', rc == 0 and 'asana-synced: my repo\n' in d17(), out + err + d17())
+cli('add', '--repo', 'my repo', '--kind', 'decision', '--text', 'D | why: w | by: you', env=E17)
+check('a name with a space survives a later add', 'asana-synced: my repo\n' in d17())
+E18 = dict(ENV, STTARK_DAYLOG_DATE='2026-11-18')
+cli('add', '--repo', 'alpha', '--kind', 'decision', '--text', 'D | why: w | by: you', env=E18)
+b18 = day('2026-11-18')
+rc, out, err = cli('synced', '2026-11-18', env=E18)
+check('synced with no --repo and no Done entries exits 1 and changes nothing', rc == 1 and 'Done' in err and day('2026-11-18') == b18, err)
 
 # ---- carry forward ----
 cli('open', '--repo', 'bins', '--item', 'Carry me | feature | state: grilling')
