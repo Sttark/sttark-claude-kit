@@ -108,8 +108,8 @@ def filler(secret_line=None, n=2):
 
 
 # ---- running the hook ----
-def run(data, env=None, raw=None):
-    r = subprocess.run([sys.executable, HOOK], input=raw if raw is not None else json.dumps(data),
+def run(data, env=None, raw=None, hook=None):
+    r = subprocess.run([sys.executable, hook or HOOK], input=raw if raw is not None else json.dumps(data),
                        capture_output=True, text=True, env=env or ENV)
     return (json.loads(r.stdout) if r.stdout.strip() else None), r.returncode
 
@@ -142,9 +142,9 @@ def allowed(cmd, cwd, env=None, sid='s1'):
     return out is None and rc == 0
 
 
-def quiet(data, env=None):
+def quiet(data, env=None, hook=None):
     """The hook exited 0 and said nothing (a hook that is missing or crashed does not count)."""
-    return run(data, env=env) == (None, 0)
+    return run(data, env=env, hook=hook) == (None, 0)
 
 
 def log_lines():
@@ -645,6 +645,103 @@ out, _ = run(pre(tool='mcp__github__create_or_update_file', tool_input=dict(BIG,
 check('MCP: a call above the limit with a secret in its first line: the hit is listed, and later lines are not scanned',
       denied(out) and 'docs/long.md:1' in reason(out) and 'not scanned' in reason(out) and 'did not read all of it' not in reason(out)
       and tok not in reason(out))
+
+# ---- a git that hangs: the time limit is a cap too, so the push does not go through ----
+SLOW = os.path.join(tmp, 'slowbin')   # a stand-in git that hangs on `git log`, as a partial clone that fetches blobs can
+os.makedirs(SLOW)
+open(os.path.join(SLOW, 'git'), 'w').write('''#!/bin/sh
+for a in "$@"; do
+  [ "$a" = log ] && log=1
+  [ "$a" = --name-only ] && names=1
+  [ "$a" = -p ] && patch=1
+done
+case "$FAKE_GIT_HANG" in
+  all) [ -n "$log" ] && exec /bin/sleep 30 ;;
+  names) [ -n "$log" ] && [ -n "$names" ] && exec /bin/sleep 30 ;;
+  patch) [ -n "$log" ] && [ -n "$patch" ] && exec /bin/sleep 30 ;;
+esac
+exec /usr/bin/git "$@"
+''')
+os.chmod(os.path.join(SLOW, 'git'), 0o755)
+
+
+def slow(mode, budget='2'):
+    return dict(ENV, PATH=SLOW + ':' + ENV['PATH'], FAKE_GIT_HANG=mode, STTARK_SECRET_BUDGET=budget)
+
+
+branch(WORK, 'feat-slow')
+commit(WORK, {'a.js': 'const t = "%s";\n' % KINDS['github ghp'][0], '.env': 'X=1\n'}, 'a token and a .env')
+for mode, word in (('all', None), ('patch', '.env'), ('names', 'a.js:1')):
+    t0 = time.time()
+    out, rc = run(pre('git push origin feat-slow', cwd=WORK), env=slow(mode))
+    spent = time.time() - t0
+    check('git hangs on log (%s): the push with a token and a .env is denied in %.1f s, not let through' % (mode, spent),
+          denied(out) and rc == 0 and spent < 8)
+    check('git hangs on log (%s): %s' % (mode, 'the message says the scan did not read all of it' if word is None
+                                         else 'the hit that was found is listed, and later changes are not scanned'),
+          limit_denied(out) if word is None else (word in reason(out) and 'not scanned' in reason(out)))
+branch(WORK, 'feat-slow-clean')
+commit(WORK, {'notes.md': filler()}, 'nothing in it')
+check('a stand-in git that does not hang: the clean push passes', allowed('git push origin feat-slow-clean', WORK, env=slow('none')))
+n_cap = capped()
+for mode in ('all', 'patch', 'names'):
+    out, rc = run(pre('git push origin feat-slow-clean', cwd=WORK), env=slow(mode))
+    check('git hangs on log (%s), nothing found: the push is denied with the limit named' % mode, limit_denied(out) and rc == 0)
+check('git hangs on log: each stopped scan has a `secret capped` line in the log', capped() == n_cap + 3)
+run(prompt('approve push', cwd=tmp))
+check('git hangs on log: `approve push` lets that push through once, and the next one is denied again',
+      quiet(pre('git push origin feat-slow-clean', cwd=WORK), env=slow('all'))
+      and limit_denied(run(pre('git push origin feat-slow-clean', cwd=WORK), env=slow('all'))[0]))
+g(WORK, 'checkout', '-q', 'main')
+
+# ---- an error while it scans: a push that was not scanned does not go through ----
+BROKEN = os.path.join(tmp, 'broken')    # a copy of the hook whose prod-guard.py cannot be loaded (a push cannot be read)
+os.makedirs(BROKEN)
+shutil.copy(HOOK, os.path.join(BROKEN, 'secret-scan.py'))
+open(os.path.join(BROKEN, 'prod-guard.py'), 'w').write('raise RuntimeError("boom")\n')
+BHOOK = os.path.join(BROKEN, 'secret-scan.py')
+BROKEN2 = os.path.join(tmp, 'broken2')  # a copy whose scan of an MCP call fails
+os.makedirs(BROKEN2)
+src = open(HOOK).read().replace('def scan_files(files):', 'def scan_files(files):\n    raise RuntimeError("boom")', 1)
+open(os.path.join(BROKEN2, 'secret-scan.py'), 'w').write(src)
+BHOOK2 = os.path.join(BROKEN2, 'secret-scan.py')
+check('the broken copies are broken', 'raise RuntimeError("boom")' in src and 'boom' in open(os.path.join(BROKEN, 'prod-guard.py')).read())
+
+branch(WORK, 'feat-err')
+commit(WORK, {'n.txt': filler()}, 'nothing')
+n_err = len([l for l in secret_lines() if l.startswith('secret error')])
+out, rc = run(pre('git push origin feat-err', cwd=WORK), hook=BHOOK)
+text = reason(out)
+check('an error while it scans a push: denied, short reason with the error type and never the error text',
+      denied(out) and rc == 0 and 'an error (RuntimeError) stopped the scan' in text and 'boom' not in text
+      and 'Nothing was sent' in text and '`approve push`' in text and len(text) < 600)
+check('an error while it scans: the log has the error and the denial',
+      len([l for l in secret_lines() if l.startswith('secret error')]) == n_err + 1
+      and any(l.startswith('secret deny') and 'error' in l for l in secret_lines()))
+run(prompt('approve push', cwd=tmp), hook=BHOOK)
+check('an error while it scans: `approve push` lets that call through once, and the next one is denied again',
+      quiet(pre('git push origin feat-err', cwd=WORK), hook=BHOOK)
+      and denied(run(pre('git push origin feat-err', cwd=WORK), hook=BHOOK)[0]))
+run(pre('git push origin feat-err', cwd=WORK), hook=BHOOK)
+run(prompt('approve push', cwd=tmp), hook=BHOOK)
+check('an error while it scans: the approval is for that call, not for another push',
+      denied(run(pre('git push origin feat-err2', cwd=WORK), hook=BHOOK)[0]))
+check('an error while it scans: a command that is not a push is not stopped',
+      quiet(pre('git status', cwd=WORK), hook=BHOOK) and quiet(pre('echo hello', cwd=WORK), hook=BHOOK))
+check('an error: bad input that is not a push still exits 0 with no output',
+      run(None, raw='not json{', hook=BHOOK) == (None, 0) and run(None, raw='[1,2]', hook=BHOOK) == (None, 0)
+      and run(dict(hook_event_name='PreToolUse', session_id='s1', tool_name='Bash', tool_input={'command': 5}), hook=BHOOK) == (None, 0)
+      and run(dict(hook_event_name='PreToolUse', session_id='s1', tool_name='Bash', tool_input=None), hook=BHOOK) == (None, 0))
+out, rc = run(pre(tool='mcp__github__push_files', tool_input=clean), hook=BHOOK2)
+check('an error while it scans an MCP file write: denied, and the call is named',
+      denied(out) and rc == 0 and 'an error (RuntimeError) stopped the scan' in reason(out) and 'this call writes to GitHub' in reason(out))
+run(prompt('approve push', cwd=tmp), hook=BHOOK2)
+check('an error while it scans an MCP file write: `approve push` lets that call through once, and the next one is denied again',
+      quiet(pre(tool='mcp__github__push_files', tool_input=clean), hook=BHOOK2)
+      and denied(run(pre(tool='mcp__github__push_files', tool_input=clean), hook=BHOOK2)[0]))
+check('an error: an MCP tool that does not write files is not stopped',
+      quiet(pre(tool='mcp__github__get_file_contents', tool_input=one), hook=BHOOK2))
+g(WORK, 'checkout', '-q', 'main')
 
 # ---- gitleaks, when it is on PATH ----
 branch(WORK, 'feat-gl')

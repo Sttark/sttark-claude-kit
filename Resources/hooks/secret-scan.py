@@ -22,10 +22,15 @@ When `gitleaks` is on PATH, it runs on the same commit range, and its hits are m
 line counts once). Any gitleaks failure is logged and ignored.
 A hit denies the call (never "ask": the kit's Bypass hook approves ask prompts). The message gives file:line, what it is
 and the value masked (its first 4 characters, then ***), at most 10 hits and a count of the rest.
-The scan stops at MAX_BYTES of diff text or BUDGET seconds (the hook entry allows 10) and logs a `secret capped` line. A
-scan that stopped after a hit denies as usual, and its message says that later changes were not scanned. A scan that
-stopped with no hit denies too, because it cannot say that the rest is clean: its message says that the scan did not read
-all of it, and `approve push` passes it once, as it does for a hit.
+The scan stops at MAX_BYTES of diff text or BUDGET seconds (the hook entry allows 10) and logs a `secret capped` line. The
+time limit counts when it kills a git that hangs, when a git call times out or cannot run, and when the last read ends
+past it. A scan that stopped after a hit denies as usual, and its message says that later changes were not scanned. A scan
+that stopped with no hit denies too, because it cannot say that the rest is clean: its message says that the scan did not
+read all of it, and `approve push` passes it once, as it does for a hit.
+An error while it scans a push (or an MCP file write) denies too, with a short reason that names the error's type and
+never its text, and `approve push` passes that call once. The approval is bound to the call itself (tool, folder and
+input), because the error may come before the commits are known. Bad hook input, and an error in any call that is not a
+push, still let the call through with no output.
 
 UserPromptSubmit: a prompt that is exactly `approve push` is the way past a false alarm. It records an approval for the
 session, bound to the repo and the commits of the push that was denied last in the session (a prompt in a session with no
@@ -250,8 +255,16 @@ def scan_diff(sc, folder, revs):
     try:
         proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
     except OSError as e:
+        sc.capped = True   # git did not run: nothing was read
         return log('error  git log: %s' % e)
-    timer = threading.Timer(max(0.1, left()), proc.kill)   # a git that hangs cannot hold the hook past its budget
+
+    def time_up():   # a git that hangs cannot hold the hook past its budget; what it had not sent is not read
+        sc.capped = True
+        try:
+            proc.kill()
+        except OSError:
+            pass
+    timer = threading.Timer(max(0.1, left()), time_up)
     timer.start()
     path, line_no, old_left, new_left, flags, skip, cont = '', 0, 0, 0, {}, False, False
     try:
@@ -316,6 +329,7 @@ def scan_names(sc, folder, revs):
     try:
         r = subprocess.run(cmd, capture_output=True, timeout=max(0.5, left()))
     except (OSError, subprocess.SubprocessError) as e:
+        sc.capped = True   # the names were not read, a timeout included
         return log('error  git log --name-only: %s' % type(e).__name__)
     for name in r.stdout.decode('utf-8', 'replace').split('\0'):
         name = name.strip('\n')
@@ -365,6 +379,7 @@ def scan_plans(plans):
             scan_diff(sc, plan['repo'], revs)
             scan_names(sc, plan['repo'], revs)
             scan_gitleaks(sc, plan['repo'], revs[:-1])
+    sc.room()   # a limit that the last ref reached counts too: no loop checks it after the last read
     return sc
 
 
@@ -512,7 +527,7 @@ def on_tool(data):
         if not plans:
             return
         pairs = sorted(set((p['repo'], r['head']) for p in plans for r in p['refs'] if r['head'] and not r['delete']))
-        key, label, what = digest(pairs), ', '.join(sorted(set(h[:7] for _, h in pairs))), 'this push sends'
+        key, label, what = digest(pairs), 'the push of ' + ', '.join(sorted(set(h[:7] for _, h in pairs))), 'this push sends'
         if used(sid, key):
             return
         sc = scan_plans(plans)
@@ -541,7 +556,7 @@ def folder_key(cwd):
     top, head = pg.git_out(cwd, 'rev-parse', '--show-toplevel'), pg.commit_of(cwd, 'HEAD')
     if not top or not head:
         return None, None
-    return digest([(os.path.realpath(top), head)]), head[:7]
+    return digest([(os.path.realpath(top), head)]), 'the push of ' + head[:7]
 
 
 def on_prompt(data):
@@ -561,10 +576,47 @@ def on_prompt(data):
         with state() as s:
             prune(s)
             s.setdefault('secret_approved', {})[sid] = {'key': key, 'at': now(), 'label': label}
-        note = ('Approved: the secret scan lets the push of %s through once, in the next 10 minutes. It holds for these '
-                'commits only.' % label)
+        note = ('Approved: the secret scan lets %s through once, in the next 10 minutes. It holds for this one only.' % label)
         log('approve %s %s' % (sid[:8], label))
     print(json.dumps({'hookSpecificOutput': {'hookEventName': 'UserPromptSubmit', 'additionalContext': note}}))
+
+
+def push_call(data):
+    """True for a call that may send content to GitHub: a Bash command with `push` in it, or an MCP file write."""
+    tool, ti = data.get('tool_name'), data.get('tool_input')
+    if not isinstance(tool, str) or not isinstance(ti, dict):
+        return False
+    if tool == 'Bash':
+        return isinstance(ti.get('command'), str) and 'push' in ti['command']
+    return writes_files(tool)
+
+
+def fail_closed(data, error):
+    """An error while the scan ran: a push that was not scanned does not go through. The call is denied with a short reason
+    (the error's type, never its text), and `approve push` lets the same call through once, as it does for a scan that
+    stopped at its limit. The key is the call itself, because the error may come before the commits are known."""
+    if not push_call(data):
+        return
+    sid = data.get('session_id')
+    sid = sid if isinstance(sid, str) else ''
+    what = 'this push sends' if data.get('tool_name') == 'Bash' else 'this call writes to GitHub'
+    kind = type(error).__name__
+    try:
+        key = digest(['error', data.get('tool_name'), data.get('cwd'), data.get('tool_input')])
+        if used(sid, key):   # the person approved this call after an error: it goes through once
+            return
+        with state() as s:
+            prune(s)
+            s.setdefault('secret_denied', {})[sid] = {'key': key, 'at': now(), 'label': 'the call that could not be scanned'}
+    except Exception as e:   # the state file cannot be used: the call is denied all the same
+        log('error  %s: %s' % (type(e).__name__, e))
+    log('deny   %s %s: an error stopped the scan (%s)' % (sid[:8], what, kind))
+    reason = ('Secret scan: an error (%s) stopped the scan of what %s, so it cannot say that this is clean. It was stopped. '
+              'Nothing was sent.\nTell the person that the scan could not run. If they accept that, they type `approve push` in '
+              'this session, and the same call then goes through once within 10 minutes. The approval holds for this call only.'
+              % (kind, what))
+    print(json.dumps({'hookSpecificOutput': {'hookEventName': 'PreToolUse', 'permissionDecision': 'deny',
+                                             'permissionDecisionReason': reason}}))
 
 
 def main():
@@ -574,14 +626,16 @@ def main():
         return log('error  input is not JSON, let through')
     if not isinstance(data, dict):
         return log('error  input is not an object, let through')
+    event = data.get('hook_event_name')
     try:
-        event = data.get('hook_event_name')
         if event == 'PreToolUse':
             on_tool(data)
         elif event == 'UserPromptSubmit':
             on_prompt(data)
-    except Exception as e:   # never stop a session because of this hook
+    except Exception as e:   # an error in the scan of a push stops the push (fail_closed); any other error lets the call through
         log('error  %s: %s' % (type(e).__name__, e))
+        if event == 'PreToolUse':
+            fail_closed(data, e)
 
 
 if __name__ == '__main__':
