@@ -110,6 +110,20 @@ check('claude-daylog next to a lookup still counts', tool('Bash', 'dl', command=
       and denied(tool('Bash', 'dl', command='claude-daylog show; cat a'), LOOK))
 check('claude-daylog next to a build is still a long run', denied(tool('Bash', 'dl2', command='claude-daylog show; make'), OPS))
 
+# claude-open (the open items, OPEN.md): never a lookup, never a long run, because every message ends with its link line
+run('UserPromptSubmit', 'op', prompt='x')
+outs = [tool('Bash', 'op', command=c) for c in ['claude-open link', 'claude-open ask "Which die?" --why "Two fit. One costs more." --rec "The cheaper one."',
+        '~/.local/bin/claude-open show', 'timeout 5 claude-open close Q1 --answer "make it"', 'claude-open link && claude-daylog show',
+        'claude-open work "run make" --status "npm test is running"', 'claude-open todo "Sign the form"; claude-open edit A1 --text "x"']]
+check('claude-open commands are not lookups and not long runs', all(o is None for o in outs))
+check('claude-open did not count', 'op' not in (json.load(open(os.path.join(KIT, 'state.json'))).get('guard') or {}))
+check('claude-open next to a lookup still counts', tool('Bash', 'op', command='claude-open link; cat a') is None
+      and tool('Bash', 'op', command='claude-open link; cat a') is None
+      and denied(tool('Bash', 'op', command='claude-open link; cat a'), LOOK))
+check('claude-open next to a build is still a long run', denied(tool('Bash', 'op2', command='claude-open link; make'), OPS))
+check('a command that only starts with the same letters is a lookup (claude-opener)', tool('Bash', 'op3', command='claude-opener x') is None
+      and tool('Bash', 'op3', command='claude-opener x') is None and denied(tool('Bash', 'op3', command='claude-opener x'), LOOK))
+
 # Edits
 run('UserPromptSubmit')
 small_old = 'a\nb\nc\nd\ne\nf\n'

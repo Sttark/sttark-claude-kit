@@ -17,6 +17,7 @@
 //   whats-new/check-ins-in-every-session.png a still: a session sets its check-in timer, the timer's prompt, the one-line answer
 //   whats-new/secret-scan.png         a still: a clean push goes out, a push with a GitHub token is stopped, and the way past it
 //   whats-new/production-guard-switch.png a still: the Production guard switch on (summary, then approve push-main) and off
+//   whats-new/open-items-file.png     a still: the link at the end of a message, the OPEN.md it opens, the answer in the chat
 // Each also as <slug>-dark.gif, in the dark tokens, which the app shows in dark mode.
 // Run from the repo root:
 //   swiftc -o /tmp/pictures tools/whats-new-pictures.swift && /tmp/pictures [slug ...]   (slugs draw only those)
@@ -707,6 +708,53 @@ func prodGuardPicture() -> NSBitmapImageRep {
     }
 }
 
+// MARK: the open items file
+
+/// A still: the link that ends a session's message, the OPEN.md it opens (one question, its background and the
+/// recommendation, as open-items.py writes them), and the person's answer in the chat, a line that starts with the
+/// question's ID. Made-up data. Measured first, so the card fits its words and the picture is as tall as it needs.
+func openItemsPicture() -> NSBitmapImageRep {
+    func tall(_ s: String, _ size: CGFloat, bold: Bool = false, width w: CGFloat) -> CGFloat {
+        let para = NSMutableParagraphStyle()
+        para.lineSpacing = 2
+        return ceil(NSAttributedString(string: s, attributes: [.font: font(size, bold), .paragraphStyle: para])
+            .boundingRect(with: NSSize(width: w, height: 400), options: [.usesLineFragmentOrigin]).height)
+    }
+    let cx: CGFloat = 16, cw = W - 32, inner = cw - 28
+    let question = "Q14. How long do we keep a supplier quote?"
+    let why = "The ink supplier gives a price that holds for 30 days. After that the price can change."
+    let qh = tall(question, 13.5, bold: true, width: inner), wh = tall(why, 12.5, width: inner)
+    let top: CGFloat = 82
+    let ch = 10 + 17 + 8 + qh + 4 + wh + 6 + 17 + 12
+    let replyY = top + ch + 14
+    let h = ceil(replyY + 30 + 14)
+    assert(h <= 280, "the picture must fit 880 by 560 pixels")
+    return frame(h) {
+        // the end of the session's message: the link line
+        text("End of each message", cx, 12, size: 12, color: C.steel)
+        let link = "Open items: 1 question, 1 for you"
+        text(link, cx, 31, size: 13.5, bold: true, color: C.infoText)
+        C.infoText.setFill()
+        NSRect(x: cx, y: 31 + 18, width: width(link, size: 13.5, bold: true), height: 1).fill()
+        // the file the link opens
+        text("OPEN.md, in your project folder", cx, 62, size: 12, color: C.steel)
+        card(NSRect(x: cx, y: top, width: cw, height: ch), radius: 8)
+        var y = top + 10
+        y += text("Questions for you (1)", cx + 14, y, size: 13, bold: true, color: C.steel) + 8
+        y += text(question, cx + 14, y, size: 13.5, bold: true, width: inner) + 4
+        y += text(why, cx + 14, y, size: 12.5, color: C.steel, width: inner) + 6
+        text("Rec:", cx + 14, y, size: 12.5, bold: true)
+        text("30 days", cx + 14 + width("Rec:", size: 12.5, bold: true) + 5, y, size: 12.5)
+        // the answer: the person's line in the chat, on the person's side
+        let reply = "Q14: 30 days"
+        let rw = width(reply, size: 14) + 28
+        let rr = NSRect(x: W - 16 - rw, y: replyY, width: rw, height: 30)
+        card(rr, fill: C.infoSoft, border: C.infoBorder, radius: 10)
+        text(reply, rr.minX + 14, rr.minY + 6, size: 14)
+        text("You answer in the chat", cx, rr.minY + 8, size: 12, color: C.steel)
+    }
+}
+
 func png(_ rep: NSBitmapImageRep, to path: String) {
     try! rep.representation(using: .png, properties: [:])!.write(to: URL(fileURLWithPath: path))
     print("wrote \(path)")
@@ -735,4 +783,5 @@ for dark in [false, true] {
     if wanted("check-ins-in-every-session") { png(chatTimerPicture(), to: "whats-new/check-ins-in-every-session" + (dark ? "-dark.png" : ".png")) }
     if wanted("secret-scan") { png(secretScanPicture(), to: "whats-new/secret-scan" + (dark ? "-dark.png" : ".png")) }
     if wanted("production-guard-switch") { png(prodGuardPicture(), to: "whats-new/production-guard-switch" + (dark ? "-dark.png" : ".png")) }
+    if wanted("open-items-file") { png(openItemsPicture(), to: "whats-new/open-items-file" + (dark ? "-dark.png" : ".png")) }
 }

@@ -54,7 +54,7 @@ Run these phases in order. Small tasks compress several into one pass; hard-to-r
    - **Meets the bar** → integrate it. The final merge/synthesis step is always yours, never a subagent's.
    - **Misses the bar** → back to an implementer with the *specific* gap named (the gap from the validator's `VERDICT: FAIL` line and its per-criterion list: the failing assertion, the unread edge case, the missing evidence). Then the validator checks again; only its verdict comes back to the main thread. Re-verify the redo with the same rigor. If a unit fails twice, it's mis-scoped, not the model's fault: decompose it further rather than escalating the model or fixing it yourself (see orchestrator-delegation).
 
-**7. Report with evidence.** Use the Sttark asks table: each ask is done, open or dropped, with the reason, plus an Evidence column (test counts, commands run, what you observed). Give the shortest reply that fully answers, in ASD-STE100 Simplified Technical English, with no recap. "Done" without evidence is confident guessing. If something was skipped or a test failed, say so plainly.
+**7. Report with evidence.** Keep each open question, each action only the person can do and each piece of work in OPEN.md with `claude-open`, and print no table of asks. Add a question with `claude-open ask "<question>" --why "<1 or 2 sentences of background>" --rec "<your recommendation>"`, and name its ID in the message. Add an action with `claude-open todo "<text>"` and a piece of work with `claude-open work "<text>" --status "<status>"`. Close an item with `claude-open close <ID> --answer "<what was done>"` and put the evidence there (test counts, commands run, what you observed). The person answers with a line that starts with the ID, for example `Q14: 30 days`. End every message with the line that `claude-open link` prints. Give the shortest reply that fully answers, in ASD-STE100 Simplified Technical English, with no recap. "Done" without evidence is confident guessing. If something was skipped or a test failed, say so plainly.
 
 ## Parallel check
 
@@ -71,7 +71,7 @@ Only you, the orchestrator, write the day log (`claude-daylog`), never a subagen
 - The person drops an item: `--kind dropped`, with the reason.
 - The person says the day is done: `claude-daylog open --repo R --item "<item | kind | state: ...>"` for every unfinished item.
 
-At each checkpoint, also overwrite the state file (`claude-daylog state-path --repo R`) with the Write tool: branch, worktrees, running agents, next command, current item, updated time. If an item started, finished or changed state, replace the Open list too. A hook gives the state file, today's open items and the saved questions and findings back at the start of every new chat in this repo (also after a compaction or a resume), so a new chat picks up where this one stopped. The Stop hook blocks the turn while a verdict has no day log entry.
+At each checkpoint, also overwrite the state file (`claude-daylog state-path --repo R`) with the Write tool: branch, worktrees, running agents, next command, current item, updated time. If an item started, finished or changed state, replace the Open list too. A hook gives the state file, today's open items, the open items of OPEN.md and the findings back at the start of every new chat in this repo (also after a compaction or a resume), so a new chat picks up where this one stopped. The Stop hook blocks the turn while a verdict has no day log entry.
 
 No Asana writes during work (D15).
 
@@ -99,7 +99,7 @@ When this skill set and the Sttark working rules or the Sttark app rules disagre
 - **D5, verification:** the `validator` agent checks delegated work. Only its verdict comes back to the main thread, not its logs.
 - **D6/D22, threshold:** work of more than a few tool calls, or more than about 3 files of context, goes to a background subagent. Inline: at most 2 tool calls with a result under about 2k tokens (about 8,000 characters). The inline guard hook enforces this.
 - **D7, planning:** two lines plus a step count, then start in the same turn. Giving the plan is not asking. Tests first where the repo has tests. In a Sttark app repo, `page-check` is the UI test.
-- **D8, reporting:** reply with the asks table (each ask done, open or dropped, with reason) plus an Evidence column. Shortest reply that fully answers, ASD-STE100 Simplified Technical English, no recaps.
+- **D8, reporting:** keep each ask in OPEN.md with `claude-open` (closed with the evidence as its answer), print no table of asks, and end each message with the `claude-open link` line. Shortest reply that fully answers, ASD-STE100 Simplified Technical English, no recaps.
 - **D20, when to grill:** in Frame, call `grilling` only when acceptance criteria are unclear or there is a real design fork. Clear items get the two-line plan, then start.
 - **D21, grilling rounds:** a grilling round (numbered questions, each with a recommended answer that "yes" accepts) is a real question for the person, not a request for a go.
 

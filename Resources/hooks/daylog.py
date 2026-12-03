@@ -62,9 +62,12 @@ Hooks (`daylog.py --hook`, event from the input; each does nothing while the swi
   (FAIL) for a line whose item field (the first field after the time) matches, ignoring case and spaces. Found:
   dropped from pending. Missing: blocks the turn and gives the claude-daylog command to run. An item blocks at
   most 2 times (stop_hook_active still checks and counts); after that it is logged and dropped. Any error: allow.
+  The open items (open-items.py, README item 44) add their own reason to the same block: the last reply asks a
+  question that names no open Q ID, or it does not end with the OPEN.md link; never when stop_hook_active is set.
 - SessionStart (matcher startup|clear|compact|resume, one entry): the same restore at every start, for the
-  session's repo: the state file, today's Open items, the pending questions (unanswered first) and the latest
-  findings (capture, see README item 41). It is capped: the state file at STATE_CAP characters, the Open items
+  session's repo: the state file, today's Open items, the open items of OPEN.md (questions with background and Rec,
+  actions for the person, work in progress) and the latest findings (README items 41 and 44). It is capped: the
+  state file at STATE_CAP characters, the Open items
   at OPEN_CAP, and the whole text at TOTAL_CAP; what is cut says which file holds the rest. Two hook entries
   that run for one start (the same session, source and text within SEEN_SECS seconds) give the text once.
   With nothing to restore it says nothing. A missing or broken file leaves out only its own part.
@@ -77,13 +80,13 @@ Hooks (`daylog.py --hook`, event from the input; each does nothing while the swi
   Done work that is not marked synced for every repo with Done entries; a day log with no Done entries has nothing
   for Asana and goes. The newest earlier day log is first carried into
   today's file when it holds Open items and today's file does not exist yet. It also trims every
-  <repo>.pending.md: all open items stay, and the last KEEP_ANSWERED answered ones (older go to the archive).
+  <repo>.pending.md: all open entries stay, and the last KEEP_ANSWERED answered ones (older go to the archive).
 
 Logged to ~/Library/Logs/sttark-claude-kit.log, with lines starting `daylog`. STTARK_KIT_DIR, STTARK_KIT_LOG and
 STTARK_TRASH_DIR point it at a test folder, a test log and a test Trash; STTARK_DAYLOG_DATE (YYYY-MM-DD) sets
 today's date (tests use it).
 """
-import argparse, datetime, errno, fcntl, hashlib, json, os, re, shlex, shutil, subprocess, sys, time
+import argparse, datetime, errno, fcntl, hashlib, importlib.util, json, os, re, shlex, shutil, subprocess, sys, time
 from contextlib import contextmanager
 
 DIR = os.environ.get('STTARK_KIT_DIR') or os.path.expanduser('~/Library/Application Support/SttarkClaudeKit')
@@ -521,12 +524,13 @@ def command_for(e):
 
 
 def on_stop(data):
+    """The reasons to block this Stop for the day log, as one text ('' for none); hook() prints the block."""
     sid = data.get('session_id', '')
     reasons = []
     with kit_state() as s:
         pend = s.get('daylog_pending') or {}
         if not isinstance(pend.get(sid), list) or not pend[sid]:
-            return
+            return ''
         keep = []
         for e in pend[sid]:
             if written(e):
@@ -547,7 +551,7 @@ def on_stop(data):
             s.pop('daylog_pending', None)
     if reasons:
         log('block %s: %d items' % (sid[:8], len(reasons)))
-        print(json.dumps({'decision': 'block', 'reason': '\n'.join(reasons)}))
+    return '\n'.join(reasons)
 
 
 def cut_lines(text, cap, tail):
@@ -640,15 +644,15 @@ def already_given(sid, source, text):
 
 
 def on_session_start(data):
-    """Every start (startup, clear, compact, resume): the repo's state file, today's Open items, the pending
-    questions and the latest findings, at most TOTAL_CAP characters in all."""
+    """Every start (startup, clear, compact, resume): the repo's state file, today's Open items, the open items of
+    OPEN.md and the latest findings, at most TOTAL_CAP characters in all."""
     repo = repo_of(data.get('cwd'))
     source = data.get('source') or 'start'
     state = part('state file', restored_state, repo)
     opens = part('open items', restored_open, repo)
     lead = 'Restored at session start (%s) (Sttark orchestrator):\n' % source
-    room = TOTAL_CAP - len(lead) - 6 - len(state) - len(opens)   # what the pending items may use
-    block = part('pending items', restore_block, repo, max(0, min(INJECT_CAP, room)))
+    room = TOTAL_CAP - len(lead) - 6 - len(state) - len(opens)   # what the OPEN.md items and findings may use
+    block = part('open questions and findings', restore_block, data.get('cwd'), repo, max(0, min(INJECT_CAP, room)))
     parts = [x for x in (block, state, opens) if x]
     if not parts:
         return log('restore %s: nothing to restore' % repo)
@@ -656,20 +660,21 @@ def on_session_start(data):
     if already_given(data.get('session_id'), source, text):
         return log('restore %s: the same text was just given for this start, not repeated' % repo)
     print(json.dumps({'hookSpecificOutput': {'hookEventName': 'SessionStart', 'additionalContext': text}}))
-    log('restore %s (%s): state %s, open items %s, pending %s, %d characters' % (
+    log('restore %s (%s): state %s, open items %s, OPEN.md items and findings %s, %d characters' % (
         repo, source, 'yes' if state else 'no', 'yes' if opens else 'no', 'yes' if block else 'no', len(text)))
 
 
-# ---- capture: questions and findings saved by hooks, restored at every start ----
+# ---- capture: findings saved by hooks, restored at every start ----
 # Kept in KIT/orchestrator/state/<repo>.pending.md (next to the state file, which the orchestrator overwrites
 # with its Write tool and so would wipe a section kept inside it). Older entries go to <repo>.archive.md.
+# Questions are not kept here any more: they are open items (open-items.py, README item 44). The Pending part of an
+# old file is trimmed as before and no longer restored.
 PENDING, FINDINGS = 'Pending with Cole', 'Findings'
 SECTIONS = (PENDING, FINDINGS)
 KEEP_ENTRIES = 20     # Findings entries kept; older ones move to the archive file
 KEEP_ANSWERED = 50    # answered Pending entries kept (all open ones stay); older ones move to the archive file
-INJECT_CAP = 4000     # characters of pending items and findings at SessionStart, when the state file and Open items leave room
+INJECT_CAP = 4000     # characters of the OPEN.md items and findings at SessionStart, when the state file and Open items leave room
 EXCERPT_LINES = 15
-PROMPT_CHARS = 300
 NEED_RE = re.compile(r'what i need from you', re.I)
 NOTHING_RE = re.compile(r'^(nothing|none|no action|n/a)\b', re.I)
 KEEP_FINDINGS = 50    # files kept in findings/
@@ -827,24 +832,45 @@ def answers_of(resp, questions):
     return out
 
 
+def open_items():
+    """open-items.py (the claude-open command), loaded when a hook needs it."""
+    spec = importlib.util.spec_from_file_location('open_items', os.path.join(os.path.dirname(os.path.realpath(__file__)), 'open-items.py'))
+    m = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(m)
+    return m
+
+
 def on_ask(data):
+    """AskUserQuestion questions go into the open items as Q items; an answered one is closed at once (history)."""
     ti = data.get('tool_input')
     qs = [q for q in (ti.get('questions') if isinstance(ti, dict) else None) or [] if isinstance(q, dict)]
     if not qs:
         return
     # PostToolUseFailure (rejected, Esc) has no answer
     ans = {} if data.get('hook_event_name') == 'PostToolUseFailure' else answers_of(data.get('tool_response'), qs)
-    repo = repo_of(data.get('cwd'))
-    with locked_pending(repo) as secs:
-        for q in qs:
-            text = str(q.get('question', ''))
-            opts = '; '.join((str(o.get('label', '')) + (' (%s)' % o['description'] if o.get('description') else ''))
-                             if isinstance(o, dict) else str(o) for o in q.get('options') or [])
-            a = ans.get(text)
-            secs[PENDING].append(entry('asked (AskUserQuestion) | status: ' + ('answered' if a else 'unanswered'),
-                                       'question: ' + text, 'options: ' + (opts or 'none'),
-                                       'answer: ' + (a if a else 'unanswered')))
-    log('capture %s: %d questions, %d answered' % (repo, len(qs), len(ans)))
+    made = open_items().hook_ask(data, qs, ans)
+    log('capture %s: %d questions, %d answered' % (repo_of(data.get('cwd')), made, len(ans)))
+
+
+def on_prompt(data):
+    """A typed prompt with a line that starts with the ID of an open Q or A item closes it; the session gets one context
+    line for each item closed."""
+    prompt = data.get('prompt')
+    if not typed(prompt) or not re.search(r'(?<![A-Za-z0-9_])[QAqa]\d', str(prompt)):
+        return   # no machine message, and no ID in it: nothing to load, nothing to lock
+    text = open_items().hook_prompt(data)
+    if text:
+        print(json.dumps({'hookSpecificOutput': {'hookEventName': 'UserPromptSubmit', 'additionalContext': text}}))
+
+
+def open_items_stop(data):
+    """The reason to block this Stop for the open items ('' for none): main agent only, never when stop_hook_active."""
+    if data.get('agent_id') or data.get('stop_hook_active'):
+        return ''
+    reply = last_assistant_text(data)
+    if not reply.strip():
+        return ''
+    return open_items().hook_stop(data, reply, question_text(reply))
 
 
 def safe_name(s):
@@ -883,10 +909,6 @@ def save_finding(data, report, verdict):
         secs[FINDINGS].append(entry('%s | item: %s | full report: %s' % (agent, one_line(item), path),
                                     *(excerpt(report, verdict) or ['(empty report)'])))
     log('capture %s: finding from %s saved to %s' % (repo, agent, path))
-
-
-def norm(t):
-    return ' '.join(str(t).lower().split())
 
 
 def question_text(msg):
@@ -961,76 +983,21 @@ def last_assistant_text(data):
     return last
 
 
-def capture_stop(data):
-    if data.get('agent_id'):
-        return
-    q = question_text(last_assistant_text(data))
-    if not q:
-        return
-    repo = repo_of(data.get('cwd'))
-    with locked_pending(repo) as secs:
-        asked = [norm(l.split(':', 1)[1]) for e in secs[PENDING] if is_open(e) and 'AskUserQuestion' in e.split('\n', 1)[0]
-                 for l in e.splitlines() if l.startswith('  question:')]
-        lines = q.splitlines()
-        kept = [l for l in lines if not any(len(norm(l)) > 8 and (norm(l) in a or a in norm(l)) for a in asked if a)]
-        if not any('?' in l or not NEED_RE.search(l) for l in kept if l.strip()):
-            return   # everything was already asked with AskUserQuestion
-        q = '\n'.join(kept)
-        if any(is_open(e) and e.split('\n')[1:] == ['  ' + l for l in q.splitlines()] for e in secs[PENDING]):
-            return
-        secs[PENDING].append(entry('asked in plain text | status: unanswered', q))
-    log('capture %s: plain-text question saved' % repo)
-
-
-def resolve_prompt(data):
-    """A typed prompt answers the open questions: plain-text ones and unanswered AskUserQuestion ones."""
-    prompt = one_line(data.get('prompt') or '')[:PROMPT_CHARS]
-    if not typed(data.get('prompt')) or not prompt:
-        return
-    repo = repo_of(data.get('cwd'))
+def restore_block(cwd, repo, cap=INJECT_CAP):
+    """The open items of OPEN.md (questions with background and Rec, actions for the person, work in progress) and the
+    last 5 findings pointers, capped at `cap` characters. The open items give way first: the findings keep the room they
+    need, and the open items part says where the rest is when it is cut."""
+    finds = [e.split('\n', 1)[0][:260] for e in read_sections(pending_path(repo))[FINDINGS][-5:]][::-1]
+    tail = ['Latest findings (full reports are files):'] + finds if finds else []
+    room = cap - (len('\n'.join(tail)) + 1 if tail else 0)
     try:
-        if 'status: unanswered' not in open(pending_path(repo)).read():
-            return   # nothing open: no lock, no rewrite
-    except OSError:
-        return
-    with locked_pending(repo) as secs:
-        n, at = 0, time.strftime('%H:%M')
-        for i, e in enumerate(secs[PENDING]):
-            head, _, rest = e.partition('\n')
-            if is_open(e):
-                head = head.replace('status: unanswered', 'status: answered in prompt at %s' % at)
-                if 'AskUserQuestion' in head:
-                    rest = rest.replace('  answer: unanswered', '  answer (in prompt at %s, first %d chars): %s' % (at, PROMPT_CHARS, prompt))
-                    secs[PENDING][i] = head + '\n' + rest
-                else:
-                    secs[PENDING][i] = head + '\n' + rest + '\n  answer (first %d chars of the prompt): %s' % (PROMPT_CHARS, prompt)
-                n += 1
-    if n:
-        log('capture %s: %d questions marked answered' % (repo, n))
-
-
-def restore_block(repo, cap=INJECT_CAP):
-    """The pending items (unanswered first) and the last 5 findings pointers, capped at `cap` characters."""
-    secs = read_sections(pending_path(repo))
-    items = [e for e in secs[PENDING] if is_open(e)] + [e for e in secs[PENDING] if not is_open(e)][::-1]
-    finds = [e.split('\n', 1)[0] for e in secs[FINDINGS][-5:]][::-1]
+        items = open_items().hook_restore(cwd, max(0, room))
+    except Exception as e:
+        log('error restore open items %s: %s' % (type(e).__name__, str(e)[:160]))
+        items = ''
     if not items and not finds:
         return ''
-    head = ['Pending with Cole (saved automatically; %s). Raise unanswered items before new work.' % pending_path(repo)]
-    out, used = list(head), len(head[0])
-    for e in items:
-        if used + len(e) + 1 > cap - 600:   # leave room for the findings pointers
-            e = e[:max(0, cap - 600 - used - 1)].rstrip()
-            if len(e) < 80:
-                out.append('(more entries in %s)' % pending_path(repo))
-                break
-            e += ' ...'
-        out.append(e)
-        used += len(e) + 1
-    if finds:
-        out.append('Latest findings (full reports are files):')
-        out += finds
-    return '\n'.join(out)[:cap]
+    return '\n'.join(([items] if items else []) + tail)[:cap]
 
 
 # ---- clean-up: old day logs and findings go to the Trash, once a day ----
@@ -1233,16 +1200,19 @@ def hook():
         if event == 'SubagentStop':
             on_subagent_stop(data)
         elif event == 'Stop':
+            reasons = [on_stop(data)]   # the day log and the open items give one answer, not two blocks
             try:
-                capture_stop(data)
+                reasons.append(open_items_stop(data))
             except Exception as e:
-                log('error capture stop %s: %s' % (type(e).__name__, str(e)[:160]))
-            on_stop(data)
+                log('error open items stop %s: %s' % (type(e).__name__, str(e)[:160]))
+            reasons = [r for r in reasons if r]
+            if reasons:
+                print(json.dumps({'decision': 'block', 'reason': '\n'.join(reasons)}))
         elif event in ('PostToolUse', 'PostToolUseFailure'):
             if data.get('tool_name') == 'AskUserQuestion':
                 on_ask(data)
         elif event == 'UserPromptSubmit':
-            resolve_prompt(data)
+            on_prompt(data)
         elif event == 'SessionStart':
             on_session_start(data)
     except Exception as e:   # never stop a session because of this hook

@@ -136,10 +136,17 @@ and decisions.
 - Ask questions with the grilling skill only when the acceptance criteria are unclear or there is a real design \
 fork. A grilling round is a real question, not asking for a go. When the item is clear, give the plan and start.""",
     '- When a prompt holds more than one ask,': """\
-- When a prompt holds more than one ask, number the asks. At every end of turn, give a table with each ask, \
-its status (done, open or dropped, with the reason) and the evidence (tests, page-check, PR, validator \
-verdict). Keep each ask in the table until it is done or the person drops it. Nothing may go missing without \
-showing in the table.""",
+- Keep each open question, each action for the person and each piece of work in OPEN.md, with claude-open. Add a \
+question with claude-open ask "<question>" --why "<1 or 2 sentences of background>" --rec "<your recommendation>". \
+It prints the ID, for example Q14. Add an action that only the person can do with claude-open todo "<text>". Add a \
+piece of work with claude-open work "<text>" --status "<status>". Use claude-open edit <ID> when an item changes, \
+for example the status of work. Use claude-open close <ID> when it is done or dropped. Close work with --answer, \
+and give the evidence in it (tests, page-check, PR, validator verdict). Put the ID with each question in your \
+message. The person answers with a line that starts with the ID, for example "Q14: 30 days". Never print a table \
+of asks. End each message with the line that claude-open link prints.""",
+    '- End of turn:': """\
+- End of turn: give the answer, then the line that claude-open link prints. What is left, and what you need from \
+the person, goes in OPEN.md, not in the message. If nothing is left and nothing is needed, the answer is one line.""",
 }
 
 

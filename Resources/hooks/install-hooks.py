@@ -160,9 +160,10 @@ NOTIFY = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'notify.py')
 WAIT = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'wait.py')
 MIGRATE = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'migrate.py')
 MAIL = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'mail.py')
+OPEN = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'open-items.py')
 # commands in ~/.local/bin, next to claude, and the script each points at
 LINKS = {'claude-limit-wait': LIMIT, 'claude-limit-mode': LIMIT, 'claude-notify': NOTIFY, 'claude-wait': WAIT,
-         'claude-migrate': MIGRATE, 'claude-mail': MAIL}
+         'claude-migrate': MIGRATE, 'claude-mail': MAIL, 'claude-open': OPEN}
 
 
 def is_limit(cmd):
@@ -513,13 +514,17 @@ def set_daylog(hooks, on):
 
 
 ALLOW_RULE = 'Bash(claude-daylog:*)'   # Claude Code's documented prefix form (same as 'Bash(claude-daylog *)')
-ALLOW_MADE = os.path.join(KIT, 'daylog-allow-created.json')   # what the kit added: rule_added, permissions_created, allow_created
+OPEN_ALLOW_RULE = 'Bash(claude-open:*)'   # the open items command (open-items.py, README item 44): every message uses it
+# each rule with the key under which the kit records that it added the rule
+ALLOW_RULES = ((ALLOW_RULE, 'rule_added'), (OPEN_ALLOW_RULE, 'open_rule_added'))
+ALLOW_MADE = os.path.join(KIT, 'daylog-allow-created.json')   # what the kit added: the two rule_added keys, permissions_created, allow_created
 
 
-def set_daylog_allow(s, on):
-    """With the switch on, the day log command is in permissions.allow; the kit adds it only when missing and
-    records that. Off, the rule leaves only if the kit added it (a rule the person had stays). A permissions
-    object or allow list the kit created is dropped again when empty; the person's own stay."""
+def set_allow_rules(s, on):
+    """With the switch on, the day log command and the open items command are in permissions.allow; the kit adds each
+    one only when it is missing and records that. Off (and with --remove, which uninstall.sh runs), a rule leaves only if
+    the kit added it (a rule the person had stays). A permissions object or allow list the kit created is dropped again
+    when empty; the person's own stay."""
     try:
         made = json.load(open(ALLOW_MADE))
         if not isinstance(made, dict):
@@ -539,14 +544,17 @@ def set_daylog_allow(s, on):
             made['allow_created'] = True
         if not isinstance(allow, list):
             return
-        if ALLOW_RULE not in allow:
-            allow.append(ALLOW_RULE)
-            made['rule_added'] = True
-        else:
-            made.setdefault('rule_added', False)
+        for rule, key in ALLOW_RULES:
+            if rule not in allow:
+                allow.append(rule)
+                made[key] = True
+            else:
+                made.setdefault(key, False)
     else:
-        if made.get('rule_added') and isinstance(perms, dict) and isinstance(perms.get('allow'), list):
-            perms['allow'] = [r for r in perms['allow'] if r != ALLOW_RULE]
+        if isinstance(perms, dict) and isinstance(perms.get('allow'), list) and any(made.get(key) for _, key in ALLOW_RULES):
+            for rule, key in ALLOW_RULES:
+                if made.get(key):
+                    perms['allow'] = [r for r in perms['allow'] if r != rule]
             if not perms['allow'] and made.get('allow_created'):
                 del perms['allow']
             if not perms and made.get('permissions_created'):
@@ -684,8 +692,8 @@ def set_timer(hooks, on):
 
 def set_links(on):
     """claude-limit-wait and claude-limit-mode (links to limit-hook.py), claude-notify (notify.py), claude-wait (wait.py),
-    claude-migrate (migrate.py) and claude-mail (mail.py) in ~/.local/bin, next to claude. Removed on --remove, only
-    when they point at this kit's copy."""
+    claude-migrate (migrate.py), claude-mail (mail.py) and claude-open (open-items.py) in ~/.local/bin, next to claude.
+    Removed on --remove, only when they point at this kit's copy."""
     home_bin = os.path.expanduser('~/.local/bin')
     for name, script in LINKS.items():
         target = os.path.realpath(script)
@@ -839,6 +847,7 @@ def main():
                           'daylog': all(has(s, e, is_daylog) for e in ('SubagentStop', 'Stop', 'SessionStart', 'PostToolUse',
                                                                  'PostToolUseFailure', 'UserPromptSubmit')),
                           'daylog_allow': ALLOW_RULE in ((s.get('permissions') or {}).get('allow') or []),
+                          'open_allow': OPEN_ALLOW_RULE in ((s.get('permissions') or {}).get('allow') or []),
                           'prod': has(s, 'PreToolUse', is_prod) and has(s, 'UserPromptSubmit', is_prod)
                                   and has(s, 'SubagentStop', is_prod),
                           'prod_guard': prod_guard_on(),
@@ -859,7 +868,7 @@ def main():
         set_parallel(s['hooks'], on)
         drop_old_lock(s['hooks'])
         set_daylog(s['hooks'], on)
-        set_daylog_allow(s, on)
+        set_allow_rules(s, on)
         drop_old_rotation(s['hooks'])
         set_prod(s['hooks'], on)
         save(s, before, None)
@@ -955,7 +964,7 @@ def main():
     set_parallel(hooks, orchestrator_on() and not remove)
     drop_old_lock(hooks)
     set_daylog(hooks, orchestrator_on() and not remove)
-    set_daylog_allow(s, orchestrator_on() and not remove)
+    set_allow_rules(s, orchestrator_on() and not remove)
     drop_old_rotation(hooks)
     set_prod(hooks, orchestrator_on() and not remove)
     set_secret_scan(hooks, not remove)

@@ -13,9 +13,9 @@ HOOKS = os.path.join(REPO, 'Resources', 'hooks')
 passed, failed = [], []
 
 
-def check(name, ok):
+def check(name, ok, detail=''):
     (passed if ok else failed).append(name)
-    print(('PASS  ' if ok else 'FAIL  ') + name)
+    print(('PASS  ' if ok else 'FAIL  ') + name + ('' if ok or detail == '' else '\n        ' + str(detail)[:700]))
 
 
 tmp = tempfile.mkdtemp(prefix='install-hooks-test-')
@@ -125,6 +125,65 @@ seed()
 install('--remove')
 check('--remove: old lock entries removed', lock_gone())
 check('--remove: own hooks kept', own_kept())
+
+# The permission rules for the two commands of the Orchestrator, claude-daylog and claude-open: added with the switch
+# on, only when missing; taken out with the switch off and with --remove (uninstall.sh runs it), only if the kit added
+# them, so a rule the person had stays.
+DAYLOG_RULE, OPEN_RULE = 'Bash(claude-daylog:*)', 'Bash(claude-open:*)'
+
+
+def raw():
+    return json.load(open(SET))
+
+
+def put(settings):
+    json.dump(settings, open(SET, 'w'), indent=2)
+
+
+def rules():
+    """permissions.allow, or None when there is none."""
+    return (raw().get('permissions') or {}).get('allow')
+
+
+s = raw()
+s.pop('permissions', None)
+put(s)
+install('--remove')
+check('allow rules: none before the switch is on', not rules())
+install('--orchestrator', 'on')
+check('--orchestrator on: the kit adds Bash(claude-open:*) next to the rule for claude-daylog', rules() == [DAYLOG_RULE, OPEN_RULE], rules())
+install()
+install('--orchestrator', 'on')
+check('...once: not again on a launch run or a second on', rules() == [DAYLOG_RULE, OPEN_RULE], rules())
+check('--status: open_allow is true', json.loads(install('--status')).get('open_allow') is True)
+install('--orchestrator', 'off')
+check('--orchestrator off: both rules go, and the allow list the kit made goes too',
+      rules() is None and json.loads(install('--status')).get('open_allow') is False, rules())
+s = raw()
+s['permissions'] = {'allow': ['Bash(git status:*)'], 'deny': ['Bash(rm:*)']}
+put(s)
+install('--orchestrator', 'on')
+check('own rules are kept, the two kit rules come after them', rules() == ['Bash(git status:*)', DAYLOG_RULE, OPEN_RULE], rules())
+install('--orchestrator', 'off')
+check('off takes out only the kit rules', rules() == ['Bash(git status:*)'], rules())
+install('--orchestrator', 'on')
+install('--remove')
+check('--remove takes out only the kit rules too (uninstall.sh runs it)', rules() == ['Bash(git status:*)'], rules())
+check('...and the person\'s deny rule is untouched', 'Bash(rm:*)' in raw()['permissions']['deny'])
+s = raw()
+s['permissions'] = {'allow': [OPEN_RULE, 'Bash(git status:*)']}
+put(s)
+for args in (('--orchestrator', 'on'), (), ('--orchestrator', 'off'), (), ('--remove',), ()):
+    install(*args)
+check('the person\'s own copy of the open rule stays through on, a launch, off and --remove', rules() == [OPEN_RULE, 'Bash(git status:*)'], rules())
+s = raw()
+s['permissions'] = {'allow': [DAYLOG_RULE]}
+put(s)
+json.dump({'rule_added': True, 'permissions_created': True, 'allow_created': True}, open(os.path.join(ikit, 'daylog-allow-created.json'), 'w'))
+install('--orchestrator', 'on')
+check('a record made before the open rule: the next run adds the open rule', rules() == [DAYLOG_RULE, OPEN_RULE], rules())
+install('--orchestrator', 'off')
+check('...and off takes out both rules, and the allow list the old record says the kit made', rules() is None, rules())
 
 shutil.rmtree(tmp, ignore_errors=True)
 print(f'\n{len(passed)} passed, {len(failed)} failed')
