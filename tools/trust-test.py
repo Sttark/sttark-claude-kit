@@ -14,6 +14,7 @@ HOOKS = os.path.normpath(os.path.join(HERE, '../Resources/hooks'))
 T = os.path.realpath(tempfile.mkdtemp(prefix='trust-test-'))  # Claude Code records a folder by its real path
 KIT, LOG, CJ = os.path.join(T, 'kit'), os.path.join(T, 'log'), os.path.join(T, 'claude.json')
 PROJ, RUNS, FAKE = os.path.join(T, 'projects'), os.path.join(T, 'runs.jsonl'), os.path.join(T, 'claude')
+WIZARD = os.path.join(T, 'wizard')  # while this file exists the stand-in asks the first-run questions
 for d in (KIT, PROJ):
     os.makedirs(d)
 os.environ.update(STTARK_KIT_DIR=KIT, STTARK_KIT_LOG=LOG, STTARK_CLAUDE_JSON=CJ, STTARK_CHAT_CLAUDE=FAKE)
@@ -25,7 +26,13 @@ args = sys.argv[1:]
 cid, cwd = args[args.index('--resume') + 1], os.getcwd()
 with open({RUNS!r}, 'a') as f:
     f.write(json.dumps({{'cid': cid, 'cwd': cwd, 'args': args}}) + '\\n')
-projects = json.load(open({CJ!r})).get('projects') or {{}}
+cj = json.load(open({CJ!r}))
+projects = cj.get('projects') or {{}}
+if os.path.exists({WIZARD!r}) and cj.get('hasCompletedOnboarding') is not True:  # Claude Code's first-run questions
+    with open({RUNS!r}, 'a') as f:
+        f.write(json.dumps({{'cid': cid, 'cwd': cwd, 'wizard': True}}) + '\\n')
+    print('Welcome to Claude Code. Choose the text style that looks best with your terminal', flush=True)
+    time.sleep(300)
 if (projects.get(cwd) or {{}}).get('hasTrustDialogAccepted') is not True:
     print('Quick safety check: Is this a project you created or one you trust? (Like your own code, a well-known')
     print('open source project, or work from your team).')
@@ -275,6 +282,29 @@ try:
     check('wait: with its first message', run.get('args', [''])[-1] == 'The pull request merged. Go on.', run.get('args'))
     check('wait: and that first message waits for Claude\'s connectors', holds(run), run.get('args'))
     check('wait: and the keep check knows it runs on its own', sid in (eh.peek().get('keep', {}).get('alone') or {}))
+    # 5. The first-run questions: ~/.claude.json without hasCompletedOnboarding makes Claude Code ask for a text style
+    # in a screen nobody can answer, so a session brought back never read its first message (a wait at night did nothing)
+    open(WIZARD, 'w').close()
+    settings({k: v for k, v in BASE.items()})
+    k = folder('onboard')
+    cid, sid, tp = chat('E', k)
+    started = wt.bring_back({'id': 'w2', 'cse': sid, 'transcript': tp, 'cwd': k, 'title': 'Trust test E'}, 'Go on.')
+    for _ in range(50):
+        if runs(cid):
+            break
+        time.sleep(0.1)
+    run = (runs(cid) or [{}])[-1]
+    check('onboarding: the copy passes the first-run questions', started and run.get('cwd') == k and not run.get('wizard'), run)
+    check('onboarding: the key is set, every other key as it was',
+          settings().get('hasCompletedOnboarding') is True and {x: y for x, y in settings().items()
+          if x not in ('hasCompletedOnboarding', 'projects')} == {x: y for x, y in BASE.items() if x != 'projects'}
+          and settings()['projects']['/somewhere/else'] == BASE['projects']['/somewhere/else'], settings())
+    check('onboarding: a text style the person chose stays', settings().get('theme') == 'dark')
+    settings({x: y for x, y in BASE.items() if x != 'theme'})
+    cid, sid, tp = chat('F', k)
+    wt.bring_back({'id': 'w3', 'cse': sid, 'transcript': tp, 'cwd': k, 'title': 'Trust test F'}, 'Go on.')
+    check('onboarding: with no text style, one is set (the question has none to answer)', settings().get('theme'))
+    os.unlink(WIZARD)
 finally:
     for n in screens:
         eh.quit_screen(n)
