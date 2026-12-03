@@ -110,7 +110,7 @@ Evidence standards, the validator pass, and done-criteria live in **validation-a
 One-line rules — the canonical incident catalog with full details is workflow-patterns → "Paid-for lessons":
 
 - **Commit the working tree before launching agents** — uncommitted orchestrator state is not safe from a subagent's `git checkout`/`reset`.
-- **Merges are done serially by the orchestrator, never by agents.** Each merge happens only after the person types `approve <action>` (the production guard, Phase 8).
+- **Merges are done serially by the orchestrator, never by agents.** While the production guard is on (your working rules say "Production guard is on"), each merge happens only after the person types `approve <action>`, with the change summary first. With the guard off, the orchestrator may merge with no approval.
 - **Web research goes to the `researcher` agent** — a research workflow once died on a web-search tool stalling inside a subagent, so give it a time budget and a "proceed without" fallback; send web research to the `researcher` agent.
 - **Give agents explicit absolute paths** — a sandboxed execution environment can strip PATH for write/git commands.
 - **Record what you launched (branches, worktree paths) in your working ledger** — background task handles can be lost across a context compaction; see context-and-state.

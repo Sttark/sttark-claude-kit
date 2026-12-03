@@ -146,6 +146,19 @@ enum Orchestrator {
     }
 }
 
+/// "Production guard": on by default, and used only while Orchestrator is on. On, a push to main and a merge wait
+/// for the person's typed approval, after a summary of the change. Off, they pass with no approval. A deploy, a
+/// production migration and the pass 1 hold of a two-pass specialist wait for typed approval either way. The switch
+/// lives in state.json (`prod_guard`); the hooks read it on every call, and `install-hooks.py --prod` only saves it.
+enum ProdGuard {
+    static var on: Bool { State.read()["prod_guard"] as? Bool ?? true }
+
+    static func set(_ on: Bool) {
+        let r = Updater.run("/usr/bin/python3", [Bypass.installer, "--prod", on ? "on" : "off"]).1
+        note("production guard: \(r.trimmingCharacters(in: .whitespacesAndNewlines))")
+    }
+}
+
 /// "Sync Claude profile instructions": copies the instructions from the Claude app's Profile settings into
 /// ~/.claude/CLAUDE.md every 15 minutes, and puts them in front of every prompt with a hook.
 /// The sync needs two Python add-ons (curl_cffi to get past Cloudflare, cryptography to read the Claude
