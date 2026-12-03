@@ -672,6 +672,20 @@ try:
         os.utime(os.path.join(KIT, 'links', plain_tok), (old, old))
     fl.prune()
     check('the 30-day clean-up removes an old link made by claude-link', not os.path.exists(os.path.join(KIT, 'links', plain_tok)), os.listdir(os.path.join(KIT, 'links')))
+    # an old .keep file, left by an earlier build, no longer protects a link: every link older than 30 days goes
+    links_dir = os.path.join(KIT, 'links')
+    for name_, age_ in (('oldkept', 40), ('freshkept', 1)):
+        os.makedirs(os.path.join(links_dir, name_))
+        os.symlink(os.path.join(LINKY, 'OPEN.md'), os.path.join(links_dir, name_, 'OPEN.md'))
+        open(os.path.join(links_dir, name_, '.keep'), 'w').close()
+        t_ = time.time() - age_ * 86400
+        os.utime(os.path.join(links_dir, name_), (t_, t_))
+    fl.prune()
+    check('the 30-day clean-up removes an old link folder that has a .keep file (an earlier build made it), though its file is there',
+          not os.path.exists(os.path.join(links_dir, 'oldkept')) and os.path.exists(os.path.join(LINKY, 'OPEN.md')), os.listdir(links_dir))
+    check('...and a fresh link folder with a .keep file stays', os.path.isdir(os.path.join(links_dir, 'freshkept')), os.listdir(links_dir))
+    check('file-links.py has no keep code: no keep_link, unkeep_link or kept(), and make_link takes no keep',
+          not any(hasattr(fl, n_) for n_ in ('keep_link', 'unkeep_link', 'kept', 'KEEP')) and 'keep' not in fl.make_link.__code__.co_varnames)
     srv.shutdown()
 except Exception as e:   # no port, no Python 3.9 features: say it in the result
     check('the link server test ran', False, '%s: %s' % (type(e).__name__, e))
@@ -797,7 +811,7 @@ check('data exists and the reply does not end with the link: blocked, with the c
 check('...never when stop_hook_active is set', stop('Built the filter. All tests pass.', cwd=STOPR, active=True) is None)
 for reply, why_ in (('Built the filter.\n\n' + LINK, 'the link at the end'), ('Built it.\n\n' + LINK + '\n\n\n', 'the link and blank lines after it'),
                     ('Built it.\n\n[Open items: none](../../OPEN.md)', 'a relative path to OPEN.md'),
-                    ('Built it.\n\n' + LINK + ' · [phone](http://Press-Mac.local:8732/k3J9xQ2mV7pL1aTz/OPEN.md)', 'the link and the phone link')):
+                    ('Built it.\n\n' + LINK + ' · [phone](http://Press-Mac.local:8732/k3J9xQ2mV7pL1aTz/OPEN.md)', 'an old message that ends with the link and the phone link of an earlier build: still accepted, its tail ends in OPEN.md')):
     check('not blocked: %s' % why_, stop(reply, cwd=STOPR) is None)
 check('a link in the middle, with text after it, is blocked', stop(LINK + '\nAnd then some more text.', cwd=STOPR) is not None)
 check('a link to another file is not the link to OPEN.md', stop('Done. [notes](NOTES.md)', cwd=STOPR) is not None)

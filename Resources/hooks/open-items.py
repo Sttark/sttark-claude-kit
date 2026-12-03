@@ -1,6 +1,6 @@
 #!/usr/bin/python3
 """claude-open: the open items of a repo, in OPEN.md. A session keeps each open question, each action for the person
-and each piece of work here, and the person reads the file in the Claude app side panel or on a phone. The app links
+and each piece of work here, and the person reads the file in the side panel of the Claude app. The app links
 this file as `claude-open` in ~/.local/bin (install-hooks.py LINKS); daylog.py (the day log hooks) calls its hook
 functions. No model calls. Python 3.9, no third-party imports.
 
@@ -879,7 +879,7 @@ class Parser(argparse.ArgumentParser):
 def parser():
     p = Parser(prog='claude-open', description=(
         'The open items of this repo, in OPEN.md at the top of the repo. Keep each open question, each action only the '
-        'person can do and each piece of work here. The person reads OPEN.md in the side panel or on a phone, and answers '
+        'person can do and each piece of work here. The person reads OPEN.md in the side panel of the Claude app, and answers '
         'a question with a line that starts with its ID, for example "Q14: 30 days".'))
     sub = p.add_subparsers(dest='cmd', metavar='command', parser_class=Parser)
     s = sub.add_parser('ask', help='add a question; prints its ID, for example Q14')
