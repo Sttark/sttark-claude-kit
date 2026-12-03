@@ -123,7 +123,8 @@ for rel in ('Resources/skills/validation-and-evidence/SKILL.md', 'Resources/skil
 
 # The call to Haiku never gets an API key or an auth token: the Kit uses the Claude Code sign-in, and nothing may use a key.
 # ask() takes ANTHROPIC_API_KEY and ANTHROPIC_AUTH_TOKEN out of the environment of the call, for every caller: the reply check
-# (check(), the Stop hook), `whats-new.py ste` (by hand) and the What's new STE hook. A stub `claude` writes down what it sees.
+# (check(), the Stop hook) and `whats-new.py ste` (by hand). The What's new STE hook gets the same through ask(): tools/ste-hook-test.py
+# tests that. A stub `claude` writes down what it sees.
 # The other ANTHROPIC_* variables (here the base URL) still go through. No model call: only the stub runs.
 SEEN = os.path.join(tmp, 'stub-sees.log')
 STUB = os.path.join(tmp, 'stub-claude')

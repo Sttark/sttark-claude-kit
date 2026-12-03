@@ -711,6 +711,10 @@ enum Events {
                 e.text = "STE check did not run"; e.routine = true
                 e.detail.append(sentence(Substring(x.dropFirst("not checked".count).drop { $0 == "," || $0 == " " })))
                 e.detail += tail
+            } else if x.hasPrefix("error cache not saved") {   // the check ran and the session got its answer: only the saved copy failed
+                e.text = "STE check ran; cache not saved"; e.routine = true
+                e.detail.append(sentence(Substring(x.dropFirst("error cache not saved".count).drop { $0 == " " })))
+                e.detail += tail
             } else if x.hasPrefix("error") || x.contains("error") || x.contains("failed") {
                 e.kind = .problem; e.level = .warn; e.text = "STE check could not run"
                 e.detail.append(sentence(Substring(x.hasPrefix("error") ? x.dropFirst("error".count).drop { $0 == " " } : x[...])))

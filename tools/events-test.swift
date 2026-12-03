@@ -30,6 +30,7 @@ import Foundation
             at(9) + " ste-note f46255ef whats-new/press-copy.md not checked, the session waits at its usage limit",
             at(9) + " ste-note f46255ef whats-new/press-copy.md error timed out after 30.0s",
             at(9) + " ste-note f46255ef whats-new/press-copy.md error unreadable answer 'The note follows STE.' (1.0s)",
+            at(9) + " ste-note f46255ef whats-new/press-copy.md error cache not saved OSError: [Errno 28] No space left on device",
             at(9) + " ste-note  whats-new/half-written.md not checked, it does not parse yet: no title",
             at(9) + " ste-note error RuntimeError: boom",
             at(8) + " agent  cse_01AAAtest1 Explore ->low (1.9s) low - Simple file search. | Find the color files",
@@ -70,6 +71,10 @@ import Foundation
         let broke = ste.filter { $0.text == "STE check could not run" }
         check(broke.reduce(0) { $0 + $1.count } == 3 && broke.allSatisfy { $0.level == .warn && $0.kind == .problem }, "an error line of the STE check is a warning (also one with no session id)")
         check(ste.filter { $0.text == "STE check did not run" && $0.routine }.count == 2, "a note not checked is routine, not a warning")
+        let unsaved = ste.first { $0.text == "STE check ran; cache not saved" }
+        check(unsaved?.routine == true && unsaved?.level == .info && unsaved?.kind == .check && unsaved?.name == "Press color"
+              && unsaved?.detail == ["OSError: [Errno 28] No space left on device.", "Note: whats-new/press-copy.md."],
+              "a cache that could not be saved is routine: the check ran, and the session got its answer")
         check(!ev.contains { $0.text.hasPrefix("Ste-note") }, "no raw tag as a title")
         check(ev.first?.last ?? .distantPast >= ev.last?.last ?? .distantFuture, "newest first")
         check(!ev.contains { $0.text.contains("cse_") || $0.text.contains("f46255ef") }, "no ids in the sentences")

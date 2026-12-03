@@ -310,6 +310,11 @@ reset()
 stub.raises = subprocess.TimeoutExpired(['claude', '-p', 'SECRET PROMPT TEXT'], 30)
 run(NOTE)
 check('a slow answer: the log line has no prompt text', 'SECRET PROMPT TEXT' not in ''.join(log_lines()), log_lines())
+reset()
+stub.raises = subprocess.TimeoutExpired(['claude', '-p', 'x'], 24.123456789)   # the call got the time left in the budget: not a round number
+run(NOTE)
+check('a slow answer: the log line shows the time limit to one decimal (24.1s, not every digit)',
+      len(log_lines()) == 1 and log_lines()[0].endswith(' error timed out after 24.1s'), log_lines())
 
 reset()
 bad = write(KITREPO, 'whats-new/half-written.md', 'No title yet, only a line.\n')
@@ -333,7 +338,7 @@ reset()
 os.makedirs(os.path.join(KIT, 'ste-note-cache.json'))   # a folder where the cache file should be: it cannot be read or written
 out = run(NOTE)
 check('a cache that cannot be read or written: the answer still comes, and the failure is logged',
-      context(out) == SLUGLINE + ': passed.' and len(stub.calls) == 1 and any('cache' in l for l in log_lines()), (out, log_lines()))
+      context(out) == SLUGLINE + ': passed.' and len(stub.calls) == 1 and any(' error cache not saved ' in l for l in log_lines()), (out, log_lines()))
 shutil.rmtree(CACHE)
 reset()
 with open(CACHE, 'w') as f:
@@ -499,6 +504,10 @@ check('a slow Claude Code: exit 0 after the limit, no output, no error shown, on
       r.returncode == 0 and r.stdout == '' and r.stderr == '' and time.time() - t0 < 15 and len(log_lines()) == 1
       and 'timed out' in log_lines()[0], (r.returncode, r.stdout, r.stderr, log_lines(), time.time() - t0))
 check('...and it is not cached', not os.path.exists(CACHE) or not cache_now())
+fresh()
+r = hook(payload(NOTE2), STUB_SLEEP='20', STTARK_STE_TIMEOUT='1.23456789')
+check('...a time limit with many digits is logged to one decimal (the real call)',
+      len(log_lines()) == 1 and log_lines()[0].endswith(' error timed out after 1.2s'), log_lines())
 fresh()
 r = hook(payload(NOTE2), STUB_EXIT='1')
 check('Claude Code fails (exit 1): exit 0, no output, one log line', r.returncode == 0 and r.stdout == '' and r.stderr == ''
