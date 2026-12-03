@@ -1,0 +1,38 @@
+# Puts the backup's decryption key (the age identity) on the box for a
+# restore, and takes it off again. Backups are encrypted to the RECIPIENT
+# alone; the identity is VAULT_AGE_IDENTITY in the GitHub production
+# environment, which nobody can read back, so this is how a restore gets it.
+# Its copy for emergencies is in Google Secret Manager. The runbook is
+# {{ backup_dir }}/RESTORE.md on the box.
+#
+# Runs from the phone-backup-key workflow:  -e backup_key=install | remove
+- hosts: sttark_kit
+  become: true
+  gather_facts: false
+  tasks:
+    - name: Refuse an unknown action
+      assert:
+        that: backup_key | default('') in ['install', 'remove']
+        fail_msg: Pass -e backup_key=install or -e backup_key=remove.
+
+    - name: Require the identity
+      assert:
+        that: (vault_age_identity | default('')) is match('^AGE-SECRET-KEY-')
+        fail_msg: VAULT_AGE_IDENTITY is not set (or is not an age identity) in the GitHub production environment.
+      when: backup_key == 'install'
+
+    - name: Install the identity at {{ backup_identity_path }}
+      copy:
+        dest: '{{ backup_identity_path }}'
+        content: "{{ vault_age_identity }}\n"
+        owner: root
+        group: root
+        mode: '0600'
+      no_log: true
+      when: backup_key == 'install'
+
+    - name: Remove the identity from {{ backup_identity_path }}
+      file:
+        path: '{{ backup_identity_path }}'
+        state: absent
+      when: backup_key == 'remove'

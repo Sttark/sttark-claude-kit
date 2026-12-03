@@ -47,6 +47,7 @@ on:
       - '!phone/schema/**'
       - '!phone/fixtures/**'
       - '!phone/asyncapi.yaml'
+      - '!phone/ansible/**'
       - '.github/workflows/phone-deploy.yml'
   workflow_dispatch:
 

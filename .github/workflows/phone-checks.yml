@@ -6,7 +6,8 @@
 # app-review.yml, which every Sttark web app calls; here they are called for
 # phone/. Every night the page check walks every page again, unless main has
 # not moved. The contract files in phone/ (schema, fixtures, asyncapi.yaml,
-# DESIGN.md) have their own workflow, phone-contract.yml.
+# DESIGN.md) have their own workflow, phone-contract.yml; the box's setup
+# (phone/ansible) runs only by hand, from phone-site.yml.
 #
 # Secrets: STTARK_DOCS_DEPLOY_KEY (the read-only deploy key for
 # Sttark/sttark-docs, where the page check, the guide and the fonts are),
@@ -23,6 +24,7 @@ on:
       - '!phone/fixtures/**'
       - '!phone/asyncapi.yaml'
       - '!phone/DESIGN.md'
+      - '!phone/ansible/**'
       - '.github/workflows/phone-checks.yml'
       - '.github/workflows/page-check.yml'
       - '.github/workflows/app-review.yml'
@@ -34,6 +36,7 @@ on:
       - '!phone/fixtures/**'
       - '!phone/asyncapi.yaml'
       - '!phone/DESIGN.md'
+      - '!phone/ansible/**'
       - '.github/workflows/phone-checks.yml'
       - '.github/workflows/page-check.yml'
       - '.github/workflows/app-review.yml'

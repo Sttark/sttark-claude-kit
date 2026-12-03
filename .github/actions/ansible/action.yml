@@ -1,0 +1,62 @@
+# Shared setup for the workflows that run a playbook against the Kit's box
+# (phone/ansible; the same action as Sttark/sttark-projects and
+# Sttark/sttark-docs): ansible, the workflows' SSH key, and, optionally, the
+# playbook's secrets.
+#
+# Everything lands in $RUNNER_TEMP/ansible, outside the checkout:
+#   ssh_key, ssh_key.pub   the SSH_PRIVATE_KEY secret and its public half
+#   secrets.json           every VAULT_* secret as the lowercase vault_* var
+#                          the roles read (VAULT_AGE_RECIPIENT -> vault_age_recipient)
+#
+# The secrets input takes the whole `toJSON(secrets)` and keeps only the
+# VAULT_* names, so a secret added to the production environment reaches
+# ansible with no workflow edit. An empty secret is dropped, so it reads as
+# undefined and the playbook's own check names it.
+name: ansible setup
+description: Install ansible and write the SSH key and playbook secrets for one run
+
+inputs:
+  ssh-key:
+    description: The SSH_PRIVATE_KEY secret
+    required: true
+  secrets:
+    description: toJSON(secrets); omit for a playbook that reads no vault_* vars
+    required: false
+    default: ''
+
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-python@v5
+      with:
+        python-version: '3.12'
+    - name: Install ansible
+      shell: bash
+      run: |
+        pip install --quiet 'ansible-core>=2.20,<2.21'
+        ansible-galaxy collection install ansible.posix community.general
+    - name: SSH key
+      shell: bash
+      env:
+        SSH_KEY: ${{ inputs.ssh-key }}
+      run: |
+        test -n "$SSH_KEY" || { echo "::error::SSH_PRIVATE_KEY is not set in the production environment"; exit 1; }
+        umask 077
+        mkdir -p "$RUNNER_TEMP/ansible"
+        printf '%s\n' "$SSH_KEY" > "$RUNNER_TEMP/ansible/ssh_key"
+        ssh-keygen -y -f "$RUNNER_TEMP/ansible/ssh_key" > "$RUNNER_TEMP/ansible/ssh_key.pub"
+    - name: Playbook secrets
+      if: inputs.secrets != ''
+      shell: bash
+      env:
+        SECRETS: ${{ inputs.secrets }}
+      run: |
+        umask 077
+        python3 - "$RUNNER_TEMP/ansible/secrets.json" <<'PY'
+        import json, os, sys
+        secrets = json.loads(os.environ["SECRETS"])
+        found = {k.lower(): v for k, v in secrets.items() if k.startswith("VAULT_") and v}
+        with open(sys.argv[1], "w") as f:
+            json.dump(found, f)
+        print(f"{len(found)} secrets for the playbook: {', '.join(sorted(found))}")
+        PY
