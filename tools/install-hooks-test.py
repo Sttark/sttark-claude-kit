@@ -185,6 +185,51 @@ check('a record made before the open rule: the next run adds the open rule', rul
 install('--orchestrator', 'off')
 check('...and off takes out both rules, and the allow list the old record says the kit made', rules() is None, rules())
 
+# The What's new STE hook (ste-hook.py): in with the Kit's other hooks, always (no switch), as a PostToolUse entry for Write, Edit
+# and MultiEdit, in the foreground (its answer goes to the session). Only --remove takes it out.
+STE_HOOK = os.path.join(ikit, 'hooks', 'ste-hook.py')
+
+
+def ste_hooks():
+    """[(group, hook)] of the entries that run ste-hook.py, at any path."""
+    return [(g, h) for g in raw().get('hooks', {}).get('PostToolUse', []) for h in g.get('hooks', [])
+            if 'ste-hook.py' in h.get('command', '')]
+
+
+def own_post_kept():
+    return any(h.get('command') == 'own-post.sh' and g.get('matcher') == 'Bash'
+               for g in raw().get('hooks', {}).get('PostToolUse', []) for h in g.get('hooks', []))
+
+
+put({'hooks': {'PostToolUse': [{'matcher': 'Bash', 'hooks': [{'type': 'command', 'command': 'own-post.sh'}]}]}})
+check('STE hook: the file is in Resources/hooks and can run', os.access(STE_HOOK, os.X_OK))
+install()
+found = ste_hooks()
+check('STE hook: a plain install adds one PostToolUse entry', len(found) == 1, found)
+g, hk = found[0] if found else ({}, {})
+check('STE hook: the matcher is Write|Edit|MultiEdit', g.get('matcher') == 'Write|Edit|MultiEdit', g)
+check('STE hook: the command is the installed file, with a 40-second limit, in the foreground',
+      hk.get('type') == 'command' and hk.get('command') == '"%s"' % STE_HOOK and hk.get('timeout') == 40 and 'async' not in hk, hk)
+check('STE hook: the person\'s own PostToolUse hook is kept', own_post_kept())
+check('STE hook: --status says ste_note is on', json.loads(install('--status')).get('ste_note') is True)
+check('STE hook: a launch run again is unchanged', install() == 'unchanged')
+install('--orchestrator', 'on')
+check('STE hook: --orchestrator on leaves it as it is (one entry)', len(ste_hooks()) == 1)
+install('--orchestrator', 'off')
+check('STE hook: --orchestrator off leaves it as it is (one entry)', len(ste_hooks()) == 1)
+s = raw()
+s['hooks']['PostToolUse'].append({'matcher': 'Write', 'hooks': [{'type': 'command', 'command': '"/opt/old-kit/hooks/ste-hook.py"'}]})
+put(s)
+install()
+found = ste_hooks()
+check('STE hook: an entry at another path is replaced, not added to',
+      len(found) == 1 and found[0][1]['command'] == '"%s"' % STE_HOOK and found[0][0]['matcher'] == 'Write|Edit|MultiEdit', found)
+install('--remove')
+check('STE hook: --remove takes it out', not ste_hooks() and 'ste-hook.py' not in text())
+check('STE hook: --remove leaves the person\'s own hook', own_post_kept())
+check('STE hook: --status says ste_note is off after --remove', json.loads(install('--status')).get('ste_note') is False)
+check('STE hook: no empty hook groups left', all(g.get('hooks') for gs in raw()['hooks'].values() for g in gs))
+
 shutil.rmtree(tmp, ignore_errors=True)
 print(f'\n{len(passed)} passed, {len(failed)} failed')
 sys.exit(1 if failed else 0)
