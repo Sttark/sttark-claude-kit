@@ -25,8 +25,8 @@ A Mac menu bar app that makes Claude Code easier to live with, for people who ke
 | Shows your sessions on your phone at kit.sttark.com, where the window's buttons work too, and sends Needs you notices there when you are away from this Mac | [Kit on your phone](#kit-on-your-phone) |
 | Puts Sttark's working rules in front of every prompt, and checks each reply for Simplified Technical English | [Sttark working rules](#sttark-working-rules) |
 | Gives sessions in Sttark's app repos the Sttark app rules | [Sttark app rules](#sttark-app-rules) |
-| Adds the orchestrator skills and agents to Claude Code (test branch only) | [Orchestrator](#orchestrator) |
-| Stops a `git push` that sends a key, a token or a secret file, and shows where, with the value hidden | [Secret scan](#orchestrator) |
+| Adds the orchestrator skills and agents to Claude Code | [Orchestrator](#orchestrator-mode-what-it-adds-and-why) |
+| Stops a `git push` that sends a key, a token or a secret file, and shows where, with the value hidden | [Secret scan](#orchestrator-mode-what-it-adds-and-why) |
 
 The Kit sets your Mac up the way Sttark works with Claude: most of it is on from the start (see [What the Kit turns on](#what-the-kit-turns-on)), and you can turn each part off in the Kit's Settings. It updates itself when a new version is released here.
 
@@ -35,34 +35,6 @@ The Kit sets your Mac up the way Sttark works with Claude: most of it is on from
 *Drawn by the app's own code, with sample sessions.*
 
 It only works on sessions that run through **Remote Control**: the ones you start from the Claude app, on your phone or any computer, on a Mac that runs a `claude rc` server, and sessions that connect to Remote Control when they start (a terminal session, or a desktop app session on **This computer**). Effort can't be changed from outside any other kind of session. The Kit sets both up by itself: see [Start sessions from the Claude app](#start-sessions-from-the-claude-app).
-
-## Orchestrator mode: what it adds and why
-
-Orchestrator mode adds these parts:
-
-- The **Orchestrator** switch adds skills and named agents. One main agent gives them the work and checks it ([Orchestrator](#orchestrator)). The Kit installs these agents:
-  - `implementer` builds one task, runs the given tests and returns a diff summary.
-  - `validator` checks finished work. It re-runs the tests and reports pass or fail for each criterion.
-  - `researcher` finds facts for one question and cites the file or the page.
-  - `visual-check` looks at screenshots and returns a short text verdict.
-  - `ops` does the git, `gh` and ticket chores that a brief lists. It never merges.
-  - `change-summary` reads a push to `main` or a merge and writes a short plain summary.
-  - `specialist` runs one named skill that no other specialist covers.
-  - `asana-update-specialist` runs the `asana-sync` skill.
-  - `bom-specialist` checks a BOM folder against its rules.
-  - `hvac-specialist` makes an HVAC load spec.
-  - `onshape-cleanup-specialist` plans and does an Onshape cleanup.
-  - `strategy-specialist` reconciles strategy documents.
-  - `supplier-specialist` finds and compares suppliers.
-- While the switch is on, its working rules take the place of four Kit rules ([Sttark working rules](#sttark-working-rules)).
-- An inline guard stops the main agent from doing a worker's job. A parallel reminder asks it to start an agent for each task that does not wait on another ([Orchestrator](#orchestrator), items 35 and 42 in [How it works](#how-it-works)). We saw the main agent often run fewer agents at the same time than the work allowed. This keeps the main chat free for your direction and decisions. Tasks that do not depend on each other finish sooner. Each agent keeps its own context, so the main session uses fewer tokens.
-- `OPEN.md` holds each session's open questions and the tasks only you can do, and `claude-open` changes them ([Orchestrator](#orchestrator), item 44). Open questions and actions do not get lost in the chat. The AI does not spend tokens to print the same long table of asks on each turn.
-- The day log, with `claude-daylog`, records each verdict and decision, and Asana sync reads it ([Orchestrator](#orchestrator), item 38).
-- Each session start restores the saved state, the open items and the findings. Hooks save what agents found ([Orchestrator](#orchestrator), item 41).
-- The **Production guard** switch is optional. It is in Settings, under **Orchestrator**, and it is on until you turn it off. While it is on, a push to `main` and a merge wait until you approve. You review what goes to `main` before it goes. The `change-summary` agent first writes the summary in plain English ([Orchestrator](#orchestrator), item 40).
-- The secret scan reads every `git push` for keys, tokens and secret files. It is always on ([Orchestrator](#orchestrator), item 43).
-- Specialist agents use the org skills, and the `asana-sync` skill updates Asana ([Orchestrator](#orchestrator)).
-- Subagents get the worker rules. A guard stops an implementer that skips page-check ([Orchestrator](#orchestrator), items 36 and 37).
 
 ## Install
 
@@ -91,7 +63,7 @@ The Kit is made to set up every Mac the way Sttark works with Claude. You do not
 | The Claude desktop app keeps a session in the list when its pull request closes (`ccAutoArchiveOnPrClose: false`), so the list works as an inbox | At the first start, only when the app's file does not have the key yet |
 | Claude Code's phone notices: a notice when Claude waits on you (`inputNeededNotifEnabled`), and notices Claude sends, which **Reach me by**'s Claude app way needs (`agentPushNotifEnabled`) | At the first start, only when `~/.claude/settings.json` does not have the key yet |
 | **Kit on your phone**: it sends nothing until you link this Mac, and linking has its own notice (see [below](#kit-on-your-phone)) | At the first start |
-| The secret scan on every `git push` (see [Orchestrator](#orchestrator)); it has no switch | At every start, with the Kit's other hooks |
+| The secret scan on every `git push` (see [Orchestrator](#orchestrator-mode-what-it-adds-and-why)); it has no switch | At every start, with the Kit's other hooks |
 
 - **Turn a part off** in **Settings**. The Kit records that you turned it off and never turns it on again. Turn it on again to clear the record.
 - **Phone notices** are Claude Code's own settings. A value that you set yourself, `true` or `false`, is never changed.
@@ -112,6 +84,8 @@ The app checks for a new version 20 seconds after it starts, then every hour, an
 After an update that brings something you'd notice, the Kit shows it once in a short [What's new](#whats-new) window.
 
 You see a notice only when an update fails to install. Click it, or choose **Update to …** at the top of the menu, to try again; the app also tries again by itself after 6 hours. **Check for updates** in Settings checks right away and installs a new version at once.
+
+A build of the `orchestrator` branch does not update itself, so a release does not replace it. The menu says **Orchestrator branch: updates off**, and so does the window's Settings.
 
 ### What's new
 
@@ -250,7 +224,7 @@ The 5-hour and weekly usage show at the bottom of the sidebar, with when each re
 | **Progress check-ins in the Kit** | While a session or its agents work 15 minutes or more, a short note every 15 minutes on the session's row, in the window and on your phone. Never an alert. On until you turn it off; off saves the short Haiku calls. See [below](#progress-check-ins). |
 | **Check-ins in the session** | While a session's work runs in the background, a short check-in in its own chat every 15 minutes, which the session answers in a line or two. The session keeps the timer for it in Claude Code, so every session on this Mac gets it. Each costs one short turn of the session. On until you turn it off; it does not need the switch above. See [below](#in-the-sessions-chat). |
 | **Sttark working rules** | See [below](#sttark-working-rules). On until you turn it off. |
-| **Orchestrator** | See [below](#orchestrator). Off until you turn it on. While it is on, **Production guard** shows under it (on until you turn it off; see [below](#orchestrator)), and **Open today's log** opens today's orchestrator day log. |
+| **Orchestrator** | See [below](#orchestrator-mode-what-it-adds-and-why). Off until you turn it on. While it is on, **Production guard** shows under it (on until you turn it off; see [below](#orchestrator-mode-what-it-adds-and-why)), and **Open today's log** opens today's orchestrator day log. |
 | **Sync Claude profile instructions** | See [below](#sync-claude-profile-instructions). On until you turn it off, once the Claude app is signed in. Shows the last sync. |
 | **Claude window in Chrome** | See [below](#claude-window-in-chrome). On until you turn it off. **Open Claude window** shows beside it while Chrome runs and the Claude window is closed. |
 | **Approve Claude in Chrome** | See [below](#approve-claude-in-chrome). On until you turn it off. **Open Accessibility…** shows beside it while macOS hasn't allowed it to click. |
@@ -862,9 +836,30 @@ A rule in the context is a request. The last one also gets a check: when Claude 
 - It also looks, with no model call, for new work sent to an agent that runs: a SendMessage to an agent of 400 characters or more after your last message, with no new agent started for it. That gets a note in front of the next prompt, to start a new agent for the new part. A short steer to a running agent gets no note. It is logged with lines starting `agents`.
 - It also looks, with no model call, for work that contacted someone whose answer comes as a message (a mail or a draft, a web form, a supplier's messenger, by the session or its agents) and set no wait for it but a time. That gets a note in front of the next prompt, with the `claude-wait` command to set. It is logged with lines starting `watch`. The [reply watch](#replies-with-no-wait) also brings the session back for the answer, but not after you archive it with no wait.
 
-## Orchestrator
+## Orchestrator mode: what it adds and why
 
-On the `orchestrator` branch only, while it is tested. One main agent takes any task: it asks questions where the task is unclear, gives the work to agents and checks what they did.
+One main agent takes any task. It asks questions where the task is unclear, gives the work to agents and checks what they did. Orchestrator mode adds these parts:
+
+- The **Orchestrator** switch adds skills and named agents. The Kit installs these agents:
+  - `implementer` builds one task, runs the given tests and returns a diff summary.
+  - `validator` checks finished work. It re-runs the tests and reports pass or fail for each criterion.
+  - `researcher` finds facts for one question and cites the file or the page.
+  - `visual-check` looks at screenshots and returns a short text verdict.
+  - `ops` does the git, `gh` and ticket chores that a brief lists. It never merges.
+  - `change-summary` reads a push to `main` or a merge and writes a short plain summary.
+  - `specialist` runs one named skill that no other specialist covers.
+  - `asana-update-specialist` runs the `asana-sync` skill.
+  - `bom-specialist` checks a BOM folder against its rules.
+  - `hvac-specialist` makes an HVAC load spec.
+  - `onshape-cleanup-specialist` plans and does an Onshape cleanup.
+  - `strategy-specialist` reconciles strategy documents.
+  - `supplier-specialist` finds and compares suppliers.
+- While the switch is on, its working rules take the place of four Kit rules ([Sttark working rules](#sttark-working-rules)).
+- An inline guard stops the main agent from doing a worker's job. A parallel reminder asks it to start an agent for each task that does not wait on another (items 35 and 42 in [How it works](#how-it-works)). We saw the main agent often run fewer agents at the same time than the work allowed. This keeps the main chat free for your direction and decisions. Tasks that do not depend on each other finish sooner. Each agent keeps its own context, so the main session uses fewer tokens.
+- `OPEN.md` holds each session's open questions and the tasks only you can do, and `claude-open` changes them (item 44). Open questions and actions do not get lost in the chat. The AI does not spend tokens to print the same long table of asks on each turn.
+- The **Production guard** switch is optional. It is in Settings, under **Orchestrator**, and it is on until you turn it off. While it is on, a push to `main` and a merge wait until you approve. You review what goes to `main` before it goes. The `change-summary` agent first writes the summary in plain English (item 40).
+
+The points below say how it is set up and how each part works.
 
 - Turn it on in the window's Settings. The app copies the orchestrator skills to `~/.claude/skills/` and its agents to `~/.claude/agents/`, so every Claude Code session has them. Turn it off and the app takes out the copies it made.
 - A skill or agent of the same name that you put there yourself is left alone, and the log says so, once. It says so again only when the list of skipped names changes.
@@ -888,7 +883,6 @@ When an org skill names its own browser method, that method wins over the genera
 
 - Five specialists inherit the session's tools, so they reach the MCP connectors their skill needs (Workrouter, Chrome, Gmail). `disallowedTools:` removes the core tools they do not use. `bom-specialist` has a narrow tool list.
 - The skills and agents live in `Resources/skills/` and `Resources/agents/` in this repo. `Resources/skills/UPSTREAM.md` says where each came from: [cgraves09/claude-orchestrate-skill](https://github.com/cgraves09/claude-orchestrate-skill) (Unlicense) and the `grilling` skill from [mattpocock/skills](https://github.com/mattpocock/skills) (MIT, notice in `Resources/skills/grilling/LICENSE`).
-- The branch build does not update itself, so a release does not replace it. The menu says **Orchestrator branch: updates off**, and so does the window's Settings.
 - Each change is logged, with lines starting `orchestrator`.
 
 **Day log.** While the switch is on, the orchestrator keeps a day log for each day, one file per day, with the entries grouped by repo. You can read it at any time with **Open today's log** in the window's Settings. Only the orchestrator writes the day log, never a subagent, and only at four checkpoints (and when `claude-daylog synced` marks repos as in Asana): a validator verdict (Done for PASS, Kicked back for FAIL, with the evidence), a decision you settle (with the reason), an item you drop (with the reason), and the end of the day (Open: a snapshot of every unfinished item). At each checkpoint it also writes its state file, and replaces the Open list when an item started, finished or changed state. While the switch is on, the kit allows the `claude-daylog` command in Claude Code's settings so checkpoints do not ask for permission, and it takes the rule out when the switch is off (only if the kit added it). No Asana writes happen during work.
