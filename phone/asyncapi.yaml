@@ -18,7 +18,7 @@ servers:
   production:
     host: kit.sttark.com
     protocol: wss
-    description: On the sttark-building Linode, behind its own nginx site with TLS, which passes every path to it.
+    description: On its own Linode, sttark-kit, behind nginx with TLS, which passes every path to it.
   local:
     host: localhost:4350
     protocol: ws
