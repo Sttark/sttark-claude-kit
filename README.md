@@ -964,8 +964,17 @@ The app is a small Swift menu bar app. Most of the work is done by Python and sh
      - The digits are a hash of the real path of the common git folder. Outside a repo they are a hash of the working folder.
      - So two clones with the same name keep their own items. A repo shares its items with all its worktrees, also when its git folder is somewhere else.
      - A file of the first version, `<repo>.open.json`, moves to the new name once, when the repo has no file yet.
+     - Only the top folders of this repo stay in the moved file. So two clones with the same name do not write each other's `OPEN.md`.
      - Every change takes a lock (`<file>.lock`) and replaces the file through a temp file. So two sessions never lose a change.
      - A data file that cannot be read is never overwritten. The command exits 1 and says so. A hook logs `open error ...` and goes on.
+   - **Finding the repo.** The kit looks up from the working folder for a `.git` (a folder, or the file of a worktree). It does not run git for this.
+     - The nearest folder with a `.git` is the top folder. A `.git` folder is the common git folder.
+     - A `.git` file names the git folder of a worktree. The `commondir` file there names the common git folder. With no `commondir`, that git folder is the common one.
+     - So the key never depends on how fast git is.
+     - The kit asks git only when it finds no `.git`: `git rev-parse --show-toplevel --git-common-dir`. Git has 5 seconds.
+     - When git says the folder is not in a repo, it is a plain folder.
+     - When git is slow, cannot run or fails in another way, nothing is written. A command exits 1 and says why. A hook logs `open error ...` and goes on.
+     - A guess would start a second data file for the same repo.
    - **Items.** IDs count up for each repo and each kind: `Q` for a question, `A` for an action for the person, `W` for work. They are never used again, also after a close.
      - The last 200 closed items are kept as history. The counters are kept for ever.
      - An item holds its kind and text. It holds `why` (the background of a question), `rec` and status (of work). It holds the session that made it and the times too. On close it also holds the answer and who closed it (`you` or `agent`).
@@ -982,7 +991,7 @@ The app is a small Swift menu bar app. Most of the work is done by Python and sh
      - `show` prints the open items as plain text and writes nothing. `link` is below.
      - Text with new lines or runs of spaces becomes one line, so the layout holds.
    - **OPEN.md.** It is written again from the data after every change.
-     - It goes in the top folder of the repo (`git rev-parse --show-toplevel` of the working folder). Outside a repo it goes in the working folder.
+     - It goes in the top folder of the repo, the nearest folder with a `.git`. Outside a repo it goes in the working folder.
      - It also goes in every top folder in the data's list that still exists. These are the worktrees of the repo. A folder that is gone leaves the list and is never made again.
      - The line `/OPEN.md` is added once to `info/exclude` in the repo's common git folder, so no worktree lists the file.
      - A file named `OPEN.md` that the command did not make is never overwritten. Its first line is not `# Open items: <repo>`. The command exits 1 and saves nothing. A hook keeps the data and skips the file.
@@ -999,8 +1008,9 @@ The app is a small Swift menu bar app. Most of the work is done by Python and sh
      - The path is relative to the working folder, for example `../../OPEN.md` from a subfolder.
      - It makes `OPEN.md` first when the file is not there, so the link opens something.
      - While **Links to files** is on (`file_links` in the state file), it adds ` · [phone](<url>)`. The URL is a `claude-link` URL to the file.
-     - The URL is made once for each `OPEN.md` and kept in the data (`urls`). It is made again only when its token folder is gone. So no message makes a new token.
+     - The URL is made once for each `OPEN.md` and kept in the data (`urls`). It is made again only when its token folder is gone or no longer holds this `OPEN.md`. So no message makes a new token.
      - The 30-day clean-up of links leaves this link while its file is there (its token folder holds a `.keep` file). So a bookmark on a phone keeps working.
+     - When a new URL is made, the old token folder loses its `.keep` file. The clean-up then removes it with the other old links, so no kept link is left that nothing uses.
      - `file-links.py` serves a `.md` file as `text/plain; charset=utf-8`, so a phone shows it and does not download it.
    - **Hooks.** They are in `daylog.py`, with the Orchestrator switch on, and call the functions in `open-items.py`. An error is logged and the session goes on. A broken `open-items.py` never stops the day log check.
      - `UserPromptSubmit`: a line that starts with the ID of an open Q or A item closes it. This holds for a prompt the person typed. The rest of the line is the answer. The item is closed as `you`.
@@ -1027,6 +1037,7 @@ The app is a small Swift menu bar app. Most of the work is done by Python and sh
      - `ask tool` is for questions from `AskUserQuestion`. The other lines are `stop block`, `exclude line added`, `migrated` and `error ...`.
      - `skip` means a file named `OPEN.md` that the command did not make.
      - `STTARK_KIT_DIR`, `STTARK_KIT_LOG` and `STTARK_OPEN_NOW` (`YYYY-MM-DD HH:MM:SS`, the clock) point it at a test folder, log and time.
+     - `STTARK_OPEN_GIT_TIMEOUT` (seconds, 5 as default) is how long git has to answer when the kit asks it. Tests use it.
      - `tools/open-items-test.py` tests it. `tools/capture-test.py` tests the capture and the restore.
 
 ### Building it yourself

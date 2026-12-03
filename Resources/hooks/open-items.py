@@ -10,10 +10,18 @@ Data: KIT/orchestrator/state/<repo>-<8 hex digits>.open.json. <repo> is the main
 its common git folder is <main>/.git; for a git folder somewhere else, foo.git is the repo foo), or the working folder's
 own name outside a repo. The digits are a hash of the real path of the common git folder (of the working folder outside
 a repo): two clones with one name keep their own items, and a repo shares its items with all its worktrees. A file of
-the first version, <repo>.open.json, is moved to the new name once, when the repo has no file yet. IDs count up for each
+the first version, <repo>.open.json, is moved to the new name once, when the repo has no file yet; of its top folders
+only those of this repo stay, so two clones with one name do not write each other's OPEN.md. IDs count up for each
 repo and each kind (Q for a question, A for an action for the person, W for work) and are never used again, also after
 a close. Every write takes a lock (<file>.lock) and goes through a temp file, so two sessions never lose a change. A data
 file that cannot be read is never overwritten: the command says so (exit 1) and a hook logs an error and goes on.
+
+The repo is found without git (find_git): the nearest folder, the working folder included, with a `.git` folder or a
+`.git` file. For a worktree, the `gitdir:` line of the file names its git folder, and the `commondir` file there names the
+common git folder. So the key never depends on how fast git is. Git is asked (`git rev-parse --show-toplevel
+--git-common-dir`, at most GIT_WAIT seconds) only when no `.git` is found, and only when it says "not a git repository" is
+the folder a plain folder. When git is slow, cannot run or fails in another way, nothing is written: a command prints why
+and exits 1, a hook logs `open error ...` and goes on. (A guess would start a second data file for the same repo.)
 
 Each item holds: id, kind (ask, todo, work), text, why (background of a question), rec (the recommendation), status
 (of work), session (the claude.ai id cse_..., found as claude-wait finds it, else the Claude Code id, else blank),
@@ -21,9 +29,9 @@ session_name, added, closed, closed_by (you or agent) and answer. The data also 
 folders OPEN.md was written in) and `urls` (the stable claude-link URL of each OPEN.md). The last KEEP_CLOSED closed
 items are kept.
 
-OPEN.md is written again from the data after every change, in the top folder of the repo (`git rev-parse
---show-toplevel`; the working folder outside a repo), and in every top folder the data lists that still exists (the
-worktrees of the repo). It is markdown only, no tables:
+OPEN.md is written again from the data after every change, in the top folder of the repo (the folder with the `.git`;
+the working folder outside a repo), and in every top folder the data lists that still exists (the worktrees of the
+repo). It is markdown only, no tables:
 
     # Open items: <repo>
     Updated <HH:MM>
@@ -49,6 +57,8 @@ Commands (exit 0; an error goes to stderr with exit 1):
         [Open items: 2 questions, 1 for you, 3 in progress](OPEN.md)
       with ` · [phone](<url>)` after it while "Links to files" is on: one stable claude-link URL for each OPEN.md,
       which the 30-day clean-up of links leaves (file-links.py keep_link), so a bookmark on a phone keeps working.
+      When a new URL is made (the old token folder is gone or holds another file), the old one loses its keep mark
+      (file-links.py unkeep_link) and goes with the clean-up.
 
 Hooks (functions daylog.py calls with the hook input; each logs its own error and returns, never raises out):
   hook_prompt    UserPromptSubmit: a line of the prompt that starts with the ID of an open Q or A item (after a list
@@ -66,7 +76,8 @@ Hooks (functions daylog.py calls with the hook input; each logs its own error an
   hook_restore   SessionStart: the open items as text, at most the characters given.
 
 Logged to ~/Library/Logs/sttark-claude-kit.log with lines starting `open`. STTARK_KIT_DIR and STTARK_KIT_LOG point it
-at a test folder and a test log; STTARK_OPEN_NOW (YYYY-MM-DD HH:MM:SS) sets the clock (tests use it).
+at a test folder and a test log; STTARK_OPEN_NOW (YYYY-MM-DD HH:MM:SS) sets the clock and STTARK_OPEN_GIT_TIMEOUT (seconds)
+sets how long git may take when it is asked (tests use them).
 """
 import argparse, fcntl, hashlib, importlib.util, json, os, re, subprocess, sys, time
 import urllib.parse
@@ -88,6 +99,7 @@ SHOW_CLOSED = 10           # closed items that OPEN.md lists
 WHY_MAX = 2                # sentences of background in --why
 ANSWER_MAX = 300           # characters of an answer found in a prompt
 CLOSED_ANSWER_MAX = 160    # characters of an answer in the Closed list of OPEN.md
+GIT_WAIT = 5               # seconds git may take to say which repo a folder is in (only when no .git is found above it)
 CUT_TEXT, CUT_WHY, CUT_REC = 300, 400, 200   # characters of an item in the restore at session start
 ASK_REASON = ('Put each question in OPEN.md with claude-open ask (question, --why, --rec), then end the message '
               'with the line from claude-open link.')
@@ -99,6 +111,7 @@ LEAD_RE = re.compile(r'^(?:\d{1,3}[.)]\s*|[-*•]\s+)?')
 ANSWER_RE = re.compile(r'^([QqAa]\d+)(?![A-Za-z0-9_])(?::|\)|\.(?!\d)|\s+-)\s*(.*)$', re.S)
 FENCE_RE = re.compile(r'^\s{0,3}(`{3,}|~{3,})')
 LINK_END_RE = re.compile(r'\]\([^)\s]*OPEN\.md\)\s*$')
+TOKEN_RE = re.compile(r'^[A-Za-z0-9_-]+\Z')   # the token folder of a claude-link URL (file-links.py make_link)
 ABBREV_RE = re.compile(r'(?:^|\s)(?:e\.g|i\.e|etc|vs|mr|mrs|ms|dr|approx|cf|[A-Za-z])\.$', re.I)
 
 
@@ -160,37 +173,120 @@ class Where:
         self.path = os.path.join(STATES, self.key + '.open.json')
 
 
+def git_dir_of(folder):
+    """The common git folder of the repo whose `.git` is in `folder`, found without running git, or '' when `folder` has no
+    usable `.git`. A `.git` folder is the common git folder. A `.git` file says `gitdir: <path>`: for a linked worktree
+    that folder's `commondir` file names the common git folder; for a repo with a separate git folder, or a submodule,
+    the folder is the common git folder."""
+    g = os.path.join(folder, '.git')
+    try:
+        if os.path.isdir(g):
+            return os.path.realpath(g) if os.path.isfile(os.path.join(g, 'HEAD')) else ''
+        if not os.path.isfile(g):
+            return ''
+        with open(g, encoding='utf-8', errors='replace') as f:
+            first = f.readline().strip()
+        if not first.startswith('gitdir:'):
+            return ''
+        gitdir = os.path.realpath(os.path.join(folder, first[len('gitdir:'):].strip()))
+        if not os.path.isfile(os.path.join(gitdir, 'HEAD')):
+            return ''
+        try:
+            with open(os.path.join(gitdir, 'commondir'), encoding='utf-8', errors='replace') as f:
+                rel = f.readline().strip()
+        except FileNotFoundError:
+            return gitdir
+        common = os.path.realpath(os.path.join(gitdir, rel)) if rel else gitdir
+        return common if os.path.isdir(common) else ''
+    except OSError:
+        return ''
+
+
+def find_git(start):
+    """(top folder, common git folder) of the repo above `start`, found without running git: the nearest folder, `start`
+    included, that holds a usable `.git`. None when there is none. So the key of a repo never depends on how fast git is."""
+    d = os.path.realpath(start)
+    while True:
+        common = git_dir_of(d)
+        if common:
+            return d, common
+        parent = os.path.dirname(d)
+        if parent == d:
+            return None
+        d = parent
+
+
+def ask_git(cwd):
+    """(top folder, common git folder) as git says, for a folder with no .git above it; None when git says the folder is not
+    in a repo. A git that is slow, cannot run or fails in another way is Fail, so nothing is written: the answer is not
+    known, and a guess would make a second data file for the repo."""
+    try:   # STTARK_OPEN_GIT_TIMEOUT (seconds) is for tests
+        wait = min(60.0, max(0.1, float(os.environ.get('STTARK_OPEN_GIT_TIMEOUT') or GIT_WAIT)))
+    except ValueError:
+        wait = float(GIT_WAIT)
+    try:
+        r = subprocess.run(['git', '-C', cwd, 'rev-parse', '--show-toplevel', '--git-common-dir'], capture_output=True,
+                           text=True, errors='replace', timeout=wait, env=dict(os.environ, LC_ALL='C'))
+    except subprocess.TimeoutExpired:
+        raise Fail('git did not answer in %g s, so claude-open cannot tell which repo %s is in. Nothing was changed. '
+                   'Run the command again.' % (wait, cwd))
+    except OSError as e:
+        raise Fail('git cannot run (%s), so claude-open cannot tell which repo %s is in. Nothing was changed.' % (e, cwd))
+    out = r.stdout.split('\n')
+    if r.returncode == 0 and len(out) >= 2 and out[0].strip():
+        return os.path.realpath(out[0].strip()), (os.path.realpath(os.path.join(cwd, out[1].strip())) if out[1].strip() else '')
+    if 'not a git repository' in r.stderr:
+        return None
+    said = (r.stderr.strip().splitlines() or ['no answer'])[0][:100]
+    raise Fail('git could not tell which repo %s is in (%s). Nothing was changed.' % (cwd, said))
+
+
+def where_of(top, common):
+    """The Where of a repo: its name is the main folder's name (also in a worktree: its common git folder is <main>/.git),
+    for a git folder somewhere else foo.git the name foo."""
+    base = os.path.basename(common)
+    if base == '.git':   # the usual repo, and its worktrees: the common git folder is <main>/.git
+        name = os.path.basename(os.path.dirname(common))
+    elif common:         # a git folder somewhere else (foo.git): the repo is foo, in every worktree
+        name = base[:-4] if base.endswith('.git') and len(base) > 4 else base
+    else:
+        name = os.path.basename(top)
+    # what the first version called the repo (the main folder's name, else the top folder's)
+    legacy = os.path.basename(os.path.dirname(common)) if base == '.git' else os.path.basename(top)
+    return Where(name or 'General', top, common, legacy or 'General')
+
+
 def locate(cwd):
-    """The Where of a working folder."""
+    """The Where of a working folder. The repo is found by looking up from the folder for a `.git` (find_git); git is asked
+    only when none is found (ask_git): when it says the folder is in no repo, the folder is a plain folder."""
     if not isinstance(cwd, str) or not cwd or not os.path.isdir(cwd):
         raise Fail('no such folder: %s' % (cwd if isinstance(cwd, str) else '(none)'))
     cwd = os.path.realpath(cwd)
-    try:
-        r = subprocess.run(['git', '-C', cwd, 'rev-parse', '--show-toplevel', '--git-common-dir'],
-                           capture_output=True, text=True, timeout=5)
-        out = r.stdout.split('\n')
-        if r.returncode == 0 and len(out) >= 2 and out[0].strip():
-            top = os.path.realpath(out[0].strip())
-            common = os.path.realpath(os.path.join(cwd, out[1].strip())) if out[1].strip() else ''
-            base = os.path.basename(common)
-            if base == '.git':   # the usual repo, and its worktrees: the common git folder is <main>/.git
-                name = os.path.basename(os.path.dirname(common))
-            elif common:         # a git folder somewhere else (foo.git): the repo is foo, in every worktree
-                name = base[:-4] if base.endswith('.git') and len(base) > 4 else base
-            else:
-                name = os.path.basename(top)
-            # what the first version called the repo (the main folder's name, else the top folder's)
-            legacy = os.path.basename(os.path.dirname(common)) if base == '.git' else os.path.basename(top)
-            return Where(name or 'General', top, common, legacy or 'General')
-    except Exception:
-        pass
-    name = os.path.basename(cwd) or 'General'
-    return Where(name, cwd, '', name)
+    found = find_git(cwd) or ask_git(cwd)
+    if found is None:
+        name = os.path.basename(cwd) or 'General'
+        return Where(name, cwd, '', name)
+    return where_of(*found)
+
+
+def own_tops(where, tops):
+    """The top folders in `tops` that belong to this repo: the same common git folder (for a plain folder, the same
+    folder). Found by looking up for .git, so no git runs."""
+    mine = where.common or where.top
+    out = []
+    for t in tops if isinstance(tops, list) else []:
+        if not isinstance(t, str) or not os.path.isdir(t):
+            continue
+        found = find_git(t)
+        if ((found[1] if found else '') or os.path.realpath(t)) == mine:
+            out.append(t)
+    return out
 
 
 def migrate(where):
     """A data file of the first version, <name>.open.json (one file for every repo with that name), becomes this repo's
-    file, once: it is moved to the new name when the repo has no file yet."""
+    file, once: it is moved to the new name when the repo has no file yet. Its top folders are those of every repo that had
+    the name, so only this repo's stay (two clones with one name must not write each other's OPEN.md)."""
     old = os.path.join(STATES, safe(where.legacy) + '.open.json')
     if old == where.path or os.path.exists(where.path) or not os.path.isfile(old):
         return
@@ -201,6 +297,12 @@ def migrate(where):
             if os.path.exists(where.path) or not os.path.isfile(old):   # another process did it
                 return
             os.replace(old, where.path)
+            try:
+                d = load(where)
+                d['tops'] = own_tops(where, d.get('tops'))
+                save(where, d)
+            except (Fail, OSError):
+                pass   # a file that cannot be read stays as it is
         log('migrated %s to %s' % (os.path.basename(old), os.path.basename(where.path)))
     except OSError as e:
         log('error migrate %s: %s' % (os.path.basename(old), e))
@@ -520,7 +622,8 @@ def link_line(d, top, cwd):
 
 def phone_url(d, top):
     """(url, changed): one stable claude-link URL for this top folder's OPEN.md while "Links to files" is on. A new
-    one is made only when the token folder of the old one is gone."""
+    one is made only when the token folder of the old one is gone or no longer holds this file. The old token then
+    loses its keep mark, so the 30-day clean-up removes it, and no kept link is left that nothing uses."""
     if not kit_state().get('file_links'):
         return '', False
     try:
@@ -528,15 +631,18 @@ def phone_url(d, top):
         path = os.path.join(top, MD)
         url = d['urls'].get(top, '')
         parts = [p for p in urllib.parse.urlsplit(url).path.split('/') if p] if isinstance(url, str) else []
-        if len(parts) == 2:
-            held = os.path.join(fl.ROOT, parts[0], MD)
+        old = os.path.join(fl.ROOT, parts[0]) if len(parts) == 2 and TOKEN_RE.match(parts[0]) else ''
+        if old:
+            held = os.path.join(old, MD)
             if os.path.islink(held) and os.path.realpath(held) == os.path.realpath(path):
-                fl.keep_link(os.path.join(fl.ROOT, parts[0]))   # a link made by an older version lasts too
+                fl.keep_link(old)   # a link made by an older version lasts too
                 return url, False
         url = fl.make_link(path, keep=True)   # the clean-up of old links never removes it: a phone bookmark keeps working
         if not url:
             return '', False
         d['urls'][top] = url
+        if old:
+            fl.unkeep_link(old)
         return url, True
     except Exception as e:
         log('error phone link: %s %s' % (type(e).__name__, str(e)[:160]))

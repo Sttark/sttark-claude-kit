@@ -9,7 +9,8 @@ often on their phone, where a file path opens nothing. With "Links to files" on 
 Each link gets its own unguessable folder in Application Support (links/<token>/<name>, a link to the real
 file), so the server shows only what a session chose to share, and the link shows the file as it is now.
 Links older than 30 days are removed, except the link to an OPEN.md that claude-open made, which lasts while the file
-is there, so a bookmark on a phone keeps working. A .md file (that OPEN.md) is served as text, so a phone shows it.
+is there, so a bookmark on a phone keeps working. When claude-open makes a new link for that OPEN.md, the old link is
+not kept any more. A .md file (that OPEN.md) is served as text, so a phone shows it.
 
     file-links.py --serve               the server itself, run at login by the LaunchAgent com.sttark.claude-file-links
 """
@@ -40,6 +41,16 @@ def keep_link(folder):
     """Marks a token folder as a link to keep (best effort)."""
     try:
         open(os.path.join(folder, KEEP), 'a').close()
+    except OSError:
+        pass
+
+
+def unkeep_link(folder):
+    """Takes the keep mark off a token folder (best effort): the clean-up removes it with the other old links, 30 days
+    after the folder last changed (taking the mark off changes it). claude-open does this for the old link of an OPEN.md
+    when it makes a new one."""
+    try:
+        os.remove(os.path.join(folder, KEEP))
     except OSError:
         pass
 

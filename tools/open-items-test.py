@@ -536,6 +536,31 @@ try:
     fl.prune()
     check('a link that was just made lasts too: the clean-up keeps it though no later claude-open link marked it',
           bool(m2) and os.path.isdir(os.path.join(KIT, 'links', m2.group(2))) and get(m2.group(1))[1] == md(NEWL), (m2 and m2.group(1), os.listdir(os.path.join(KIT, 'links'))))
+    # a new token for an OPEN.md takes the keep marker off the old token, so the old one ages out like the others
+    SWAPL = repo('swaplink')
+    ask('A link whose token is replaced?', cwd=SWAPL)
+    m3 = re.search(r'\((http://[^)]+:8732/([A-Za-z0-9_-]+)/OPEN\.md)\)$', oi('link', cwd=SWAPL)[1])
+    old_dir = os.path.join(KIT, 'links', m3.group(2)) if m3 else os.path.join(KIT, 'links', '?')
+    other_md = os.path.join(tmp, 'another-file.md')
+    open(other_md, 'w').write('another file')
+    if m3 and os.path.islink(os.path.join(old_dir, 'OPEN.md')):   # the old token now points at another file that is there
+        os.remove(os.path.join(old_dir, 'OPEN.md'))
+        os.symlink(other_md, os.path.join(old_dir, 'OPEN.md'))
+    m4 = re.search(r'\((http://[^)]+:8732/([A-Za-z0-9_-]+)/OPEN\.md)\)$', oi('link', cwd=SWAPL)[1])
+    new_dir = os.path.join(KIT, 'links', m4.group(2)) if m4 else os.path.join(KIT, 'links', '?')
+    check('a link that no longer points at its OPEN.md gets a new token, which is kept', bool(m3) and bool(m4) and m3.group(2) != m4.group(2)
+          and os.path.exists(os.path.join(new_dir, '.keep')) and get(m4.group(1))[1] == md(SWAPL), (m3 and m3.group(1), m4 and m4.group(1)))
+    check('...and the old token loses its keep marker, so it ages out like the others', not os.path.exists(os.path.join(old_dir, '.keep')),
+          os.listdir(old_dir) if os.path.isdir(old_dir) else 'no old folder')
+    fl.prune()
+    check('...but the old folder is not removed at once: it is there until the 30 days are over, and so is the new one',
+          os.path.islink(os.path.join(old_dir, 'OPEN.md')) and os.path.isdir(new_dir), os.listdir(os.path.join(KIT, 'links')))
+    for d_ in (old_dir, new_dir):
+        if os.path.isdir(d_):
+            os.utime(d_, (old, old))
+    fl.prune()
+    check('...the clean-up removes the old token after 30 days and keeps the new one', not os.path.exists(old_dir) and os.path.isdir(new_dir),
+          os.listdir(os.path.join(KIT, 'links')))
     srv.shutdown()
 except Exception as e:   # no port, no Python 3.9 features: say it in the result
     check('the link server test ran', False, '%s: %s' % (type(e).__name__, e))
@@ -1005,6 +1030,168 @@ lp5 = legacy_file('migrating5', 'Old question that must not replace it?')
 rc, out, err = oi('show', cwd=MIG5)
 check('a repo that has its own file keeps it: a file of the first version is not moved over it',
       rc == 0 and 'Q1. Keep this one?' in out and 'Old question that must not replace it?' not in out and os.path.exists(lp5), (rc, out, os.listdir(STATES)))
+# The top folders in a file of the first version are the folders of every repo that had the name. The repo that moves the
+# file keeps only its own (and its worktrees'), so two clones with one name stop writing each other's OPEN.md.
+KX = repo(os.path.join('x', 'kit'), commit=True)
+KY = repo(os.path.join('y', 'kit'))
+KXW = os.path.join(tmp, 'x-kit-feature')
+git('worktree', 'add', '-q', '-b', 'kitfeat', KXW, cwd=KX)
+rp = os.path.realpath
+json.dump({'version': 1, 'repo': 'kit', 'counters': {'Q': 7}, 'updated': '2026-12-01 09:00:00', 'urls': {},
+           'tops': [rp(KX), rp(KXW), rp(KY), os.path.join(tmp, 'gone', 'kit')], 'items': [dict(OLDQ, text='Question of the first version?')]},
+          open(os.path.join(STATES, 'kit.open.json'), 'w'))
+Y_MD = '# Open items: kit\n\nThis file belongs to the clone in y.\n'
+open(os.path.join(KY, 'OPEN.md'), 'w').write(Y_MD)
+rc, out, err = oi('ask', 'First after the move, in x?', '--why', 'It is a clone.', '--rec', 'Yes.', cwd=KX)
+kit_files = dfiles('kit')
+kit_tops = [rp(t) for t in data('kit').get('tops', [])]
+check('two clones with one name: the moved file keeps only the top folders of the clone that moved it, and of its worktree',
+      rc == 0 and out == 'Q8' and len(kit_files) == 1 and kit_tops == [rp(KX), rp(KXW)], (rc, out, err, kit_tops))
+check('...so the other clone\'s OPEN.md is not overwritten', md(KY) == Y_MD, md(KY))
+check('...and the clone and its worktree both get the questions', 'Question of the first version?' in md(KX) and md(KX) == md(KXW)
+      and 'First after the move, in x?' in md(KXW))
+rc, out, err = oi('ask', 'First in y?', '--why', 'It is the other clone.', '--rec', 'Yes.', cwd=KY)
+check('...the other clone starts its own file: Q1, its OPEN.md lists only its own question, and x is not touched',
+      (rc, out) == (0, 'Q1') and len(dfiles('kit')) == 2 and 'First in y?' in md(KY) and 'Question of the first version?' not in md(KY)
+      and 'First in y?' not in md(KX), (rc, out, err, md(KY)[:200]))
+
+# ---- 20. the repo is found without git: a slow or failing git never changes the key ----
+# A `git` early on PATH notes each call in CALLS, runs a line of shell (a sleep, or a failure) and then the real git.
+REAL_GIT = shutil.which('git')
+FAKE = os.path.join(tmp, 'fakebin')
+CALLS = os.path.join(tmp, 'fake-git-calls.txt')
+os.makedirs(FAKE)
+
+
+def fake_git(line):
+    with open(os.path.join(FAKE, 'git'), 'w') as f:
+        f.write('#!/bin/sh\necho "$*" >> "%s"\n%s\n' % (CALLS, line))
+    os.chmod(os.path.join(FAKE, 'git'), 0o755)
+
+
+def fake_calls():
+    try:
+        return open(CALLS).read().splitlines()
+    except OSError:
+        return []
+
+
+SLOWENV = dict(ENV, PATH=FAKE + os.pathsep + os.environ.get('PATH', '/usr/bin:/bin'))
+fake_git('sleep 7\nexec "%s" "$@"' % REAL_GIT)
+SLOWR = repo('slowrepo', commit=True)
+SUBD = os.path.join(SLOWR, 'sub', 'deep')
+os.makedirs(SUBD)
+check('slow git, setup: the first question is made with the normal git', ask('Before the slow git?', cwd=SLOWR) == 'Q1')
+slow_keys = dfiles('slowrepo')
+rc, out, err = oi('ask', 'From the top, with a slow git?', '--why', 'Git needs 7 seconds.', '--rec', 'Wait.', cwd=SLOWR, env=SLOWENV)
+check('a slow git, from the top folder: the same data file and the next ID (Q2)', (rc, out) == (0, 'Q2') and dfiles('slowrepo') == slow_keys,
+      (rc, out, err, os.listdir(STATES)))
+rc, out, err = oi('ask', 'From a subfolder, with a slow git?', '--why', 'Git needs 7 seconds.', '--rec', 'Wait.', cwd=SUBD, env=SLOWENV)
+check('a slow git, from a subfolder: the same data file (Q3), and OPEN.md only at the top',
+      (rc, out) == (0, 'Q3') and dfiles('slowrepo') == slow_keys and 'From a subfolder, with a slow git?' in md(SLOWR)
+      and not os.path.exists(os.path.join(SLOWR, 'sub', 'OPEN.md')) and not os.path.exists(os.path.join(SUBD, 'OPEN.md')), (rc, out, err, os.listdir(STATES)))
+check('...and git lists no OPEN.md as a new file', git('status', '--porcelain', cwd=SLOWR).strip() == '', git('status', '--porcelain', cwd=SLOWR))
+rc, out, err = oi('link', cwd=SUBD, env=SLOWENV)
+check('a slow git: link from a subfolder counts every item and is relative to the subfolder',
+      rc == 0 and out.startswith('[Open items: 3 questions](../../OPEN.md)'), (rc, out, err))
+rc, out, err = oi('show', cwd=SUBD, env=SLOWENV)
+check('a slow git: show lists the same questions', rc == 0 and 'Q1. Before the slow git?' in out and 'Q3. From a subfolder, with a slow git?' in out, (rc, out))
+out = prompt('Q1: answered while git is slow', cwd=SLOWR, env=SLOWENV)
+check('a slow git: an answer in the chat closes the item in the same data, and is not dropped',
+      items('slowrepo').get('Q1', {}).get('answer') == 'answered while git is slow' and dfiles('slowrepo') == slow_keys
+      and context(out).startswith('The person answered Q1: answered while git is slow.'), (out, os.listdir(STATES)))
+out = prompt('Q2: answered from a subfolder', cwd=SUBD, env=SLOWENV)
+check('...also from a subfolder', items('slowrepo').get('Q2', {}).get('answer') == 'answered from a subfolder' and dfiles('slowrepo') == slow_keys, out)
+out = stop('Q3 is still open. Which do you want?\n\n[Open items: 1 question](OPEN.md)', cwd=SUBD, env=SLOWENV)
+check('a slow git: the Stop hook finds the repo\'s open question, so a reply that names it is not blocked', out is None, out)
+QSLOW = {'question': 'Asked with the tool, while git is slow?', 'options': [{'label': 'Yes (Recommended)'}, {'label': 'No'}]}
+ask_tool([QSLOW], {'answers': {}}, cwd=SUBD, env=SLOWENV, sid='slow1')
+check('a slow git: AskUserQuestion from a subfolder goes into the same data, and OPEN.md only at the top',
+      QSLOW['question'] in json.dumps(data('slowrepo')) and dfiles('slowrepo') == slow_keys and QSLOW['question'] in md(SLOWR)
+      and not os.path.exists(os.path.join(SUBD, 'OPEN.md')), (os.listdir(STATES), os.listdir(SUBD)))
+rc1, out1, _ = oi('ask', 'Separate git folder, slow git?', '--why', 'Git needs 7 seconds.', '--rec', 'Wait.', cwd=SEP, env=SLOWENV)
+rc2, out2, _ = oi('ask', 'Its worktree, slow git?', '--why', 'Git needs 7 seconds.', '--rec', 'Wait.', cwd=SEPWT, env=SLOWENV)
+check('a slow git: a repo with a separate git folder and its worktree still share one key (Q3, Q4)',
+      (rc1, out1, rc2, out2) == (0, 'Q3', 0, 'Q4') and len(dfiles('sepmain')) == 1 and not dfiles('sepmain-feature'), (out1, out2, os.listdir(STATES)))
+EQ = repo('eqrepo', commit=True)
+EQW = os.path.join(tmp, 'eqrepo-feature')
+git('worktree', 'add', '-q', '-b', 'eqfeat', EQW, cwd=EQ)
+rc1, out1, _ = oi('ask', 'Normal repo, slow git?', '--why', 'Git needs 7 seconds.', '--rec', 'Wait.', cwd=EQ, env=SLOWENV)
+rc2, out2, _ = oi('ask', 'Its worktree, slow git?', '--why', 'Git needs 7 seconds.', '--rec', 'Wait.', cwd=EQW, env=SLOWENV)
+check('a slow git: a normal repo and its worktree share one key (Q1, Q2)', (rc1, out1, rc2, out2) == (0, 'Q1', 0, 'Q2') and len(dfiles('eqrepo')) == 1
+      and not dfiles('eqrepo-feature'), (out1, out2, os.listdir(STATES)))
+# (daylog.py asks git itself, `rev-parse --show-toplevel`, to name the day log; claude-open asks for the common git folder too)
+check('claude-open never asked git: the repo was found by looking up from the folder for .git',
+      [c for c in fake_calls() if c.endswith('rev-parse --show-toplevel --git-common-dir')] == [], fake_calls())
+
+# the way up finds the same top folder and common git folder as git does
+spec = importlib.util.spec_from_file_location('open_items_under_test', OI)
+oim = importlib.util.module_from_spec(spec)
+os.environ.update(STTARK_KIT_DIR=KIT, STTARK_KIT_LOG=LOG)   # the module reads them when it loads: the copies, never the real ones
+try:
+    spec.loader.exec_module(oim)
+finally:
+    os.environ.pop('STTARK_KIT_DIR', None)
+    os.environ.pop('STTARK_KIT_LOG', None)
+NEST = os.path.join(EQ, 'inner')
+os.makedirs(NEST)
+git('init', '-q', cwd=NEST)
+LINKED = os.path.join(tmp, 'eqrepo-link')
+os.symlink(EQ, LINKED)
+for label, p in (('the top folder', EQ), ('a subfolder', SUBD), ('a worktree', EQW), ('a repo with a separate git folder', SEP),
+                 ('its worktree', SEPWT), ('a repo inside a repo', NEST), ('a path through a symbolic link', LINKED)):
+    says = git('rev-parse', '--show-toplevel', '--git-common-dir', cwd=p).split('\n')
+    want = (os.path.realpath(says[0]), os.path.realpath(os.path.join(p, says[1])))
+    try:
+        loc = oim.locate(p)
+        got = (loc.top, loc.common)
+    except Exception as e:
+        got = ('%s: %s' % (type(e).__name__, e), '')
+    check('the folder above with a .git gives the same top and common git folder as git: %s' % label, got == want, (got, want))
+PLAIN = os.path.join(tmp, 'a plain folder')
+os.makedirs(PLAIN)
+loc = oim.locate(PLAIN)
+check('a folder with no .git above it, where git says it is not a repo: a plain folder (no common git folder)',
+      (loc.top, loc.common, loc.name) == (os.path.realpath(PLAIN), '', 'a plain folder'), (loc.top, loc.common, loc.name))
+
+# git that is slow, missing or broken where no .git is found: nothing is written
+PSLOW = os.path.join(tmp, 'plain slow')
+os.makedirs(PSLOW)
+TIMEENV = dict(SLOWENV, STTARK_OPEN_GIT_TIMEOUT='1')
+fake_git('sleep 3\nexec "%s" "$@"' % REAL_GIT)
+files_before = sorted(os.listdir(STATES))
+n_calls = len(fake_calls())
+rc, out, err = oi('ask', 'Plain and slow?', '--why', 'Git needs 3 seconds.', '--rec', 'Wait.', cwd=PSLOW, env=TIMEENV)
+check('git does not answer in time where no .git is above: the command exits 1 with a clear message and writes nothing',
+      rc == 1 and out == '' and 'git did not answer' in err and 'Nothing was changed' in err and sorted(os.listdir(STATES)) == files_before
+      and not os.path.exists(os.path.join(PSLOW, 'OPEN.md')), (rc, out, err, sorted(os.listdir(STATES)) == files_before))
+check('...git was asked once, as the fallback', len(fake_calls()) == n_calls + 1, fake_calls()[n_calls:])
+for cmd_ in (('show',), ('link',), ('todo', 'A plain and slow action')):
+    rc, out, err = oi(*cmd_, cwd=PSLOW, env=TIMEENV)
+    check('...also for %s' % cmd_[0], rc == 1 and 'git did not answer' in err and sorted(os.listdir(STATES)) == files_before
+          and not os.path.exists(os.path.join(PSLOW, 'OPEN.md')), (rc, out, err))
+n_rcs, n_log = len(rcs), len(log())
+out = prompt('Q1: nobody can close this', cwd=PSLOW, env=TIMEENV)
+check('a hook where git does not answer: exit 0, nothing on the screen, nothing written, and a line in the log',
+      out is None and rcs[n_rcs:] == [0] and sorted(os.listdir(STATES)) == files_before
+      and any('open error prompt' in l and 'git did not answer' in l for l in log()[n_log:]), (out, rcs[n_rcs:], log()[n_log:]))
+ask_tool([{'question': 'Asked where git is slow?', 'options': []}], {'answers': {}}, cwd=PSLOW, env=TIMEENV, sid='slow2')
+check('...also AskUserQuestion: the question is not written to a second data file, and there is no OPEN.md',
+      sorted(os.listdir(STATES)) == files_before and not os.path.exists(os.path.join(PSLOW, 'OPEN.md')), (sorted(os.listdir(STATES)) == files_before, os.listdir(PSLOW)))
+out = stop('Is this fine?', cwd=PSLOW, env=TIMEENV)
+check('...and the Stop hook does not block on a repo it cannot find', out is None and set(rcs[n_rcs:]) == {0}, (out, rcs[n_rcs:]))
+fake_git('echo "fatal: detected dubious ownership in repository at \'%s\'" >&2\nexit 128' % PSLOW)
+rc, out, err = oi('todo', 'Plain and failing', cwd=PSLOW, env=SLOWENV)
+check('git fails in another way where no .git is above: the command exits 1, says what git said, and writes nothing',
+      rc == 1 and 'dubious ownership' in err and sorted(os.listdir(STATES)) == files_before and not os.path.exists(os.path.join(PSLOW, 'OPEN.md')), (rc, out, err))
+os.makedirs(os.path.join(tmp, 'emptybin'))
+rc, out, err = oi('todo', 'Plain and no git', cwd=PSLOW, env=dict(ENV, PATH=os.path.join(tmp, 'emptybin')))
+check('git cannot run at all where no .git is above: the command exits 1 and writes nothing',
+      rc == 1 and 'git' in err and sorted(os.listdir(STATES)) == files_before and not os.path.exists(os.path.join(PSLOW, 'OPEN.md')), (rc, out, err))
+os.remove(os.path.join(FAKE, 'git'))
+rc, out, err = oi('todo', 'Plain and fine', cwd=PSLOW)
+check('with the normal git again, the same folder is a plain folder: OPEN.md is made there',
+      rc == 0 and out == 'A1' and 'Plain and fine' in md(PSLOW) and len(dfiles('plain slow')) == 1, (rc, out, err))
 
 shutil.rmtree(tmp, ignore_errors=True)
 print('\n%d passed, %d failed' % (len(passed), len(failed)))
