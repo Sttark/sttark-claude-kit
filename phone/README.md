@@ -1,9 +1,9 @@
 # Kit on your phone: the server
 
 The web app at **kit.sttark.com**: a person's Sttark Claude Kit sessions on
-their phone. It is an Astro server with a SQLite database, run on the
-sttark-building Linode behind its own nginx site, which passes every path
-to it. The design is in `DESIGN.md` beside this file, and the messages
+their phone. It is an Astro server with a SQLite database, run on its own
+Linode, sttark-kit, behind nginx, which passes every path to it (The box,
+below). The design is in `DESIGN.md` beside this file, and the messages
 between the server, the Kit on each Mac and the phone pages are in
 `asyncapi.yaml` and `schema/`. It started at building.sttark.com/kit; the
 code serves either way, by `APP_ORIGIN` and `BASE_PATH` only (Environment,
@@ -178,7 +178,7 @@ passes `/` and, with the Upgrade headers, `/mac` and `/live` to it (under
 `BASE_PATH`, as they came), with `Host`, `X-Forwarded-Proto` and
 `X-Real-IP` (or `X-Forwarded-For`): the link page compares the browser's
 address with the Mac's, and an address it cannot know shows the code. The
-site is kit.sttark.com's own (Sttark/building ansible, "Kit on this box").
+site is kit.sttark.com's own, set up by `ansible/` (The box, below).
 A restart (`SIGTERM`) closes every socket with 1012 first, so each Kit and
 page connects again at once.
 

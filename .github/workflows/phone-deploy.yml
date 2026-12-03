@@ -1,15 +1,14 @@
-# Deploys Kit on your phone (the phone/ server) to https://kit.sttark.com, its
-# own nginx site on the sttark-building Linode, next to Building and HVAC. On
-# each push to main that changes the server, and by hand (Actions >
-# phone-deploy > Run workflow).
+# Deploys Kit on your phone (the phone/ server) to https://kit.sttark.com, on
+# its own Linode, sttark-kit. On each push to main that changes the server, and
+# by hand (Actions > phone-deploy > Run workflow).
 # Changes here never make a Mac release (release.yml builds only from the Mac app's files).
 #
 # The runner tests the server, copies in the licensed fonts from Sttark/sttark-docs,
 # builds it for the root of its site (an empty BASE_PATH), keeps only its
 # production modules, and packs server.mjs, dist/, package.json and
 # node_modules. It sends the pack and the VAULT_* secrets over SSH to the kit
-# user's forced command on the box, /usr/local/bin/kit-deploy (Sttark/building,
-# ansible roles/kit). Whatever this job asks for, the box runs that script and
+# user's forced command on the box, /usr/local/bin/kit-deploy (phone/ansible,
+# roles/kit). Whatever this job asks for, the box runs that script and
 # nothing else. It refuses a pack not built for the root, unpacks it to
 # releases/<sha>, writes the env file (mode 600), moves the current link,
 # restarts claude-kit, checks /healthz, and goes back to the last release when
@@ -20,14 +19,14 @@
 #
 # Until the box is set up, the repository variable KIT_DEPLOY_READY is not
 # 'true' and the job skips with a notice. It never fails for that: a failed run
-# on main emails its author. How the box gets ready: Sttark/building,
-# ansible/README.md, "Kit on this box".
+# on main emails its author. How the box gets ready: phone/README.md, "The
+# box".
 #
 # Secrets, in this repo's production environment (Settings > Environments >
 # production), which admits only main, so a workflow edited on a branch cannot
 # read them:
 #   DEPLOY_SSH_KEY              the key that can only run kit-deploy; its public
-#                               half is kit_deploy_keys in Sttark/building
+#                               half is kit_deploy_keys in phone/ansible
 #   VAULT_GOOGLE_CLIENT_ID      the shared Workspace sign-in client
 #   VAULT_GOOGLE_CLIENT_SECRET
 #   VAULT_ORG_SYNC_TOKEN        the Kit's own read-only Workrouter org-sync key
@@ -59,10 +58,11 @@ permissions:
   contents: read
 
 env:
-  # sttark-building, and its own host key, so a different box answering on
-  # this address is refused (the same line as hvac_automation's deploy).
-  DEPLOY_HOST: 45.33.102.173
-  DEPLOY_HOST_KEY: ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAINOnWYkEYeWDbLTJST67wb4dEBrC5xUfhjIvdssZiWzR
+  # sttark-kit, the Kit's own Linode, and its host key (the box's
+  # /etc/ssh/ssh_host_ed25519_key.pub, checked against ssh-keyscan), so a
+  # different box answering on this address is refused.
+  DEPLOY_HOST: 45.79.200.65
+  DEPLOY_HOST_KEY: ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIJq7cQSkgWgD5Iff4OOX59toGgxDh/gfiJiOAQ1SO/BV
   # Where people reach the Kit, and the path it is built for: empty, the root
   # of its own site. kit-deploy on the box refuses a pack built for a path.
   KIT_URL: https://kit.sttark.com
@@ -80,7 +80,7 @@ jobs:
           REF: ${{ github.ref }}
         run: |
           if [ "$READY" != true ]; then
-            echo "::notice title=Phone deploy skipped::$KIT_URL is not set up yet. When it is (Sttark/building ansible/README.md, \"Kit on this box\"), set the repository variable KIT_DEPLOY_READY to true."
+            echo "::notice title=Phone deploy skipped::$KIT_URL is not set up yet. When it is (phone/README.md, \"The box\"), set the repository variable KIT_DEPLOY_READY to true."
           else
             echo "::notice title=Phone deploy skipped::Only main deploys; this run is on $REF."
           fi
@@ -95,7 +95,7 @@ jobs:
         working-directory: phone
     steps:
       - uses: actions/checkout@v4
-      # The box runs Node 24 (Sttark/building roles/node); a native module
+      # The box runs Node 24 (phone/ansible, roles/base); a native module
       # built here must match it.
       - uses: actions/setup-node@v4
         with:
