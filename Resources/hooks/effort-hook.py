@@ -34,6 +34,8 @@ STTARK_KIT_DIR and STTARK_KIT_LOG point it at a test folder and log. STTARK_EFFO
 to any session: --set still writes Manual and the level, and logs.
 """
 import calendar, fcntl, glob, importlib.util, json, os, re, shlex, shutil, signal, subprocess, sys, time, uuid
+sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+import kit_env  # no API key or auth token reaches a claude call (kit_env.py)
 from contextlib import contextmanager
 
 LOG = os.environ.get('STTARK_KIT_LOG') or os.path.expanduser('~/Library/Logs/sttark-claude-kit.log')
@@ -400,9 +402,7 @@ def at_limit():
 def judge(ask, system=RULES):
     if at_limit():
         return None, AT_LIMIT
-    env = {k: v for k, v in os.environ.items()
-           if not k.startswith(('CLAUDE_CODE_', 'CLAUDECODE', 'CLAUDE_PID',
-                                'CLAUDE_EFFORT'))}
+    env = kit_env.clean_env(drop_prefixes=kit_env.SESSION_PREFIXES)
     env['EFFORT_JUDGE'] = '1'
     r = subprocess.run(
         [CLAUDE, '-p', '--model', model(), '--effort', 'low',

@@ -53,6 +53,8 @@ STTARK_CHECKIN_MODEL is a command that stands in for the Haiku call: the work on
 STTARK_KIT_LOG points the log at a test file, STTARK_CLAUDE_DIR the copies' records at a test ~/.claude.
 """
 import calendar, fcntl, importlib.util, json, os, re, subprocess, sys, time
+sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+import kit_env  # no API key or auth token reaches a claude call (kit_env.py)
 
 HERE = os.path.dirname(os.path.realpath(__file__))
 KIT = os.environ.get('STTARK_KIT_DIR') or os.path.expanduser('~/Library/Application Support/SttarkClaudeKit')
@@ -446,7 +448,7 @@ def summary(text, title='', names=()):
     """The note from Haiku (MODEL), or raises with why: RuntimeError when the call fails, Unusable when it answered
     twice and neither answer is a note (the first one again with why it was not). No tools, hooks off, run outside
     the session, as the Kit's other side calls; STTARK_CHECKIN_MODEL stands in for it in tests."""
-    env = {k: v for k, v in os.environ.items() if not k.startswith(('CLAUDE_CODE_', 'CLAUDECODE', 'CLAUDE_PID', 'CLAUDE_EFFORT'))}
+    env = kit_env.clean_env(drop_prefixes=kit_env.SESSION_PREFIXES)
     env['EFFORT_JUDGE'] = '1'
     if NO_MODEL and not STUB:
         raise RuntimeError('a test run of another part: no model call')

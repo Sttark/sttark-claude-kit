@@ -13,6 +13,8 @@ Every handle it sees on a named session is remembered, so new names follow your 
 same log as the effort checks, ~/Library/Logs/sttark-claude-kit.log.
 """
 import importlib.util, json, os, re, sys, time
+sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+import kit_env  # no API key or auth token reaches a claude call (kit_env.py)
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 spec = importlib.util.spec_from_file_location('effort', os.path.join(HERE, 'effort-hook.py'))
@@ -105,8 +107,7 @@ def ask_model(system, ask):
     import subprocess
     if effort.at_limit():
         return ''   # no name for now: nothing is spent at the usage limit
-    env = {k: v for k, v in os.environ.items()
-           if not k.startswith(('CLAUDE_CODE_', 'CLAUDECODE', 'CLAUDE_PID', 'CLAUDE_EFFORT'))}
+    env = kit_env.clean_env(drop_prefixes=kit_env.SESSION_PREFIXES)
     env['EFFORT_JUDGE'] = '1'
     r = subprocess.run([effort.CLAUDE, '-p', '--model', effort.model(), '--effort', 'low',
                         '--no-session-persistence', '--strict-mcp-config', '--tools', '',
