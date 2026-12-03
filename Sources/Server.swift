@@ -113,6 +113,12 @@ enum Server {
         return false
     }
 
+    /// The two variables no Claude run gets (the Kit uses the Claude Code sign-in, the company Max plan; a key would bill the
+    /// API). The server's shells are login shells, which read ~/.zshenv and ~/.zprofile, so a key exported there is
+    /// unset right before `claude` starts. Python side: `NO_KEYS` in Resources/hooks/kit_env.py.
+    static let noKeys = ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"]
+    static let unsetKeys = "unset \(noKeys.joined(separator: " "))"
+
     /// The LaunchAgent's command: `claude rc` in a screen (a terminal of its own, so no Terminal window is open), in
     /// the folder, always in bypass. On its own bypass changes nothing: the Claude app switches every session it starts
     /// on a server back to asking. "Bypass permissions for server sessions" is what actually turns it on.
@@ -124,7 +130,7 @@ enum Server {
     /// Pure, so tools/server-auto-test.swift tests it.
     static func command(folder: String, claude: String, screenrc: String, screen: String) -> String {
         let spawn = "\\$('\(claude)' remote-control --help 2>/dev/null | /usr/bin/grep -q -- --spawn && echo --spawn same-dir)"
-        return "exec /usr/bin/screen -c '\(screenrc)' -DmS \(screen) /bin/zsh -c \"cd '\(folder)' && exec '\(claude)' rc --permission-mode bypassPermissions \(spawn)\""
+        return "exec /usr/bin/screen -c '\(screenrc)' -DmS \(screen) /bin/zsh -c \"cd '\(folder)' && \(unsetKeys) && exec '\(claude)' rc --permission-mode bypassPermissions \(spawn)\""
     }
 
     /// The LaunchAgent the Kit writes for a server in `folder`. The marker in its environment reaches `claude rc`.

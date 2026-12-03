@@ -7,6 +7,8 @@ a temp Kit folder, log and HOME, and a stub `claude` that writes down the enviro
   (working-rules-hook.py), the effort judge (effort-hook.py), the name call (name-hook.py), the same-work call
   (same-work.py), the reply watch's check and Workrouter read (watch.py, wait.py), the check-in note (checkin.py),
   the usage scan's kind call (usage-scan.py) and the app rules refresh (app-rules-hook.py);
+- the long-running starts: the chat start_screen() runs through a login shell (`/bin/zsh -lc`) unsets both variables right
+  before `claude`, also when a fake profile in a temp HOME exports them; the command is run for real with a stub `claude`;
 - a guard: a hook that starts `claude -p` must use kit_env, so a caller added later cannot forget it;
 - the helper ships: build.sh copies Resources whole, and a hook finds kit_env.py next to itself when a link starts it.
 Run from the repo root: /usr/bin/python3 tools/kit-env-test.py"""
@@ -151,6 +153,45 @@ os.environ['CLAUDE_CODE_SESSION_ID'] = 'abc'
 clean('working-rules-hook.py ask() with a session variable set', lambda: w.ask('The press job is on the schedule. Open it.'))
 check('...and the stub saw no CLAUDE_CODE_SESSION_ID', all('CLAUDE_CODE_SESSION' not in l for l in seen()), seen())
 del os.environ['CLAUDE_CODE_SESSION_ID']
+
+# the long-running start: start_screen() goes through a login shell, which reads ~/.zshenv and ~/.zprofile, so a key
+# exported there must be unset right before claude. A fake profile in the temp HOME exports both keys; the stub
+# `claude` writes down what it gets. The screen itself is not started: subprocess.run is a stand-in that runs the
+# same zsh -lc command with the same env, but without screen.
+for prof in ('.zshenv', '.zprofile', '.zlogin'):
+    with open(os.path.join(HOME, prof), 'w') as f:
+        f.write('export ANTHROPIC_API_KEY=profile-key ANTHROPIC_AUTH_TOKEN=profile-token ANTHROPIC_BASE_URL=%s\n' % BASE)
+CHAT_SEEN = os.path.join(tmp, 'chat-sees.txt')
+CHAT = os.path.join(tmp, 'chat-claude')
+with open(CHAT, 'w') as f:
+    f.write('#!/bin/sh\nenv | grep -E "^ANTHROPIC_" | sort | tr "\\n" " " > "%s"\n' % CHAT_SEEN)
+os.chmod(CHAT, 0o755)
+os.environ['STTARK_CHAT_CLAUDE'] = CHAT
+os.environ['STTARK_CLAUDE_JSON'] = os.path.join(tmp, 'claude.json')
+ef = load('effort-hook.py')
+ef.quit_screen = lambda name: None
+real_run, calls = ef.subprocess.run, []
+
+
+def fake_screen(argv, **kw):
+    calls.append(argv)
+    shell = argv[argv.index('/bin/zsh'):]
+    return real_run(shell, **dict(kw, env=dict(kw['env'], PATH='/usr/bin:/bin:/usr/sbin:/sbin')))
+
+
+ef.subprocess.run = fake_screen
+try:
+    ef.start_screen('zzzzzzzz-0000', HOME)
+finally:
+    ef.subprocess.run = real_run
+cmd = calls[0][-1] if calls else ''
+check('start_screen() still uses a login shell (/bin/zsh -lc) for PATH and the rest', calls and calls[0][-3:-1] == ['/bin/zsh', '-lc'], calls)
+unset = 'unset ' + ' '.join(kit_env.NO_KEYS)
+check('start_screen(): the command unsets both variables right before exec claude',
+      (unset + ' && exec ') in cmd and cmd.index(unset) < cmd.index('exec '), cmd)
+got = open(CHAT_SEEN).read() if os.path.exists(CHAT_SEEN) else None
+check('start_screen(): claude gets no key and no token from a profile that exports them, and the base URL stays',
+      got is not None and 'ANTHROPIC_API_KEY' not in got and 'ANTHROPIC_AUTH_TOKEN' not in got and 'ANTHROPIC_BASE_URL=' + BASE in got, got)
 
 # a guard: a hook that starts `claude -p` must use kit_env (the call's env=), so a new caller cannot forget it
 callers = []

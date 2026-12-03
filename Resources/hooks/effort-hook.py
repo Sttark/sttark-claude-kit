@@ -1615,8 +1615,10 @@ def start_screen(cid, cwd, model='', first='', effort=''):
     Terminal window: the one way the Kit starts a chat by itself (start_alone() here, migrate.py, and wait.py's
     bring_back()). In its folder `cwd` (the home folder when that is gone), which trust_folder() marks trusted
     first, and in a clean environment, so nothing from the app or a Claude session leaks in (that turns transcript
-    saving off). Its first turn waits for Claude's connectors (connector_hold()). A screen of the same name that
-    still runs is quit first, so the chat runs in one copy.
+    saving off). The shell is a login shell (PATH and the person's setup), so the command unsets ANTHROPIC_API_KEY
+    and ANTHROPIC_AUTH_TOKEN (kit_env.NO_KEYS) right before claude: a profile may export them. Its first turn
+    waits for Claude's connectors (connector_hold()). A screen of the same name that still runs is quit first, so
+    the chat runs in one copy.
     `model`: the model it ran on, for a chat the server never ran. `first`: a file whose text is its first message.
     `effort`: the level its first turn runs at (wait.py bring_back() picks it for the prompt it types in, so the
     effort hook need send no change through the server: see typed_waits()).
@@ -1629,7 +1631,8 @@ def start_screen(cid, cwd, model='', first='', effort=''):
     env = {'HOME': home, 'USER': os.environ.get('USER', ''), 'LOGNAME': os.environ.get('USER', ''),
            'SHELL': '/bin/zsh', 'TERM': 'xterm-256color', 'LANG': 'en_US.UTF-8',
            'PATH': f'{home}/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin'}
-    cmd = (f'cd {shlex.quote(folder)} && exec {shlex.quote(claude)} --resume {shlex.quote(cid)} --remote-control '
+    # a login shell reads ~/.zshenv and ~/.zprofile: a key exported there is unset right before claude starts
+    cmd = (f'cd {shlex.quote(folder)} && unset {" ".join(kit_env.NO_KEYS)} && exec {shlex.quote(claude)} --resume {shlex.quote(cid)} --remote-control '
            f'--permission-mode bypassPermissions --settings {shlex.quote(connector_hold())}'
            + (f' --model {shlex.quote(model)}' if re.fullmatch(r'[\w.\[\]-]+', model or '') else '')
            + (f' --effort {effort}' if effort in LEVELS else '')
