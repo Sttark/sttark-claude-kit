@@ -303,7 +303,7 @@ enum ChromeWindow {
 /// "Links to files": a small web server on this Mac, run at login by a LaunchAgent, and the claude-link command
 /// that turns a file a session made into a link to it. Off until the person turns it on (the Kit never does it, see
 /// KitDefaults): a session gives a file as a Markdown link, or sends it as a file card (SendUserFile). This is the
-/// way left for a session that has no SendUserFile, and for the phone link of the open items file.
+/// way left for a session that has no SendUserFile.
 enum FileLinks {
     static let label = "com.sttark.claude-file-links"
     static var plist: URL {
