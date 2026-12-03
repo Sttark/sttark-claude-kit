@@ -691,7 +691,7 @@ enum Sample {
     static var facts: MenuFacts {
         var f = MenuFacts(version: "1.140", serverInstalled: true,
                           serverFolder: FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("src").path,
-                          bypass: true, chromeApprover: true, chromeWindow: true, fileLinks: true, names: true, profile: true,
+                          bypass: true, chromeApprover: true, chromeWindow: true, fileLinks: false, names: true, profile: true,
                           profileLast: "10:45 AM, no change", workingRules: true)
         f.reach = Reach.Settings(ways: ["chat"], email: "name@sttark.com", phone: "", chat: "https://chat.googleapis.com/v1/spaces/sample")
         f.whatsNew = 3

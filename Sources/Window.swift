@@ -2108,7 +2108,7 @@ struct SettingsPage: View {
                 }
             }
             Hairline()
-            toggle("Links to files", "A link instead of a file path, on this Mac or your phone.", f.fileLinks) { c?.toggleFileLinks() }
+            toggle("Links to files", "A web link to a file, for a session that cannot send a file card.", f.fileLinks) { c?.toggleFileLinks() }
         }
     }
 

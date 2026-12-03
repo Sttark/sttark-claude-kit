@@ -121,10 +121,15 @@ BROWSER_RULE = ("Browser rule from Sttark Claude Kit: when you need the person's
                 "to use claude-window too. Only the person can allow Claude in Chrome for a session: they ask for it "
                 "by name in a message (for example \"use Claude in Chrome\").")
 
-FILE_RULE = ("Files from Sttark Claude Kit: when you give the person a file on this Mac (a picture, page, PDF, "
-             "spreadsheet, anything they'd open), run claude-link <path> and give them the link it prints, as a "
-             "clickable link. Never give a bare file path: they read replies in the Claude app, often on their "
-             "phone, where a path opens nothing.")
+# How a session gives the person a file. Every prompt carries it. A file in the session's folders is a Markdown link
+# that the Claude app's file pane opens; any other file, or a reader on a phone, gets a file card (SendUserFile). The
+# claude-link command and its network address (file-links.py) come last, and only while the link server is on.
+FILE_RULE = ("Files from Sttark Claude Kit: do not give a file path alone. Use a Markdown link for a file in the "
+             "working directory or in an added folder. Make the path start from the working directory, for example "
+             "[README.md:39](README.md:39). The Claude app opens it. Use the SendUserFile tool instead for a file in "
+             "any other place, or when the person can read on a phone. It shows a file card on the Mac and on the phone.")
+FILE_LINK_RULE = (" If SendUserFile is not in this session, run claude-link <path> and give the link it prints. "
+                  "The person turned on the link server.")
 
 
 def log(line):
@@ -3040,8 +3045,10 @@ def main():
     event = data.get('hook_event_name', 'UserPromptSubmit')
     sid = session_id(data.get('transcript_path'))
     if event == 'UserPromptSubmit':
-        # "Claude window in Chrome" and "Links to files" are on: tell Claude, so no one has to add this to their instructions
-        rules = [r for key, r in (('claude_window', BROWSER_RULE), ('file_links', FILE_RULE)) if peek().get(key)]
+        # The file rule goes with every prompt; claude-link joins it while "Links to files" is on. The browser rule goes
+        # while "Claude window in Chrome" is on. So no one has to add these to their instructions
+        rules = [r for key, r in (('claude_window', BROWSER_RULE),) if peek().get(key)]
+        rules.append(FILE_RULE + (FILE_LINK_RULE if peek().get('file_links') else ''))
         if sid and pending_stopped(sid):  # work the Kit ended in this session: it hears once which, to resume it
             rules += take_stopped(sid, 'with its next prompt')
         if sid and pending_replied(sid):  # the person replied themselves where it watches: it hears once, no alert

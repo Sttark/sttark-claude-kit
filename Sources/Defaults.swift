@@ -6,6 +6,10 @@ import AppKit
 /// again clears the record. A switch that was off before this came in counts as never chosen, so people who had
 /// it off get it once, with one notice that says what came on and where to turn it off.
 ///
+/// "Links to files" (the link server) is the one switch the Kit never turns on: sessions give a file as a Markdown
+/// link or a file card (SendUserFile), so the server and claude-link wait until the person turns them on. One that is
+/// on stays on, and one that is off stays off.
+///
 /// Claude Code's own phone notice settings (install-hooks.py --defaults) need no record: a value the person set,
 /// true or false, is never changed; only a missing one is set.
 ///
@@ -35,7 +39,7 @@ enum KitDefaults {
 
     /// What should come on now: off, and never turned off by hand. The sync also needs the Claude app's sign-in.
     static func due(on: [String: Bool], claudeAppSignedIn: Bool) -> [String] {
-        ["names", "profile", "fileLinks", "bypass", "chrome"].filter { id in
+        ["names", "profile", "bypass", "chrome"].filter { id in
             on[id] == false && !turnedOff(id) && (id != "profile" || claudeAppSignedIn)
         }
     }
@@ -49,7 +53,7 @@ enum KitDefaults {
             note("defaults: \(push)")
             came.append("Phone notices from Claude Code")
         }
-        let ids = due(on: ["names": Names.on, "profile": ProfileSync.on, "fileLinks": FileLinks.on,
+        let ids = due(on: ["names": Names.on, "profile": ProfileSync.on,
                            "bypass": Bypass.on, "chrome": ChromeApprover.on],
                       claudeAppSignedIn: ProfileSync.claudeAppSignedIn)
         let bypassParts = applyBypassSettings()
@@ -57,7 +61,6 @@ enum KitDefaults {
         for id in ids where id != "profile" {
             if test { note("defaults: would turn on \(id) (test)"); continue }
             if id == "names" { Names.set(true) }
-            if id == "fileLinks" { FileLinks.set(true) }
             if id == "bypass" { Bypass.set(true) }
             if id == "chrome" { ChromeApprover.start() }
             came.append(id == "chrome" ? names[id]! + " (allow SttarkChromeApprover in System Settings > Privacy & Security > Accessibility)"
