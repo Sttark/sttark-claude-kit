@@ -19,8 +19,8 @@ The cache is ste-note-cache.json in the Kit's folder: the sha256 of the exact te
 Haiku gave. The same text (an undo, a copy under another name) never calls Haiku twice: it tells the saved answer
 again. At most CACHE_MAX answers; the oldest go first.
 
-No key reaches the call: ANTHROPIC_API_KEY and ANTHROPIC_AUTH_TOKEN are taken out of the environment while ask()
-runs (ask() passes the rest of the environment on), so the check uses the Claude Code sign-in and never an API key.
+No key reaches the call: ask() in working-rules-hook.py takes ANTHROPIC_API_KEY and ANTHROPIC_AUTH_TOKEN out of the
+environment of every call, so the check uses the Claude Code sign-in and never an API key. This hook does not do it twice.
 No switch: it is in with the Kit's other hooks, and it acts only on a note in a repo with tools/whats-new.py. Its
 first lines read the call and leave, so other files cost almost nothing.
 
@@ -36,7 +36,6 @@ CACHE = os.path.join(KIT, 'ste-note-cache.json')
 CACHE_MAX = 200     # answers the cache keeps
 TOOLS = ('Write', 'Edit', 'MultiEdit')
 TIMEOUT = 30        # seconds the call may take: the session waits for this hook; the hook entry allows 40
-KEYS = ('ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN')   # never passed to the call
 MAX_ANSWER = 1200   # characters: a longer answer is not the list the check asks for
 MAX_ITEMS = 8
 
@@ -96,17 +95,15 @@ def timeout():
 
 
 @contextlib.contextmanager
-def plain_call(m):
-    """For the call to Haiku: no API key or auth token in the environment, this hook's time limit, and no second look
-    at the usage limit (the hook looked just before). Put back after it."""
-    kept = {k: os.environ.pop(k) for k in KEYS if k in os.environ}
+def limited_call(m):
+    """For the call to Haiku: this hook's time limit, and no second look at the usage limit (the hook looked just
+    before). Put back after it."""
     held_timeout, held_at_limit = m.TIMEOUT, m.at_limit
     m.TIMEOUT, m.at_limit = timeout(), lambda *a, **k: False
     try:
         yield
     finally:
         m.TIMEOUT, m.at_limit = held_timeout, held_at_limit
-        os.environ.update(kept)
 
 
 def cache_read():
@@ -194,7 +191,7 @@ def check(data):
             log('%s not checked, the session waits at its usage limit' % label)
             return None
         t0 = time.time()
-        with plain_call(m):
+        with limited_call(m):
             answer = m.ask(text, full or None, transcript)
         secs = time.time() - t0
         if not answer or not answer.strip():

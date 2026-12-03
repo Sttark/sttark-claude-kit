@@ -4,7 +4,7 @@ a temporary Kit folder and log. Claude Code shows a session at most 10,000 chara
 it shows only the first 2,000, and every rule after them is lost. build.sh runs this test, so a release whose rules
 need more parts than install-hooks.py adds, or a part over SIZE, does not build.
 Run: /usr/bin/python3 tools/working-rules-test.py"""
-import importlib.util, json, os, subprocess, sys, tempfile
+import importlib.util, json, os, shutil, subprocess, sys, tempfile
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 HOOK = os.path.join(ROOT, 'Resources/hooks/working-rules-hook.py')
@@ -119,6 +119,77 @@ for rel in ('Resources/skills/validation-and-evidence/SKILL.md', 'Resources/skil
     lines = open(os.path.join(ROOT, rel), encoding='utf-8').read().splitlines()
     bare = [l.strip()[:100] for i, l in enumerate(lines) if 'asks table' in l.lower() and 'OPEN.md' not in ' '.join(lines[i:i + 2])]
     check('%s: each mention of the asks table also names OPEN.md (the rule with Orchestrator on)' % rel, not bare, bare)
+
+
+# The call to Haiku never gets an API key or an auth token: the Kit uses the Claude Code sign-in, and nothing may use a key.
+# ask() takes ANTHROPIC_API_KEY and ANTHROPIC_AUTH_TOKEN out of the environment of the call, for every caller: the reply check
+# (check(), the Stop hook), `whats-new.py ste` (by hand) and the What's new STE hook. A stub `claude` writes down what it sees.
+# The other ANTHROPIC_* variables (here the base URL) still go through. No model call: only the stub runs.
+SEEN = os.path.join(tmp, 'stub-sees.log')
+STUB = os.path.join(tmp, 'stub-claude')
+with open(STUB, 'w') as f:
+    f.write('#!/bin/sh\necho "key=${ANTHROPIC_API_KEY:-none} token=${ANTHROPIC_AUTH_TOKEN:-none} base=${ANTHROPIC_BASE_URL:-none}"'
+            ' >> "$STUB_SEEN"\necho OK\n')
+os.chmod(STUB, 0o755)
+USAGE = os.path.join(tmp, 'usage.json')
+json.dump({'extra_usage': {'is_enabled': False}, 'limits': []}, open(USAGE, 'w'))   # stands in for the usage read
+FAKE = {'ANTHROPIC_API_KEY': 'sk-ant-test-not-a-real-key', 'ANTHROPIC_AUTH_TOKEN': 'test-not-a-real-token',
+        'ANTHROPIC_BASE_URL': 'http://localhost:9', 'STUB_SEEN': SEEN, 'STTARK_LIMIT_TEST': USAGE}
+CLEAN = 'key=none token=none base=http://localhost:9'
+
+
+def seen():
+    try:
+        return open(SEEN).read().splitlines()
+    except OSError:
+        return []
+
+
+def fresh():
+    try:
+        os.remove(SEEN)
+    except OSError:
+        pass
+
+
+held = {k: os.environ.get(k) for k in FAKE}
+os.environ.update(FAKE)
+w.CLAUDE = STUB   # a call that was not stubbed would run the real Claude Code
+try:
+    fresh()
+    answer = w.ask('The press job is on the schedule. The due day is shown in red.')
+    check('ask(): the call gets no API key and no auth token, and the base URL still goes through',
+          answer == 'OK' and seen() == [CLEAN], (answer, seen()))
+    check('ask(): they are back in this process after the call',
+          os.environ['ANTHROPIC_API_KEY'] == FAKE['ANTHROPIC_API_KEY'] and os.environ['ANTHROPIC_AUTH_TOKEN'] == FAKE['ANTHROPIC_AUTH_TOKEN'])
+
+    fresh()
+    transcript = os.path.join(tmp, 'reply.jsonl')
+    with open(transcript, 'w') as f:
+        f.write(json.dumps({'type': 'user', 'message': {'role': 'user', 'content': 'go'}}) + '\n')
+        f.write(json.dumps({'type': 'assistant', 'message': {'role': 'assistant', 'content': [
+            {'type': 'text', 'text': 'The press job is on the schedule. The due day is shown in red. Open the schedule to see it.'}]}}) + '\n')
+    w.check({'session_id': 'abcd1234-0000-0000-0000-000000000000', 'transcript_path': transcript})
+    check('the reply check (check(), the Stop hook): the call gets no API key and no auth token', seen() == [CLEAN], seen())
+
+    fresh()
+    home = os.path.join(tmp, 'home-with-stub')
+    os.makedirs(os.path.join(home, '.local', 'bin'))
+    shutil.copy(STUB, os.path.join(home, '.local', 'bin', 'claude'))   # the Kit looks for Claude Code under HOME
+    note = os.path.join(tmp, 'press-schedule.md')
+    with open(note, 'w') as f:
+        f.write('# Press jobs show on the schedule\n\n**Icon:** calendar\n\n**Kind:** New\n\n'
+                'Each press job now shows its due day.\n\n- Open **Schedule** in the menu.\n- A late job shows in red.\n')
+    r = subprocess.run(['/usr/bin/python3', os.path.join(ROOT, 'tools', 'whats-new.py'), 'ste', note], capture_output=True, text=True,
+                       env=dict(os.environ, HOME=home), stdin=subprocess.DEVNULL)
+    check('whats-new.py ste (by hand): the call gets no API key and no auth token',
+          r.returncode == 0 and r.stdout.strip() == 'OK' and seen() == [CLEAN], (r.returncode, r.stdout, r.stderr[-300:], seen()))
+finally:
+    for k, v in held.items():
+        if v is None:
+            os.environ.pop(k, None)
+        else:
+            os.environ[k] = v
 
 
 print('ok' if not fails else '%d failed' % len(fails))

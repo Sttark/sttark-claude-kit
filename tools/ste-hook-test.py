@@ -112,8 +112,7 @@ class Stub:
         self.calls, self.answer, self.raises, self.held, self.TIMEOUT = [], 'OK', None, False, 45
 
     def ask(self, text, sid=None, transcript=None):
-        self.calls.append({'text': text, 'sid': sid, 'key': os.environ.get('ANTHROPIC_API_KEY'),
-                           'token': os.environ.get('ANTHROPIC_AUTH_TOKEN'), 'timeout': self.TIMEOUT})
+        self.calls.append({'text': text, 'sid': sid, 'timeout': self.TIMEOUT})
         if self.raises:
             raise self.raises
         return self.answer
@@ -336,16 +335,12 @@ for what, saved in (('a long answer', {'answer': 'word: x\n' * 400}), ('an empty
     check('a saved entry with %s is not used: one call, and the answer comes' % what,
           len(stub.calls) == 1 and context(out) == SLUGLINE + ': passed.', (len(stub.calls), out))
 
-# keys: the Haiku call never gets the API key or the auth token, and they are back after it
+# keys: ask() in working-rules-hook.py takes them out of every call (tools/working-rules-test.py tests that); the second half of
+# this test checks it through this hook, with a stub `claude`. This hook leaves the environment as it is.
 reset()
 run(NOTE)
-check('ANTHROPIC_API_KEY and ANTHROPIC_AUTH_TOKEN are not in the environment of the call',
-      stub.calls != [] and call0('key') is None and call0('token') is None, stub.calls)
-check('...and they are back after it', os.environ.get('ANTHROPIC_API_KEY') == KEY and os.environ.get('ANTHROPIC_AUTH_TOKEN') == TOKEN)
-reset()
-stub.raises = RuntimeError('x')
-run(NOTE)
-check('...also after a failed call', os.environ.get('ANTHROPIC_API_KEY') == KEY and os.environ.get('ANTHROPIC_AUTH_TOKEN') == TOKEN)
+check('the hook leaves ANTHROPIC_API_KEY and ANTHROPIC_AUTH_TOKEN as they are in its own process',
+      os.environ.get('ANTHROPIC_API_KEY') == KEY and os.environ.get('ANTHROPIC_AUTH_TOKEN') == TOKEN)
 
 # the time the call may take (the session waits for this hook): 30 seconds, STTARK_STE_TIMEOUT for tests
 reset()
@@ -376,7 +371,6 @@ with open(STUB, 'w') as f:
     f.write('#!/bin/sh\n'
             'echo "args: $*" >> "$STUB_CALLS"\n'
             'echo "env: key=${ANTHROPIC_API_KEY:-none} token=${ANTHROPIC_AUTH_TOKEN:-none} judge=${STE_JUDGE:-none}" >> "$STUB_CALLS"\n'
-            'cat > /dev/null\n'
             '[ -n "$STUB_SLEEP" ] && exec sleep "$STUB_SLEEP"\n'
             'cat "$STUB_ANSWER"\n'
             'exit "${STUB_EXIT:-0}"\n')
@@ -420,7 +414,7 @@ check('as Claude Code runs it: exit 0 and one JSON answer on stdout', r.returnco
       and json.loads(r.stdout)['hookSpecificOutput']['additionalContext'] == SLUGLINE + ': passed.', (r.returncode, r.stdout, r.stderr))
 check('...with one call to Claude Code, in the shape the Kit\'s other checks use (Haiku, hooks off)',
       calls() == 1 and '--model haiku' in calls_text() and '"disableAllHooks":true' in calls_text(), calls_text())
-check('...and the API key and the auth token (set in its environment) did not reach it',
+check('...and the API key and the auth token (set in the hook\'s environment) did not reach it, through the real ask()',
       'env: key=none token=none judge=1' in calls_text(), calls_text())
 r2 = hook(payload(NOTE2))
 check('the same edit again: the same answer, and no second call', calls() == 1 and r2.stdout == r.stdout, (calls(), r2.stdout))
@@ -466,12 +460,12 @@ check('no Claude Code: exit 0, no output, no error shown, one log line',
 # whats-new.py ste, by hand, still works (now through ste_text)
 fresh()
 r = subprocess.run(['/usr/bin/python3', os.path.join(KITREPO, 'tools', 'whats-new.py'), 'ste', NOTE2], capture_output=True,
-                   text=True, env=dict(os.environ, HOME=HOME_STUB, STUB_CALLS=CALLS, STUB_ANSWER=ANSWER), timeout=60)
+                   text=True, env=dict(os.environ, HOME=HOME_STUB, STUB_CALLS=CALLS, STUB_ANSWER=ANSWER), stdin=subprocess.DEVNULL, timeout=60)
 check('whats-new.py ste by hand: prints OK and exits 0 on OK', r.returncode == 0 and r.stdout.strip() == 'OK' and calls() == 1,
       (r.returncode, r.stdout, r.stderr))
 open(ANSWER, 'w').write('utilize: use\n')
 r = subprocess.run(['/usr/bin/python3', os.path.join(KITREPO, 'tools', 'whats-new.py'), 'ste', NOTE2], capture_output=True,
-                   text=True, env=dict(os.environ, HOME=HOME_STUB, STUB_CALLS=CALLS, STUB_ANSWER=ANSWER), timeout=60)
+                   text=True, env=dict(os.environ, HOME=HOME_STUB, STUB_CALLS=CALLS, STUB_ANSWER=ANSWER), stdin=subprocess.DEVNULL, timeout=60)
 check('whats-new.py ste by hand: prints the findings and exits 1', r.returncode == 1 and r.stdout.strip() == 'utilize: use',
       (r.returncode, r.stdout, r.stderr))
 
