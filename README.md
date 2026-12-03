@@ -36,21 +36,31 @@ The Kit sets your Mac up the way Sttark works with Claude: most of it is on from
 
 It only works on sessions that run through **Remote Control**: the ones you start from the Claude app, on your phone or any computer, on a Mac that runs a `claude rc` server, and sessions that connect to Remote Control when they start (a terminal session, or a desktop app session on **This computer**). Effort can't be changed from outside any other kind of session. The Kit sets both up by itself: see [Start sessions from the Claude app](#start-sessions-from-the-claude-app).
 
-## Orchestrator branch compared with main
-
-This part is for the test branch. Remove it when the branch goes to `main`.
+## Orchestrator mode: what it adds and why
 
 What the `orchestrator` branch has that `main` does not:
 
-- The **Orchestrator** switch adds skills and named agents. One main agent gives them the work and checks it ([Orchestrator](#orchestrator)).
+- The **Orchestrator** switch adds skills and named agents. One main agent gives them the work and checks it ([Orchestrator](#orchestrator)). The Kit installs these agents:
+  - `implementer` builds one task, runs the given tests and returns a diff summary.
+  - `validator` checks finished work. It re-runs the tests and reports pass or fail for each criterion.
+  - `researcher` finds facts for one question and cites the file or the page.
+  - `visual-check` looks at screenshots and returns a short text verdict.
+  - `ops` does the git, `gh` and ticket chores that a brief lists. It never merges.
+  - `change-summary` reads a push to `main` or a merge and writes a short plain summary.
+  - `specialist` runs one named skill that no other specialist covers.
+  - `asana-update-specialist` runs the `asana-sync` skill.
+  - `bom-specialist` checks a BOM folder against its rules.
+  - `hvac-specialist` makes an HVAC load spec.
+  - `onshape-cleanup-specialist` plans and does an Onshape cleanup.
+  - `strategy-specialist` reconciles strategy documents.
+  - `supplier-specialist` finds and compares suppliers.
 - While the switch is on, its working rules take the place of four Kit rules ([Sttark working rules](#sttark-working-rules)).
-- A `validator` agent checks the work, and only its verdict comes back to the chat ([Orchestrator](#orchestrator)).
-- An inline guard stops the main agent from doing a worker's job. A parallel reminder asks it to run more agents ([Orchestrator](#orchestrator), items 35 and 42 in [How it works](#how-it-works)).
-- `OPEN.md` holds each session's open questions and the tasks only you can do, and `claude-open` changes them ([Orchestrator](#orchestrator), item 44).
+- An inline guard stops the main agent from doing a worker's job. A parallel reminder asks it to start an agent for each task that does not wait on another ([Orchestrator](#orchestrator), items 35 and 42 in [How it works](#how-it-works)). This keeps the main chat free for your direction and decisions. Tasks that do not depend on each other finish sooner. Each agent keeps its own context, so the main session uses fewer tokens.
+- `OPEN.md` holds each session's open questions and the tasks only you can do, and `claude-open` changes them ([Orchestrator](#orchestrator), item 44). Open questions and actions do not get lost in the chat. The AI does not spend tokens to print the same long table of asks on each turn.
 - The day log, with `claude-daylog`, records each verdict and decision, and Asana sync reads it ([Orchestrator](#orchestrator), item 38).
 - Each session start restores the saved state, the open items and the findings. Hooks save what agents found ([Orchestrator](#orchestrator), item 41).
-- The **Production guard** switch stops a push to `main` and a merge until you approve. The `change-summary` agent writes the summary first ([Orchestrator](#orchestrator), item 40).
-- The secret scan reads every `git push` for keys, tokens and secret files. It has no switch ([Orchestrator](#orchestrator), item 43).
+- The **Production guard** switch is optional. It is in Settings, under **Orchestrator**, and it is on until you turn it off. While it is on, a push to `main` and a merge wait until you approve. You review what goes to `main` before it goes. The `change-summary` agent first writes the summary in plain English ([Orchestrator](#orchestrator), item 40).
+- The secret scan reads every `git push` for keys, tokens and secret files. It is always on ([Orchestrator](#orchestrator), item 43).
 - Specialist agents use the org skills, and the `asana-sync` skill updates Asana ([Orchestrator](#orchestrator)).
 - Subagents get the worker rules. A guard stops an implementer that skips page-check ([Orchestrator](#orchestrator), items 36 and 37).
 
