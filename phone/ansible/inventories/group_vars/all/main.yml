@@ -8,7 +8,7 @@
 # "The box", lists them.
 
 # ---- The Linode (playbooks/provision.yml) -----------------------------------
-linode_label: sttark-kit
+linode_label: kit.sttark.com
 linode_tag: sttark-kit
 linode_region: us-southeast
 # 1 GB, 1 CPU. The Kit uses 60 to 100 MB and builds nothing on the box: the
