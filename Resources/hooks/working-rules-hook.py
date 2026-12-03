@@ -14,7 +14,7 @@ syntax goes in the command's --help (claude-wait --help), not here.
 
 Stop (--check, runs in the background): the last rule says replies are written in ASD-STE100 Simplified
 Technical English. A rule in the context is a request; this is the check. When Claude finishes a reply, the
-reply's prose goes to a quick side call (Haiku, with hooks off) that names the words and sentences that
+reply's prose goes to a quick side call (Haiku, with hooks off and no API key) that names the words and sentences that
 clearly break STE, or answers OK. The check never sends a reply back: a reply the person has already seen
 can't be changed, so a send-back only shows a second copy of it. A miss is saved for the session instead
 and goes in front of the session's next prompt, so the next reply uses the approved words. Replies with no
@@ -49,6 +49,7 @@ CLAUDE = STABLE if os.access(STABLE, os.X_OK) else os.path.expanduser('~/.local/
 MODEL = 'haiku'     # Claude Code's alias for the newest Haiku: fast and cheap, enough for a word check
 TIMEOUT = 45        # seconds the check may take; the hook entry allows 60
 MIN_PROSE = 40      # characters of prose below which a reply is not checked
+NO_KEYS = ('ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN')  # never passed to the call: the Kit uses the Claude Code sign-in
 CHECKIN = '[Sttark Claude Kit] Check-in:'  # the start of the check-in timer's prompt in a session (checkin-timer.py)
 
 LEAD = 'Sttark working rules (from Sttark Claude Kit): how Claude works for people at Sttark.'
@@ -482,12 +483,13 @@ def at_limit(sid=None, transcript=None):
 
 def ask(text, sid=None, transcript=None):
     """Haiku's list of breaks, or OK. Hooks off and this session's variables dropped, so the check is a plain
-    call that never starts another check. Skipped (OK) while the session waits at its usage limit or its own
-    hold, so it spends nothing."""
+    call that never starts another check. ANTHROPIC_API_KEY and ANTHROPIC_AUTH_TOKEN are dropped too, for every
+    caller (the reply check, `whats-new.py ste`, ste-hook.py): the call uses the Claude Code sign-in, never a key.
+    Skipped (OK) while the session waits at its usage limit or its own hold, so it spends nothing."""
     if at_limit(sid, transcript):
         return 'OK'
     env = {k: v for k, v in os.environ.items()
-           if not k.startswith(('CLAUDE_CODE_', 'CLAUDECODE', 'CLAUDE_PID', 'CLAUDE_EFFORT'))}
+           if not k.startswith(('CLAUDE_CODE_', 'CLAUDECODE', 'CLAUDE_PID', 'CLAUDE_EFFORT')) and k not in NO_KEYS}
     env['STE_JUDGE'] = '1'
     t = text if len(text) <= 6000 else text[:3000] + '\n[...]\n' + text[-3000:]
     r = subprocess.run(
