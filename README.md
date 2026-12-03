@@ -1129,7 +1129,7 @@ The app is a small Swift menu bar app. Most of the work is done by Python and sh
      - A question that was answered is closed at once with the answer, as history. A question with no answer (rejected, Esc) stays open.
      - `SessionStart`: the restore (item 38) gives the open items where it gave the pending questions. These are the questions with background and Rec, the actions for the person and the work in progress. The text says `Raise open questions before new work`.
      - The restore keeps its caps. What is cut ends with `(N more open items: claude-open show, or <path>)`.
-   - **Rules.** With the Orchestrator switch on, `working-rules-hook.py` swaps two kit rules (`ORCHESTRATOR_RULES`).
+   - **Rules.** With the Orchestrator switch on, `working-rules-hook.py` changes two of the four swaps in `ORCHESTRATOR_RULES`: the asks table rule and the end-of-turn rule.
      - The asks table rule becomes a rule about `OPEN.md`. It says to keep each open question, action and piece of work there with `claude-open`.
      - It also says to print no table of asks and to end each message with the `claude-open link` line.
      - The end-of-turn rule becomes the answer, then the link. What is left and what is needed is in `OPEN.md`.
