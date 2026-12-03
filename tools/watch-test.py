@@ -415,7 +415,10 @@ mail('m-asana', 'thrasana', 'Wil via Asana <no-reply@asana.com>', 'New comment o
      body='Wil added a comment\r\nReply in Asana: https://app.asana.com/1/31841170284884/task/1200000000000001/comment/9')
 mail('m-asana2', 'thrasana2', 'Wil via Asana <no-reply@asana.com>', 'New comment on: Other', NOW - 450,
      body='Reply in Asana: https://app.asana.com/1/31841170284884/task/1299999999999999/comment/9')
-NOON = NOW if 7 <= time.localtime(NOW).tm_hour < 21 else NOW - (time.localtime(NOW).tm_hour - 12) * 3600
+# A time in the Haiku hours (7 am to 9 pm) that is never before NOW: the mailbox reads above set read_at at NOW, so
+# mail stamped earlier than that is (rightly) never read again.
+_H = time.localtime(NOW).tm_hour
+NOON = NOW if 7 <= _H < 21 else NOW + ((12 - _H) % 24) * 3600
 
 
 def answers(skip=''):
