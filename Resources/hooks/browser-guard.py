@@ -245,7 +245,7 @@ def parents():
     for _ in range(12):
         if pid <= 1:
             break
-        r = subprocess.run(['/bin/ps', '-ww', '-o', 'ppid=,args=', '-p', str(pid)], capture_output=True, text=True, timeout=5)
+        r = subprocess.run(['/bin/ps', '-ww', '-o', 'ppid=,args=', '-p', str(pid)], capture_output=True, encoding='utf-8', errors='replace', timeout=5)
         ppid, _, args = r.stdout.strip().partition(' ')
         if not ppid.isdigit():
             break

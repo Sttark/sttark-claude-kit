@@ -78,7 +78,7 @@ def own_chrome() -> str:
     """The person's own Chrome: the main Google Chrome process no test tool started (Playwright, Puppeteer).
     Scripts that name "Google Chrome" go to whichever copy macOS picks, often the test one, so every call
     here goes to this process by its id. Empty when it isn't running; never launches Chrome."""
-    out = subprocess.run(["ps", "-axww", "-o", "pid=,args="], capture_output=True, text=True).stdout
+    out = subprocess.run(["ps", "-axww", "-o", "pid=,args="], capture_output=True, encoding='utf-8', errors='replace').stdout
     for line in out.splitlines():
         pid, _, args = line.strip().partition(" ")
         if not (args.endswith("/Google Chrome.app/Contents/MacOS/Google Chrome")

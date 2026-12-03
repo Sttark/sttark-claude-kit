@@ -288,6 +288,24 @@ st = json.load(open(os.path.join(HOME, '.claude/settings.json')))
 check('install: --remove takes it out', 'browser-guard.py' not in json.dumps(st), st)
 check('install: --remove keeps own hooks', st['hooks']['PreToolUse'][0]['matcher'] == 'Edit', st)
 
+# --- ps output with bytes that are not UTF-8 (a stand-in for /bin/ps) must not break the chain of parents ---
+import importlib.util
+stub_ps = os.path.join(T, 'stub-ps')
+open(stub_ps, 'w').write("#!/bin/sh\nprintf '4241 caf\\351 \\377\\376 --x\\n'\n")
+os.chmod(stub_ps, 0o755)
+spec = importlib.util.spec_from_file_location('browser_guard_t', HOOK)
+bg = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(bg)
+real_run = subprocess.run
+subprocess.run = lambda cmd, *a, **k: real_run([stub_ps] + list(cmd[1:]) if cmd[0] == '/bin/ps' else cmd, *a, **k)
+os.environ.pop('STTARK_GUARD_CHAIN', None)
+try:
+    got = bg.parents()
+except Exception as e:
+    got = repr(e)
+subprocess.run = real_run
+check('ps bytes: parents() keeps the command lines', isinstance(got, list) and got[:1] == ['caf\ufffd \ufffd\ufffd --x'], got)
+
 shutil.rmtree(T)
 print(f'\n{"FAILED: " + ", ".join(failed) if failed else "all passed"} ({len(failed)} failed)')
 sys.exit(1 if failed else 0)
