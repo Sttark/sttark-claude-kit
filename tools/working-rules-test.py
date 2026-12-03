@@ -4,7 +4,7 @@ a temporary Kit folder and log. Claude Code shows a session at most 10,000 chara
 it shows only the first 2,000, and every rule after them is lost. build.sh runs this test, so a release whose rules
 need more parts than install-hooks.py adds, or a part over SIZE, does not build.
 Run: /usr/bin/python3 tools/working-rules-test.py"""
-import importlib.util, json, os, shutil, subprocess, sys, tempfile
+import importlib.util, json, os, re, shutil, subprocess, sys, tempfile
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 HOOK = os.path.join(ROOT, 'Resources/hooks/working-rules-hook.py')
@@ -96,6 +96,20 @@ check('Orchestrator on: one rule keeps each question, action for the person and 
                                                               '--status', 'claude-open edit', 'ID', 'background')), open_rule)
 check('Orchestrator on: that rule says never to print a table of asks, and to end each message with the line claude-open link prints',
       len(open_rule) == 1 and 'Never print a table of asks' in open_rule[0] and 'End each message with the line that claude-open link prints' in open_rule[0])
+check('Orchestrator on: the todo rule names --why (why it is needed, one short sentence) and --steps (the exact command or steps), and how to write them',
+      len(open_rule) == 1 and 'claude-open todo "<text>" --why "<why it is needed, one short sentence>" --steps "<the exact command or steps>"' in open_rule[0]
+      and 'one --steps for each step' in open_rule[0], open_rule)
+check('Orchestrator on: the rule writes a command in single quotes, --steps \'$ <command>\' (double quotes let the shell expand $VAR, $(...) and backticks)',
+      len(open_rule) == 1 and "--steps '$ <command>'" in open_rule[0] and 'in single quotes' in open_rule[0]
+      and '"$ <command>"' not in open_rule[0] and '--steps "$' not in open_rule[0], open_rule)
+check('Orchestrator on: the rule says the link of claude-open link is the full path of OPEN.md and is not changed',
+      len(open_rule) == 1 and 'full path of OPEN.md' in open_rule[0] and 'Do not change the line' in open_rule[0], open_rule)
+manager_rule = [r for r in orules if r.startswith('- Work like a manager')]
+CD_RULE = ('In the main session, never use cd in Bash. Use git -C <path> or a subshell ( cd <path> && ... ), so the session folder '
+           'never moves. Agents can use cd in their own worktrees.')
+check('Orchestrator on: the manager rule says the main session never uses cd in Bash (git -C or a subshell instead), and agents can in their worktrees',
+      len(manager_rule) == 1 and CD_RULE in ' '.join(manager_rule[0].split()), manager_rule)
+check('Orchestrator off: the rules have no cd rule (it is for the Orchestrator main session)', 'never use cd in Bash' not in w.rules(False))
 end_rule = [r for r in orules if r.startswith('- End of turn:')]
 check('Orchestrator on: the end of turn rule says the answer, then the OPEN.md link, and that what is left and needed goes in OPEN.md',
       len(end_rule) == 1 and 'the answer' in end_rule[0] and 'claude-open link' in end_rule[0] and 'OPEN.md' in end_rule[0]
@@ -120,6 +134,22 @@ for rel in ('Resources/skills/validation-and-evidence/SKILL.md', 'Resources/skil
     bare = [l.strip()[:100] for i, l in enumerate(lines) if 'asks table' in l.lower() and 'OPEN.md' not in ' '.join(lines[i:i + 2])]
     check('%s: each mention of the asks table also names OPEN.md (the rule with Orchestrator on)' % rel, not bare, bare)
 
+# The orchestrate skill says the same as the rules
+skill = open(os.path.join(ROOT, 'Resources/skills/orchestrate/SKILL.md'), encoding='utf-8').read()
+flat = ' '.join(skill.replace('`', '').split())   # the skill puts commands in backticks
+check('orchestrate skill: the todo command with --why and --steps',
+      'claude-open todo "<text>" --why "<why it is needed, one short sentence>" --steps "<the exact command or steps>"' in flat)
+check('orchestrate skill: the main session never uses cd in Bash', CD_RULE in flat)
+check('orchestrate skill: a command is written in single quotes, --steps \'$ <command>\'',
+      "--steps '$ <command>'" in flat and 'in single quotes' in flat and '"$ <command>"' not in flat and '--steps "$' not in flat)
+check('orchestrate skill: the link line is the full path of OPEN.md and is not changed', 'full path of OPEN.md' in flat and 'Do not change the line' in flat)
+
+# No text that tells a session how to write a command step uses double quotes: the shell would expand $VAR, $(...) and
+# backticks in it before claude-open sees it
+for rel in ('README.md', 'Resources/hooks/open-items.py', 'Resources/hooks/working-rules-hook.py', 'Resources/skills/orchestrate/SKILL.md'):
+    body = open(os.path.join(ROOT, rel), encoding='utf-8').read()
+    bad = [l.strip()[:120] for l in body.splitlines() if re.search(r'--steps\s+"\$', l) or '"$ <command>"' in l]
+    check('%s: no command step is written in double quotes (single quotes: --steps \'$ <command>\')' % rel, not bad, bad)
 
 # The call to Haiku never gets an API key or an auth token: the Kit uses the Claude Code sign-in, and nothing may use a key.
 # ask() takes ANTHROPIC_API_KEY and ANTHROPIC_AUTH_TOKEN out of the environment of the call, for every caller: the reply check

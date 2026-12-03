@@ -39,6 +39,8 @@ chapters is kept in this repo.
 Logged to ~/Library/Logs/sttark-claude-kit.log, lines starting "rules".
 """
 import fcntl, glob, json, os, re, shutil, subprocess, sys, time
+sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+import kit_env  # no API key or auth token reaches a claude call (kit_env.py)
 
 SUPPORT = os.path.expanduser('~/Library/Application Support/SttarkClaudeKit')
 DIR = os.path.join(SUPPORT, 'app-rules')
@@ -268,7 +270,8 @@ def refresh():
         try:
             r = subprocess.run([CLAUDE, '-p', '--output-format', 'stream-json', '--verbose', '--model', 'haiku',
                                 '--allowedTools', TOOL, '--settings', '{"disableAllHooks":true}'],
-                               input=prompt, capture_output=True, text=True, timeout=300, cwd=DIR)
+                               input=prompt, capture_output=True, text=True, timeout=300, cwd=DIR,
+                               env=kit_env.clean_env())
         except Exception as e:
             return log(f'refresh failed: {type(e).__name__}')
         found = {}

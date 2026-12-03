@@ -50,7 +50,7 @@ os.makedirs(os.path.join(KITREPO, 'tools'))
 os.makedirs(os.path.join(KITREPO, 'docs'))
 shutil.copy(WHATS_NEW, os.path.join(KITREPO, 'tools', 'whats-new.py'))
 os.makedirs(os.path.join(KITREPO, 'Resources', 'hooks'))   # `whats-new.py ste` loads the rules hook from its own repo
-for f in ('working-rules-hook.py', 'limit-hook.py'):
+for f in ('working-rules-hook.py', 'limit-hook.py', 'kit_env.py'):
     shutil.copy(os.path.join(HOOKS, f), os.path.join(KITREPO, 'Resources', 'hooks', f))
 
 TITLE = 'Press jobs show on the schedule'

@@ -24,7 +24,8 @@ Haiku gave. The same text (an undo, a copy under another name) never calls Haiku
 again. At most CACHE_MAX answers; the oldest go first.
 
 No key reaches the call: ask() in working-rules-hook.py takes ANTHROPIC_API_KEY and ANTHROPIC_AUTH_TOKEN out of the
-environment of every call, so the check uses the Claude Code sign-in and never an API key. This hook does not do it twice.
+environment of every call (kit_env.clean_env(), kit_env.py next to it), so the check uses the Claude Code sign-in and
+never an API key. This hook does not do it twice.
 Always on, with no switch: it is in with the Kit's other hooks, and it acts only on a note in a repo with
 tools/whats-new.py. It reads the call and checks the path first, and loads importlib.util, subprocess and contextlib
 only after that, so other files cost almost nothing.

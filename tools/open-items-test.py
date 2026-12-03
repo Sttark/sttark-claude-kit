@@ -4,7 +4,7 @@ the history, the restore at every start, and the `.md` type of the link server (
 copies only: a temp kit folder, a temp log, a temp HOME, temp git repos and worktrees. No model calls, nothing real
 is read or written, no app is brought to the front.
 The test people are made up. Run: /usr/bin/python3 tools/open-items-test.py"""
-import contextlib, importlib.util, io, json, os, re, shutil, subprocess, sys, tempfile, threading, time, urllib.request
+import contextlib, importlib.util, io, json, os, re, shutil, subprocess, sys, tempfile, threading, time, urllib.parse, urllib.request
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 HOOKS = os.environ.get('OPEN_ITEMS_TEST_HOOKS') or os.path.join(REPO, 'Resources', 'hooks')   # a copy, for mutation runs
@@ -74,8 +74,16 @@ def ask(q, why='The sheet says 14 days. Purchasing asks for 30.', rec='Use 30 da
     return oi('ask', q, '--why', why, '--rec', rec, cwd=cwd, env=env)[1]
 
 
-def todo(text, cwd=None, env=None):
-    return oi('todo', text, cwd=cwd, env=env)[1]
+TODO_WHY = 'Only you can do this.'
+TODO_STEPS = ('Do it by hand.',)
+TODO_ARGS = ('--why', TODO_WHY, '--steps', TODO_STEPS[0])   # the two flags every new todo needs
+
+
+def todo(text, why=TODO_WHY, steps=TODO_STEPS, cwd=None, env=None):
+    args = ['todo', text, '--why', why]
+    for step in steps:
+        args += ['--steps', step]
+    return oi(*args, cwd=cwd, env=env)[1]
 
 
 def work(text, status, cwd=None, env=None):
@@ -314,13 +322,127 @@ check('reopen works for an action and for work, and the work keeps its status',
       and '- **A1.** Sign the form' in md(REO) and '- **W1.** Build the page: running' in md(REO), md(REO))
 check('reopen is logged with the ID', any(' open ' in l and 'reopen' in l and 'Q2' in l for l in log()), [l for l in log() if 'reopen' in l])
 
+# ---- 3c. an action for the person says why it is needed and gives the exact steps ----
+TS = repo('todosteps')
+for args, what in ((('todo', 'Log in to GitHub for the Kit'), 'no --why and no --steps'),
+                   (('todo', 'Log in to GitHub for the Kit', '--why', 'Only you can sign in.'), 'no --steps'),
+                   (('todo', 'Log in to GitHub for the Kit', '--steps', '$ gh auth login'), 'no --why'),
+                   (('todo', 'Log in to GitHub for the Kit', '--why', '  ', '--steps', '$ gh auth login'), 'an empty --why'),
+                   (('todo', 'Log in to GitHub for the Kit', '--why', 'Only you can sign in.', '--steps', ' '), 'an empty --steps'),
+                   (('todo', 'Log in to GitHub for the Kit', '--why', 'Only you can sign in.', '--steps', '$ gh auth login', '--steps', ''),
+                    'one empty step among others'),
+                   (('todo', 'Log in to GitHub for the Kit', '--why', 'Only you can sign in. The browser asks for a code.', '--steps', 'Sign in.'),
+                    'a --why of 2 sentences (a todo needs 1 short sentence)'),
+                   (('todo', 'Log in to GitHub for the Kit', '--why', 'Only you can sign in.', '--steps', '$ '), 'a step with $ and no command')):
+    rc, out, err = oi(*args, cwd=TS)
+    check('todo refused with exit 1 and nothing printed: %s' % what, rc == 1 and out == '' and bool(err), (rc, out, err))
+rc, out, err = oi('todo', 'Log in to GitHub for the Kit', cwd=TS)
+check('todo with neither flag: the message says to add both --why and --steps, as two sentences (a period between them)',
+      rc == 1 and '--why' in err and '--steps' in err and 'needed --steps' not in err and '. --steps is needed' in err, err)
+rc, out, err = oi('todo', 'Log in to GitHub for the Kit', '--why', 'Only you can sign in.', cwd=TS)
+check('todo with no --steps: the message names --steps', rc == 1 and '--steps' in err and 'command' in err, err)
+rc, out, err = oi('todo', 'Log in to GitHub for the Kit', '--steps', 'x', cwd=TS)
+check('todo with no --why: the message names --why', rc == 1 and '--why' in err, err)
+check('a refused todo writes nothing: no data file, no OPEN.md, and no ID used', dfiles('todosteps') == [] and md(TS) == '', os.listdir(STATES))
+rc, out, err = oi('todo', 'Log in to GitHub for the Kit', '--why', 'Only you can sign in.', '--steps', '$ gh auth login', cwd=TS)
+check('todo with --why and --steps prints A1 and exits 0 (so the refusals used no ID)', (rc, out) == (0, 'A1'), (rc, out, err))
+a1 = items('todosteps').get('A1', {})
+check('the item stores the why and the steps (a list, as given)', a1.get('kind') == 'todo' and a1.get('why') == 'Only you can sign in.'
+      and a1.get('steps') == ['$ gh auth login'], a1)
+check('OPEN.md: the title, then the why under it (no label, no heading), then the command in a bash block, each indented under the item',
+      '## For you to do (1)\n\n- **A1.** Log in to GitHub for the Kit\n\n  Only you can sign in.\n\n  ```bash\n  gh auth login\n  ```\n\n## Work in progress'
+      in md(TS), md(TS))
+check('OPEN.md: no label word (Why, Steps) and no heading for the why or the steps', not re.search(r'Why:|Steps:|\*\*Why|\*\*Steps|### A1', md(TS)))
+rc, out, err = oi('todo', 'Allow the Kit in System Settings', '--why', 'Only you can turn this on in macOS.',
+                  '--steps', 'Open System Settings, then Privacy and Security.',
+                  '--steps', '$ open "x-apple.systempreferences:com.apple.preference.security"',
+                  '--steps', 'Turn on Sttark Claude Kit.', '--steps', '$ claude-open show', cwd=TS)
+check('several steps: --steps more than once, each step is one entry in the data, in order', (rc, out) == (0, 'A2')
+      and items('todosteps').get('A2', {}).get('steps') == ['Open System Settings, then Privacy and Security.',
+                                                          '$ open "x-apple.systempreferences:com.apple.preference.security"',
+                                                          'Turn on Sttark Claude Kit.', '$ claude-open show'], (rc, err, items('todosteps').get('A2')))
+check('several steps: each command has its own bash block, the other steps are a numbered list, all in the order given',
+      '- **A2.** Allow the Kit in System Settings\n\n  Only you can turn this on in macOS.\n\n'
+      '  1. Open System Settings, then Privacy and Security.\n\n'
+      '  ```bash\n  open "x-apple.systempreferences:com.apple.preference.security"\n  ```\n\n'
+      '  2. Turn on Sttark Claude Kit.\n\n'
+      '  ```bash\n  claude-open show\n  ```\n\n' in md(TS), md(TS))
+rc, out, err = oi('todo', 'Send the proof to the customer', '--why', 'Only you have the customer\'s address.',
+                  '--steps', 'Open the\nproof   in Preview.', '--steps', '2. Choose File, then Export.', '--steps', '3) $ open ~/Desktop/proof.pdf', cwd=TS)
+a3 = items('todosteps').get('A3', {})
+check('a step with new lines or runs of spaces is one line; a number the agent wrote in front of a step is dropped',
+      a3.get('steps', [None])[0] == 'Open the proof in Preview.' and '  1. Open the proof in Preview.\n' in md(TS)
+      and '  2. Choose File, then Export.\n' in md(TS) and '1. 2. ' not in md(TS) and '  ```bash\n  open ~/Desktop/proof.pdf\n  ```' in md(TS), (a3, md(TS)))
+rc, out, err = oi('todo', 'Fix the shell quote', '--why', 'Only you can edit the file.', '--steps', '$ echo "```" > a.md', cwd=TS)
+check('a command with three backticks gets a longer fence, so the block holds',
+      '  ````bash\n  echo "```" > a.md\n  ````\n' in md(TS), md(TS))
+rc, out, err = oi('todo', 'Change the double space', '--why', 'Only you can edit the file.', '--steps', '$ sed "s/a  b/c/"   a.md', cwd=TS)
+check('a command keeps the spaces inside it (they can matter in quotes); a text step does not', rc == 0
+      and '  ```bash\n  sed "s/a  b/c/"   a.md\n  ```\n' in md(TS) and items('todosteps').get('A5', {}).get('steps') == ['$ sed "s/a  b/c/"   a.md'],
+      (rc, err, md(TS)))
+rc, out, err = oi('todo', 'Two commands in one', '--why', 'Only you can edit the file.', '--steps', '$ cd src\nmake', cwd=TS)
+check('a command on more than one line is refused: each command goes in its own --steps', rc == 1 and out == '' and 'one line' in err, (rc, out, err))
+rc, out, err = oi('show', cwd=TS)
+check('show: a todo with the why and the steps, as plain text (no markdown fence)', rc == 0 and 'A1. Log in to GitHub for the Kit' in out
+      and 'Why: Only you can sign in.' in out and 'Step 1: $ gh auth login' in out and 'Step 4: $ claude-open show' in out and '```bash' not in out, out)
+# an old todo (made before --why and --steps): valid, renders as before; edit adds them
+OLDT = repo('oldtodo')
+todo('Call the die supplier', cwd=OLDT)
+if dfile('oldtodo'):
+    d_ = json.load(open(dfile('oldtodo')))
+    for i_ in d_['items']:
+        i_['why'] = ''
+        i_.pop('steps', None)
+    json.dump(d_, open(dfile('oldtodo'), 'w'))
+oi('work', 'Check the die drawings', '--status', 'with the agent', cwd=OLDT)   # any change writes OPEN.md again from the data
+check('an old todo (no why, no steps) renders as before: one line, nothing under it',
+      '## For you to do (1)\n\n- **A1.** Call the die supplier\n\n## Work in progress (1)' in md(OLDT), md(OLDT))
+check('...and show prints it as one line', oi('show', cwd=OLDT)[1].startswith('Questions for you (0):\nNone.\nFor you to do (1):\nA1. Call the die supplier\nWork'),
+      oi('show', cwd=OLDT)[1])
+rc, out, err = oi('edit', 'A1', '--text', 'Call the die supplier today', cwd=OLDT)
+check('edit of the text only leaves an old todo valid (no why or steps asked for)', rc == 0 and 'A1. Call the die supplier today' in oi('show', cwd=OLDT)[1], (rc, err))
+rc, out, err = oi('edit', 'A1', '--why', 'Only you know the supplier.', '--steps', '$ open tel:5550100', '--steps', 'Ask for a new quote.', cwd=OLDT)
+check('edit adds the why and the steps to an old todo', rc == 0 and items('oldtodo').get('A1', {}).get('why') == 'Only you know the supplier.'
+      and items('oldtodo').get('A1', {}).get('steps') == ['$ open tel:5550100', 'Ask for a new quote.'], (rc, err, items('oldtodo').get('A1', {})))
+check('...and OPEN.md shows them',
+      '- **A1.** Call the die supplier today\n\n  Only you know the supplier.\n\n  ```bash\n  open tel:5550100\n  ```\n\n  1. Ask for a new quote.\n\n' in md(OLDT), md(OLDT))
+rc, out, err = oi('edit', 'A1', '--steps', '$ open tel:5550111', cwd=OLDT)
+check('edit --steps replaces all the steps (and keeps the why)', rc == 0 and items('oldtodo').get('A1', {}).get('steps') == ['$ open tel:5550111']
+      and items('oldtodo').get('A1', {}).get('why') == 'Only you know the supplier.', items('oldtodo').get('A1', {}))
+rc, out, err = oi('edit', 'A1', '--why', 'Only you know the supplier.', cwd=OLDT)
+check('edit --why alone keeps the steps', rc == 0 and items('oldtodo').get('A1', {}).get('steps') == ['$ open tel:5550111'], items('oldtodo').get('A1', {}))
+before = json.dumps(items('oldtodo').get('A1'), sort_keys=True)
+for bad, why_ in ((('edit', 'A1', '--why', 'One. Two.'), 'a why of 2 sentences on a todo'), (('edit', 'A1', '--why', ' '), 'an empty why'),
+                  (('edit', 'A1', '--steps', ' '), 'an empty step'), (('edit', 'A1', '--steps', '$ '), 'a command step with no command'),
+                  (('edit', 'A1', '--rec', 'x'), 'a rec on a todo')):
+    rc, out, err = oi(*bad, cwd=OLDT)
+    check('edit refused with exit 1: %s' % why_, rc == 1 and bool(err), (rc, out, err))
+check('a refused edit changed nothing', json.dumps(items('oldtodo').get('A1'), sort_keys=True) == before)
+rc, out, err = oi('edit', 'W1', '--steps', 'x', cwd=OLDT)
+check('--steps on work is refused (it is only for an action for you)', rc == 1 and 'only' in err, (rc, err))
+oi('ask', 'Which die do we order?', '--why', 'Two fit. One costs more.', '--rec', 'The cheaper one.', cwd=OLDT)
+rc, out, err = oi('edit', 'Q1', '--steps', 'x', cwd=OLDT)
+check('--steps on a question is refused', rc == 1 and 'only' in err, (rc, err))
+rc, out, err = oi('edit', 'Q1', '--why', 'Two fit. One costs more. Time is short.', cwd=OLDT)
+check('a question still refuses a why of 3 sentences', rc == 1 and '3' in err, (rc, err))
+rc, out, err = oi('edit', 'Q1', '--why', 'Two dies fit. One costs more.', cwd=OLDT)
+check('...and 2 sentences are fine on a question', rc == 0, (rc, err))
+check('a question and a work item have no steps in their data, and render as before',
+      all('steps' not in i for i in items('oldtodo').values() if i.get('kind') != 'todo')
+      and '### Q1. Which die do we order?\n\nTwo dies fit. One costs more.\n\n**Rec:** The cheaper one.\n\n*13:05*\n\n' in md(OLDT)
+      and '- **W1.** Check the die drawings: with the agent\n' in md(OLDT), md(OLDT))
+check('--help says what todo needs', all(w in oi('todo', '--help')[1] for w in ('--why', '--steps')), oi('todo', '--help')[1][:300])
+check('--help and the messages write a command in single quotes (double quotes let the shell expand $VAR, $(...) and backticks)',
+      'single quotes' in ' '.join(oi('todo', '--help')[1].split()) and 'single quotes' in oi('todo', 'x', cwd=TS)[2], (oi('todo', '--help')[1], oi('todo', 'x', cwd=TS)[2]))
+
 # ---- 4. OPEN.md ----
 PLANT = repo('plant')
 state(sessions={'cse_01PressRoom': {'title': 'Press room labels'}})
 oi('ask', Q_DAYS, '--why', 'The sheet says 14 days. Purchasing asks for 30.', '--rec', 'Use 30 days.', cwd=PLANT, env=at('13:05'))
 oi('ask', Q_PRINTER, '--why', 'Two printers are on the list.', '--rec', 'Use the Zebra.', cwd=PLANT,
    env=at('13:06', CLAUDE_CODE_BRIDGE_SESSION_ID='session_01PressRoom'))
-oi('todo', 'Sign the maintenance form for press 3', cwd=PLANT, env=at('13:07'))
+oi('todo', 'Sign the maintenance form for press 3', '--why', 'Only you can sign for the plant.',
+   '--steps', '$ open ~/Desktop/press3-form.pdf', '--steps', 'Sign page 2 and send it to the office.', cwd=PLANT, env=at('13:07'))
 oi('work', 'Update the supplier quote page', '--status', 'build running', cwd=PLANT, env=at('13:08'))
 text = md(PLANT)
 check('OPEN.md is at the top folder of the repo', os.path.isfile(os.path.join(PLANT, 'OPEN.md')))
@@ -340,6 +462,11 @@ GOLDEN = '\n'.join([
     '*13:05*', '',
     '## For you to do (1)', '',
     '- **A1.** Sign the maintenance form for press 3', '',
+    '  Only you can sign for the plant.', '',
+    '  ```bash',
+    '  open ~/Desktop/press3-form.pdf',
+    '  ```', '',
+    '  1. Sign page 2 and send it to the office.', '',
     '## Work in progress (1)', '',
     '- **W1.** Update the supplier quote page: build running', '',
     '## Closed (last 10)', '',
@@ -423,11 +550,17 @@ check('a top folder that is gone is skipped: exit 0, the others are written, the
 check('and it is taken out of the list', [os.path.realpath(t) for t in data('press').get('tops', [])] == [os.path.realpath(MAIN)], data('press').get('tops'))
 
 # ---- 6. the link line ----
+def lk(top):
+    """The link target claude-open link prints: the full path of the OPEN.md in `top`, as a markdown URL (a space is %20)."""
+    return urllib.parse.quote(os.path.join(os.path.realpath(top), 'OPEN.md'), safe='/.')
+
+
 LINKY = repo('linky')
 os.makedirs(os.path.join(LINKY, 'sub', 'dir'))
 state(file_links=False)
 rc, out, err = oi('link', cwd=LINKY)
-check('link with no items: [Open items: none](OPEN.md), one line', (rc, out) == (0, '[Open items: none](OPEN.md)'), (rc, out, err))
+check('link with no items: [Open items: none](<full path of OPEN.md>), one line', (rc, out) == (0, '[Open items: none](%s)' % lk(LINKY)), (rc, out, err))
+check('the link is the full path of OPEN.md: it starts with / and holds no bare OPEN.md target', out.startswith('[Open items: none](/') and '](OPEN.md)' not in out, out)
 check('link makes OPEN.md when it is not there yet, so the link opens something',
       md(LINKY).startswith('# Open items: linky') and md(LINKY).count('None.') == 4 and len(dfiles('linky')) == 1, md(LINKY))
 ask('First question?', cwd=LINKY)
@@ -435,22 +568,23 @@ ask('Second question?', cwd=LINKY)
 todo('Sign the form', cwd=LINKY)
 for s in ('first', 'second', 'third'):
     work('Part %s' % s, 'running', cwd=LINKY)
-check('link: the counts, only the parts that are not zero', oi('link', cwd=LINKY)[1] == '[Open items: 2 questions, 1 for you, 3 in progress](OPEN.md)', oi('link', cwd=LINKY))
+check('link: the counts, only the parts that are not zero', oi('link', cwd=LINKY)[1] == '[Open items: 2 questions, 1 for you, 3 in progress](%s)' % lk(LINKY), oi('link', cwd=LINKY))
 oi('close', 'Q1', cwd=LINKY)
-check('link: one question is not plural', oi('link', cwd=LINKY)[1] == '[Open items: 1 question, 1 for you, 3 in progress](OPEN.md)')
+check('link: one question is not plural', oi('link', cwd=LINKY)[1] == '[Open items: 1 question, 1 for you, 3 in progress](%s)' % lk(LINKY))
 oi('close', 'Q2', cwd=LINKY)
 oi('close', 'A1', cwd=LINKY)
-check('link: only work left', oi('link', cwd=LINKY)[1] == '[Open items: 3 in progress](OPEN.md)')
+check('link: only work left', oi('link', cwd=LINKY)[1] == '[Open items: 3 in progress](%s)' % lk(LINKY))
 for i in (1, 2, 3):
     oi('close', 'W%d' % i, cwd=LINKY)
-check('link: all closed says none', oi('link', cwd=LINKY)[1] == '[Open items: none](OPEN.md)')
+check('link: all closed says none', oi('link', cwd=LINKY)[1] == '[Open items: none](%s)' % lk(LINKY))
 todo('Only a todo', cwd=LINKY)
-check('link: only a todo', oi('link', cwd=LINKY)[1] == '[Open items: 1 for you](OPEN.md)')
-check('link from a subfolder: the path is relative to it', oi('link', cwd=os.path.join(LINKY, 'sub', 'dir'))[1] == '[Open items: 1 for you](../../OPEN.md)')
-check('link outside a repo: the path is OPEN.md', oi('link', cwd=LOOSE)[1].endswith('](OPEN.md)'))
+check('link: only a todo', oi('link', cwd=LINKY)[1] == '[Open items: 1 for you](%s)' % lk(LINKY))
+check('link from a subfolder: the same full path, never a relative one', oi('link', cwd=os.path.join(LINKY, 'sub', 'dir'))[1] == '[Open items: 1 for you](%s)' % lk(LINKY))
+check('link outside a repo: the full path of OPEN.md in the working folder (a space in the path is %20)',
+      oi('link', cwd=LOOSE)[1].endswith('](%s)' % lk(LOOSE)) and '%20' in lk(LOOSE) and os.path.isfile(os.path.join(LOOSE, 'OPEN.md')), oi('link', cwd=LOOSE))
 state(file_links=True)
 rc, out, err = oi('link', cwd=LINKY)
-m = re.match(r'^\[Open items: 1 for you\]\(OPEN\.md\) · \[phone\]\((http://[^/]+:8732/([A-Za-z0-9_-]+)/OPEN\.md)\)$', out)
+m = re.match(r'^\[Open items: 1 for you\]\(' + re.escape(lk(LINKY)) + r'\) · \[phone\]\((http://[^/]+:8732/([A-Za-z0-9_-]+)/OPEN\.md)\)$', out)
 check('link with the claude-link server in use: the phone link is added, a claude-link URL to OPEN.md', rc == 0 and bool(m), (rc, out, err))
 url, token = (m.group(1), m.group(2)) if m else ('', '')
 tokdir = os.path.join(KIT, 'links', token, 'OPEN.md')
@@ -471,6 +605,41 @@ check('and it is stable again', oi('link', cwd=LINKY)[1].endswith('(%s)' % (m3.g
 state(file_links=False)
 check('the switch off: no phone part again', ' · ' not in oi('link', cwd=LINKY)[1])
 state(file_links=True)
+# A session that moved its folder into an agent's worktree (cd in Bash) must still link the repo's own OPEN.md: the link
+# is the full path of the MAIN checkout's OPEN.md, found from the common git folder, from any folder of any worktree.
+WTM = repo('wtlink', commit=True)
+WTX = os.path.join(WTM, '.claude', 'worktrees', 'agent-x')
+git('worktree', 'add', '-q', '-b', 'agent-x', WTX, cwd=WTM)
+os.makedirs(os.path.join(WTX, 'src', 'deep'))
+state(file_links=False)
+rc, out, err = oi('link', cwd=WTX)
+check('link from a worktree inside the repo (.claude/worktrees/x), with no data yet: the full path of the MAIN checkout\'s OPEN.md',
+      (rc, out) == (0, '[Open items: none](%s)' % lk(WTM)), (rc, out, err))
+check('...and the file is there, so the link opens something (and it is not the worktree\'s path)',
+      md(WTM).startswith('# Open items: wtlink') and lk(WTX) not in out, (md(WTM)[:60], out))
+ask('From the main folder?', cwd=WTM)
+todo('From the worktree', cwd=WTX)
+for cwd_, where_ in ((WTM, 'the main folder'), (WTX, 'the worktree'), (os.path.join(WTX, 'src', 'deep'), 'a subfolder of the worktree')):
+    check('link from %s: the same full path of the main checkout\'s OPEN.md, with the same counts' % where_,
+          oi('link', cwd=cwd_)[1] == '[Open items: 1 question, 1 for you](%s)' % lk(WTM), oi('link', cwd=cwd_))
+WTN = repo('wtlink2', commit=True)
+WTNX = os.path.join(WTN, '.claude', 'worktrees', 'agent-y')
+git('worktree', 'add', '-q', '-b', 'agent-y', WTNX, cwd=WTN)
+todo('Only from the worktree', cwd=WTNX)
+rc, out, err = oi('link', cwd=WTNX)
+check('link from a worktree when the main OPEN.md is missing: it is made first, so the link opens something',
+      rc == 0 and out == '[Open items: 1 for you](%s)' % lk(WTN) and 'Only from the worktree' in md(WTN), (rc, out, err))
+open(os.path.join(WTN, 'OPEN.md'), 'w').write('My own notes.\n')
+rc, out, err = oi('link', cwd=WTNX)
+check('a main OPEN.md that claude-open did not make is never overwritten, and no link to it is printed: exit 1',
+      rc == 1 and out == '' and 'OPEN.md' in err and open(os.path.join(WTN, 'OPEN.md')).read() == 'My own notes.\n', (rc, out, err))
+state(file_links=True)
+rc, out, err = oi('link', cwd=WTX)
+mw = re.search(r'\((http://[^/]+:8732/([A-Za-z0-9_-]+)/OPEN\.md)\)$', out)
+check('with the claude-link server in use: the phone link is kept as it was, after the full path, and points at the main checkout\'s OPEN.md',
+      rc == 0 and out.startswith('[Open items: 1 question, 1 for you](%s) · [phone](' % lk(WTM)) and bool(mw)
+      and os.path.realpath(os.path.join(KIT, 'links', mw.group(2), 'OPEN.md')) == os.path.realpath(os.path.join(WTM, 'OPEN.md')), (rc, out, err))
+check('...and the same URL from the main folder', oi('link', cwd=WTM)[1].endswith('(%s)' % (mw.group(1) if mw else '?')))
 
 # ---- 7. the link server shows .md as text ----
 os.environ['STTARK_KIT_DIR'] = KIT   # file-links.py reads it when it loads: its links folder is the test's
@@ -839,6 +1008,36 @@ git('worktree', 'add', '-q', '-b', 'feat-r', WTR, cwd=repo('restore-main', commi
 RM = os.path.join(tmp, 'restore-main')
 ask('Which colour for the worktree?', cwd=RM)
 check('restore in a worktree uses the main repo\'s items', 'Which colour for the worktree?' in context(start('startup', WTR)))
+check('restore in a worktree names the main checkout\'s OPEN.md (the same full path claude-open link gives), not the worktree\'s',
+      'the file is %s)' % os.path.join(os.path.realpath(RM), 'OPEN.md') in context(start('startup', WTR))
+      and os.path.join(os.path.realpath(WTR), 'OPEN.md') not in context(start('startup', WTR)), context(start('startup', WTR)))
+check('restore in the main folder names its own OPEN.md', 'the file is %s)' % os.path.join(os.path.realpath(RES), 'OPEN.md') in context(start('startup', RES)))
+RS = repo('restore-steps')
+todo('Log in to GitHub for the Kit', why='Only you can sign in.', steps=('$ gh auth login', 'Copy the code from the browser.'), cwd=RS)
+c = context(start('startup', RS))
+check('restore: a todo comes with its why and its steps, so a new session knows what the person has to do',
+      'A1. Log in to GitHub for the Kit' in c and 'Why: Only you can sign in.' in c and 'Step 1: $ gh auth login' in c
+      and 'Step 2: Copy the code from the browser.' in c and '```' not in c, c)
+# the restore names a file only when it is there: the main checkout's OPEN.md may not exist yet when the items were made only from a worktree
+RWM = repo('restore-wt-main', commit=True)
+RWT = os.path.join(tmp, 'restore-wt-feature')
+git('worktree', 'add', '-q', '-b', 'feat-w', RWT, cwd=RWM)
+todo('Only from the worktree', cwd=RWT)
+c = context(start('startup', RWT))
+check('restore: items made only from a worktree (no OPEN.md in the main checkout yet): the restore names the OPEN.md that is there, not the missing main one',
+      not os.path.exists(os.path.join(RWM, 'OPEN.md')) and 'the file is %s)' % os.path.join(os.path.realpath(RWT), 'OPEN.md') in c
+      and os.path.join(os.path.realpath(RWM), 'OPEN.md') not in c and 'A1. Only from the worktree' in c, c)
+oi('link', cwd=RWT)
+c = context(start('startup', RWT))
+check('...and once claude-open link has made the main OPEN.md, the restore names that one',
+      'the file is %s)' % os.path.join(os.path.realpath(RWM), 'OPEN.md') in c, c)
+RPL = os.path.join(tmp, 'restore plain')
+os.makedirs(RPL)
+ask_tool([{'question': 'Which die in a plain folder?', 'options': []}], {'answers': {}}, cwd=RPL, sid='rp1')
+c = context(start('startup', RPL))
+check('restore: a folder with items in the data but no OPEN.md file names no file, and still gives the items',
+      not os.path.exists(os.path.join(RPL, 'OPEN.md')) and 'OPEN.md)' not in c and 'the file is' not in c
+      and 'Which die in a plain folder?' in c and 'Raise open questions before new work' in c, c)
 check('restore in a folder outside a repo uses the folder\'s items', 'Is a folder with no repo fine?' in context(start('startup', LOOSE)))
 BIG = repo('bigrestore')
 for i in range(30):
@@ -861,7 +1060,7 @@ got = [p.communicate()[0].strip() for p in procs]
 check('12 asks at the same time: 12 different IDs, Q1 to Q12', sorted(got, key=lambda s: int(s[1:]) if s[1:].isdigit() else 0) == ['Q%d' % i for i in range(1, 13)], got)
 check('...12 items in the data, and 12 headings in OPEN.md', len(items('par')) == 12 and md(PAR).count('\n### Q') == 12, (len(items('par')), md(PAR).count('\n### Q')))
 procs = [subprocess.Popen([sys.executable, OI] + a, cwd=PAR, env=ENV, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
-         for a in ([['todo', 'Todo %d' % i] for i in range(6)] + [['work', 'Work %d' % i, '--status', 's'] for i in range(6)])]
+         for a in ([['todo', 'Todo %d' % i, *TODO_ARGS] for i in range(6)] + [['work', 'Work %d' % i, '--status', 's'] for i in range(6)])]
 got = sorted(p.communicate()[0].strip() for p in procs)
 check('todo and work at the same time: A1 to A6 and W1 to W6', got == sorted(['A%d' % i for i in range(1, 7)] + ['W%d' % i for i in range(1, 7)]), got)
 check('...and the data holds all 24 items with no ID twice', len(data('par').get('items', [])) == 24 and len(items('par')) == 24)
@@ -989,6 +1188,9 @@ check('...both OPEN.md files list both questions', md(SEP) == md(SEPWT) and 'Fro
 ex_sep = os.path.join(SEPD, 'info', 'exclude')
 check('...and the exclude line is in the separate git folder, once',
       os.path.exists(ex_sep) and open(ex_sep).read().splitlines().count('/OPEN.md') == 1, os.path.exists(ex_sep))
+rc, out, err = oi('link', cwd=SEPWT)
+check('a repo with a separate git folder (foo.git, no main folder to find from it): the link is the OPEN.md of the folder it is called from',
+      rc == 0 and '](%s)' % lk(SEPWT) in out, (rc, out, err))
 
 # ---- 19. a file of the first version (<name>.open.json) is used once, under its new name ----
 OLDQ = {'id': 'Q7', 'kind': 'ask', 'text': 'Old question?', 'why': 'Made before the key.', 'rec': 'Keep it.', 'status': '', 'session': '',
@@ -1092,8 +1294,8 @@ check('a slow git, from a subfolder: the same data file (Q3), and OPEN.md only a
       and not os.path.exists(os.path.join(SLOWR, 'sub', 'OPEN.md')) and not os.path.exists(os.path.join(SUBD, 'OPEN.md')), (rc, out, err, os.listdir(STATES)))
 check('...and git lists no OPEN.md as a new file', git('status', '--porcelain', cwd=SLOWR).strip() == '', git('status', '--porcelain', cwd=SLOWR))
 rc, out, err = oi('link', cwd=SUBD, env=SLOWENV)
-check('a slow git: link from a subfolder counts every item and is relative to the subfolder',
-      rc == 0 and out.startswith('[Open items: 3 questions](../../OPEN.md)'), (rc, out, err))
+check('a slow git: link from a subfolder counts every item and gives the full path of OPEN.md at the top',
+      rc == 0 and out.startswith('[Open items: 3 questions](%s)' % lk(SLOWR)), (rc, out, err))
 rc, out, err = oi('show', cwd=SUBD, env=SLOWENV)
 check('a slow git: show lists the same questions', rc == 0 and 'Q1. Before the slow git?' in out and 'Q3. From a subfolder, with a slow git?' in out, (rc, out))
 out = prompt('Q1: answered while git is slow', cwd=SLOWR, env=SLOWENV)
@@ -1166,7 +1368,7 @@ check('git does not answer in time where no .git is above: the command exits 1 w
       rc == 1 and out == '' and 'git did not answer' in err and 'Nothing was changed' in err and sorted(os.listdir(STATES)) == files_before
       and not os.path.exists(os.path.join(PSLOW, 'OPEN.md')), (rc, out, err, sorted(os.listdir(STATES)) == files_before))
 check('...git was asked once, as the fallback', len(fake_calls()) == n_calls + 1, fake_calls()[n_calls:])
-for cmd_ in (('show',), ('link',), ('todo', 'A plain and slow action')):
+for cmd_ in (('show',), ('link',), ('todo', 'A plain and slow action', *TODO_ARGS)):
     rc, out, err = oi(*cmd_, cwd=PSLOW, env=TIMEENV)
     check('...also for %s' % cmd_[0], rc == 1 and 'git did not answer' in err and sorted(os.listdir(STATES)) == files_before
           and not os.path.exists(os.path.join(PSLOW, 'OPEN.md')), (rc, out, err))
@@ -1181,15 +1383,15 @@ check('...also AskUserQuestion: the question is not written to a second data fil
 out = stop('Is this fine?', cwd=PSLOW, env=TIMEENV)
 check('...and the Stop hook does not block on a repo it cannot find', out is None and set(rcs[n_rcs:]) == {0}, (out, rcs[n_rcs:]))
 fake_git('echo "fatal: detected dubious ownership in repository at \'%s\'" >&2\nexit 128' % PSLOW)
-rc, out, err = oi('todo', 'Plain and failing', cwd=PSLOW, env=SLOWENV)
+rc, out, err = oi('todo', 'Plain and failing', *TODO_ARGS, cwd=PSLOW, env=SLOWENV)
 check('git fails in another way where no .git is above: the command exits 1, says what git said, and writes nothing',
       rc == 1 and 'dubious ownership' in err and sorted(os.listdir(STATES)) == files_before and not os.path.exists(os.path.join(PSLOW, 'OPEN.md')), (rc, out, err))
 os.makedirs(os.path.join(tmp, 'emptybin'))
-rc, out, err = oi('todo', 'Plain and no git', cwd=PSLOW, env=dict(ENV, PATH=os.path.join(tmp, 'emptybin')))
+rc, out, err = oi('todo', 'Plain and no git', *TODO_ARGS, cwd=PSLOW, env=dict(ENV, PATH=os.path.join(tmp, 'emptybin')))
 check('git cannot run at all where no .git is above: the command exits 1 and writes nothing',
       rc == 1 and 'git' in err and sorted(os.listdir(STATES)) == files_before and not os.path.exists(os.path.join(PSLOW, 'OPEN.md')), (rc, out, err))
 os.remove(os.path.join(FAKE, 'git'))
-rc, out, err = oi('todo', 'Plain and fine', cwd=PSLOW)
+rc, out, err = oi('todo', 'Plain and fine', *TODO_ARGS, cwd=PSLOW)
 check('with the normal git again, the same folder is a plain folder: OPEN.md is made there',
       rc == 0 and out == 'A1' and 'Plain and fine' in md(PSLOW) and len(dfiles('plain slow')) == 1, (rc, out, err))
 
