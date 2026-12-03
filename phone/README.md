@@ -195,6 +195,69 @@ with `onUpgrade()` (`src/lib/upgrade.ts`) and refuses it while none is set;
 `npm run dev` passes `/mac` and `/live` to the same handler
 (`astro.config.mjs`). The handler is `src/lib/hub.ts`.
 
+## The box
+
+`ansible/` sets up the Kit's box, the Linode `sttark-kit` (us-southeast,
+1 GB, Ubuntu 24.04; its address is in `ansible/inventories/production.yml`),
+and makes it on Linode when it is not there. Its settings are in
+`ansible/inventories/group_vars/all/main.yml`. It runs only by hand, from
+three workflows; none of them ships the Kit's code, and none makes a Mac
+release.
+
+| Workflow | Playbook | What it does |
+|---|---|---|
+| `phone-site.yml` | `playbooks/site.yml` | Sets the box up: the base, the Kit's place, its site and certificate, the backup. A dry run unless `-f check=false` |
+| `phone-provision.yml` | `playbooks/provision.yml` | Create-only: the instance, its Cloud Firewall (22, 80 and 443 in, nothing else), the private bucket `sttark-kit-backups` and a key limited to it. A new key's secret is printed only encrypted to `VAULT_AGE_RECIPIENT` |
+| `phone-backup-key.yml` | `playbooks/backup-key.yml` | Puts the backup's key on the box for a restore (`-f action=install`) and takes it off (`-f action=remove`) |
+
+Each runs only from `main`, in the `production` environment, one at a time
+(the `phone-box` group), with `../.github/actions/ansible`, which installs
+ansible, writes the workflows' SSH key and hands every `VAULT_*` secret to
+ansible as the lowercase `vault_*` name. `site.yml` refuses to run, before
+anything changes, when one it needs is missing.
+
+What `site.yml` sets up (roles `base`, `kit` and `backup`):
+
+| What | Where |
+|---|---|
+| Base | Unattended security upgrades, fail2ban, Node 24 (NodeSource), nginx and certbot with its renewal timer, and no default site |
+| SSH | Keys only, for every account: the box is not on our network, so every connection comes from the internet. root logs in with a key (`root_authorized_keys`: the operator key and the workflows' key); no password login |
+| User | `kit`; its `authorized_keys` (root-owned, in `/var/lib/claude-kit/.ssh`) holds `kit_deploy_keys`, each limited to `command="/usr/local/bin/kit-deploy"` |
+| Code | `/srv/claude-kit/releases/<sha>`, `current` links the live one; the last 5 are kept |
+| Data | `/srv/claude-kit-data/kit.db` |
+| Service | `claude-kit`: `node server.mjs` in `current`, on 127.0.0.1:4350, `EnvironmentFile=/srv/claude-kit/env`, restarts on failure; it does not start before the first deploy |
+| Front door | The site `/etc/nginx/sites-available/sttark-claude-kit`, for `kit.sttark.com`: every path goes to 4350 as it came, and the sockets `/mac` and `/live` with the Upgrade headers and a 1-hour timeout. nginx passes `Host`, `X-Forwarded-Proto`, `X-Real-IP` and `X-Forwarded-For`. Its certificate (`certbot --cert-name kit.sttark.com`) is made once the name points at the box |
+| Deploy | `/usr/local/bin/kit-deploy` (root-owned), run as `kit`: unpacks the pack and refuses one not built for the root, writes the env file (mode 600: `NODE_ENV`, `HOST`, `PORT`, `KIT_DB` and `APP_ORIGIN` from the box, the `VAULT_*` secrets from `phone-deploy.yml`, nothing else), moves `current`, restarts, checks `/healthz`, and goes back to the last release when the check fails |
+| sudo | One line, `/etc/sudoers.d/claude-kit`: `kit` may run `systemctl restart claude-kit`, nothing else |
+| Backup | Each night at 03:37 New York time (`claude-kit-backup.timer`): a consistent snapshot of `kit.db` (`sqlite3 .backup`, checked), encrypted to `VAULT_AGE_RECIPIENT` as `kit-<UTC time>.db.age`, kept 14 days in `/var/backups/claude-kit` and 90 in the bucket `sttark-kit-backups`; the run fails when the file did not reach the bucket. The box holds only the public key. `RESTORE.md` beside the files (`ansible/roles/backup/templates/RESTORE.md`) is how to restore |
+
+To change who can deploy, edit `kit_deploy_keys` and run `phone-site.yml`:
+the file is written whole, so a removed line leaves the box. A key leaves
+root's `authorized_keys` by moving to `root_removed_keys`.
+
+**Secrets**, in the `production` environment (Settings > Environments >
+production), which admits only `main`. GitHub never shows one back: to
+change one, a repo admin overwrites it and runs the workflow that uses it.
+
+| Secret | Used by | What |
+|---|---|---|
+| `SSH_PRIVATE_KEY` | `phone-site.yml`, `phone-backup-key.yml` | The box workflows' key: the private half of the `github-actions sttark-claude-kit production` line in `root_authorized_keys` |
+| `VAULT_AGE_RECIPIENT` | `phone-site.yml`, `phone-provision.yml` | The backup's public key (`age1...`) |
+| `VAULT_AGE_IDENTITY` | `phone-backup-key.yml` | The backup's private key, never on the box except during a restore. A copy for emergencies is the secret `sttark-kit-age-identity` in Google Secret Manager (project `frontier-account`) |
+| `VAULT_BACKUP_S3_ACCESS_KEY`, `VAULT_BACKUP_S3_SECRET_KEY` | `phone-site.yml` | The bucket-limited key `phone-provision.yml` made |
+| `LINODE_TOKEN` | `phone-provision.yml` | Added for one run (Linodes, Firewalls and Object Storage read/write, the shortest expiry), then deleted and revoked in Cloud Manager |
+| `DEPLOY_SSH_KEY`, `VAULT_GOOGLE_*`, `VAULT_ORG_SYNC_TOKEN`, `VAULT_VAPID_*` | `phone-deploy.yml` | The deploy key (`kit_deploy_keys`) and the server's own secrets (Environment, above), which the deploy sends with each pack |
+
+**A new box**, in this order: `phone-provision.yml` with `LINODE_TOKEN`;
+the two bucket key values from its sealed output as
+`VAULT_BACKUP_S3_ACCESS_KEY` and `VAULT_BACKUP_S3_SECRET_KEY`; its address in
+`ansible/inventories/production.yml`, and in `phone-deploy.yml` as
+`DEPLOY_HOST` with its host key (`/etc/ssh/ssh_host_ed25519_key.pub`, the
+same as `ssh-keyscan` shows) as `DEPLOY_HOST_KEY`; `phone-site.yml`, the dry
+run, then with `-f check=false`; the `kit` A record (DNSimple) to the
+address; `phone-site.yml` again for the certificate; then `phone-deploy`,
+and `kit.db` from the last backup (`RESTORE.md`).
+
 ## Linking a Mac
 
 `DESIGN.md`, section 2; the calls are in `schema/link.v1.json`.
@@ -523,3 +586,4 @@ Neue. A deploy runs `npm run fonts` before `npm run build`.
 | `test/` | The tests, and `sample-people.json`, the made-up people they use; `sample.mjs`, `sample-server.mjs` and `walk.mjs` (above) |
 | `tools/fake-mac.mjs` | The fake Mac (above) |
 | `tools/push-sink.mjs`, `test/notices-walk.mjs` | The stand-in push service, and the notices walk (above) |
+| `ansible/` | The Kit's box, the Linode `sttark-kit`: making it on Linode (`playbooks/provision.yml`), setting it up (`playbooks/site.yml`: roles `base`, `kit`, `backup`) and the backup's key for a restore (`playbooks/backup-key.yml`); The box, above |

@@ -1,0 +1,49 @@
+# Runs phone/ansible/playbooks/provision.yml from GitHub: creates the Kit's
+# box on Linode when it is absent: the instance sttark-kit, its Cloud
+# Firewall, the backup bucket and its bucket-limited key. CREATE-ONLY: what
+# is there is adopted, never changed. A new bucket key comes out encrypted to
+# VAULT_AGE_RECIPIENT, never in the clear.
+# Changes here never make a Mac release (release.yml builds only from the Mac app's files).
+#
+# It needs one secret the others do not: LINODE_TOKEN (Linodes, Firewalls
+# and Object Storage, read/write, the shortest expiry). That token is never
+# kept: an admin adds it to the production environment for the run, deletes
+# it afterwards and revokes it in Cloud Manager.
+#
+#   gh workflow run phone-provision.yml -R Sttark/sttark-claude-kit
+name: phone-provision
+
+on:
+  workflow_dispatch:
+
+concurrency:
+  group: phone-box
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  provision:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: production
+    defaults:
+      run:
+        working-directory: phone/ansible
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/ansible
+        with:
+          ssh-key: ${{ secrets.SSH_PRIVATE_KEY }}
+          secrets: ${{ toJSON(secrets) }}
+      - name: age, to seal the new bucket key
+        run: sudo apt-get install -y -qq age
+      - name: ansible-playbook playbooks/provision.yml
+        env:
+          LINODE_TOKEN: ${{ secrets.LINODE_TOKEN }}
+        run: ansible-playbook playbooks/provision.yml -e "@$RUNNER_TEMP/ansible/secrets.json"
+      - name: Remove secrets from the runner
+        if: always()
+        run: rm -rf "$RUNNER_TEMP/ansible"

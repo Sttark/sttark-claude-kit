@@ -1,0 +1,83 @@
+# Kit on your phone (the phone/ server) on its own Linode, sttark-kit, at
+# https://kit.sttark.com. Non-secret settings only: this repo is public.
+#
+# Secrets are never here. They are VAULT_* secrets in this repo's GitHub
+# production environment; the box workflows hand each one to ansible as the
+# lowercase vault_* var (VAULT_AGE_RECIPIENT -> vault_age_recipient), through
+# .github/actions/ansible. phone/README.md, "The box", lists them.
+
+# ---- The Linode (playbooks/provision.yml) -----------------------------------
+linode_label: sttark-kit
+linode_tag: sttark-kit
+linode_region: us-southeast
+# 1 GB, 1 CPU. The Kit uses 60 to 100 MB and builds nothing on the box: the
+# phone-deploy workflow builds it on GitHub and sends the pack.
+linode_type: g6-nanode-1
+linode_image: linode/ubuntu24.04
+firewall_label: sttark-kit
+
+# ---- The base (roles/base) ---------------------------------------------------
+node_major: 24
+
+# The box is not on our network (no WireGuard), so every SSH connection
+# comes from the internet: keys only, no password login for any account, and
+# root by key. One full public-key line each. provision.yml gives these to
+# the instance when it makes it; roles/base keeps each one on the box.
+root_authorized_keys:
+  # The operator key (~/.ssh/sttark-docs), as on Sttark's other boxes.
+  - 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAII0V3cgzIjjP+8X0CkfcEKyBa8c6rcSwBfT5NAkgCGuZ dan-mac sttark-docs deploy'
+  # This repo's box workflows (phone-site, phone-backup-key). The private
+  # half is SSH_PRIVATE_KEY in the production environment, which admits
+  # only main, and is nowhere else.
+  - 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAICa7kr9L9jeNVe9XbJIC1GvQjZBaGbNrcDQy3dGN5zqZ github-actions sttark-claude-kit production'
+
+# Keys that must not open root here (roles/base removes each one). The list
+# above only adds, so a key leaves the box by moving here.
+root_removed_keys: []
+
+# ---- The Kit (roles/kit) -----------------------------------------------------
+# Its own nginx site and certificate. Its code arrives from the phone-deploy
+# workflow through the kit user's forced command (/usr/local/bin/kit-deploy);
+# nothing here builds or ships it.
+kit_domain: kit.sttark.com
+# Its site passes every path to the Kit as it came, so the Kit is built for
+# the root (an empty BASE_PATH in phone-deploy; kit-deploy refuses a pack
+# built for a path), and kit-deploy gives it this origin as APP_ORIGIN,
+# where Google sends people back.
+kit_origin: 'https://{{ kit_domain }}'
+kit_user: kit
+kit_app_name: claude-kit
+# Releases (releases/<sha>), the current link and the env file the deploy writes.
+kit_dir: /srv/claude-kit
+kit_data_dir: /srv/claude-kit-data
+kit_database_path: '{{ kit_data_dir }}/kit.db'
+kit_port: 4350
+kit_keep_releases: 5
+# Public halves of the keys that may deploy the Kit, one full line each.
+# Every line is limited to /usr/local/bin/kit-deploy. The private half is
+# DEPLOY_SSH_KEY in this repo's production environment, which admits only
+# main, and is nowhere else. An empty list: nobody can deploy the Kit.
+kit_deploy_keys:
+  # The phone-deploy workflow (DEPLOY_SSH_KEY).
+  - 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGnQhx0kAPZs03/irOCV/lYjjZYw+40wrDMHucp3H80S kit-deploy@sttark-claude-kit'
+
+# ---- Backups (roles/backup) --------------------------------------------------
+# Root-only: the backup's rclone config, and the restore key while a
+# restore needs it.
+config_dir: /etc/claude-kit
+# Nightly: kit.db alone, a consistent snapshot, encrypted to
+# VAULT_AGE_RECIPIENT. The copies on the box are a quick "undo yesterday";
+# the bucket keeps longer, because it is the copy that survives losing the
+# box.
+backup_dir: /var/backups/claude-kit
+backup_keep_days: 14
+backup_remote_keep_days: 90
+# The private bucket provision.yml makes, in the box's region. Its keys are
+# VAULT_BACKUP_S3_ACCESS_KEY and VAULT_BACKUP_S3_SECRET_KEY.
+backup_bucket: sttark-kit-backups
+backup_s3_endpoint: https://us-southeast-1.linodeobjects.com
+# Local wall-clock time; systemd reads the zone on the OnCalendar line.
+backup_time: '03:37:00 America/New_York'
+# Where the phone-backup-key workflow puts the backup's decryption key for
+# a restore, and takes it off again. Normally absent.
+backup_identity_path: '{{ config_dir }}/backup-identity.age'

@@ -1,0 +1,9 @@
+# Only a changed unit file restarts the Kit here; new code restarts it through
+# kit-deploy. Before the first deploy the unit's condition skips the start.
+# Not in a dry run, which writes no unit file to restart.
+- name: restart kit
+  systemd:
+    name: '{{ kit_app_name }}'
+    state: restarted
+    daemon_reload: true
+  when: not ansible_check_mode

@@ -1,0 +1,240 @@
+# Kit on your phone (the phone/ server of this repo) at {{ kit_origin }}, with
+# its own nginx site and certificate, on its own box.
+#
+# This sets up the place it runs; it never ships its code. The phone-deploy
+# workflow builds the server on GitHub and sends the pack over SSH to the kit
+# user's forced command, /usr/local/bin/kit-deploy, which unpacks it to
+# {{ kit_dir }}/releases/<sha>, writes {{ kit_dir }}/env from this repo's
+# production secrets, moves the current link and restarts {{ kit_app_name }}.
+# So nothing here needs the Kit's secrets, and site.yml never restarts the
+# Kit on new code.
+#
+#   {{ kit_dir }}             releases/<sha>, current -> releases/<sha>, env (kit, 0755)
+#   {{ kit_data_dir }}        kit.db, the one SQLite file (kit, 0750)
+#   /var/lib/{{ kit_app_name }}/.ssh/authorized_keys   root-owned: the server,
+#                             which runs as kit, cannot add a key to itself
+#   /etc/nginx/sites-available/sttark-claude-kit   its site, {{ kit_domain }}
+
+# sshd runs a forced command through the user's shell, so the shell must be
+# a real one; every key is limited to kit-deploy (restrict, command=).
+- name: Kit user (runs the Kit server and its deploy)
+  user:
+    name: '{{ kit_user }}'
+    system: true
+    shell: /bin/sh
+    home: /var/lib/{{ kit_app_name }}
+    create_home: false
+
+- name: Kit home and its .ssh (root-owned)
+  file:
+    path: '{{ item }}'
+    state: directory
+    owner: root
+    group: root
+    mode: '0755'
+  loop:
+    - /var/lib/{{ kit_app_name }}
+    - /var/lib/{{ kit_app_name }}/.ssh
+
+- name: Kit code and releases
+  file:
+    path: '{{ item }}'
+    state: directory
+    owner: '{{ kit_user }}'
+    group: '{{ kit_user }}'
+    mode: '0755'
+  loop:
+    - '{{ kit_dir }}'
+    - '{{ kit_dir }}/releases'
+
+- name: Kit data directory
+  file:
+    path: '{{ kit_data_dir }}'
+    state: directory
+    owner: '{{ kit_user }}'
+    group: '{{ kit_user }}'
+    mode: '0750'
+
+- name: kit-deploy (root-owned; the kit keys' forced command)
+  template:
+    src: kit-deploy.sh
+    dest: /usr/local/bin/kit-deploy
+    owner: root
+    group: root
+    mode: '0755'
+
+# Written whole, so a key removed from kit_deploy_keys leaves the box on the
+# next run. root-owned and read-only to kit.
+- name: Kit deploy keys, each limited to kit-deploy
+  copy:
+    dest: /var/lib/{{ kit_app_name }}/.ssh/authorized_keys
+    owner: root
+    group: root
+    mode: '0644'
+    content: |
+      # Managed by Sttark/sttark-claude-kit (phone/ansible site.yml, roles/kit, kit_deploy_keys).
+      # Each key runs /usr/local/bin/kit-deploy and nothing else.
+      {% for key in kit_deploy_keys | default([]) %}
+      restrict,command="/usr/local/bin/kit-deploy" {{ key }}
+      {% endfor %}
+
+- name: kit may restart its own service, and nothing else
+  copy:
+    dest: /etc/sudoers.d/{{ kit_app_name }}
+    owner: root
+    group: root
+    mode: '0440'
+    content: |
+      # Managed by Sttark/sttark-claude-kit (phone/ansible site.yml, roles/kit). kit-deploy restarts the Kit with it.
+      {{ kit_user }} ALL=(root) NOPASSWD: /usr/bin/systemctl restart {{ kit_app_name }}
+    validate: /usr/sbin/visudo -cf %s
+
+# Before the first deploy there is no current/server.mjs: the condition skips
+# the start (no failure, no restart loop at boot) until kit-deploy restarts it.
+- name: Kit systemd unit
+  copy:
+    dest: /etc/systemd/system/{{ kit_app_name }}.service
+    mode: '0644'
+    content: |
+      [Unit]
+      Description=Kit on your phone (Sttark/sttark-claude-kit phone/)
+      After=network.target
+      ConditionPathExists={{ kit_dir }}/current/server.mjs
+
+      [Service]
+      User={{ kit_user }}
+      Group={{ kit_user }}
+      WorkingDirectory={{ kit_dir }}/current
+      # Written by kit-deploy (mode 600): NODE_ENV, HOST, PORT, KIT_DB,
+      # APP_ORIGIN and the VAULT_* secrets. systemd reads it before it drops
+      # to the kit user.
+      EnvironmentFile={{ kit_dir }}/env
+      ExecStart=/usr/bin/node server.mjs
+      Restart=on-failure
+      RestartSec=3
+      TimeoutStopSec=15
+      NoNewPrivileges=true
+      ProtectSystem=full
+      ProtectHome=true
+      ReadWritePaths={{ kit_data_dir }}
+
+      [Install]
+      WantedBy=multi-user.target
+  register: kit_unit
+  notify: restart kit
+
+# A dry run (--check) before the first real run writes no unit file, so there
+# is nothing to enable yet; the task above already says it would change.
+- name: Kit unit enabled (started by its first deploy)
+  systemd:
+    name: '{{ kit_app_name }}'
+    enabled: true
+    daemon_reload: true
+  when: not (ansible_check_mode and kit_unit is changed)
+
+# ---- nginx: its own site and certificate ------------------------------------
+# The only site on this box (roles/base drops nginx's default one).
+- name: Kit site config
+  copy:
+    dest: /etc/nginx/sites-available/sttark-claude-kit
+    mode: '0644'
+    content: |
+      # Kit on your phone (Sttark/sttark-claude-kit phone/; roles/kit) at
+      # {{ kit_origin }}: its own app on 127.0.0.1:{{ kit_port }}, built for
+      # the root of this site, so every path goes to it as it came. The Kit
+      # reads who is asking from X-Real-IP (its link page compares the
+      # browser's address with the Mac's).
+      server {
+          listen 80;
+          listen [::]:80;
+          server_name {{ kit_domain }};
+
+          client_max_body_size 1m;
+
+          location / {
+              proxy_pass http://127.0.0.1:{{ kit_port }};
+              proxy_http_version 1.1;
+              proxy_set_header Host $host;
+              proxy_set_header X-Forwarded-Proto $scheme;
+              proxy_set_header X-Real-IP $remote_addr;
+              proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+          }
+
+          # The two sockets: each Mac keeps /mac open, each open phone page
+          # /live, for hours; the Kit's pings keep them inside the timeout.
+          # Exact matches, so a page such as /macs is a plain request.
+          location = /mac {
+              proxy_pass http://127.0.0.1:{{ kit_port }};
+              proxy_http_version 1.1;
+              proxy_set_header Upgrade $http_upgrade;
+              proxy_set_header Connection "upgrade";
+              proxy_set_header Host $host;
+              proxy_set_header X-Forwarded-Proto $scheme;
+              proxy_set_header X-Real-IP $remote_addr;
+              proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+              proxy_read_timeout 3600s;
+              proxy_send_timeout 3600s;
+          }
+
+          location = /live {
+              proxy_pass http://127.0.0.1:{{ kit_port }};
+              proxy_http_version 1.1;
+              proxy_set_header Upgrade $http_upgrade;
+              proxy_set_header Connection "upgrade";
+              proxy_set_header Host $host;
+              proxy_set_header X-Forwarded-Proto $scheme;
+              proxy_set_header X-Real-IP $remote_addr;
+              proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+              proxy_read_timeout 3600s;
+              proxy_send_timeout 3600s;
+          }
+      }
+  register: kit_site
+  notify: reload nginx
+
+# A dry run (--check) before the first real run writes no site file, so
+# there is nothing to link yet; the task above already says it would change.
+- name: Enable the Kit site
+  file:
+    src: /etc/nginx/sites-available/sttark-claude-kit
+    dest: /etc/nginx/sites-enabled/sttark-claude-kit
+    state: link
+  when: not (ansible_check_mode and kit_site is changed)
+  notify: reload nginx
+
+# After the link, so it tests the Kit's site too. A refused config stops the
+# play here, before the reload: the running nginx keeps serving.
+- name: nginx accepts the config with the Kit's site
+  command: nginx -t
+  changed_when: false
+
+# reload nginx is roles/base's handler (handlers are shared in a play).
+- meta: flush_handlers
+
+# Only once the name points here, and certbot puts its 443 block back on
+# each run, since the file above is written whole.
+- name: Does {{ kit_domain }} point at this box yet?
+  command: getent ahostsv4 {{ kit_domain }}
+  register: kit_dns_now
+  changed_when: false
+  failed_when: false
+
+- name: Say so when it does not
+  debug:
+    msg: >-
+      {{ kit_domain }} does not resolve to {{ ansible_host }} yet
+      ({{ kit_dns_now.stdout_lines | default([]) | map('split') | map('first') | unique | join(', ') or 'no record' }}).
+      Skipping its certificate; run site.yml again once DNS points here.
+  when: ansible_host not in kit_dns_now.stdout
+
+# Let's Encrypt sends no expiry mail, so the account needs no address: the
+# renewal timer (roles/base) renews.
+- name: Kit certificate (certbot rewrites its site config for 443)
+  when: ansible_host in kit_dns_now.stdout
+  command: >-
+    certbot --nginx --non-interactive --agree-tos
+    --register-unsafely-without-email
+    --cert-name {{ kit_domain }} -d {{ kit_domain }}
+    --redirect --keep-until-expiring
+  register: kit_certbot
+  changed_when: "'Certificate not yet due' not in kit_certbot.stdout"

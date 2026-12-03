@@ -1,0 +1,150 @@
+# The box itself, as Sttark/building's roles common, node and nginx set up
+# theirs: packages and security upgrades, SSH, Node, nginx and certbot. The
+# Linode Cloud Firewall (provision.yml) is the network boundary: it drops
+# everything but 22, 80 and 443 before it reaches the box, so there is no
+# host firewall behind it; on the box, fail2ban, unattended security
+# upgrades and SSH by key only.
+# Also in a dry run (it changes no setting), so the package steps after it
+# see what a real run would install.
+- name: Update apt cache
+  apt:
+    update_cache: true
+    cache_valid_time: 3600
+  check_mode: false
+
+- name: Base packages
+  apt:
+    name:
+      - fail2ban
+      - unattended-upgrades
+      - curl
+    state: present
+
+- name: Enable unattended security upgrades
+  copy:
+    dest: /etc/apt/apt.conf.d/20auto-upgrades
+    content: |
+      APT::Periodic::Update-Package-Lists "1";
+      APT::Periodic::Unattended-Upgrade "1";
+    mode: '0644'
+
+# ---- SSH: keys only ----------------------------------------------------------
+# The box is not on our network (no WireGuard), so every connection comes
+# from the internet, and the handbook's rule for those is a key, for every
+# account. root logs in with a key; nobody logs in with a password. The keys
+# go on first, so the change below never locks anyone out.
+- name: root authorized_keys
+  authorized_key:
+    user: root
+    key: '{{ item }}'
+    state: present
+  loop: '{{ root_authorized_keys }}'
+
+- name: Keys that must not open root
+  authorized_key:
+    user: root
+    key: '{{ item }}'
+    state: absent
+  loop: '{{ root_removed_keys | default([]) }}'
+
+# sshd takes the first value it reads, and it reads this directory before
+# its own lines, so a file here that sorts first wins over anything a
+# package or cloud-init puts beside it.
+- name: SSH by key only (sshd_config.d, read first)
+  copy:
+    dest: /etc/ssh/sshd_config.d/00-keys-only.conf
+    owner: root
+    group: root
+    mode: '0644'
+    content: |
+      # Managed by Sttark/sttark-claude-kit (phone/ansible, roles/base).
+      # Every connection to this box comes from the internet: a key for
+      # every account, root by key, no password login.
+      PasswordAuthentication no
+      KbdInteractiveAuthentication no
+      PermitRootLogin prohibit-password
+    validate: /usr/sbin/sshd -t -f %s
+  notify: restart sshd
+
+- name: The same in sshd_config
+  lineinfile:
+    path: /etc/ssh/sshd_config
+    regexp: '{{ item.regexp }}'
+    line: '{{ item.line }}'
+    validate: /usr/sbin/sshd -t -f %s
+  loop:
+    - { regexp: '^#?PasswordAuthentication', line: 'PasswordAuthentication no' }
+    - { regexp: '^#?PermitRootLogin', line: 'PermitRootLogin prohibit-password' }
+  notify: restart sshd
+
+# Ask sshd, from the files now on disk, what it will do once it restarts.
+- name: sshd will take keys only
+  command: /usr/sbin/sshd -T -C user=root,addr=203.0.113.1,host=203.0.113.1,laddr={{ ansible_host }},lport=22
+  register: sshd_rule
+  changed_when: false
+  failed_when: >-
+    sshd_rule.rc != 0 or
+    'passwordauthentication no' not in sshd_rule.stdout_lines or
+    'kbdinteractiveauthentication no' not in sshd_rule.stdout_lines or
+    'permitrootlogin without-password' not in sshd_rule.stdout_lines
+  # A dry run writes nothing, so there is nothing new to ask about.
+  when: not ansible_check_mode
+
+- name: fail2ban on
+  service:
+    name: fail2ban
+    state: started
+    enabled: true
+
+# ---- Node --------------------------------------------------------------------
+# Node {{ node_major }} from NodeSource, the same source and version as Sttark's
+# other boxes. The phone-deploy workflow builds the pack, with its native
+# modules, on Node {{ node_major }}, so the box must run the same major.
+- name: NodeSource signing key
+  get_url:
+    url: https://deb.nodesource.com/gpgkey/nodesource-repo.gpg.key
+    dest: /etc/apt/keyrings/nodesource.asc
+    mode: '0644'
+
+- name: NodeSource repo
+  apt_repository:
+    repo: 'deb [signed-by=/etc/apt/keyrings/nodesource.asc] https://deb.nodesource.com/node_{{ node_major }}.x nodistro main'
+    filename: nodesource
+    state: present
+
+- name: Install nodejs
+  apt:
+    name: nodejs
+    state: present
+    update_cache: true
+
+# ---- nginx and certbot -------------------------------------------------------
+- name: Install nginx and certbot
+  apt:
+    name:
+      - nginx
+      - certbot
+      - python3-certbot-nginx
+    state: present
+
+# The package's timer runs `certbot renew` twice a day, and certbot renews
+# once a certificate has 30 days left. Keep it on; do not swap it for a cron
+# that renews at a fixed age (as on Sttark's other boxes).
+- name: Keep the certbot renewal timer on
+  systemd:
+    name: certbot.timer
+    enabled: true
+    state: started
+
+# The Kit's site (roles/kit) is the only one on this box.
+- name: Drop the default site
+  file:
+    path: /etc/nginx/sites-enabled/default
+    state: absent
+  notify: reload nginx
+
+- name: nginx on
+  service:
+    name: nginx
+    state: started
+    enabled: true
