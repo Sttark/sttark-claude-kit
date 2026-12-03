@@ -1,10 +1,11 @@
 """Tests the open items file (README item 44): the `claude-open` command (Resources/hooks/open-items.py), the
-OPEN.md it writes, its link line, the answers found in a prompt, the Stop hook's two blocks, AskUserQuestion into
-the history, the restore at every start, and the `.md` type of the link server (Resources/hooks/file-links.py), on
-copies only: a temp kit folder, a temp log, a temp HOME, temp git repos and worktrees. No model calls, nothing real
-is read or written, no app is brought to the front.
+OPEN.md it writes, its link line (the full path of OPEN.md; in a Remote Control session the link server's link to it),
+the answers found in a prompt, the Stop hook's two blocks, AskUserQuestion into the history, the restore at every
+start, and the `.md` type of the link server (Resources/hooks/file-links.py), on copies only: a temp kit folder, a temp
+log, a temp HOME, temp git repos and worktrees. No model calls, nothing real is read or written, no app is brought to
+the front.
 The test people are made up. Run: /usr/bin/python3 tools/open-items-test.py"""
-import contextlib, importlib.util, io, json, os, re, shutil, subprocess, sys, tempfile, threading, time, urllib.parse, urllib.request
+import atexit, contextlib, importlib.util, io, json, os, re, shutil, subprocess, sys, tempfile, threading, time, urllib.parse, urllib.request
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 HOOKS = os.environ.get('OPEN_ITEMS_TEST_HOOKS') or os.path.join(REPO, 'Resources', 'hooks')   # a copy, for mutation runs
@@ -584,15 +585,15 @@ check('link outside a repo: the full path of OPEN.md in the working folder (a sp
       oi('link', cwd=LOOSE)[1].endswith('](%s)' % lk(LOOSE)) and '%20' in lk(LOOSE) and os.path.isfile(os.path.join(LOOSE, 'OPEN.md')), oi('link', cwd=LOOSE))
 state(file_links=True)
 rc, out, err = oi('link', cwd=LINKY)
-check('link with Links to files on: only the link to OPEN.md, never a phone part',
+check('a normal session (no sign of Remote Control), Links to files on: only the file link to OPEN.md, never a phone part',
       (rc, out) == (0, '[Open items: 1 for you](%s)' % lk(LINKY)) and ' \u00b7 ' not in out and 'phone' not in out and '8732' not in out, (rc, out, err))
 ask('A change that must not add a phone part?', cwd=LINKY)
 rc, out2, err = oi('link', cwd=LINKY)
 check('...also after a change, and on every call', (rc, out2) == (0, '[Open items: 1 question, 1 for you](%s)' % lk(LINKY)), (rc, out2, err))
-check('no link folder was made, and no URL is kept in the data',
+check('...no link folder was made, and no URL is kept in the data',
       not os.path.isdir(os.path.join(KIT, 'links')) and not data('linky').get('urls'), (os.path.isdir(os.path.join(KIT, 'links')), data('linky').get('urls')))
 state(file_links=False)
-check('Links to files off: the same line, no phone part', oi('link', cwd=LINKY)[1] == out2)
+check('a normal session, Links to files off: the same line, no phone part', oi('link', cwd=LINKY)[1] == out2)
 state(file_links=True)
 # A session that moved its folder into an agent's worktree (cd in Bash) must still link the repo's own OPEN.md: the link
 # is the full path of the MAIN checkout's OPEN.md, found from the common git folder, from any folder of any worktree.
@@ -624,11 +625,188 @@ check('a main OPEN.md that claude-open did not make is never overwritten, and no
       rc == 1 and out == '' and 'OPEN.md' in err and open(os.path.join(WTN, 'OPEN.md')).read() == 'My own notes.\n', (rc, out, err))
 state(file_links=True)
 rc, out, err = oi('link', cwd=WTX)
-check('Links to files on, from a worktree: the full path of the main checkout\'s OPEN.md, never a phone part',
+check('a normal session, Links to files on, from a worktree: the full path of the main checkout\'s OPEN.md, never a phone part',
       (rc, out) == (0, '[Open items: 1 question, 1 for you](%s)' % lk(WTM)), (rc, out, err))
 check('...and the same line from the main folder', oi('link', cwd=WTM)[1] == out)
 
-# ---- 7. the link server shows .md as text (claude-link by hand; claude-open link makes no web link) ----
+# ---- 6b. a Remote Control session gets the link server's link ----
+# The Claude app's file pane opens no file link in a session that runs through Remote Control (Anthropic issues 77203,
+# 82127 and 86360: "Can't read this file. This file lives on the machine running this Remote Control session"). So there
+# claude-open link prints the link server's link to OPEN.md, the one claude-link makes (file-links.py make_link), while
+# "Links to files" is on. Every other session keeps the file link. A session is a Remote Control session when Claude Code
+# gives its commands CLAUDE_CODE_ENVIRONMENT_KIND=bridge (it does for the child of a `claude rc` server), or its Claude
+# Code process runs with --session-id cse_... or --sdk-url .../v1/code/sessions/... (a `claude rc` server's child) or
+# --remote-control (a copy the Kit starts). A session in the desktop app on This computer is not one, though it connects
+# to Remote Control too. Stand-in processes carry the command lines; scutil is a stub, so the Mac's name is made up.
+STUBS = os.path.join(tmp, 'stubs')
+os.makedirs(STUBS)
+
+
+def mac_name(name):
+    with open(os.path.join(STUBS, 'scutil'), 'w') as f:
+        f.write('#!/bin/sh\necho %s\n' % name)
+    os.chmod(os.path.join(STUBS, 'scutil'), 0o755)
+
+
+mac_name('Press-Mac')
+WITH_STUBS = dict(ENV, PATH=STUBS + os.pathsep + ENV['PATH'])
+RCENV = dict(WITH_STUBS, CLAUDE_CODE_ENVIRONMENT_KIND='bridge')   # what Claude Code gives the child of a `claude rc` server
+LINKS = os.path.join(KIT, 'links')
+SERVER_LINE = re.compile(r'^\[Open items: ([^\]]*)\]\((http://Press-Mac\.local:8732/([A-Za-z0-9_-]+)/OPEN\.md)\)$')
+STANDINS = []
+atexit.register(lambda: [p_.kill() for p_ in STANDINS])
+
+
+def folders():
+    """The token folders in the links folder, sorted; none when it is not there."""
+    try:
+        return sorted(os.listdir(LINKS))
+    except OSError:
+        return []
+
+
+def stand_in(*flags, **more):
+    """The environment of a command that runs under a stand-in for a session's Claude Code: a process with these flags in its
+    command line, its pid in CLAUDE_PID (as Claude Code does it), and any more variables."""
+    p_ = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(300)'] + list(flags), stdin=subprocess.DEVNULL,
+                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    STANDINS.append(p_)
+    for _ in range(100):   # until ps shows the flags: the Python that starts first can hand over to another interpreter
+        shown = subprocess.run(['ps', '-ww', '-o', 'args=', '-p', str(p_.pid)], capture_output=True, text=True).stdout
+        if flags[-1] in shown:
+            break
+        time.sleep(0.05)
+    return dict(WITH_STUBS, CLAUDE_PID=str(p_.pid), **more)
+
+
+RCR = repo('rclink')
+KEY = os.path.realpath(RCR)   # the data keeps the link of an OPEN.md under its top folder
+state(file_links=True)
+ask('A question in a Remote Control session?', cwd=RCR)
+rc, out, err = oi('link', cwd=RCR, env=RCENV)
+m = SERVER_LINE.match(out)
+tok = m.group(3) if m else ''
+held = os.path.join(LINKS, tok, 'OPEN.md')
+check('Remote Control session (CLAUDE_CODE_ENVIRONMENT_KIND=bridge), Links to files on: the link server link to OPEN.md, with the counts',
+      rc == 0 and m is not None and m.group(1) == '1 question', (rc, out, err))
+check('...not the file link: the link folder holds a link to the repo\'s OPEN.md',
+      lk(RCR) not in out and os.path.islink(held) and os.path.realpath(held) == os.path.realpath(os.path.join(RCR, 'OPEN.md')), (out, os.path.lexists(held)))
+check('...and the data keeps that link for the OPEN.md', m is not None and data('rclink').get('urls', {}).get(KEY) == m.group(2), data('rclink').get('urls'))
+check('...while the same repo in a normal session still gets the file link', oi('link', cwd=RCR)[1] == '[Open items: 1 question](%s)' % lk(RCR))
+rc, again, err = oi('link', cwd=RCR, env=RCENV)
+check('the same line on the next call: one link for each OPEN.md, not a new folder for each message',
+      (rc, again) == (0, out) and len(folders()) == 1, (again, folders()))
+ask('A second question?', cwd=RCR)
+rc, out3, err = oi('link', cwd=RCR, env=RCENV)
+m3 = SERVER_LINE.match(out3)
+check('after a change the counts change and the link stays',
+      m3 is not None and m is not None and m3.group(1) == '2 questions' and m3.group(2) == m.group(2) and len(folders()) == 1, (out3, folders()))
+plain = oi('link', cwd=RCR)[1]   # the file link of this repo, for the cases below
+check('...and a normal session, with the same counts, gets the file link (the line the cases below compare with)',
+      plain == '[Open items: 2 questions](%s)' % lk(RCR), plain)
+shutil.rmtree(os.path.join(LINKS, tok), ignore_errors=True)
+rc, out4, err = oi('link', cwd=RCR, env=RCENV)
+m4 = SERVER_LINE.match(out4)
+check('its folder is gone (the 30-day clean-up of links): a new link is made, and kept',
+      rc == 0 and m4 is not None and m4.group(3) != tok and os.path.islink(os.path.join(LINKS, m4.group(3), 'OPEN.md'))
+      and data('rclink').get('urls', {}).get(KEY) == m4.group(2), (rc, out4, err))
+tok4 = m4.group(3) if m4 else 'none'
+if os.path.isdir(os.path.join(LINKS, tok4)):   # the folder now holds another file
+    os.remove(os.path.join(LINKS, tok4, 'OPEN.md'))
+    os.symlink(os.path.join(LINKY, 'OPEN.md'), os.path.join(LINKS, tok4, 'OPEN.md'))
+rc, out5, err = oi('link', cwd=RCR, env=RCENV)
+m5 = SERVER_LINE.match(out5)
+check('its folder holds another file: that link is not used, a new one is made for this OPEN.md',
+      m5 is not None and m5.group(3) != tok4 and os.path.realpath(os.path.join(LINKS, m5.group(3), 'OPEN.md')) == os.path.realpath(os.path.join(RCR, 'OPEN.md')), (out5, err))
+d_ = data('rclink')
+d_['urls'][KEY] = 'http://Press-Mac.local:8732/../OPEN.md'
+json.dump(d_, open(dfile('rclink'), 'w'))
+os.symlink(os.path.join(RCR, 'OPEN.md'), os.path.join(KIT, 'OPEN.md'))   # where ".." leads: it would "hold" this file, were the stored link used
+before = folders()
+rc, out6, err = oi('link', cwd=RCR, env=RCENV)
+os.remove(os.path.join(KIT, 'OPEN.md'))
+m6 = SERVER_LINE.match(out6)
+check('a stored link that is not <token folder>/OPEN.md (it has "..") is never used: a new link is made',
+      m6 is not None and m6.group(3) not in before and os.path.islink(os.path.join(LINKS, m6.group(3), 'OPEN.md')), (out6, err))
+mac_name('Plant-Mac')
+rc, out7, err = oi('link', cwd=RCR, env=RCENV)
+check('the Mac has a new name: the link is made again with it, so it does not keep a name that is gone',
+      rc == 0 and out7.startswith('[Open items: 2 questions](http://Plant-Mac.local:8732/') and out7.endswith('/OPEN.md)'), (rc, out7, err))
+mac_name('Press-Mac')
+UUID = '3c1d8c2e-9f0a-4b7e-8d55-6a1e2f7b9c10'
+for label, flags in (('--session-id cse_... (the child of a `claude rc` server)', ('--print', '--session-id', 'cse_01TestServerChild', '--output-format', 'stream-json')),
+                     ('--sdk-url .../v1/code/sessions/... (the child of an older `claude rc` server)', ('--print', '--sdk-url', 'https://example.test/v1/code/sessions/cse_01Old')),
+                     ('--remote-control (a copy the Kit starts)', ('--resume', UUID, '--remote-control', '--permission-mode', 'bypassPermissions'))):
+    rc, out_, err = oi('link', cwd=RCR, env=stand_in(*flags))
+    check('Remote Control session by its process, %s: the link server link' % label, rc == 0 and SERVER_LINE.match(out_) is not None, (rc, out_, err))
+before = folders()
+for label, flags, more in (
+        ('a desktop app session on This computer (it connects to Remote Control, but runs in the app)',
+         ('--output-format', 'stream-json', '--verbose', '--resume', UUID, '--permission-mode', 'auto'),
+         dict(CLAUDE_CODE_ENTRYPOINT='claude-desktop', CLAUDE_CODE_HOST_SESSION_ID='local_01')),
+        ('a Terminal session', ('--resume', UUID, '--permission-mode', 'bypassPermissions'), dict(CLAUDE_CODE_ENTRYPOINT='cli')),
+        ('a flag that only starts like --remote-control', ('--remote-control-session-name-prefix', 'press'), {}),
+        ('--session-id with a plain id, not a cse_ id', ('--session-id', UUID), {})):
+    rc, out_, err = oi('link', cwd=RCR, env=stand_in(*flags, **more))
+    check('not a Remote Control session, %s: the file link, as before' % label, (rc, out_) == (0, plain), (rc, out_, err))
+check('...and none of them made a link', folders() == before, (folders(), before))
+# With no CLAUDE_PID the command looks up the process tree for the nearest Claude Code process. ps is a stub that answers from a table.
+PSBIN = os.path.join(tmp, 'psbin')
+PSTABLE = os.path.join(tmp, 'pstable')
+os.makedirs(PSBIN)
+with open(os.path.join(PSBIN, 'ps'), 'w') as f:   # ps -ww -o ppid=,args= -p PID: the line of that pid (parent, then command) from lines "pid parent command"
+    f.write('#!/bin/sh\ngrep "^$5 " "$PSTABLE" | cut -d" " -f2-\n')
+os.chmod(os.path.join(PSBIN, 'ps'), 0o755)
+ME, CLAUDE_BIN = os.getpid(), '/Users/ann/.local/share/claude/stable/claude'
+for label, rows, expect in (
+        ('under a shell, under the Claude Code process of a `claude rc` server',
+         [(ME, 4242, "/bin/zsh -c 'claude-open link'"), (4242, 4100, CLAUDE_BIN + ' --print --session-id cse_01Walk --input-format stream-json')], True),
+        ('under the Claude Code process of a copy the Kit started',
+         [(ME, 4243, "/bin/zsh -c 'claude-open link'"), (4243, 4100, CLAUDE_BIN + ' --resume ' + UUID + ' --remote-control')], True),
+        ('under a session of the desktop app', [(ME, 4244, "/bin/zsh -c 'claude-open link'"), (4244, 4100, CLAUDE_BIN + ' --output-format stream-json --resume ' + UUID)], False),
+        ('under a shell whose command text names the flags, but a Claude Code process with none',
+         [(ME, 4245, "/bin/zsh -c 'echo --remote-control --session-id cse_01Text; claude-open link'"), (4245, 4100, CLAUDE_BIN + ' --resume ' + UUID)], False),
+        ('under no Claude Code process', [(ME, 4246, '/bin/zsh -c claude-open link'), (4246, 1, '/usr/bin/login')], False)):
+    with open(PSTABLE, 'w') as f:
+        f.write(''.join('%s %s %s\n' % r_ for r_ in rows))
+    env_ = {k: v for k, v in WITH_STUBS.items() if k != 'CLAUDE_PID'}
+    rc, out_, err = oi('link', cwd=RCR, env=dict(env_, PATH=PSBIN + os.pathsep + env_['PATH'], PSTABLE=PSTABLE))
+    check('no CLAUDE_PID, %s: %s' % (label, 'the link server link' if expect else 'the file link'),
+          rc == 0 and (SERVER_LINE.match(out_) is not None if expect else out_ == plain), (rc, out_, err))
+state(file_links=False)
+shutil.rmtree(LINKS, ignore_errors=True)
+rc, out_, err = oi('link', cwd=RCR, env=RCENV)
+check('Remote Control session, Links to files off: the file link, and no link is made', (rc, out_) == (0, plain) and not os.path.exists(LINKS), (rc, out_, err))
+state(file_links=True)
+with open(LINKS, 'w') as f:
+    f.write('a file where the links folder should be')
+n_log = len(log())
+rc, out_, err = oi('link', cwd=RCR, env=RCENV)
+check('Remote Control session, the link server fails (its links folder cannot be made): exit 0, the file link, and an error line in the log',
+      rc == 0 and out_ == plain and any('open error link server' in l for l in log()[n_log:]), (rc, out_, err, log()[n_log:]))
+os.remove(LINKS)
+LONE = os.path.join(tmp, 'lone-hooks')
+os.makedirs(LONE)
+shutil.copy(OI, os.path.join(LONE, 'open-items.py'))   # no file-links.py next to it
+r = subprocess.run([sys.executable, os.path.join(LONE, 'open-items.py'), 'link'], cwd=RCR, env=RCENV, capture_output=True, text=True)
+check('Remote Control session, the link server code is missing: exit 0, the file link', r.returncode == 0 and r.stdout.strip() == plain, (r.returncode, r.stdout, r.stderr))
+rc, out_, err = oi('link', cwd=WTX, env=RCENV)
+m_ = SERVER_LINE.match(out_)
+check('Remote Control session in a worktree: the link server link is to the MAIN checkout\'s OPEN.md',
+      rc == 0 and m_ is not None and os.path.realpath(os.path.join(LINKS, m_.group(3), 'OPEN.md')) == os.path.realpath(os.path.join(WTM, 'OPEN.md')), (rc, out_, err))
+rc, out_, err = oi('link', cwd=LOOSE, env=RCENV)
+m_ = SERVER_LINE.match(out_)
+check('Remote Control session outside a repo: the link is to the OPEN.md of the working folder',
+      rc == 0 and m_ is not None and os.path.realpath(os.path.join(LINKS, m_.group(3), 'OPEN.md')) == os.path.realpath(os.path.join(LOOSE, 'OPEN.md')), (rc, out_, err))
+rc, rc_line, err = oi('link', cwd=RCR, env=RCENV)
+check('the Stop hook accepts a message that ends with the link server link (it is a link that ends in OPEN.md)',
+      SERVER_LINE.match(rc_line) is not None and stop('Built the filter.\n\n' + rc_line, cwd=RCR) is None, rc_line)
+for p_ in STANDINS:
+    p_.kill()
+    p_.wait()
+shutil.rmtree(LINKS, ignore_errors=True)   # the next part starts with no links
+
+# ---- 7. the link server shows .md as text (claude-link by hand, and the link claude-open link prints in a Remote Control session) ----
 os.environ['STTARK_KIT_DIR'] = KIT   # file-links.py reads it when it loads: its links folder is the test's
 spec = importlib.util.spec_from_file_location('file_links_under_test', FL)
 fl = importlib.util.module_from_spec(spec)
@@ -650,12 +828,17 @@ try:
         with opener.open(u, timeout=10) as r:
             return r.headers.get('Content-Type'), r.read().decode('utf-8')
 
-    # claude-open link no longer makes a web link, but the server still shows a .md file as text, for claude-link by hand
+    # the server shows a .md file as text, for claude-link by hand and for the link claude-open link prints in a Remote Control session
     r = subprocess.run([sys.executable, FL, os.path.join(LINKY, 'OPEN.md')], env=ENV, capture_output=True, text=True)
     md_url = r.stdout.strip()
     ctype, body = get(md_url) if r.returncode == 0 and md_url else (None, '')
     check('a browser gets a .md file as text/plain; charset=utf-8, so it shows and does not download', ctype == 'text/plain; charset=utf-8', (r.returncode, md_url, ctype))
     check('and the text is the file as it is now', body == md(LINKY) and 'Open items: linky' in body)
+    rc_, rc_line, rc_err = oi('link', cwd=RCR, env=RCENV)
+    m_rc = SERVER_LINE.match(rc_line)
+    ctype_rc, body_rc = get(m_rc.group(2)) if m_rc else (None, '')
+    check('the link that claude-open link prints in a Remote Control session opens: the server shows that OPEN.md as text, as it is now',
+          rc_ == 0 and ctype_rc == 'text/plain; charset=utf-8' and body_rc == md(RCR) and 'Open items: rclink' in body_rc, (rc_, rc_line, rc_err, ctype_rc))
     outs = []
     for f in (svg, page):
         r = subprocess.run([sys.executable, FL, f], env=ENV, capture_output=True, text=True)
