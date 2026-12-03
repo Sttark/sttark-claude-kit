@@ -136,7 +136,7 @@ import SwiftUI
             // selected, and again with its finished agents open when they are one "N finished" row (not in the README)
             if let ag = ProcessInfo.processInfo.environment["STTARK_SHOT_AGENTS"] {
                 let sel = model.selected, frame = w.frame
-                w.setContentSize(NSSize(width: 1180, height: 1180))
+                w.setContentSize(NSSize(width: 1180, height: 1140))
                 w.setFrameOrigin(NSPoint(x: ShotWindow.away, y: 0))
                 for r in model.snap.rows where !r.agents.isEmpty {
                     model.selected = r.id
@@ -250,8 +250,15 @@ import SwiftUI
             model.openNotes = []
             ShotWindow.key = true   // Settings as the person sees it while using it: an on switch in its accent color
             model.page = .settings
+            // the window is taller for this one picture, so the page's second column shows down to the Chrome and files
+            // box (with Links to files) and This Mac; the other pictures keep the window's usual height
+            let usual = w.frame
+            w.setContentSize(NSSize(width: 1180, height: 1140))
+            w.setFrameOrigin(NSPoint(x: ShotWindow.away, y: 0))
             Shot.redraw(w)
             Shot.capture(w, to: folder + "/window-settings.png")
+            w.setFrame(usual, display: true)
+            ShotWindow.check("the window's size again")
             ShotWindow.key = false
             // the effort-range note's picture: the Effort box, with Levels Claude can pick narrowed to Medium to Extra
             Shot.crop(folder + "/window-settings.png", NSRect(x: 245, y: 64, width: 440, height: 262),
@@ -691,7 +698,7 @@ enum Sample {
     static var facts: MenuFacts {
         var f = MenuFacts(version: "1.140", serverInstalled: true,
                           serverFolder: FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("src").path,
-                          bypass: true, chromeApprover: true, chromeWindow: true, fileLinks: true, names: true, profile: true,
+                          bypass: true, chromeApprover: true, chromeWindow: true, fileLinks: false, names: true, profile: true,
                           profileLast: "10:45 AM, no change", workingRules: true)
         f.reach = Reach.Settings(ways: ["chat"], email: "name@sttark.com", phone: "", chat: "https://chat.googleapis.com/v1/spaces/sample")
         f.whatsNew = 3

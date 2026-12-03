@@ -2,7 +2,9 @@
 """claude-link: turns a file on this Mac into a link that opens in the browser.
 
 Claude Code sessions save pictures, pages and PDFs on the Mac, but the person reads the reply in the Claude app,
-often on their phone, where a file path opens nothing. With "Links to files" on in Sttark Claude Kit:
+often on their phone, where a file path opens nothing. A session gives a file as a Markdown link or as a file card
+(SendUserFile) first (FILE_RULE in effort-hook.py). This command is the way left for a session that has no
+SendUserFile, and the switch "Links to files" is off until the person turns it on. With it on in Sttark Claude Kit:
 
     claude-link <file or folder> ...    print a link for each, like http://Your-Mac.local:8732/k3J.../chart.svg
 

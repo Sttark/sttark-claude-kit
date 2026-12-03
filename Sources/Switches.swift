@@ -301,8 +301,9 @@ enum ChromeWindow {
 }
 
 /// "Links to files": a small web server on this Mac, run at login by a LaunchAgent, and the claude-link command
-/// that turns a file a session made into a link to it. The person reads replies in the Claude app, often on their
-/// phone, where a file path opens nothing; a link opens the file in the browser.
+/// that turns a file a session made into a link to it. Off until the person turns it on (the Kit never does it, see
+/// KitDefaults): a session gives a file as a Markdown link, or sends it as a file card (SendUserFile). This is the
+/// way left for a session that has no SendUserFile, and for the phone link of the open items file.
 enum FileLinks {
     static let label = "com.sttark.claude-file-links"
     static var plist: URL {
@@ -322,7 +323,7 @@ enum FileLinks {
         chmod(script, 0o755)
     }
 
-    /// The hook reads this to add the file link rule to every prompt.
+    /// The hook reads this to add the claude-link sentence to the file rule that every prompt carries.
     static func tellHooks() { State.change { $0["file_links"] = on } }
 
     /// On launch: an update may bring a new server, so restart it to run the new code.

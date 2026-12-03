@@ -17,9 +17,10 @@ import Foundation
         var fails = 0
         func check(_ name: String, _ ok: Bool) { print((ok ? "ok   " : "FAIL ") + name); if !ok { fails += 1 } }
         let allOff = ["names": false, "profile": false, "fileLinks": false, "bypass": false, "chrome": false]
-        check("new Mac: every switch comes on", KitDefaults.due(on: allOff, claudeAppSignedIn: true) == ["names", "profile", "fileLinks", "bypass", "chrome"])
-        check("no Claude app sign-in: the sync waits", KitDefaults.due(on: allOff, claudeAppSignedIn: false) == ["names", "fileLinks", "bypass", "chrome"])
-        check("already on: nothing to do", KitDefaults.due(on: ["names": true, "profile": true, "fileLinks": true, "bypass": true, "chrome": true], claudeAppSignedIn: true).isEmpty)
+        check("new Mac: every switch comes on, except Links to files (it is off until the person turns it on)", KitDefaults.due(on: allOff, claudeAppSignedIn: true) == ["names", "profile", "bypass", "chrome"])
+        check("no Claude app sign-in: the sync waits", KitDefaults.due(on: allOff, claudeAppSignedIn: false) == ["names", "bypass", "chrome"])
+        check("Links to files: never due, with no record of a choice either", !KitDefaults.due(on: allOff, claudeAppSignedIn: true).contains("fileLinks") && !KitDefaults.turnedOff("fileLinks"))
+        check("already on: nothing to do, and a Links to files that is on stays on (the Kit never turns it off)", KitDefaults.due(on: ["names": true, "profile": true, "fileLinks": true, "bypass": true, "chrome": true], claudeAppSignedIn: true).isEmpty)
         KitDefaults.chose("names", on: false)
         check("turned off by hand: stays off", !KitDefaults.due(on: allOff, claudeAppSignedIn: true).contains("names"))
         KitDefaults.chose("names", on: true)
