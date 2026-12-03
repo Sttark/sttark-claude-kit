@@ -38,6 +38,8 @@ program that reads the question on stdin and prints the answer), and STTARK_SAME
 prompt.
 """
 import calendar, fcntl, glob, importlib.util, json, os, re, subprocess, sys, time
+sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+import kit_env  # no API key or auth token reaches a claude call (kit_env.py)
 from contextlib import contextmanager
 
 HERE = os.path.dirname(os.path.realpath(__file__))
@@ -417,7 +419,7 @@ def question_for(prompt, cwd, cands, now=None):
 def ask_model(text):
     """One line from Haiku (MODEL): the session's number or NONE, " - " and why. No tools, hooks off, outside the
     session, as the Kit's other side calls; STTARK_SAME_MODEL stands in for it in tests."""
-    env = {k: v for k, v in os.environ.items() if not k.startswith(('CLAUDE_CODE_', 'CLAUDECODE', 'CLAUDE_PID', 'CLAUDE_EFFORT'))}
+    env = kit_env.clean_env(drop_prefixes=kit_env.SESSION_PREFIXES)
     env['EFFORT_JUDGE'] = '1'
     cmd = [STUB] if STUB else [e.CLAUDE, '-p', '--model', MODEL, '--effort', 'low', '--no-session-persistence',
                                '--strict-mcp-config', '--tools', '', '--settings', '{"disableAllHooks":true}',

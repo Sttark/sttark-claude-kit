@@ -35,6 +35,8 @@ Logged to ~/Library/Logs/sttark-claude-kit.log, lines starting "ste" (the reply 
 manager check and the agent queue check), "icons" (the status icon check) and "watch" (the reply wait check).
 """
 import fcntl, json, os, re, subprocess, sys, time
+sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+import kit_env  # no API key or auth token reaches a claude call (kit_env.py)
 
 # STTARK_KIT_DIR and STTARK_KIT_LOG are for tests: a copy of the state folder and of the log.
 LOG = os.environ.get('STTARK_KIT_LOG') or os.path.expanduser('~/Library/Logs/sttark-claude-kit.log')
@@ -49,7 +51,6 @@ CLAUDE = STABLE if os.access(STABLE, os.X_OK) else os.path.expanduser('~/.local/
 MODEL = 'haiku'     # Claude Code's alias for the newest Haiku: fast and cheap, enough for a word check
 TIMEOUT = 45        # seconds the check may take; the hook entry allows 60
 MIN_PROSE = 40      # characters of prose below which a reply is not checked
-NO_KEYS = ('ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN')  # never passed to the call: the Kit uses the Claude Code sign-in
 CHECKIN = '[Sttark Claude Kit] Check-in:'  # the start of the check-in timer's prompt in a session (checkin-timer.py)
 
 LEAD = 'Sttark working rules (from Sttark Claude Kit): how Claude works for people at Sttark.'
@@ -488,8 +489,7 @@ def ask(text, sid=None, transcript=None):
     Skipped (OK) while the session waits at its usage limit or its own hold, so it spends nothing."""
     if at_limit(sid, transcript):
         return 'OK'
-    env = {k: v for k, v in os.environ.items()
-           if not k.startswith(('CLAUDE_CODE_', 'CLAUDECODE', 'CLAUDE_PID', 'CLAUDE_EFFORT')) and k not in NO_KEYS}
+    env = kit_env.clean_env(drop_prefixes=kit_env.SESSION_PREFIXES)
     env['STE_JUDGE'] = '1'
     t = text if len(text) <= 6000 else text[:3000] + '\n[...]\n' + text[-3000:]
     r = subprocess.run(

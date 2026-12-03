@@ -34,6 +34,8 @@ Logged with lines starting "wait". STTARK_KIT_DIR and STTARK_KIT_LOG point it at
 STTARK_WAIT_DRY=1 checks and decides but brings nothing back and sends nothing.
 """
 import datetime as dt, fcntl, importlib.util, json, os, re, subprocess, sys, time, uuid
+sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+import kit_env  # no API key or auth token reaches a claude call (kit_env.py)
 
 HERE = os.path.dirname(os.path.realpath(__file__))
 KIT = os.environ.get('STTARK_KIT_DIR') or os.path.expanduser('~/Library/Application Support/SttarkClaudeKit')
@@ -288,7 +290,7 @@ def haiku(prompt, tools, timeout=180):
 def haiku_calls(prompt, tools, timeout=180):
     """The same run as haiku(), with each call of `tools` it made: (final text, [(tool, its input, its result's text,
     whether that was an error)], why). The reply watch (watch.py) makes all its reads in one such run."""
-    env = {k: v for k, v in os.environ.items() if not k.startswith(('CLAUDE_CODE_', 'CLAUDECODE', 'CLAUDE_PID', 'CLAUDE_EFFORT'))}
+    env = kit_env.clean_env(drop_prefixes=kit_env.SESSION_PREFIXES)
     env['EFFORT_JUDGE'] = '1'
     os.makedirs(os.path.join(KIT, 'wait-checks'), exist_ok=True)
     r = subprocess.run([CLAUDE, '-p', '--output-format', 'stream-json', '--verbose', '--model', 'haiku',
