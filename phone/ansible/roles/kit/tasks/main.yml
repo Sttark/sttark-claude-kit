@@ -227,11 +227,13 @@
       Skipping its certificate; run site.yml again once DNS points here.
   when: ansible_host not in kit_dns_now.stdout
 
+# Let's Encrypt sends no expiry mail, so the account needs no address: the
+# renewal timer (roles/base) renews.
 - name: Kit certificate (certbot rewrites its site config for 443)
   when: ansible_host in kit_dns_now.stdout
   command: >-
     certbot --nginx --non-interactive --agree-tos
-    -m {{ certbot_email }}
+    --register-unsafely-without-email
     --cert-name {{ kit_domain }} -d {{ kit_domain }}
     --redirect --keep-until-expiring
   register: kit_certbot

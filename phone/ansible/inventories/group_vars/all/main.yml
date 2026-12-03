@@ -18,7 +18,6 @@ firewall_label: sttark-kit
 
 # ---- The base (roles/base) ---------------------------------------------------
 node_major: 24
-certbot_email: it@sttark.com
 
 # The box is not on our network (no WireGuard), so every SSH connection
 # comes from the internet: keys only, no password login for any account, and
