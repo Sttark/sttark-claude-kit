@@ -46,18 +46,18 @@ def case(name, lines, want):
 
 
 note = '<task-notification>\n<task-id>a1</task-id>\n<status>completed</status>\n</task-notification>'
-case('12 calls no agent', [person('fix it')] + calls(12) + reply(), True)
-case('12 calls with one Agent', [person('fix it')] + calls(11) + calls(1, 'Agent') + reply(), False)
-case('12 calls with SendMessage', [person('fix it')] + calls(11) + calls(1, 'SendMessage') + reply(), False)
+case('30 calls no agent', [person('fix it')] + calls(30) + reply(), True)
+case('30 calls with one Agent', [person('fix it')] + calls(29) + calls(1, 'Agent') + reply(), False)
+case('30 calls with SendMessage', [person('fix it')] + calls(29) + calls(1, 'SendMessage') + reply(), False)
 case('5 calls', [person('fix it')] + calls(5) + reply(), False)
 case('subagent calls ignored', [person('fix it')] + calls(3) + calls(20, side=True) + reply(), False)
-case('earlier turns ignored', [person('a')] + calls(12) + reply() + [person('b')] + calls(2) + reply(), False)
-case('a notification turn adds up', [person('a')] + calls(6) + reply() + [person(note)] + calls(6) + reply(), True)
+case('earlier turns ignored', [person('a')] + calls(30) + reply() + [person('b')] + calls(2) + reply(), False)
+case('a notification turn adds up', [person('a')] + calls(15) + reply() + [person(note)] + calls(15) + reply(), True)
 case('noted once, not again on the next notification turn',
-     [person('a')] + calls(12) + reply() + [person(note)] + calls(1) + reply(), False)
+     [person('a')] + calls(30) + reply() + [person(note)] + calls(1) + reply(), False)
 checkin = '[Sttark Claude Kit] Check-in: The label agent finished the barcode check. Next it adds the print test.'
 case('a check-in from the Kit adds up too: it is not the person\'s prompt',
-     [person('a')] + calls(6) + reply() + [person(checkin)] + calls(6) + reply(), True)
+     [person('a')] + calls(15) + reply() + [person(checkin)] + calls(15) + reply(), True)
 # The agent queue check: new work sent to an agent that runs, with SendMessage, and no new agent.
 long_ = 'Scope change: add step 7, an Add chemical flow from a phone photo of a label. ' * 8
 

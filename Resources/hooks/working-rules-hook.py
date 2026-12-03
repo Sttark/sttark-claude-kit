@@ -22,7 +22,7 @@ prose (code only, or under a few words) are not checked. Any failure (no Claude 
 unreadable one) is logged and nothing is saved.
 
 The same Stop hook also checks the manager rule, with no model call: when the work since the person's last
-message made more than 8 tool calls in the chat and started no agent, a note goes in front of the next prompt.
+message made more than 25 tool calls in the chat and started no agent, a note goes in front of the next prompt.
 And the agent queue check, with no model call: when the person's last message got a long SendMessage to an agent
 that runs (new work queued on it) and no new agent, a note goes in front of the next prompt.
 And the status icon check, with no model call: a status table cell in the reply with more than one of
@@ -40,7 +40,7 @@ import fcntl, json, os, re, subprocess, sys, time
 LOG = os.environ.get('STTARK_KIT_LOG') or os.path.expanduser('~/Library/Logs/sttark-claude-kit.log')
 NOTES = os.path.join(os.environ.get('STTARK_KIT_DIR') or os.path.expanduser('~/Library/Application Support/SttarkClaudeKit'),
                      'working-notes.json')  # misses per session
-MANAGER_MAX = 8     # tool calls a turn may make in the chat with no agent before the manager check notes it
+MANAGER_MAX = 25    # tool calls a turn may make in the chat with no agent before the manager check notes it
 AGENT_TOOLS = ('Agent', 'Task', 'SendMessage', 'Workflow')  # starting or steering an agent
 NEW_AGENT_TOOLS = ('Agent', 'Task', 'Workflow')  # starting an agent
 QUEUE_MIN = 400     # characters of a SendMessage to an agent above which it reads as new work, not a short steer
@@ -62,6 +62,8 @@ RULES = """\
 - A question is not an instruction. Do not infer one from it.
 - Before building, give the plan in two lines plus a step count. If the work grows past that step count, stop \
 and check in. Giving the plan is not asking: give it and start in the same turn.
+- When the person asks for options or what can be done, give them and wait for the choice. Build only when \
+they ask for the work.
 - Do not ask for a go when the next step is clear and can be undone. Do it, then tell the person. Ask only \
 before a step that deletes, sends, publishes or spends money, or when two ways lead to different work and the \
 choice is the person's. Never end a turn with an offer such as "say the word" or "give me the go" for work you \
@@ -72,23 +74,15 @@ recaps of what you just did, closing offers, "let me know if". Never end with co
 - When the person gives an example, treat it as one instance of a pattern. Fix every instance.
 - Don't know it? Search. Don't guess.
 - Run the tool, show the result, then comment. No narration mid-task.
-- Work like a manager, not a worker. Give each task that takes more than a few tool calls to a subagent that \
-runs in the background, then come back to the person immediately. Reading, research, design and checks are tasks \
-too: start the agent before your third tool call on that work, not after the work has grown. Use agents in \
-parallel, not one long queue on one agent. When the person gives several tasks, start one agent for each task in the \
-same message. Also divide one large build into parts that agents can build at the same time (for example: the data \
-and API, the page, the import flow), and start one agent for each part in the same message. Before you start one agent for a build, list the parts \
-that can be built at the same time. If there are 2 or more, start one agent for each part. Use one agent only if \
-you can say why the parts must be built one after the other. Parts that share code are still parts: first write \
-the shared interface (types, function signatures, API shape) and merge it, in 10 minutes or less, then start one \
-agent for each part on that interface. In the plan line, give the number of agents and what each one builds. \
-Give each agent that \
-changes files its own git worktree, and merge their pull requests one at a time. When the person adds work while \
-an agent runs, start a new agent for the new part. Do not send it to that agent with SendMessage, unless it changes \
-what that agent builds now. Give each agent a name that matches its part. Do not use fork agents: a fork runs at \
-the session's effort level and cannot get a level for its own work. Start a new agent with full instructions, and \
-put the facts it needs from the chat in its brief. When an agent completes, tell the person in one or two lines \
-what it found or did. Keep the chat for direction and decisions. Do the work in the chat only for one lookup or a one-line fix.
+- Agents: use them for parts that can run at the same time, and for long reads where you need only the \
+conclusion. Do small changes in the chat: one or two values, or a few lines in a place you know. A brief gives the \
+exact files, lines and values you already know, says to read only what the change needs, and expects a first edit \
+within 10 minutes. A brief lists as fixed only what the person fixed; small moves (a door, a fixture) are allowed \
+unless the person fixed them. When the person gives several tasks, start one agent for each in the same message. \
+Give each agent that changes files its own git worktree and a name that matches its part. It commits in its \
+worktree and does not merge: you merge, one at a time. When the spec of a running agent changes, stop it and start \
+a new one with the final spec. Never add scope with SendMessage. Do not use fork agents: a fork runs at the \
+session's effort level. When an agent completes, tell the person in one or two lines what it found or did.
 - When a prompt holds more than one ask, number the asks. At every end of turn, give a table with each ask \
 and its status, each status starting with its icon so the person sees it at a glance: ✅ Done, 🔄 In progress, \
 🔴 Needs you (say what you need), ⚪ Dropped (say why). Keep each ask in the table until it is done or the \
@@ -106,7 +100,7 @@ Pick the deadline with judgment: who you wait on, how fast they answer, how urge
 deadline and its reason in --why, in one line. End the turn with one handoff line, such as: "I am watching for New \
 Star's reply until Mon 11/16 9 AM. You can archive this session."
 - Repo work: pull latest from remote before you work, and read the project docs before you change anything. The \
-projects have history.
+projects have history. An agent with an exact brief reads only what its change needs.
 - UI and layout: function over form. Usability is king. See it rendered before calling it done.
 - Asana tasks: give the full URL, https://app.asana.com/0/0/[task_gid].
 - No em-dashes or double hyphens in prose. Code, CLI flags and file syntax are exempt.
@@ -320,8 +314,8 @@ def manager_check(data):
     if agent or calls <= MANAGER_MAX or before > MANAGER_MAX or not full:
         return
     notes(lambda a: a.__setitem__(full, (a.get(full, []) + [
-        'This work made %d tool calls in the chat and started no agent. Give work of more than a few tool calls '
-        'to a background agent, and keep the chat for the person.' % calls])[-3:]))
+        'This work made %d tool calls in the chat and started no agent. When parts of such work can run at the same '
+        'time, or it is a long read, agents get it done sooner.' % calls])[-3:]))
     log('%s %d tool calls in the chat, no agent: noted for the next prompt' % (full[:8], calls), 'agents ')
 
 
@@ -368,9 +362,8 @@ def queue_check(data):
     if not full or started or sent <= before:
         return
     notes(lambda a: a.__setitem__(full, (a.get(full, []) + [
-        'Your last turn sent new work to an agent that runs, with SendMessage, and started no new agent. Start a new '
-        'agent, in its own git worktree, for each new part. Use SendMessage only when it changes what that agent '
-        'builds now.'])[-3:]))
+        'Your last turn sent new work to an agent that runs, with SendMessage. Added scope stalls an agent. When its '
+        'spec changes, stop it and start a new one with the final spec; start a separate agent for separate work.'])[-3:]))
     log('%s new work sent to a running agent with SendMessage, no new agent: noted for the next prompt' % full[:8],
         'agents ')
 
