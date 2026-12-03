@@ -34,6 +34,8 @@ STTARK_KIT_DIR, STTARK_KIT_LOG and STTARK_CLAUDE_DIR point it at test folders an
 command, stands in for the Haiku call that names the kind of a session the tool calls leave unclear (tests).
 """
 import calendar, fcntl, json, os, re, subprocess, sys, time
+sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+import kit_env  # no API key or auth token reaches a claude call (kit_env.py)
 
 KIT = os.environ.get('STTARK_KIT_DIR') or os.path.expanduser('~/Library/Application Support/SttarkClaudeKit')
 LOG = os.environ.get('STTARK_KIT_LOG') or os.path.expanduser('~/Library/Logs/sttark-claude-kit.log')
@@ -938,7 +940,7 @@ def ask_kind(session, paths):
     text = ('Session name: %s\nTool calls: %s\nFiles it changed, by type: %s\nCommands it ran: %s'
             % ((session.get('title') or 'unnamed')[:120], top(tools), top(exts), top(cmds)))
     stub = os.environ.get('STTARK_USAGE_KIND')
-    env = {k: v for k, v in os.environ.items() if not k.startswith(('CLAUDE_CODE_', 'CLAUDECODE', 'CLAUDE_PID', 'CLAUDE_EFFORT'))}
+    env = kit_env.clean_env(drop_prefixes=kit_env.SESSION_PREFIXES)
     cmd = [stub, text] if stub else [CLAUDE, '-p', '--model', 'haiku', '--effort', 'low', '--no-session-persistence',
                                      '--strict-mcp-config', '--tools', '', '--settings', '{"disableAllHooks":true}',
                                      '--system-prompt', KIND_ASK, text]

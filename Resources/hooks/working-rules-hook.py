@@ -14,7 +14,7 @@ syntax goes in the command's --help (claude-wait --help), not here.
 
 Stop (--check, runs in the background): the last rule says replies are written in ASD-STE100 Simplified
 Technical English. A rule in the context is a request; this is the check. When Claude finishes a reply, the
-reply's prose goes to a quick side call (Haiku, with hooks off) that names the words and sentences that
+reply's prose goes to a quick side call (Haiku, with hooks off and no API key) that names the words and sentences that
 clearly break STE, or answers OK. The check never sends a reply back: a reply the person has already seen
 can't be changed, so a send-back only shows a second copy of it. A miss is saved for the session instead
 and goes in front of the session's next prompt, so the next reply uses the approved words. Replies with no
@@ -35,6 +35,8 @@ Logged to ~/Library/Logs/sttark-claude-kit.log, lines starting "ste" (the reply 
 manager check and the agent queue check), "icons" (the status icon check) and "watch" (the reply wait check).
 """
 import fcntl, json, os, re, subprocess, sys, time
+sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+import kit_env  # no API key or auth token reaches a claude call (kit_env.py)
 
 # STTARK_KIT_DIR and STTARK_KIT_LOG are for tests: a copy of the state folder and of the log.
 LOG = os.environ.get('STTARK_KIT_LOG') or os.path.expanduser('~/Library/Logs/sttark-claude-kit.log')
@@ -130,7 +132,9 @@ about 3 files of context, to a named background agent (implementer, ops, researc
 with a full brief. Never use a fork agent. Do the work in the chat only when it takes at most 2 tool calls and \
 the result is under about 2k tokens: the inline guard stops more. When the person gives several tasks, start \
 one agent for each task in the same message. Give each agent its own git worktree when two agents could change \
-the same files. The validator agent checks all delegated work, and only its verdict comes back to the chat. \
+the same files. In the main session, never use cd in Bash. Use git -C <path> or a subshell ( cd <path> && ... ), \
+so the session folder never moves. Agents can use cd in their own worktrees. The validator agent checks all \
+delegated work, and only its verdict comes back to the chat. \
 When an agent completes, tell the person in one or two lines what it found or did. Keep the chat for direction \
 and decisions.
 - Ask questions with the grilling skill only when the acceptance criteria are unclear or there is a real design \
@@ -138,12 +142,15 @@ fork. A grilling round is a real question, not asking for a go. When the item is
     '- When a prompt holds more than one ask,': """\
 - Keep each open question, each action for the person and each piece of work in OPEN.md, with claude-open. Add a \
 question with claude-open ask "<question>" --why "<1 or 2 sentences of background>" --rec "<your recommendation>". \
-It prints the ID, for example Q14. Add an action that only the person can do with claude-open todo "<text>". Add a \
+It prints the ID, for example Q14. Add an action that only the person can do with claude-open todo "<text>" \
+--why "<why it is needed, one short sentence>" --steps "<the exact command or steps>". Write a command as \
+--steps '$ <command>', in single quotes so the shell does not change it, and use one --steps for each step. Add a \
 piece of work with claude-open work "<text>" --status "<status>". Use claude-open edit <ID> when an item changes, \
 for example the status of work. Use claude-open close <ID> when it is done or dropped. Close work with --answer, \
 and give the evidence in it (tests, page-check, PR, validator verdict). Put the ID with each question in your \
 message. The person answers with a line that starts with the ID, for example "Q14: 30 days". Never print a table \
-of asks. End each message with the line that claude-open link prints.""",
+of asks. End each message with the line that claude-open link prints. Do not change the line: its link is the full \
+path of OPEN.md.""",
     '- End of turn:': """\
 - End of turn: give the answer, then the line that claude-open link prints. What is left, and what you need from \
 the person, goes in OPEN.md, not in the message. If nothing is left and nothing is needed, the answer is one line.""",
@@ -477,12 +484,12 @@ def at_limit(sid=None, transcript=None):
 
 def ask(text, sid=None, transcript=None):
     """Haiku's list of breaks, or OK. Hooks off and this session's variables dropped, so the check is a plain
-    call that never starts another check. Skipped (OK) while the session waits at its usage limit or its own
-    hold, so it spends nothing."""
+    call that never starts another check. ANTHROPIC_API_KEY and ANTHROPIC_AUTH_TOKEN are dropped too, for every
+    caller (the reply check, `whats-new.py ste`, ste-hook.py): the call uses the Claude Code sign-in, never a key.
+    Skipped (OK) while the session waits at its usage limit or its own hold, so it spends nothing."""
     if at_limit(sid, transcript):
         return 'OK'
-    env = {k: v for k, v in os.environ.items()
-           if not k.startswith(('CLAUDE_CODE_', 'CLAUDECODE', 'CLAUDE_PID', 'CLAUDE_EFFORT'))}
+    env = kit_env.clean_env(drop_prefixes=kit_env.SESSION_PREFIXES)
     env['STE_JUDGE'] = '1'
     t = text if len(text) <= 6000 else text[:3000] + '\n[...]\n' + text[-3000:]
     r = subprocess.run(

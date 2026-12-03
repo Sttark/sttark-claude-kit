@@ -19,6 +19,7 @@
 //   whats-new/production-guard-switch.png a still: the Production guard switch on (summary, then approve push-main) and off
 //   whats-new/open-items-file.png     a still: the link at the end of a message, the OPEN.md it opens, the answer in the chat
 //   whats-new/file-cards-and-links.png a still: a file in the session's folders as a link, any other file as a file card
+//   whats-new/open-items-steps.png    a still: an action for the person in OPEN.md: why it is needed, the command, the step
 // Each also as <slug>-dark.gif, in the dark tokens, which the app shows in dark mode.
 // Run from the repo root:
 //   swiftc -o /tmp/pictures tools/whats-new-pictures.swift && /tmp/pictures [slug ...]   (slugs draw only those)
@@ -789,6 +790,43 @@ func fileCardsPicture() -> NSBitmapImageRep {
     }
 }
 
+/// A still: one action for the person in OPEN.md, as open-items.py writes it: the title, under it the why in one short
+/// sentence, the command in its own box, and a step that is not a command in a numbered list. Made-up plant work.
+func openItemsStepsPicture() -> NSBitmapImageRep {
+    func tall(_ s: String, _ size: CGFloat, bold: Bool = false, width w: CGFloat) -> CGFloat {
+        let para = NSMutableParagraphStyle()
+        para.lineSpacing = 2
+        return ceil(NSAttributedString(string: s, attributes: [.font: font(size, bold), .paragraphStyle: para])
+            .boundingRect(with: NSSize(width: w, height: 400), options: [.usesLineFragmentOrigin]).height)
+    }
+    let cx: CGFloat = 16, cw = W - 32, inner = cw - 28
+    let title = "A3. Print the maintenance sheet for press 3"
+    let why = "The sheet must be signed on paper."
+    let cmd = "lp ~/Desktop/press3-sheet.pdf"
+    let next = "Sign it and leave it at the office."
+    let th = tall(title, 13.5, bold: true, width: inner), wh = tall(why, 12.5, width: inner)
+    let nh = tall(next, 12.5, width: inner - 22)
+    let top: CGFloat = 34, boxH: CGFloat = 30
+    let ch = 10 + 17 + 8 + th + 4 + wh + 8 + boxH + 8 + nh + 12
+    let h = ceil(top + ch + 14 + 17 + 14)
+    assert(h <= 280, "the picture must fit 880 by 560 pixels")
+    return frame(h) {
+        text("OPEN.md, in your project folder", cx, 12, size: 12, color: C.steel)
+        card(NSRect(x: cx, y: top, width: cw, height: ch), radius: 8)
+        var y = top + 10
+        y += text("For you to do (1)", cx + 14, y, size: 13, bold: true, color: C.steel) + 8
+        y += text(title, cx + 14, y, size: 13.5, bold: true, width: inner) + 4
+        y += text(why, cx + 14, y, size: 12.5, color: C.steel, width: inner) + 8
+        let box = NSRect(x: cx + 14, y: y, width: inner, height: boxH)
+        card(box, fill: C.paper, border: C.line, radius: 6)
+        command(cmd, box.minX + 12, box.midY - 8, size: 12)
+        y += boxH + 8
+        text("1.", cx + 14, y, size: 12.5, bold: true)
+        text(next, cx + 14 + 22, y, size: 12.5, width: inner - 22)
+        text("The command is in its own box, ready to copy.", cx, top + ch + 14, size: 12, color: C.steel)
+    }
+}
+
 func png(_ rep: NSBitmapImageRep, to path: String) {
     try! rep.representation(using: .png, properties: [:])!.write(to: URL(fileURLWithPath: path))
     print("wrote \(path)")
@@ -819,4 +857,5 @@ for dark in [false, true] {
     if wanted("production-guard-switch") { png(prodGuardPicture(), to: "whats-new/production-guard-switch" + (dark ? "-dark.png" : ".png")) }
     if wanted("open-items-file") { png(openItemsPicture(), to: "whats-new/open-items-file" + (dark ? "-dark.png" : ".png")) }
     if wanted("file-cards-and-links") { png(fileCardsPicture(), to: "whats-new/file-cards-and-links" + (dark ? "-dark.png" : ".png")) }
+    if wanted("open-items-steps") { png(openItemsStepsPicture(), to: "whats-new/open-items-steps" + (dark ? "-dark.png" : ".png")) }
 }

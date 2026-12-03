@@ -51,6 +51,10 @@ The check-in timer hook (checkin-timer.py) also goes in with the effort hook, al
 Bash, CronCreate and CronDelete (it asks the session to set its own check-in timer when its work goes to the
 background, and records the timer), and a UserPromptSubmit entry (what runs, when the timer's check-in comes). It reads
 the "Check-ins in the session" switch itself on each call, for the same reason.
+The What's new STE hook (ste-hook.py) also goes in with the effort hook, always: a PostToolUse entry for Write, Edit and
+MultiEdit (40-second limit, not `async`, as its answer goes to the session). It checks the words of a note written to
+whats-new/<slug>.md in a repo with tools/whats-new.py, and says nothing for any other file. It has no switch
+(--status calls it "ste_note").
 --defaults turns on Claude Code's phone notices (inputNeededNotifEnabled: a notice when Claude waits on you;
 agentPushNotifEnabled: Claude may send one, which claude-notify's "Claude app" way needs) when the key is missing;
 a value the person set, true or false, is never changed.
@@ -690,6 +694,30 @@ def set_timer(hooks, on):
             hooks.pop(event, None)
 
 
+STE = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'ste-hook.py')
+STE_MATCHER = 'Write|Edit|MultiEdit'
+STE_TIMEOUT = 40   # seconds: the check itself is limited to 30 in ste-hook.py
+
+
+def is_ste(cmd):
+    return '/ste-hook.py' in cmd
+
+
+def set_ste(hooks, on):
+    """The What's new STE hook: after a session writes a file (Write, Edit, MultiEdit), in the foreground, as its answer
+    goes to the session. It acts only on whats-new/<slug>.md in a repo with tools/whats-new.py. No switch."""
+    groups = hooks.get('PostToolUse', [])
+    for g in groups:
+        g['hooks'] = [h for h in g.get('hooks', []) if not is_ste(h.get('command', ''))]
+    groups = [g for g in groups if g.get('hooks')]
+    if on:
+        groups.append({'matcher': STE_MATCHER, 'hooks': [{'type': 'command', 'command': f'"{STE}"', 'timeout': STE_TIMEOUT}]})
+    if groups:
+        hooks['PostToolUse'] = groups
+    else:
+        hooks.pop('PostToolUse', None)
+
+
 def set_links(on):
     """claude-limit-wait and claude-limit-mode (links to limit-hook.py), claude-notify (notify.py), claude-wait (wait.py),
     claude-migrate (migrate.py), claude-mail (mail.py) and claude-open (open-items.py) in ~/.local/bin, next to claude.
@@ -854,6 +882,7 @@ def main():
                           'secret_scan': has(s, 'PreToolUse', is_secret) and has(s, 'UserPromptSubmit', is_secret),
                           'same_work': has(s, 'UserPromptSubmit', is_same) and has(s, 'PostToolUse', is_same),
                           'checkin_timer': has(s, 'UserPromptSubmit', is_timer) and has(s, 'PostToolUse', is_timer),
+                          'ste_note': has(s, 'PostToolUse', is_ste),
                           'remote_control_at_startup': s.get('remoteControlAtStartup'),
                           'no_archive': all(t in ((s.get('permissions') or {}).get('deny') or []) for t in NO_ARCHIVE)}))
         return
@@ -958,6 +987,7 @@ def main():
     set_guard(hooks, not remove)
     set_same(hooks, not remove)
     set_timer(hooks, not remove)
+    set_ste(hooks, not remove)
     set_inline(hooks, orchestrator_on() and not remove)
     set_subrules(hooks, orchestrator_on() and not remove)
     set_uicheck(hooks, orchestrator_on() and not remove)

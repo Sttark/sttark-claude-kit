@@ -28,7 +28,8 @@ The slug is how the app remembers who saw the note, so a note's file is never re
     whats-new.py build <folder>          the notes for the app: <folder>/index.json, newest first, and the pictures
     whats-new.py needs <base> <head>     why a change looks like something people notice, one reason a line
     whats-new.py ask                     on a pull request: asks for a note when one looks needed (never fails)
-    whats-new.py ste <file>              the Kit's own STE check of the note's words, with Haiku (needs Claude Code)
+    whats-new.py ste <file>              the Kit's own STE check of the note's words, with Haiku (needs Claude Code);
+                                         the Kit's STE hook runs it on each note a session writes, this is for a run by hand
 
 build.sh runs build; .github/workflows/whats-new.yml runs check and ask. A note's version is the build number of
 the commit that added it (the app's version is 1.<commits on main>), so nobody writes a version by hand.
@@ -428,16 +429,23 @@ def ask():
     return 0
 
 
+def ste_text(path):
+    """The words of a note that the STE check reads: its title, its lead and its points. ste() and
+    Resources/hooks/ste-hook.py both take them from here, so the hook's cache and a check by hand see the same text.
+    Raises ValueError when the note does not parse."""
+    n = parse(path)
+    return '\n\n'.join(p for p in [n['title'], n['lead']] + n['points'] if p)
+
+
 def ste(path):
     """The Kit's own Simplified Technical English check (Resources/hooks/working-rules-hook.py) on the note's
-    words, with Haiku. Judgment, so it is run by hand before a pull request, not in CI."""
+    words, with Haiku. Judgment, so it never runs in CI. The Kit's STE hook (Resources/hooks/ste-hook.py) runs it
+    on its own each time a session writes a note; this command is for a run by hand."""
     import importlib.util
     spec = importlib.util.spec_from_file_location('rules', os.path.join(ROOT, 'Resources/hooks/working-rules-hook.py'))
     m = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(m)
-    n = parse(path)
-    text = '\n\n'.join([n['title'], n['lead']] + n['points'])
-    answer = m.ask(text)
+    answer = m.ask(ste_text(path))
     print(answer)
     return 0 if answer.strip().upper().rstrip('.') == 'OK' else 1
 
