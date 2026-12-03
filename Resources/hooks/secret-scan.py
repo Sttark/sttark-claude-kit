@@ -1,6 +1,6 @@
 #!/usr/bin/python3
 """Claude Code hook: the secret scan. Installed by the Sttark Claude Kit app with the other always-on hooks, and
-it has no switch: it runs with the Orchestrator and the Production guard on or off. It applies to the main thread and to
+it is always on: it runs with the Orchestrator and the Production guard on or off. It applies to the main thread and to
 every subagent. It makes no model calls and no network calls.
 
 PreToolUse, for a Bash `git push` (the matcher is Bash and MCP tools; a command with `git` or `push` in it is read, so a
