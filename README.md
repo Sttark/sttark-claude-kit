@@ -622,7 +622,7 @@ claude-window done                      close this session's page and give its w
 
 Claude Code sessions save what they make (a picture, a page, a PDF) on the Mac. You read the reply in the Claude app, often on your phone, where a path opens nothing. So every Claude Code prompt carries a rule that says how a session gives you a file. It has no switch, so Claude Code needs nothing from you:
 
-- **A file in the session's folders** (its working directory, or a folder added to the session): a Markdown link with the path from the working directory, for example `[README.md:39](README.md:39)`. The Claude app's file pane opens it.
+- **A file in the session's folders** (its working directory, or a folder added to the session): a Markdown link with the path from the working directory, for example `[README.md](README.md)`. The Claude app's file pane opens it.
 - **Any other file, or a reply you can read on your phone:** the session sends the file with its `SendUserFile` tool. It shows as a file card on the Mac and on the phone.
 - **Never a path alone.** A session uses `claude-link` only when `SendUserFile` is not in the session and you turned on [Links to files](#links-to-files).
 - The rule used to give a web address of the Mac for every file (`claude-link`). That address works only on the same network, and in Chrome on some Macs it fails with `ERR_NAME_NOT_RESOLVED`. A file card and the file pane work from anywhere.
@@ -639,6 +639,7 @@ http://Your-Mac.local:8732/k3J9xQ2mV7pL1aTz/chart.svg
 ```
 
 - The rule about files then adds one sentence: when `SendUserFile` is not in the session, run `claude-link` and give the link it prints. With the switch off, the rule does not name `claude-link`.
+- While it is on, `claude-open link` also adds a phone link to `OPEN.md` at the end of its line (see [Orchestrator](#orchestrator)).
 - The link opens in your browser on the Mac, or on a phone or computer on the same network.
 - Each link has its own random part, and the server shows only files a session linked: no list, nothing else on the Mac. Anyone on your network with the link can open that file.
 - The link shows the file as it is now, so a file Claude changes shows the change. A deleted file stops opening. Links go away after 30 days.

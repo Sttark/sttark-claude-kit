@@ -2108,7 +2108,7 @@ struct SettingsPage: View {
                 }
             }
             Hairline()
-            toggle("Links to files", "A web link to a file, for a session that cannot send a file card.", f.fileLinks) { c?.toggleFileLinks() }
+            toggle("Links to files", "Web links for files a session cannot send as a file card, and the OPEN.md phone link.", f.fileLinks) { c?.toggleFileLinks() }
         }
     }
 

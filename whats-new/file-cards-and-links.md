@@ -4,6 +4,8 @@
 
 **Kind:** Better
 
+**Replaces:** kit-sets-up-your-mac
+
 A session now gives you a file as a link that the Claude app opens, or as a file card.
 
 - A file in the session's folders comes as a link that the Claude app opens.

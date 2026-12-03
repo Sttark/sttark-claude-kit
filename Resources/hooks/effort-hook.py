@@ -126,7 +126,7 @@ BROWSER_RULE = ("Browser rule from Sttark Claude Kit: when you need the person's
 # claude-link command and its network address (file-links.py) come last, and only while the link server is on.
 FILE_RULE = ("Files from Sttark Claude Kit: do not give a file path alone. Use a Markdown link for a file in the "
              "working directory or in an added folder. Make the path start from the working directory, for example "
-             "[README.md:39](README.md:39). The Claude app opens it. Use the SendUserFile tool instead for a file in "
+             "[README.md](README.md). The Claude app opens it. Use the SendUserFile tool instead for a file in "
              "any other place, or when the person can read on a phone. It shows a file card on the Mac and on the phone.")
 FILE_LINK_RULE = (" If SendUserFile is not in this session, run claude-link <path> and give the link it prints. "
                   "The person turned on the link server.")

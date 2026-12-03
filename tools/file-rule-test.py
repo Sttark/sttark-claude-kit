@@ -55,7 +55,8 @@ try:
     off = prompt_rules({'file_links': False})
     check('the link server off: the rule is there', off.startswith('Files from Sttark Claude Kit:'), off[:120])
     check('a file in the working directory or an added folder: a Markdown link, a path from the working directory, with the example',
-          'Markdown link' in off and 'working directory' in off and 'added folder' in off and '[README.md:39](README.md:39)' in off, off)
+          'Markdown link' in off and 'working directory' in off and 'added folder' in off and '[README.md](README.md)' in off
+          and ':39' not in off, off)
     check('any other file, or a person on a phone: SendUserFile, a file card on the Mac and on the phone',
           'SendUserFile' in off and 'any other place' in off and 'can read on a phone' in off and 'file card' in off
           and 'on the Mac and on the phone' in off, off)

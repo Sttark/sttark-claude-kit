@@ -1,10 +1,11 @@
 import AppKit
 
-/// The Kit sets every Mac up the way Sttark works with Claude. Each switch here is on unless the person turned it
-/// off: on every launch, one that is off and was never turned off by hand comes on. Turning one off in Settings or
-/// the menu records that ("turnedOff" in the app's settings), and the Kit never turns it back on; turning it on
-/// again clears the record. A switch that was off before this came in counts as never chosen, so people who had
-/// it off get it once, with one notice that says what came on and where to turn it off.
+/// The Kit sets every Mac up the way Sttark works with Claude. Each switch in `due` (names, profile, bypass, chrome)
+/// is on unless the person turned it off: on every launch, one that is off and was never turned off by hand comes
+/// on. Turning one off in Settings or the menu records that ("turnedOff" in the app's settings), and the Kit never
+/// turns it back on; turning it on again clears the record. A switch that was off before this came in counts as
+/// never chosen, so people who had it off get it once, with one notice that says what came on and where to turn it
+/// off.
 ///
 /// "Links to files" (the link server) is the one switch the Kit never turns on: sessions give a file as a Markdown
 /// link or a file card (SendUserFile), so the server and claude-link wait until the person turns them on. One that is
@@ -19,7 +20,8 @@ enum KitDefaults {
     static let offKey = "turnedOff"
     static var test: Bool { ProcessInfo.processInfo.environment["STTARK_CLAUDE_KIT_TEST"] != nil }
 
-    /// The switches the Kit turns on, with the names Settings shows.
+    /// The names Settings shows for the switches here and for "phone". The Kit turns on names, profile, bypass and chrome
+    /// (`due`). It never turns on fileLinks (see above), and phone is on whenever it is not in the record.
     static let names = ["names": "Name sessions automatically", "profile": "Sync Claude profile instructions",
                         "fileLinks": "Links to files", "bypass": "Bypass permissions",
                         "chrome": "Approve Claude in Chrome", "phone": "Kit on your phone"]
