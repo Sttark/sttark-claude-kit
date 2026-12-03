@@ -64,6 +64,7 @@ The Kit is made to set up every Mac the way Sttark works with Claude. You do not
 | Claude Code's phone notices: a notice when Claude waits on you (`inputNeededNotifEnabled`), and notices Claude sends, which **Reach me by**'s Claude app way needs (`agentPushNotifEnabled`) | At the first start, only when `~/.claude/settings.json` does not have the key yet |
 | **Kit on your phone**: it sends nothing until you link this Mac, and linking has its own notice (see [below](#kit-on-your-phone)) | At the first start |
 | The secret scan on every `git push` (see [Orchestrator](#orchestrator)); it has no switch | At every start, with the Kit's other hooks |
+| The STE check of a What's new note, in this repo only (see [What's new](#whats-new)); it has no switch | At every start, with the Kit's other hooks |
 
 - **Turn a part off** in **Settings**. The Kit records that you turned it off and never turns it on again. Turn it on again to clear the record.
 - **Phone notices** are Claude Code's own settings. A value that you set yourself, `true` or `false`, is never changed.
@@ -98,6 +99,7 @@ When an update brings a change you'd notice, a short note explains it. Nothing o
 - What you have seen is `whats_new_seen` in the state file. A new install starts with every note seen.
 - A note stays on the page for 7 days after its update arrives on your Mac. A note you have not seen stays until you see it. A note that a later change made wrong is removed.
 - Notes are `whats-new/*.md` in this repo, one per change, written in the same pull request as the change. See `AGENTS.md`.
+- **The STE check of a note runs by itself.** When a session writes `whats-new/<slug>.md` in this repo, a hook checks the note's words with Haiku. It tells the session what to fix, or that the check passed. It never blocks an edit, and it never acts on another file. `python3 tools/whats-new.py ste whats-new/<slug>.md` stays for a run by hand. See item 45 of [How it works](#how-it-works).
 
 ## Using it
 
@@ -294,6 +296,7 @@ For support, every decision goes into `~/Library/Logs/sttark-claude-kit.log`, on
 | `checkin` | Progress check-ins: each one written, with its subject and note (`checkin cse_… "Order page" shown in the Kit \| Build the order form, working 45 min \| It finished …`), and a summary that failed (`shown in the Kit; no summary (…)`); a check-in skipped as Haiku gave no usable note, twice, with why (`skipped: Haiku gave no usable note (it is empty, then it repeats its rules: '…')`); once for each run of work, that the session holds at its usage limit; and the end of the work with how many there were. Also the check-in timer in the session ([In the session's chat](#in-the-sessions-chat)): each ask for one (`checkin cse_… "Order page" timer asked \| agent "Build the order form" started, every 15 min (6,21,36,51 * * * *)`), each timer set and deleted (`timer set 3f9a2c1d`, `timer ended 3f9a2c1d`), each check-in with what runs (`timer check-in 3f9a2c1d \| 2 agents`) or with the note to delete the timer (`\| no work runs: asked to delete it`), a note to delete one left set (`timer reminder 3f9a2c1d`) or a second one (`timer second …`), and an error of the hook (`timer error: …`). |
 | `watch` | Replies with no wait: each read of a mailbox (`you@… read (no model): 3 new messages, 1 for a session`, on a change, else once an hour), a read that failed and why, each session brought back for new messages and what came, one in a turn that comes back later, and the working rules' reply wait check (`… contacted utility.example (a web form) with no reply wait: noted for the next prompt`). Also each reply of your own where a session watches (`replied <session> "<name>" in the email thread "Lunch", 2:30 PM: <first words> \| <what the Kit did>`, with why it told the session or not) and when the session got its note (`told`); see [Your own replies](#your-own-replies). A session you archived with no wait, once each time you archive it: `<session> "<name>" not watched: archived with no wait`, or `not told of 1 new message: archived with no wait: <who> "<subject>"`. |
 | `ste` | The working rules' check of a finished reply: ok, noted for the session's next prompt, or error. |
+| `ste-note` | The STE check of a What's new note: ok, noted (the findings), told again from the cache, not checked (a note that does not parse yet, a hold at the usage limit) or error. |
 | `agents` | The working rules' manager check: work that made more than 8 tool calls in the chat with no agent, noted for the session's next prompt. |
 | `icons` | The working rules' status icon check: a status table cell with more than one of ✅ 🔄 🔴 ⚪, noted for the session's next prompt. |
 | `stable` | The fixed copy of Claude Code and its night job. |
@@ -1142,6 +1145,15 @@ The app is a small Swift menu bar app. Most of the work is done by Python and sh
      - `STTARK_KIT_DIR`, `STTARK_KIT_LOG` and `STTARK_OPEN_NOW` (`YYYY-MM-DD HH:MM:SS`, the clock) point it at a test folder, log and time.
      - `STTARK_OPEN_GIT_TIMEOUT` (seconds, 5 as default) is how long git has to answer when the kit asks it. Tests use it.
      - `tools/open-items-test.py` tests it. `tools/capture-test.py` tests the capture and the restore.
+45. **STE check of a What's new note** (`ste-hook.py`)
+    - **Hook.** `install-hooks.py` always adds `ste-hook.py` with the Kit's other hooks. It is a `PostToolUse` hook with the matcher `Write|Edit|MultiEdit` and a 40-second limit. It is not `async`, because its answer goes to the session. `--status` shows it as `ste_note`. Only `--remove` takes it out.
+    - **No switch.** Orchestrator, on or off, does not change it. It acts only on `whats-new/<slug>.md` in a repo that has `tools/whats-new.py`. It ignores every other file, the `-dark` pictures and other repos, and it starts no model call for them.
+    - **The check.** It reads the note with `ste_text()` from that repo's `tools/whats-new.py`: the title, the lead and the points. `whats-new.py ste` reads the same text. It then calls `ask()` of `working-rules-hook.py` once. That is the Haiku call of the reply check, with hooks off.
+    - **The answer.** The findings go to the session as `PostToolUse` `additionalContext`: `STE check on whats-new/<slug>.md: <findings> Fix the note.` OK gives one line: `STE check on whats-new/<slug>.md: passed.`
+    - **Cache.** `ste-note-cache.json` in the Kit's folder holds the sha256 of the checked text and Haiku's answer. The same text never makes a second call: an undo, a copy under another name or a repeat edit tells the saved answer again. It keeps 200 answers, and the oldest go first.
+    - **It never blocks.** A slow call (30 seconds), no Claude Code, an answer that is not a list, a note that does not parse yet or a hold at the usage limit logs one line and says nothing. It saves none of these, so the next edit tries again.
+    - **Keys.** `ANTHROPIC_API_KEY` and `ANTHROPIC_AUTH_TOKEN` are not in the environment of the call. `ask()` passes on the rest of the environment, so the hook takes these two out while `ask()` runs. The check uses the Claude Code sign-in.
+    - **Log and tests.** Log lines start with `ste-note`. `STTARK_KIT_DIR`, `STTARK_KIT_LOG` and `STTARK_STE_TIMEOUT` (seconds, 30 as default) point it at a test folder, log and time limit. `tools/ste-hook-test.py` tests it with a stub for Haiku and a stub `claude`. `tools/install-hooks-test.py` tests the install.
 
 ### Building it yourself
 
@@ -1186,7 +1198,7 @@ Every change to the app's code on `main` (`Sources`, `Resources`, `Helpers`, `In
 | `Sources/LocalSessions.swift`, `Resources/hooks/migrate.py` | Move a session to Remote Control: the On this Mac only list, the move, and `claude-migrate`. |
 | `Sources/WhatsNew.swift` | What's new: the window, the dot on the gauge, and when to show it. |
 | `whats-new/` | The What's new notes and their pictures, one per change. |
-| `tools/whats-new.py` | Checks the notes, builds them into the app (`build.sh` runs it), and on a pull request asks for a note when one looks needed. |
+| `tools/whats-new.py` | Checks the notes, builds them into the app (`build.sh` runs it), on a pull request asks for a note when one looks needed, and runs the STE check by hand (`ste`). |
 | `tools/whats-new-pictures.swift` | Draws the notes' GIFs. |
 | `tools/sync-test.swift` | Tests that a change on disk reaches the app in under a second, once for many writes, and that the Claude app's list wins over an older check. |
 | `tools/agents-test.swift` | Tests the agents under their sessions on a temporary folder with made-up sessions: the order (running first, the oldest first; then finished, the newest first), the levels, the words for a level the Kit picked or did not pick, a fork that runs at the session's level now, an agent with no end that shows as ended once its session did no work for 30 minutes (and runs while the session works), the rows the Sessions page lists and its "8 finished agents" row, and that each session's row gets its agents. |
@@ -1217,6 +1229,7 @@ Every change to the app's code on `main` (`Sources`, `Resources`, `Helpers`, `In
 | `Resources/hooks/open-items.py` | The Orchestrator's open items: the `claude-open` command (`ask`, `todo`, `work`, `edit`, `close`, `reopen`, `show`, `link`) that keeps `orchestrator/state/<repo>-<hash>.open.json` and writes `OPEN.md` at the top of the repo, and the functions `daylog.py` calls for answers in a prompt, the Stop blocks, `AskUserQuestion` and the restore. |
 | `Resources/hooks/prod-guard.py` | The Orchestrator's production guard, while Orchestrator is on: denies pushes to main, merges, deploys and production migrations until you type `approve <action>`, with a change summary first for a push to main and a merge. The Production guard switch turns off the push to main and the merge alone. |
 | `Resources/hooks/secret-scan.py` | The secret scan: denies a `git push` or an MCP file write that sends a key, a token or a secret file until you type `approve push`. Always on, with no switch. |
+| `Resources/hooks/ste-hook.py` | The STE check of a What's new note: when a session writes `whats-new/<slug>.md` in this repo, it checks the note's words with Haiku and tells the session the findings. Always on, with no switch. |
 | `Resources/skills/`, `Resources/agents/` | The orchestrator skills and agents, copied into `~/.claude` when the Orchestrator switch is on. |
 | `tools/manager-check-test.py` | Tests the working rules' manager check, agent queue check and status icon check on sample transcripts, in a temp folder. |
 | `tools/working-rules-test.py` | Tests that the working rules reach a session whole: they fit in the parts `install-hooks.py` adds, each part is at most 9,000 characters, every rule is in one part, no rule for a Kit prompt and no `claude-wait` syntax is in the rules, the agent rule says to use no fork agents, each hook part prints its own text, the note from the last reply's check comes once, after the last part, and with Orchestrator on the asks table and end-of-turn rules are the `OPEN.md` rules. `build.sh` runs it. |
@@ -1231,6 +1244,7 @@ Every change to the app's code on `main` (`Sources`, `Resources`, `Helpers`, `In
 | `tools/model-test/` | The model test: `sample.py`, `run.py`, `score.py`. |
 | `tools/hook-event-test.sh` | Checks with real `claude -p` runs that the hook events the orchestrator needs work on this Claude Code version. |
 | `tools/prod-guard-test.py` | Tests the production guard, its Production guard switch, its change summary flow, its Waiting on you entry and its install, on a test folder and a stand-in `gh`. |
+| `tools/ste-hook-test.py` | Tests the STE check of a What's new note on temp repos, with a stub for Haiku and a stub `claude`: which edits it acts on, the cache, the findings, the keys, and that a failure never blocks an edit. No model calls. |
 | `tools/secret-scan-test.py` | Tests the secret scan on temp repos, with secrets built at run time and a stand-in `gitleaks`: what it finds and what it leaves alone, the masked message, `approve push`, the size and time limits, and its install. No model calls. |
 | `tools/limit-claude-test.sh` | Tests the usage limit wait with a real `claude -p` run, on copies: a test state folder, a fake usage read and only this repo's limit hook. |
 | `tools/subagent-rules-real-test.sh` | One real `claude -p` run: a subagent quotes the worker rules the hook gave it. |

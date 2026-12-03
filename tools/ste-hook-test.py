@@ -327,6 +327,14 @@ with open(CACHE, 'w') as f:
     json.dump(['not', 'a', 'dict'], f)
 out = run(NOTE)
 check('a cache that is a list: it is made again, and the answer comes', context(out) == SLUGLINE + ': passed.' and len(stub.calls) == 1, out)
+for what, saved in (('a long answer', {'answer': 'word: x\n' * 400}), ('an empty answer', {'answer': ''}), ('no answer', {}),
+                    ('an entry that is not an object', 'OK')):
+    reset()
+    with open(CACHE, 'w') as f:
+        json.dump({hashlib.sha256(checked().encode('utf-8')).hexdigest(): saved}, f)
+    out = run(NOTE)
+    check('a saved entry with %s is not used: one call, and the answer comes' % what,
+          len(stub.calls) == 1 and context(out) == SLUGLINE + ': passed.', (len(stub.calls), out))
 
 # keys: the Haiku call never gets the API key or the auth token, and they are back after it
 reset()
