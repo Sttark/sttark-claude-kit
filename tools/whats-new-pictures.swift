@@ -20,6 +20,7 @@
 //   whats-new/open-items-file.png     a still: the link at the end of a message, the OPEN.md it opens, the answer in the chat
 //   whats-new/file-cards-and-links.png a still: a file in the session's folders as a link, any other file as a file card
 //   whats-new/open-items-steps.png    a still: an action for the person in OPEN.md: why it is needed, the command, the step
+//   whats-new/open-items-link-in-remote-control.png a still: the link at the end of a message in a Remote Control session, and OPEN.md as a file card only in a turn that changes it
 // Each also as <slug>-dark.gif, in the dark tokens, which the app shows in dark mode.
 // Run from the repo root:
 //   swiftc -o /tmp/pictures tools/whats-new-pictures.swift && /tmp/pictures [slug ...]   (slugs draw only those)
@@ -827,6 +828,37 @@ func openItemsStepsPicture() -> NSBitmapImageRep {
     }
 }
 
+/// A still: in a Remote Control session the Open items link at the end of a message is a web link of the Mac, which
+/// opens OPEN.md in the browser, and OPEN.md goes as a file card only in a turn that changes it. Made-up plant work.
+func remoteLinkPicture() -> NSBitmapImageRep {
+    let cx: CGFloat = 16, cw = W - 32
+    return frame(250) {
+        // 1. the end of a message in a Remote Control session: the link line
+        text("End of a message in a Remote Control session", cx, 12, size: 12, color: C.steel)
+        let m = NSRect(x: cx, y: 32, width: cw, height: 62)
+        card(m, radius: 8)
+        text("The press chart is ready.", m.minX + 14, m.minY + 10, size: 13.5)
+        let link = "Open items: 1 question"
+        text(link, m.minX + 14, m.minY + 32, size: 13.5, bold: true, color: C.infoText)
+        C.infoText.setFill()
+        NSRect(x: m.minX + 14, y: m.minY + 32 + 18, width: width(link, size: 13.5, bold: true), height: 1).fill()
+        text("A web link of your Mac: it opens OPEN.md in your browser", cx, 102, size: 12, color: C.steel)
+        // 2. OPEN.md as a file card: only in a turn that changes it
+        text("OPEN.md as a file card", cx, 142, size: 12, color: C.steel)
+        text("A turn that changes OPEN.md", cx, 170, size: 12.5)
+        let f = NSRect(x: W - 16 - 140, y: 158, width: 140, height: 40)
+        card(f, radius: 8)
+        let icon = NSRect(x: f.minX + 10, y: f.minY + 7, width: 20, height: 26)
+        card(icon, fill: C.paper, border: C.infoBorder, radius: 3)
+        text("MD", icon.minX + 3, icon.minY + 8, size: 8.5, bold: true, color: C.infoText)
+        text("OPEN.md", icon.maxX + 10, f.minY + 11, size: 13, bold: true)
+        C.line.setFill()
+        NSRect(x: cx, y: 206, width: cw, height: 1).fill()
+        text("Any other turn", cx, 218, size: 12.5)
+        text("No file card", W - 16 - width("No file card", size: 12.5), 218, size: 12.5, color: C.steel)
+    }
+}
+
 func png(_ rep: NSBitmapImageRep, to path: String) {
     try! rep.representation(using: .png, properties: [:])!.write(to: URL(fileURLWithPath: path))
     print("wrote \(path)")
@@ -858,4 +890,5 @@ for dark in [false, true] {
     if wanted("open-items-file") { png(openItemsPicture(), to: "whats-new/open-items-file" + (dark ? "-dark.png" : ".png")) }
     if wanted("file-cards-and-links") { png(fileCardsPicture(), to: "whats-new/file-cards-and-links" + (dark ? "-dark.png" : ".png")) }
     if wanted("open-items-steps") { png(openItemsStepsPicture(), to: "whats-new/open-items-steps" + (dark ? "-dark.png" : ".png")) }
+    if wanted("open-items-link-in-remote-control") { png(remoteLinkPicture(), to: "whats-new/open-items-link-in-remote-control" + (dark ? "-dark.png" : ".png")) }
 }
