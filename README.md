@@ -63,7 +63,7 @@ The Kit is made to set up every Mac the way Sttark works with Claude. You do not
 | The Claude desktop app keeps a session in the list when its pull request closes (`ccAutoArchiveOnPrClose: false`), so the list works as an inbox | At the first start, only when the app's file does not have the key yet |
 | Claude Code's phone notices: a notice when Claude waits on you (`inputNeededNotifEnabled`), and notices Claude sends, which **Reach me by**'s Claude app way needs (`agentPushNotifEnabled`) | At the first start, only when `~/.claude/settings.json` does not have the key yet |
 | **Kit on your phone**: it sends nothing until you link this Mac, and linking has its own notice (see [below](#kit-on-your-phone)) | At the first start |
-| The secret scan on every `git push` (see [Orchestrator](#orchestrator-mode-what-it-adds-and-why)); it has no switch | At every start, with the Kit's other hooks |
+| The secret scan on every `git push` (see [Orchestrator](#orchestrator-mode-what-it-adds-and-why)); it is always on | At every start, with the Kit's other hooks |
 
 - **Turn a part off** in **Settings**. The Kit records that you turned it off and never turns it on again. Turn it on again to clear the record.
 - **Phone notices** are Claude Code's own settings. A value that you set yourself, `true` or `false`, is never changed.
@@ -857,7 +857,12 @@ One main agent takes any task. It asks questions where the task is unclear, give
 - While the switch is on, its working rules take the place of four Kit rules ([Sttark working rules](#sttark-working-rules)).
 - An inline guard stops the main agent from doing a worker's job. A parallel reminder asks it to start an agent for each task that does not wait on another (items 35 and 42 in [How it works](#how-it-works)). We saw the main agent often run fewer agents at the same time than the work allowed. This keeps the main chat free for your direction and decisions. Tasks that do not depend on each other finish sooner. Each agent keeps its own context, so the main session uses fewer tokens.
 - `OPEN.md` holds each session's open questions and the tasks only you can do, and `claude-open` changes them (item 44). Open questions and actions do not get lost in the chat. The AI does not spend tokens to print the same long table of asks on each turn.
+- The day log, with `claude-daylog`, records each verdict and decision, and Asana sync reads it (item 38).
+- Each session start restores the saved state, the open items and the findings. Hooks save what agents found (item 41).
 - The **Production guard** switch is optional. It is in Settings, under **Orchestrator**, and it is on until you turn it off. While it is on, a push to `main` and a merge wait until you approve. You review what goes to `main` before it goes. The `change-summary` agent first writes the summary in plain English (item 40).
+- The secret scan reads every `git push` for keys, tokens and secret files. It is always on (item 43).
+- Specialist agents use the org skills, and the `asana-sync` skill updates Asana.
+- Subagents get the worker rules. A guard stops an implementer that skips page-check (items 36 and 37).
 
 The points below say how it is set up and how each part works.
 
