@@ -667,12 +667,13 @@ def folders():
 
 def stand_in(*flags, **more):
     """The environment of a command that runs under a stand-in for a session's Claude Code: a process with these flags in its
-    command line, its pid in CLAUDE_PID (as Claude Code does it), and any more variables."""
+    command line (str or bytes; the last one is a str, which ps shows), its pid in CLAUDE_PID (as Claude Code does it), and any
+    more variables."""
     p_ = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(300)'] + list(flags), stdin=subprocess.DEVNULL,
                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     STANDINS.append(p_)
     for _ in range(100):   # until ps shows the flags: the Python that starts first can hand over to another interpreter
-        shown = subprocess.run(['ps', '-ww', '-o', 'args=', '-p', str(p_.pid)], capture_output=True, text=True).stdout
+        shown = subprocess.run(['ps', '-ww', '-o', 'args=', '-p', str(p_.pid)], capture_output=True, encoding='utf-8', errors='replace').stdout
         if flags[-1] in shown:
             break
         time.sleep(0.05)
@@ -696,6 +697,11 @@ check('...while the same repo in a normal session still gets the file link', oi(
 rc, again, err = oi('link', cwd=RCR, env=RCENV)
 check('the same line on the next call: one link for each OPEN.md, not a new folder for each message',
       (rc, again) == (0, out) and len(folders()) == 1, (again, folders()))
+old_ = time.time() - 40 * 86400   # older than the 30 days after which prune() of file-links.py removes a link folder (by its age)
+os.utime(os.path.join(LINKS, tok), (old_, old_))
+rc, kept, err = oi('link', cwd=RCR, env=RCENV)
+check('a link that is used again is touched (its folder is new again), so the 30-day clean-up of links does not remove a link in use',
+      (rc, kept) == (0, out) and time.time() - os.lstat(os.path.join(LINKS, tok)).st_mtime < 120, (rc, kept, err))
 ask('A second question?', cwd=RCR)
 rc, out3, err = oi('link', cwd=RCR, env=RCENV)
 m3 = SERVER_LINE.match(out3)
@@ -750,6 +756,15 @@ for label, flags, more in (
     rc, out_, err = oi('link', cwd=RCR, env=stand_in(*flags, **more))
     check('not a Remote Control session, %s: the file link, as before' % label, (rc, out_) == (0, plain), (rc, out_, err))
 check('...and none of them made a link', folders() == before, (folders(), before))
+# A command line with bytes that are not UTF-8 (a file name in Latin-1) must not stop the command: ps shows the bytes as they are.
+BAD = (b'caf\xe9', b'\xff\xfe')
+before = folders()
+rc, out_, err = oi('link', cwd=RCR, env=stand_in('--resume', UUID, *BAD, '--end-of-flags'))
+check('a session whose command line is not valid UTF-8 and has no sign of Remote Control, Links to files on: exit 0 and the file link',
+      (rc, out_) == (0, plain) and folders() == before, (rc, out_, err))
+rc, out_, err = oi('link', cwd=RCR, env=stand_in('--resume', UUID, '--remote-control', *BAD, '--end-of-flags'))
+check('...and with --remote-control in a command line that is not valid UTF-8: still a Remote Control session, the link server link',
+      rc == 0 and SERVER_LINE.match(out_) is not None, (rc, out_, err))
 # With no CLAUDE_PID the command looks up the process tree for the nearest Claude Code process. ps is a stub that answers from a table.
 PSBIN = os.path.join(tmp, 'psbin')
 PSTABLE = os.path.join(tmp, 'pstable')
@@ -790,6 +805,51 @@ os.makedirs(LONE)
 shutil.copy(OI, os.path.join(LONE, 'open-items.py'))   # no file-links.py next to it
 r = subprocess.run([sys.executable, os.path.join(LONE, 'open-items.py'), 'link'], cwd=RCR, env=RCENV, capture_output=True, text=True)
 check('Remote Control session, the link server code is missing: exit 0, the file link', r.returncode == 0 and r.stdout.strip() == plain, (r.returncode, r.stdout, r.stderr))
+# The link is made, but the data cannot keep it: the folder just made goes, or each message would leave one behind.
+RCS = repo('rcsave')
+ask('A question when the data cannot be saved?', cwd=RCS)
+if os.geteuid() != 0:   # root can write in any folder
+    before = folders()
+    n_log = len(log())
+    os.chmod(STATES, 0o500)   # the data file cannot be written again
+    try:
+        rc, out_, err = oi('link', cwd=RCS, env=RCENV)
+    finally:
+        os.chmod(STATES, 0o700)
+    check('Remote Control session, the data cannot be saved after the link was made: exit 0, the file link, an error line in the log, and no folder is left',
+          (rc, out_) == (0, '[Open items: 1 question](%s)' % lk(RCS)) and folders() == before and any('open error link server' in l for l in log()[n_log:]),
+          (rc, out_, err, folders(), before, log()[n_log:]))
+# An error in the check of the session itself gives the file link too: the call below runs session_link in this process, with a check that fails.
+saved_env = {k: os.environ.get(k) for k in ('STTARK_KIT_DIR', 'STTARK_KIT_LOG')}
+os.environ.update(STTARK_KIT_DIR=KIT, STTARK_KIT_LOG=LOG)   # open-items.py reads them when it loads: its folders and log are the test's
+try:
+    spec_oi = importlib.util.spec_from_file_location('open_items_under_test', OI)
+    oim = importlib.util.module_from_spec(spec_oi)
+    spec_oi.loader.exec_module(oim)
+finally:
+    for k_, v_ in saved_env.items():
+        if v_ is None:
+            os.environ.pop(k_, None)
+        else:
+            os.environ[k_] = v_
+
+
+def failing_check():
+    raise RuntimeError('the check of the session failed')
+
+
+class NoTx:
+    d = {'urls': {}}
+
+
+oim.remote_control_session = failing_check
+n_log = len(log())
+try:
+    got = oim.session_link(NoTx, RCR)
+except Exception as e:
+    got = 'raised %s' % type(e).__name__
+check('an error in the check of the session itself: no link (the caller prints the file link), and an error line in the log',
+      got == '' and any('open error link server' in l and 'RuntimeError' in l for l in log()[n_log:]), (got, log()[n_log:]))
 rc, out_, err = oi('link', cwd=WTX, env=RCENV)
 m_ = SERVER_LINE.match(out_)
 check('Remote Control session in a worktree: the link server link is to the MAIN checkout\'s OPEN.md',

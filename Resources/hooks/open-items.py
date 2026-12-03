@@ -71,9 +71,10 @@ Commands (exit 0; an error goes to stderr with exit 1):
       link at all (Anthropic issues 77203, 82127 and 86360). There, while the "Links to files" switch is on, the line holds
       the link server's link to the same file, the link `claude-link` prints (file-links.py make_link):
         [Open items: 2 questions](http://Your-Mac.local:8732/k3J9xQ2mV7pL1aTz/OPEN.md)
-      One link for each OPEN.md, kept in the data (`urls`); made again when its token folder is gone (the 30-day clean-up),
-      holds another file, or the Mac's name changed. With the switch off, or when the link cannot be made (logged as
-      `open error link server ...`), the line is the file link: it never prints nothing. CLAUDE_CODE_ENVIRONMENT_KIND=bridge
+      One link for each OPEN.md, kept in the data (`urls`) and touched at each use, so the 30-day clean-up keeps it; made
+      again when its token folder is gone, holds another file, or the Mac's name changed. With the switch off, or when the
+      link or the check of the session fails (logged as `open error link server ...`), the line is the file link: it never
+      prints nothing, and a command line that is not UTF-8 does not stop it. CLAUDE_CODE_ENVIRONMENT_KIND=bridge
       (Claude Code sets it for the child of a server) or the command line of the session's Claude Code process (CLAUDE_PID, else
       the nearest Claude Code process above the command) says it is a Remote Control session. A desktop app session on
       This computer is not one, though it connects to Remote Control too.
@@ -711,10 +712,11 @@ def is_claude(args):
 
 
 def process_line(pid):
-    """(parent pid, command line) of a process, from ps; ('', '') when ps cannot say."""
+    """(parent pid, command line) of a process, from ps; ('', '') when ps cannot say. ps shows the bytes of a command line as
+    they are, so one that is not UTF-8 (a file name in Latin-1) is read with its bad bytes replaced: the flags that matter are ASCII."""
     try:
-        out = subprocess.run(['ps', '-ww', '-o', 'ppid=,args=', '-p', str(pid)], capture_output=True, text=True,
-                             timeout=5).stdout
+        out = subprocess.run(['ps', '-ww', '-o', 'ppid=,args=', '-p', str(pid)], capture_output=True, encoding='utf-8',
+                             errors='replace', timeout=5).stdout
     except (OSError, subprocess.SubprocessError):
         return '', ''
     parts = out.strip().split(None, 1)
@@ -744,30 +746,56 @@ def remote_control_session():
     return False
 
 
+def drop_link(fl, url):
+    """Removes the token folder that make_link just made for `url`; it holds only the link. For a link that the data cannot keep:
+    the next message would make another folder, and nothing would ever use this one."""
+    try:
+        token = urllib.parse.urlsplit(url).path.split('/')[1]
+        if TOKEN_RE.match(token):
+            folder = os.path.join(fl.ROOT, token)
+            if os.path.islink(os.path.join(folder, MD)):
+                os.remove(os.path.join(folder, MD))
+            os.rmdir(folder)
+    except (OSError, IndexError, ValueError):
+        pass
+
+
 def session_link(tx, top):
     """The link server's link to the OPEN.md in `top`, for a session where the Claude app opens no file link: a Remote
     Control session (remote_control_session()) while "Links to files" is on. It is the link that `claude-link` prints, made
-    by make_link of file-links.py. '' for any other session, and when the link cannot be made: the caller then gives the
-    file link, never nothing. One link for each OPEN.md, kept in the data (`urls`, under its top folder), so a message does
-    not make a new token folder. It is made again when its token folder is gone (the server's 30-day clean-up), when that
-    folder holds another file, and when the Mac's name has changed since."""
-    if not kit_state().get('file_links') or not remote_control_session():
-        return ''
+    by make_link of file-links.py. '' for any other session, and when the check of the session or the link fails, whatever
+    the error: the caller then gives the file link, never nothing. One link for each OPEN.md, kept in the data (`urls`, under
+    its top folder), so a message does not make a new token folder. A link that is used again is touched: the server's
+    30-day clean-up goes by the age of its folder, and must not remove a link in use. It is made again when its token folder
+    is gone, when that folder holds another file, and when the Mac's name has changed since. A link that the data cannot
+    keep is removed at once."""
     try:
+        if not kit_state().get('file_links') or not remote_control_session():
+            return ''
         fl = load_module('file-links')
         path = os.path.join(top, MD)
         prefix = 'http://%s:%d/' % (fl.host(), fl.PORT)
         url = tx.d['urls'].get(top, '')
         if isinstance(url, str) and url.startswith(prefix):
             token, _, name = url[len(prefix):].partition('/')
-            held = os.path.join(fl.ROOT, token, MD)
+            folder = os.path.join(fl.ROOT, token)
+            held = os.path.join(folder, MD)
             if TOKEN_RE.match(token) and name == MD and os.path.islink(held) and os.path.realpath(held) == os.path.realpath(path):
+                try:
+                    os.utime(folder, None)
+                except OSError:
+                    pass   # the link is good: only its clean-up date stays
                 return url
         url = fl.make_link(path)
         if not url:
             return ''
         tx.d['urls'][top] = url
-        save(tx.where, tx.d)
+        try:
+            save(tx.where, tx.d)
+        except Exception:
+            tx.d['urls'].pop(top, None)
+            drop_link(fl, url)
+            raise
         log('link server link made for %s' % top)
         return url
     except Exception as e:   # the link is only a help: whatever fails, the session still gets the file link
