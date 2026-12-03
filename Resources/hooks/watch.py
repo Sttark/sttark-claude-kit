@@ -100,14 +100,15 @@ of work. The session below once sent a message on a channel (an email address, a
 site, or a Google Chat space or direct message) that also carries other work. Now a new message came on that \
 channel. Decide if the new message is about this session's work. Only YES brings the session back.
 
-YES: it answers or follows up on what the session sent, or it is about the same thing (the same item, order, \
-quote, ticket, question or project), also in part. A short reply that could answer the session's message (thanks, \
-ok, a yes or no, a number, a time) is YES. A receipt, ticket notice or automatic reply for what the session sent \
-is YES.
-NO: it is clearly about something else: other work, another topic, a newsletter or sales mail, a new question \
-that has no link to the session's work.
+YES: it answers or follows up on what the session sent, or it is about the same item, order, quote, ticket, \
+question or project. A receipt, ticket notice or automatic reply for what the session sent is YES.
+NO: it is about something else: other work, another topic, a newsletter or sales mail, a new question. The same \
+person, the same company or one shared word is no link by itself. If you are guessing (likely, maybe, could be), \
+answer NO.
 
 Answer on one line: YES or NO, then " - " and the reason in 15 words or fewer."""
+
+GUESS = re.compile(r'\b(likely|maybe|perhaps|possibly|plausibly|probably|could|might)\b', re.I)
 
 # --- small helpers ----------------------------------------------------------------------------------------------
 
@@ -1951,7 +1952,9 @@ def ask(text, claude):
     a = re.match(r'[\W_]*(YES|NO)\b[\s\W]*(.*)', out, re.I | re.S)
     if not a:
         raise RuntimeError('no YES or NO in the answer: %s' % re.sub(r'\s+', ' ', out)[:80])
-    return a.group(1).upper() == 'YES', re.sub(r'\s+', ' ', a.group(2)).strip()[:200]
+    why = re.sub(r'\s+', ' ', a.group(2)).strip()[:200]
+    yes = a.group(1).upper() == 'YES' and not GUESS.search(why)  # a YES on a guess brings no session back
+    return yes, why
 
 
 def check_broad(wm, cse, e, title, m):
