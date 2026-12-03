@@ -23,8 +23,8 @@ common git folder. So the key never depends on how fast git is. Git is asked (`g
 the folder a plain folder. When git is slow, cannot run or fails in another way, nothing is written: a command prints why
 and exits 1, a hook logs `open error ...` and goes on. (A guess would start a second data file for the same repo.)
 
-Each item holds: id, kind (ask, todo, work), text, why (background of a question), rec (the recommendation), status
-(of work), session (the claude.ai id cse_..., found as claude-wait finds it, else the Claude Code id, else blank),
+Each item holds: id, kind (ask, todo, work), text, why (background of a question; why only the person can do an action),
+rec (the recommendation), steps (of an action for the person: the exact commands and steps, a list), status (of work), session (the claude.ai id cse_..., found as claude-wait finds it, else the Claude Code id, else blank),
 session_name, added, closed, closed_by (you or agent) and answer. The data also holds the counters, `tops` (the top
 folders OPEN.md was written in) and `urls` (the stable claude-link URL of each OPEN.md). The last KEEP_CLOSED closed
 items are kept.
@@ -36,7 +36,8 @@ repo). It is markdown only, no tables:
     # Open items: <repo>
     Updated <HH:MM>
     ## Questions for you (<n>)        each: ### Q14. <question>, the background, **Rec:** <rec>, *<session>, <time>*
-    ## For you to do (<n>)            - **A3.** <text>
+    ## For you to do (<n>)            - **A3.** <text>, then indented under it: the why as plain text, a command as
+                                      a fenced bash block (one block for each command), other steps as a numbered list
     ## Work in progress (<n>)         - **W7.** <text>: <status>
     ## Closed (last 10)               - **Q13.** <question>: <answer> (you, 13:41)
     An empty section says None.
@@ -47,14 +48,24 @@ folder, so git does not list the file.
 
 Commands (exit 0; an error goes to stderr with exit 1):
   claude-open ask "<question>" --why "<1 or 2 sentences of background>" --rec "<recommendation>"   prints the ID, Q14
-  claude-open todo "<text>"                                  an action only the person can do; prints A3
+  claude-open todo "<text>" --why "<1 short sentence>" --steps "<steps>"   an action only the person can do; prints A3.
+        --why and --steps are needed. Give --steps once for each step, in the order to do them, each on one line. A step
+        that starts with "$ " is a command (the person runs it), for example --steps "$ gh auth login"; any other step
+        is a thing to do. A number in front of a step is dropped (OPEN.md numbers the steps that are not commands).
   claude-open work "<text>" --status "<status>"              a piece of work; prints W7
-  claude-open edit <ID> [--text ...] [--why ...] [--rec ...] [--status ...]
+  claude-open edit <ID> [--text ...] [--why ...] [--rec ...] [--status ...] [--steps ... [--steps ...]]
+        --why is for a question or an action, --rec for a question, --status for work, --steps (all the steps again)
+        for an action. An action made before --why and --steps had them has none and stays valid.
   claude-open close <ID> [--answer "..."]                    by the agent
   claude-open reopen <ID>                                    an item that was closed is open again (a wrong close)
   claude-open show                                           the open items as plain text
   claude-open link                                           the line to end a message with, for example
-        [Open items: 2 questions, 1 for you, 3 in progress](OPEN.md)
+        [Open items: 2 questions, 1 for you, 3 in progress](/Users/ann/Desktop/GitHub/plant/OPEN.md)
+      The link is the full path of the OPEN.md of the repo's main checkout (the parent of the common git folder, found
+      without git), from any folder of any worktree, so a session whose folder moved (a cd into an agent's worktree)
+      still links the right file. Outside a repo, or when the git folder is somewhere else (foo.git, so there is no
+      main checkout to find), it is the OPEN.md in the working folder's top folder. The file is made first when it is
+      not there.
       with ` · [phone](<url>)` after it while "Links to files" is on: one stable claude-link URL for each OPEN.md,
       which the 30-day clean-up of links leaves (file-links.py keep_link), so a bookmark on a phone keeps working.
       When a new URL is made (the old token folder is gone or holds another file), the old one loses its keep mark
@@ -96,7 +107,10 @@ TITLE = '# Open items: '   # the first line of an OPEN.md made here; a file with
 PREFIX = {'ask': 'Q', 'todo': 'A', 'work': 'W'}
 KEEP_CLOSED = 200          # closed items kept in the data; the counters stay, so an ID is not used again
 SHOW_CLOSED = 10           # closed items that OPEN.md lists
-WHY_MAX = 2                # sentences of background in --why
+WHY_MAX = 2                # sentences of background in --why of a question
+TODO_WHY_MAX = 1           # sentences in --why of an action for the person: a very brief why
+STEP_NUM_RE = re.compile(r'^\d{1,3}[.)]\s+')   # a number an agent wrote in front of a step: dropped, OPEN.md numbers the steps
+COMMAND_MARK = '$ '        # a step that starts with this is a command, the others are things to do
 ANSWER_MAX = 300           # characters of an answer found in a prompt
 CLOSED_ANSWER_MAX = 160    # characters of an answer in the Closed list of OPEN.md
 GIT_WAIT = 5               # seconds git may take to say which repo a folder is in (only when no .git is found above it)
@@ -494,7 +508,7 @@ def sentences(text):
     return len([p for p in out if p.strip()])
 
 
-def new_item(d, kind, text, why='', rec='', status='', session=('', '')):
+def new_item(d, kind, text, why='', rec='', status='', session=('', ''), steps=None):
     p = PREFIX[kind]
     nums = [int(i['id'][1:]) for i in d['items'] if str(i.get('id', '')).startswith(p) and str(i['id'][1:]).isdigit()]
     counted = d['counters'].get(p, 0)
@@ -502,6 +516,8 @@ def new_item(d, kind, text, why='', rec='', status='', session=('', '')):
     d['counters'][p] = n
     item = {'id': '%s%d' % (p, n), 'kind': kind, 'text': text, 'why': why, 'rec': rec, 'status': status,
             'session': session[0], 'session_name': session[1], 'added': now(), 'closed': '', 'closed_by': '', 'answer': ''}
+    if kind == 'todo':   # an action for the person: the exact command or steps (an older action has none)
+        item['steps'] = list(steps or [])
     d['items'].append(item)
     return item
 
@@ -544,6 +560,52 @@ def session_label(i):
 
 # ---- OPEN.md and the plain text ----
 
+def one_line_step(value):
+    """A step on one line. A text step: runs of white space become one space. A command (starts with `$`) keeps the spaces
+    inside it, because they can matter in quotes."""
+    v = str(value if value is not None else '').strip()
+    return re.sub(r'\s*\n\s*', ' ', v) if v.startswith('$') else clean(v)
+
+
+def steps_of(i):
+    """The steps of an action for the person: a list of one-line strings ([] for an older action, or data that is no list)."""
+    steps = i.get('steps')
+    return [x for x in map(one_line_step, steps) if x] if isinstance(steps, list) else []
+
+
+def command_of(step):
+    """The command in a step that starts with `$ `; None for a step that is a thing to do."""
+    cmd = step[len(COMMAND_MARK):].strip() if step.startswith(COMMAND_MARK) else ''
+    return cmd or None
+
+
+def todo_lines(i):
+    """An action for the person in OPEN.md. An older action, with no why and no steps, is one line. A new one is the title
+    line, then under it, indented by the width of the list mark so a renderer keeps it in the item: the why as plain text
+    (no label), then the steps in order. Each command is its own fenced bash block (so each can be copied on its own), the
+    fence longer than any run of backticks in the command; the other steps are a numbered list, counted as read (a block
+    between two of them does not stop the count). As plain text on a phone the lines read as they are."""
+    out = ['- **%s.** %s' % (i['id'], i.get('text', ''))]
+    blocks = [('why', [clean(i['why'])])] if clean(i.get('why')) else []
+    n = 0
+    for step in steps_of(i):
+        cmd = command_of(step)
+        if cmd is None:
+            n += 1
+            if blocks and blocks[-1][0] == 'list':
+                blocks[-1][1].append('%d. %s' % (n, step))
+            else:
+                blocks.append(('list', ['%d. %s' % (n, step)]))
+        else:
+            fence = '`' * max(3, max([len(r) for r in re.findall(r'`+', cmd)] or [0]) + 1)
+            blocks.append(('code', [fence + 'bash', cmd, fence]))
+    if not blocks:
+        return out
+    for _, lines in blocks:
+        out += [''] + ['  ' + l for l in lines]
+    return out + ['']
+
+
 def render(d):
     items = d['items']
     qs, acts, works = ([i for i in items if is_open(i, k)] for k in ('ask', 'todo', 'work'))
@@ -560,7 +622,9 @@ def render(d):
     if not qs:
         lines += ['None.', '']
     lines += ['## For you to do (%d)' % len(acts), '']
-    lines += ['- **%s.** %s' % (i['id'], i.get('text', '')) for i in acts] + ([''] if acts else ['None.', ''])
+    for i in acts:
+        lines += todo_lines(i)
+    lines += ([''] if lines[-1] != '' else []) if acts else ['None.', '']
     lines += ['## Work in progress (%d)' % len(works), '']
     lines += ['- **%s.** %s%s' % (i['id'], i.get('text', ''), ': ' + i['status'] if i.get('status') else '') for i in works] \
         + ([''] if works else ['None.', ''])
@@ -588,7 +652,13 @@ def item_lines(i, cut=False):
         return out
     if i.get('kind') == 'work':
         return ['%s. %s%s' % (i['id'], f(i.get('text'), CUT_TEXT), ': ' + f(i['status'], CUT_REC) if i.get('status') else '')]
-    return ['%s. %s' % (i['id'], f(i.get('text'), CUT_TEXT))]
+    out = ['%s. %s' % (i['id'], f(i.get('text'), CUT_TEXT))]
+    if i.get('kind') == 'todo':
+        if clean(i.get('why')):
+            out.append('  Why: ' + f(i['why'], CUT_WHY))
+        out += ['  Step %d: %s' % (n, step if not cut or len(step) <= CUT_REC else step[:CUT_REC].rstrip() + ' ...')
+                for n, step in enumerate(steps_of(i), 1)]
+    return out
 
 
 def sections(d):
@@ -612,12 +682,24 @@ def counts(d):
     return tuple(len(its) for _, its in sections(d))
 
 
-def link_line(d, top, cwd):
+def main_top(where):
+    """The top folder whose OPEN.md the link names: the repo's main checkout, the parent of the common git folder (found without
+    git), whichever folder or worktree the command runs in. So a session whose folder moved into an agent's worktree
+    still links the repo's own OPEN.md. When there is no main checkout to find (a plain folder, a git folder somewhere else
+    such as foo.git, a main folder that is gone), it is the working folder's own top folder."""
+    common = where.common
+    if common and os.path.basename(common) == '.git' and os.path.isdir(os.path.dirname(common)):
+        return os.path.dirname(common)
+    return where.top
+
+
+def link_line(d, top):
+    """The line that ends a message: the counts, and the full path of the OPEN.md in `top` (never a relative one: a session's
+    folder can move, and a relative link would then open another file or none)."""
     q, a, w = counts(d)
     parts = (['%d question%s' % (q, '' if q == 1 else 's')] if q else []) + (['%d for you' % a] if a else []) \
         + (['%d in progress' % w] if w else [])
-    rel = os.path.relpath(os.path.join(top, MD), os.path.realpath(cwd))
-    return '[Open items: %s](%s)' % (', '.join(parts) or 'none', urllib.parse.quote(rel, safe='/.'))
+    return '[Open items: %s](%s)' % (', '.join(parts) or 'none', urllib.parse.quote(os.path.join(top, MD), safe='/.'))
 
 
 def phone_url(d, top):
@@ -658,12 +740,33 @@ def required(value, flag, what):
     return v
 
 
-def check_why(value):
-    v = required(value, '--why', '1 or 2 sentences of background')
+def check_why(value, most=WHY_MAX):
+    """--why of a question (1 or 2 sentences of background) or, with most=TODO_WHY_MAX, of an action (1 short sentence)."""
+    what = '1 or 2 sentences of background' if most > 1 else '1 short sentence that says why it is needed'
+    v = required(value, '--why', what)
     n = sentences(v)
-    if n > WHY_MAX:
-        raise Fail('--why has %d sentences. Use 1 or 2 sentences of background.' % n)
+    if n > most:
+        raise Fail('--why has %d sentences. Use %s.' % (n, what))
     return v
+
+
+def check_steps(values):
+    """The --steps of an action: one entry for each, on one line, a number in front dropped. A command starts with `$ `."""
+    if not values:
+        raise Fail('--steps is needed: the exact command (start it with "$ ") or the steps the person must do. '
+                   'Give --steps once for each step.')
+    out = []
+    for v in values:
+        raw = STEP_NUM_RE.sub('', str(v).strip())
+        if not raw:
+            raise Fail('--steps must not be empty: give the exact command (start it with "$ ") or the step to do')
+        if raw.startswith('$'):   # a command: its own line, and the spaces inside it stay
+            if '\n' in raw:
+                raise Fail('--steps: a command must be on one line. Give each command in its own --steps.')
+            if not raw[1:].strip():
+                raise Fail('--steps: a step that starts with "$ " needs the command after it')
+        out.append(one_line_step(raw))
+    return out
 
 
 def cmd_ask(a):
@@ -679,9 +782,22 @@ def cmd_ask(a):
 
 def cmd_todo(a):
     text = required(a.text, 'the text', 'what only the person can do')
+    problems = []   # both --why and --steps are needed: one message says everything to add
+    try:
+        why = check_why(a.why, TODO_WHY_MAX)
+    except Fail as e:
+        why = ''
+        problems.append(str(e))
+    try:
+        steps = check_steps(a.steps)
+    except Fail as e:
+        steps = []
+        problems.append(str(e))
+    if problems:
+        raise Fail(' '.join(problems))
     sess = session_of_command()
     with transaction(os.getcwd()) as tx:
-        item = new_item(tx.d, 'todo', text, session=sess)
+        item = new_item(tx.d, 'todo', text, why=why, steps=steps, session=sess)
         tx.dirty = True
     log('todo %s' % item['id'])
     print(item['id'])
@@ -707,9 +823,9 @@ def item_id(text):
 
 def cmd_edit(a):
     iid = item_id(a.id)
-    given = {k: getattr(a, k) for k in ('text', 'why', 'rec', 'status') if getattr(a, k) is not None}
+    given = {k: getattr(a, k) for k in ('text', 'why', 'rec', 'status', 'steps') if getattr(a, k) is not None}
     if not given:
-        raise Fail('nothing to change: give --text, --why, --rec or --status')
+        raise Fail('nothing to change: give --text, --why, --rec, --status or --steps')
     with transaction(os.getcwd()) as tx:
         item = find(tx.d, iid)
         if not item:
@@ -717,12 +833,20 @@ def cmd_edit(a):
         if item.get('closed'):
             raise Fail('%s is closed' % iid)
         for field, value in given.items():
-            if field in ('why', 'rec') and item['kind'] != 'ask':
-                raise Fail('--%s is only for a question (%s is not one)' % (field, iid))
+            if field == 'why' and item['kind'] == 'work':
+                raise Fail('--why is only for a question or an action for you (%s is work)' % iid)
+            if field == 'rec' and item['kind'] != 'ask':
+                raise Fail('--rec is only for a question (%s is not one)' % iid)
             if field == 'status' and item['kind'] != 'work':
                 raise Fail('--status is only for work (%s is not work)' % iid)
-            item[field] = check_why(value) if field == 'why' else required(
-                value, '--' + field, 'it must not be empty')
+            if field == 'steps' and item['kind'] != 'todo':
+                raise Fail('--steps is only for an action for you (%s is not one)' % iid)
+            if field == 'why':
+                item[field] = check_why(value, TODO_WHY_MAX if item['kind'] == 'todo' else WHY_MAX)
+            elif field == 'steps':
+                item[field] = check_steps(value)
+            else:
+                item[field] = required(value, '--' + field, 'it must not be empty')
         tx.dirty = True
     log('edit %s' % iid)
     print('%s changed' % iid)
@@ -764,15 +888,21 @@ def cmd_show(a):
 
 
 def cmd_link(a):
-    cwd = os.getcwd()
-    with transaction(cwd) as tx:
-        if not os.path.exists(tx.where.path) or not os.path.exists(os.path.join(tx.top, MD)):
+    with transaction(os.getcwd()) as tx:
+        top = main_top(tx.where)   # the OPEN.md of the main checkout, from any worktree
+        if top != tx.top and foreign(top):
+            raise Fail('%s in %s was not made by claude-open, so it is not overwritten. Move or rename it, then run the '
+                       'command again.' % (MD, top))
+        known = [os.path.realpath(t) for t in tx.d['tops'] if isinstance(t, str)]
+        if not os.path.exists(tx.where.path) or not os.path.exists(os.path.join(top, MD)) or top not in known:
+            if top not in known:
+                tx.d['tops'].append(top)   # kept up to date from now on, like every top folder
             tx.touch = False   # making the file is not a change of the items
             finish(tx)         # a link must open something: the file is made before its phone URL
-        url, changed = phone_url(tx.d, tx.top)
+        url, changed = phone_url(tx.d, top)
         if changed:
             save(tx.where, tx.d)
-        line = link_line(tx.d, tx.top, cwd)
+        line = link_line(tx.d, top)
     print(line + (' \u00b7 [phone](%s)' % url if url else ''))
 
 
@@ -793,6 +923,9 @@ def parser():
     s.add_argument('--rec', help='your recommendation (needed)')
     s = sub.add_parser('todo', help='add an action only the person can do; prints its ID, for example A3')
     s.add_argument('text')
+    s.add_argument('--why', help='1 short sentence: why it is needed (needed)')
+    s.add_argument('--steps', action='append', help='the exact command, starting with "$ ", or a step to do (needed); '
+                   'give --steps once for each step, in order')
     s = sub.add_parser('work', help='add a piece of work; prints its ID, for example W7')
     s.add_argument('text')
     s.add_argument('--status', help='where the work stands (needed)')
@@ -800,6 +933,7 @@ def parser():
     s.add_argument('id')
     for flag in ('text', 'why', 'rec', 'status'):
         s.add_argument('--' + flag)
+    s.add_argument('--steps', action='append', help='all the steps of an action again, once for each step (replaces them)')
     s = sub.add_parser('close', help='close an item, with the answer when there is one')
     s.add_argument('id')
     s.add_argument('--answer')
@@ -964,7 +1098,7 @@ def hook_restore(cwd, cap):
         if not os.path.exists(where.path):
             return ''
         d = load(where)
-        path = os.path.join(where.top, MD)
+        path = os.path.join(main_top(where), MD)
         head = 'Open items (saved automatically; the file is %s). Raise open questions before new work.' % path
         units = []   # one for each open item; the first of a section brings its heading
         for heading, its in sections(d):

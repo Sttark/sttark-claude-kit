@@ -130,7 +130,9 @@ about 3 files of context, to a named background agent (implementer, ops, researc
 with a full brief. Never use a fork agent. Do the work in the chat only when it takes at most 2 tool calls and \
 the result is under about 2k tokens: the inline guard stops more. When the person gives several tasks, start \
 one agent for each task in the same message. Give each agent its own git worktree when two agents could change \
-the same files. The validator agent checks all delegated work, and only its verdict comes back to the chat. \
+the same files. In the main session, never use cd in Bash. Use git -C <path> or a subshell ( cd <path> && ... ), \
+so the session folder never moves. Agents can use cd in their own worktrees. The validator agent checks all \
+delegated work, and only its verdict comes back to the chat. \
 When an agent completes, tell the person in one or two lines what it found or did. Keep the chat for direction \
 and decisions.
 - Ask questions with the grilling skill only when the acceptance criteria are unclear or there is a real design \
@@ -138,12 +140,15 @@ fork. A grilling round is a real question, not asking for a go. When the item is
     '- When a prompt holds more than one ask,': """\
 - Keep each open question, each action for the person and each piece of work in OPEN.md, with claude-open. Add a \
 question with claude-open ask "<question>" --why "<1 or 2 sentences of background>" --rec "<your recommendation>". \
-It prints the ID, for example Q14. Add an action that only the person can do with claude-open todo "<text>". Add a \
+It prints the ID, for example Q14. Add an action that only the person can do with claude-open todo "<text>" \
+--why "<why it is needed, one short sentence>" --steps "<the exact command or steps>". Write a command as \
+"$ <command>", and use one --steps for each step. Add a \
 piece of work with claude-open work "<text>" --status "<status>". Use claude-open edit <ID> when an item changes, \
 for example the status of work. Use claude-open close <ID> when it is done or dropped. Close work with --answer, \
 and give the evidence in it (tests, page-check, PR, validator verdict). Put the ID with each question in your \
 message. The person answers with a line that starts with the ID, for example "Q14: 30 days". Never print a table \
-of asks. End each message with the line that claude-open link prints.""",
+of asks. End each message with the line that claude-open link prints. Do not change the line: its link is the full \
+path of OPEN.md.""",
     '- End of turn:': """\
 - End of turn: give the answer, then the line that claude-open link prints. What is left, and what you need from \
 the person, goes in OPEN.md, not in the message. If nothing is left and nothing is needed, the answer is one line.""",
