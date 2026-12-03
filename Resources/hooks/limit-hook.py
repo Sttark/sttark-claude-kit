@@ -528,7 +528,7 @@ def cse():
     pid = os.environ.get('CLAUDE_PID', '')
     if pid:
         try:
-            args = subprocess.run(['ps', '-ww', '-o', 'args=', '-p', pid], capture_output=True, text=True,
+            args = subprocess.run(['ps', '-ww', '-o', 'args=', '-p', pid], capture_output=True, encoding='utf-8', errors='replace',
                                   timeout=RUN_TIMEOUT).stdout
         except (OSError, subprocess.TimeoutExpired):
             return ''

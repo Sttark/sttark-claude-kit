@@ -266,7 +266,7 @@ def cse_id():
     for _ in range(6):
         if not pid or pid in ('0', '1'):
             break
-        out = subprocess.run(['ps', '-ww', '-o', 'ppid=,args=', '-p', pid], capture_output=True, text=True).stdout
+        out = subprocess.run(['ps', '-ww', '-o', 'ppid=,args=', '-p', pid], capture_output=True, encoding='utf-8', errors='replace').stdout
         m = re.search(r'--session-id[= ](cse_\w+)', out)
         if m:
             return m.group(1)

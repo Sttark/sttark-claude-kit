@@ -171,7 +171,7 @@ def live(r, sid, now):
 def one_shot(pid):
     """Claude Code runs for one prompt and ends (claude -p, not a server's copy or an app's): a timer never comes."""
     try:
-        args = subprocess.run(['/bin/ps', '-ww', '-o', 'args=', '-p', str(pid)], capture_output=True, text=True,
+        args = subprocess.run(['/bin/ps', '-ww', '-o', 'args=', '-p', str(pid)], capture_output=True, encoding='utf-8', errors='replace',
                               timeout=5).stdout
     except (OSError, subprocess.SubprocessError):
         return False
