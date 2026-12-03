@@ -337,7 +337,8 @@ for args, what in ((('todo', 'Log in to GitHub for the Kit'), 'no --why and no -
     rc, out, err = oi(*args, cwd=TS)
     check('todo refused with exit 1 and nothing printed: %s' % what, rc == 1 and out == '' and bool(err), (rc, out, err))
 rc, out, err = oi('todo', 'Log in to GitHub for the Kit', cwd=TS)
-check('todo with neither flag: the message says to add both --why and --steps', rc == 1 and '--why' in err and '--steps' in err, err)
+check('todo with neither flag: the message says to add both --why and --steps, as two sentences (a period between them)',
+      rc == 1 and '--why' in err and '--steps' in err and 'needed --steps' not in err and '. --steps is needed' in err, err)
 rc, out, err = oi('todo', 'Log in to GitHub for the Kit', '--why', 'Only you can sign in.', cwd=TS)
 check('todo with no --steps: the message names --steps', rc == 1 and '--steps' in err and 'command' in err, err)
 rc, out, err = oi('todo', 'Log in to GitHub for the Kit', '--steps', 'x', cwd=TS)
@@ -431,6 +432,8 @@ check('a question and a work item have no steps in their data, and render as bef
       and '### Q1. Which die do we order?\n\nTwo dies fit. One costs more.\n\n**Rec:** The cheaper one.\n\n*13:05*\n\n' in md(OLDT)
       and '- **W1.** Check the die drawings: with the agent\n' in md(OLDT), md(OLDT))
 check('--help says what todo needs', all(w in oi('todo', '--help')[1] for w in ('--why', '--steps')), oi('todo', '--help')[1][:300])
+check('--help and the messages write a command in single quotes (double quotes let the shell expand $VAR, $(...) and backticks)',
+      'single quotes' in ' '.join(oi('todo', '--help')[1].split()) and 'single quotes' in oi('todo', 'x', cwd=TS)[2], (oi('todo', '--help')[1], oi('todo', 'x', cwd=TS)[2]))
 
 # ---- 4. OPEN.md ----
 PLANT = repo('plant')
@@ -1015,6 +1018,26 @@ c = context(start('startup', RS))
 check('restore: a todo comes with its why and its steps, so a new session knows what the person has to do',
       'A1. Log in to GitHub for the Kit' in c and 'Why: Only you can sign in.' in c and 'Step 1: $ gh auth login' in c
       and 'Step 2: Copy the code from the browser.' in c and '```' not in c, c)
+# the restore names a file only when it is there: the main checkout's OPEN.md may not exist yet when the items were made only from a worktree
+RWM = repo('restore-wt-main', commit=True)
+RWT = os.path.join(tmp, 'restore-wt-feature')
+git('worktree', 'add', '-q', '-b', 'feat-w', RWT, cwd=RWM)
+todo('Only from the worktree', cwd=RWT)
+c = context(start('startup', RWT))
+check('restore: items made only from a worktree (no OPEN.md in the main checkout yet): the restore names the OPEN.md that is there, not the missing main one',
+      not os.path.exists(os.path.join(RWM, 'OPEN.md')) and 'the file is %s)' % os.path.join(os.path.realpath(RWT), 'OPEN.md') in c
+      and os.path.join(os.path.realpath(RWM), 'OPEN.md') not in c and 'A1. Only from the worktree' in c, c)
+oi('link', cwd=RWT)
+c = context(start('startup', RWT))
+check('...and once claude-open link has made the main OPEN.md, the restore names that one',
+      'the file is %s)' % os.path.join(os.path.realpath(RWM), 'OPEN.md') in c, c)
+RPL = os.path.join(tmp, 'restore plain')
+os.makedirs(RPL)
+ask_tool([{'question': 'Which die in a plain folder?', 'options': []}], {'answers': {}}, cwd=RPL, sid='rp1')
+c = context(start('startup', RPL))
+check('restore: a folder with items in the data but no OPEN.md file names no file, and still gives the items',
+      not os.path.exists(os.path.join(RPL, 'OPEN.md')) and 'OPEN.md)' not in c and 'the file is' not in c
+      and 'Which die in a plain folder?' in c and 'Raise open questions before new work' in c, c)
 check('restore in a folder outside a repo uses the folder\'s items', 'Is a folder with no repo fine?' in context(start('startup', LOOSE)))
 BIG = repo('bigrestore')
 for i in range(30):

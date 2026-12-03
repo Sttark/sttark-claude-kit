@@ -4,7 +4,7 @@ a temporary Kit folder and log. Claude Code shows a session at most 10,000 chara
 it shows only the first 2,000, and every rule after them is lost. build.sh runs this test, so a release whose rules
 need more parts than install-hooks.py adds, or a part over SIZE, does not build.
 Run: /usr/bin/python3 tools/working-rules-test.py"""
-import importlib.util, json, os, subprocess, sys, tempfile
+import importlib.util, json, os, re, subprocess, sys, tempfile
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 HOOK = os.path.join(ROOT, 'Resources/hooks/working-rules-hook.py')
@@ -98,7 +98,10 @@ check('Orchestrator on: that rule says never to print a table of asks, and to en
       len(open_rule) == 1 and 'Never print a table of asks' in open_rule[0] and 'End each message with the line that claude-open link prints' in open_rule[0])
 check('Orchestrator on: the todo rule names --why (why it is needed, one short sentence) and --steps (the exact command or steps), and how to write them',
       len(open_rule) == 1 and 'claude-open todo "<text>" --why "<why it is needed, one short sentence>" --steps "<the exact command or steps>"' in open_rule[0]
-      and '"$ <command>"' in open_rule[0] and 'one --steps for each step' in open_rule[0], open_rule)
+      and 'one --steps for each step' in open_rule[0], open_rule)
+check('Orchestrator on: the rule writes a command in single quotes, --steps \'$ <command>\' (double quotes let the shell expand $VAR, $(...) and backticks)',
+      len(open_rule) == 1 and "--steps '$ <command>'" in open_rule[0] and 'in single quotes' in open_rule[0]
+      and '"$ <command>"' not in open_rule[0] and '--steps "$' not in open_rule[0], open_rule)
 check('Orchestrator on: the rule says the link of claude-open link is the full path of OPEN.md and is not changed',
       len(open_rule) == 1 and 'full path of OPEN.md' in open_rule[0] and 'Do not change the line' in open_rule[0], open_rule)
 manager_rule = [r for r in orules if r.startswith('- Work like a manager')]
@@ -137,7 +140,16 @@ flat = ' '.join(skill.replace('`', '').split())   # the skill puts commands in b
 check('orchestrate skill: the todo command with --why and --steps',
       'claude-open todo "<text>" --why "<why it is needed, one short sentence>" --steps "<the exact command or steps>"' in flat)
 check('orchestrate skill: the main session never uses cd in Bash', CD_RULE in flat)
+check('orchestrate skill: a command is written in single quotes, --steps \'$ <command>\'',
+      "--steps '$ <command>'" in flat and 'in single quotes' in flat and '"$ <command>"' not in flat and '--steps "$' not in flat)
 check('orchestrate skill: the link line is the full path of OPEN.md and is not changed', 'full path of OPEN.md' in flat and 'Do not change the line' in flat)
+
+# No text that tells a session how to write a command step uses double quotes: the shell would expand $VAR, $(...) and
+# backticks in it before claude-open sees it
+for rel in ('README.md', 'Resources/hooks/open-items.py', 'Resources/hooks/working-rules-hook.py', 'Resources/skills/orchestrate/SKILL.md'):
+    body = open(os.path.join(ROOT, rel), encoding='utf-8').read()
+    bad = [l.strip()[:120] for l in body.splitlines() if re.search(r'--steps\s+"\$', l) or '"$ <command>"' in l]
+    check('%s: no command step is written in double quotes (single quotes: --steps \'$ <command>\')' % rel, not bad, bad)
 
 print('ok' if not fails else '%d failed' % len(fails))
 sys.exit(1 if fails else 0)

@@ -50,7 +50,8 @@ Commands (exit 0; an error goes to stderr with exit 1):
   claude-open ask "<question>" --why "<1 or 2 sentences of background>" --rec "<recommendation>"   prints the ID, Q14
   claude-open todo "<text>" --why "<1 short sentence>" --steps "<steps>"   an action only the person can do; prints A3.
         --why and --steps are needed. Give --steps once for each step, in the order to do them, each on one line. A step
-        that starts with "$ " is a command (the person runs it), for example --steps "$ gh auth login"; any other step
+        that starts with "$ " is a command (the person runs it), for example --steps '$ gh auth login', in single quotes:
+        in double quotes the shell would change $VAR, $(...) and backticks before this command sees them. Any other step
         is a thing to do. A number in front of a step is dropped (OPEN.md numbers the steps that are not commands).
   claude-open work "<text>" --status "<status>"              a piece of work; prints W7
   claude-open edit <ID> [--text ...] [--why ...] [--rec ...] [--status ...] [--steps ... [--steps ...]]
@@ -753,8 +754,8 @@ def check_why(value, most=WHY_MAX):
 def check_steps(values):
     """The --steps of an action: one entry for each, on one line, a number in front dropped. A command starts with `$ `."""
     if not values:
-        raise Fail('--steps is needed: the exact command (start it with "$ ") or the steps the person must do. '
-                   'Give --steps once for each step.')
+        raise Fail("--steps is needed: the exact command, written as '$ <command>' in single quotes, or the steps the "
+                   "person must do. Give --steps once for each step.")
     out = []
     for v in values:
         raw = STEP_NUM_RE.sub('', str(v).strip())
@@ -793,8 +794,8 @@ def cmd_todo(a):
     except Fail as e:
         steps = []
         problems.append(str(e))
-    if problems:
-        raise Fail(' '.join(problems))
+    if problems:   # each part is a sentence: a period between them
+        raise Fail(' '.join(x if x.endswith(('.', '!', '?')) else x + '.' for x in problems))
     sess = session_of_command()
     with transaction(os.getcwd()) as tx:
         item = new_item(tx.d, 'todo', text, why=why, steps=steps, session=sess)
@@ -924,8 +925,8 @@ def parser():
     s = sub.add_parser('todo', help='add an action only the person can do; prints its ID, for example A3')
     s.add_argument('text')
     s.add_argument('--why', help='1 short sentence: why it is needed (needed)')
-    s.add_argument('--steps', action='append', help='the exact command, starting with "$ ", or a step to do (needed); '
-                   'give --steps once for each step, in order')
+    s.add_argument('--steps', action='append', help="the exact command, written as '$ <command>' in single quotes (the "
+                   "shell then keeps it as it is), or a step to do (needed); give --steps once for each step, in order")
     s = sub.add_parser('work', help='add a piece of work; prints its ID, for example W7')
     s.add_argument('text')
     s.add_argument('--status', help='where the work stands (needed)')
@@ -1098,8 +1099,10 @@ def hook_restore(cwd, cap):
         if not os.path.exists(where.path):
             return ''
         d = load(where)
-        path = os.path.join(main_top(where), MD)
-        head = 'Open items (saved automatically; the file is %s). Raise open questions before new work.' % path
+        # the file is named only when it is there: the main checkout's OPEN.md (the link's target), else the working
+        # folder's own (items made only from a worktree); with no file, none is named
+        path = next((p for p in (os.path.join(main_top(where), MD), os.path.join(where.top, MD)) if os.path.exists(p)), '')
+        head = 'Open items (saved automatically%s). Raise open questions before new work.' % ('; the file is ' + path if path else '')
         units = []   # one for each open item; the first of a section brings its heading
         for heading, its in sections(d):
             for n, i in enumerate(its):
@@ -1108,7 +1111,7 @@ def hook_restore(cwd, cap):
             return ''
         out, used = [head], len(head)
         for n, u in enumerate(units):
-            tail = '(%d more open items: claude-open show, or %s)' % (len(units) - n, path)
+            tail = '(%d more open items: claude-open show%s)' % (len(units) - n, ', or ' + path if path else '')
             if used + len(u) + 1 + (0 if n + 1 == len(units) else len(tail) + 1) > cap:
                 out.append(tail)
                 break

@@ -1123,8 +1123,8 @@ The app is a small Swift menu bar app. Most of the work is done by Python and sh
      - `work "<text>" --status "<status>"` prints `W7`.
      - `todo "<text>" --why "<1 short sentence>" --steps "<steps>"` prints `A3`. It is an action only the person can do.
      - `--why` and `--steps` are needed. Without them the command exits 1, says what to add and writes nothing. A `--why` of more than 1 sentence is refused.
-     - Give `--steps` once for each step, in the order to do them. Each step is one line. So `--steps "$ git -C ~/plant pull" --steps "Check the version."` is two steps.
-     - A step that starts with `$ ` is a command that the person runs, for example `--steps "$ gh auth login"`. Any other step is a thing to do. A number in front of a step is dropped.
+     - Give `--steps` once for each step, in the order to do them. Each step is one line. So `--steps '$ git -C ~/plant pull' --steps "Check the version."` is two steps.
+     - A step that starts with `$ ` is a command that the person runs, for example `--steps '$ gh auth login'`. Write it in single quotes: with double quotes the shell changes `$VAR`, `$(...)` and backticks before `claude-open` sees them. Any other step is a thing to do. A number in front of a step is dropped.
      - `edit <ID> [--text] [--why] [--rec] [--status] [--steps]` changes an open item. Use `--why` and `--rec` for a question, `--why` and `--steps` for an action, and `--status` for work. `--steps` replaces all the steps, so give each step again.
      - An action made before `--why` and `--steps` existed has none. It stays valid, shows as one line and can get them with `edit`.
      - `close <ID> [--answer "..."]` closes an item as `agent`. A closed item stays as it is.
@@ -1170,11 +1170,11 @@ The app is a small Swift menu bar app. Most of the work is done by Python and sh
      - `Stop` also blocks when the repo has open items data and the reply ends with no link to `OPEN.md`. The reason then says to add the `claude-open link` line. This reason and the day log's reason (item 38) come in one block.
      - `AskUserQuestion` (`PostToolUse`, `PostToolUseFailure`): each question is a Q item. Its options are the background. The option marked `(Recommended)` is the Rec.
      - A question that was answered is closed at once with the answer, as history. A question with no answer (rejected, Esc) stays open.
-     - `SessionStart`: the restore (item 38) gives the open items where it gave the pending questions. These are the questions with background and Rec, the actions for the person (with the why and the steps) and the work in progress. The text names the full path of `OPEN.md`, the same as the link, and says `Raise open questions before new work`.
+     - `SessionStart`: the restore (item 38) gives the open items where it gave the pending questions. These are the questions with background and Rec, the actions for the person (with the why and the steps) and the work in progress. The text names the full path of `OPEN.md`, the same as the link, only when that file is there (the main checkout's, else the working folder's own); with no file it names none. It says `Raise open questions before new work`.
      - The restore keeps its caps. What is cut ends with `(N more open items: claude-open show, or <path>)`.
    - **Rules.** With the Orchestrator switch on, `working-rules-hook.py` changes two of the four swaps in `ORCHESTRATOR_RULES`: the asks table rule and the end-of-turn rule.
      - The asks table rule becomes a rule about `OPEN.md`. It says to keep each open question, action and piece of work there with `claude-open`.
-     - It gives the exact form for an action: `claude-open todo "<text>" --why "<why it is needed, one short sentence>" --steps "<the exact command or steps>"`. A command starts with `$ `, and each step has its own `--steps`.
+     - It gives the exact form for an action: `claude-open todo "<text>" --why "<why it is needed, one short sentence>" --steps "<the exact command or steps>"`. A command is written `--steps '$ <command>'`, in single quotes so the shell does not change it, and each step has its own `--steps`.
      - It also says to print no table of asks and to end each message with the `claude-open link` line, not changed: its link is the full path of `OPEN.md`.
      - The manager rule has one more sentence: in the main session, never use `cd` in Bash. Use `git -C <path>` or a subshell `( cd <path> && ... )`, so the session folder never moves. Agents can use `cd` in their own worktrees.
      - The end-of-turn rule becomes the answer, then the link. What is left and what is needed is in `OPEN.md`.
