@@ -49,7 +49,11 @@ jobs:
       - uses: ./.github/actions/ansible
         with:
           ssh-key: ${{ secrets.SSH_PRIVATE_KEY }}
-          secrets: ${{ toJSON(secrets) }}
+        # The secrets site.yml reads, and no others.
+        env:
+          VAULT_AGE_RECIPIENT: ${{ secrets.VAULT_AGE_RECIPIENT }}
+          VAULT_BACKUP_S3_ACCESS_KEY: ${{ secrets.VAULT_BACKUP_S3_ACCESS_KEY }}
+          VAULT_BACKUP_S3_SECRET_KEY: ${{ secrets.VAULT_BACKUP_S3_SECRET_KEY }}
       - name: ansible-playbook playbooks/site.yml
         run: |
           ansible-playbook playbooks/site.yml \

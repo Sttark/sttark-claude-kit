@@ -212,9 +212,10 @@ release.
 
 Each runs only from `main`, in the `production` environment, one at a time
 (the `phone-box` group), with `../.github/actions/ansible`, which installs
-ansible, writes the workflows' SSH key and hands every `VAULT_*` secret to
-ansible as the lowercase `vault_*` name. `site.yml` refuses to run, before
-anything changes, when one it needs is missing.
+ansible, writes the workflows' SSH key and hands ansible the `VAULT_*`
+secrets the workflow names, each as the lowercase `vault_*` name; no
+workflow gets the other secrets of the repo. `site.yml` refuses to run,
+before anything changes, when one it needs is missing.
 
 What `site.yml` sets up (roles `base`, `kit` and `backup`):
 
