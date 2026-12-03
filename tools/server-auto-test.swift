@@ -155,7 +155,9 @@ import Foundation
         let spySees = Updater.run("/bin/zsh", ["-c", spyInner]).1.trimmingCharacters(in: .whitespacesAndNewlines)
         unsetenv("ZDOTDIR")
         check("the fake profile does export the key to a plain zsh", profileSees == "1")
-        check("zsh runs the command: claude gets no key and no token, and the base URL stays", spySees == "ANTHROPIC_BASE_URL=http://localhost:9", spySees)
+        let seen = spySees.split(separator: " ").map(String.init)
+        check("zsh runs the command: claude gets no key and no token, and the base URL stays",
+              !seen.contains { $0.hasPrefix("ANTHROPIC_API_KEY=") || $0.hasPrefix("ANTHROPIC_AUTH_TOKEN=") } && seen.contains("ANTHROPIC_BASE_URL=http://localhost:9"), spySees)
 
         // launchctl print, read: the job's own lines only
         let printed = "gui/501/com.sttark.claude-rc = {\n\tactive count = 1\n\tpath = /Users/x/Library/LaunchAgents/com.sttark.claude-rc.plist\n\ttype = LaunchAgent\n\tstate = running\n\n\tprogram = /bin/zsh\n\truns = 221\n\tpid = 6008\n\tlast exit code = 0\n\n\tresource coalition = {\n\t\tid = 1234\n\t\tstate = active\n\t}\n}\n"

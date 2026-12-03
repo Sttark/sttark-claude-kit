@@ -114,8 +114,9 @@ enum Server {
     }
 
     /// The two variables no Claude run gets (the Kit uses the Claude Code sign-in, the company Max plan; a key would bill the
-    /// API). The server's shells are login shells, which read ~/.zshenv and ~/.zprofile, so a key exported there is
-    /// unset right before `claude` starts. Python side: `NO_KEYS` in Resources/hooks/kit_env.py.
+    /// API). Only the outer shell of the server (`zsh -lc`) is a login shell: it reads ~/.zshenv, ~/.zprofile and
+    /// ~/.zlogin. The inner `zsh -c` in the screen reads only ~/.zshenv, which can export a key again. So the unset is in
+    /// the inner command, right before `claude` starts. Python side: `NO_KEYS` in Resources/hooks/kit_env.py.
     static let noKeys = ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"]
     static let unsetKeys = "unset \(noKeys.joined(separator: " "))"
 
