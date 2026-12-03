@@ -12,12 +12,12 @@ check by hand:
   - anything else (a file that is not a note, a note that does not parse yet, a slow or failed call): nothing.
 
 It never blocks an edit, and it never shows an error. It is not async, since its answer goes to the session: the session
-waits for it. When the note is not in the cache, that is up to about 35 seconds in all: the read of the usage limit, then
-the call of up to 30 (a note in the cache answers at once). The whole hook plans for BUDGET (35) seconds, under the 40
-that its entry allows, so the call gets 30 seconds or the time that is left, if that is less (STTARK_STE_TIMEOUT sets
-the 30 for tests). A slow answer, no time left, no Claude Code, an unreadable answer (not exactly OK, and with no list
-item), a half-written note or a Haiku call held at the usage limit logs one line and says nothing. Those are not cached,
-so the next edit tries again.
+waits for it. When the note is not in the cache, the hook takes up to about 35 seconds in all. That is the read of the
+usage limit, then the call of up to 30. A note in the cache answers at once. The whole hook plans for BUDGET (35) seconds,
+under the 40 that its entry allows. So the call gets 30 seconds or the time that is left, if that is less.
+STTARK_STE_TIMEOUT sets the 30 for tests. A slow answer, no time left or no Claude Code logs one line and says nothing.
+So does a half-written note, an unreadable answer (not exactly OK, and with no list item) or a Haiku call held at the
+usage limit. Those are not cached, so the next edit tries again.
 
 The cache is ste-note-cache.json in the Kit's folder: the sha256 of the exact text that was checked, and the answer
 Haiku gave. The same text (an undo, a copy under another name) never calls Haiku twice: it tells the saved answer
@@ -162,8 +162,8 @@ BULLET = re.compile(r'^\s*(?:[-*\u2022]+|\d+[.)])\s*')
 def findings(answer):
     """The list of breaks in Haiku's answer: empty for OK. None when the answer is not what the check asks for:
     only an answer that is exactly OK, or that has list items, is. An item is a line with a bullet or a number
-    ("- utilize: use"), or one of the check's own shape, "word or phrase: what to use". A line of only dashes is not
-    an item. One line of prose ("The note follows STE.") and error text are not."""
+    ("- utilize: use"). A line of the check's own shape, "word or phrase: what to use", is an item too. A line of only
+    dashes is not an item. One line of prose ("The note follows STE.") and error text are not."""
     answer = answer.strip()
     if answer.upper().rstrip('.') == 'OK':
         return []
