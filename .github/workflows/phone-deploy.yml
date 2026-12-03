@@ -58,7 +58,7 @@ permissions:
   contents: read
 
 env:
-  # sttark-kit, the Kit's own Linode, and its host key (the box's
+  # kit.sttark.com, the Kit's own Linode, and its host key (the box's
   # /etc/ssh/ssh_host_ed25519_key.pub, checked against ssh-keyscan), so a
   # different box answering on this address is refused.
   DEPLOY_HOST: 45.79.200.65
