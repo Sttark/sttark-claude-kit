@@ -11,9 +11,13 @@ check by hand:
                (a silent pass and a check that failed would look the same).
   - anything else (a file that is not a note, a note that does not parse yet, a slow or failed call): nothing.
 
-It never holds up or blocks an edit, and it never shows an error. A slow answer (30 seconds; STTARK_STE_TIMEOUT sets
-it for tests), no Claude Code, an unreadable answer, a half-written note or a Haiku call held at the usage limit
-logs one line and says nothing. Those are not cached, so the next edit tries again.
+It never blocks an edit, and it never shows an error. It is not async, since its answer goes to the session: the session
+waits for it, up to 30 seconds when the note is not in the cache (a note in the cache answers at once). The whole hook
+plans for BUDGET (35) seconds, under the 40 that its entry allows: the read of the usage limit comes before the call, so
+the call gets 30 seconds or the time that is left, if that is less (STTARK_STE_TIMEOUT sets the 30 for tests). A slow
+answer, no time left, no Claude Code, an unreadable answer (not exactly OK, and with no list item), a half-written
+note or a Haiku call held at the usage limit logs one line and says nothing. Those are not cached, so the next edit
+tries again.
 
 The cache is ste-note-cache.json in the Kit's folder: the sha256 of the exact text that was checked, and the answer
 Haiku gave. The same text (an undo, a copy under another name) never calls Haiku twice: it tells the saved answer
@@ -21,13 +25,14 @@ again. At most CACHE_MAX answers; the oldest go first.
 
 No key reaches the call: ask() in working-rules-hook.py takes ANTHROPIC_API_KEY and ANTHROPIC_AUTH_TOKEN out of the
 environment of every call, so the check uses the Claude Code sign-in and never an API key. This hook does not do it twice.
-No switch: it is in with the Kit's other hooks, and it acts only on a note in a repo with tools/whats-new.py. Its
-first lines read the call and leave, so other files cost almost nothing.
+Always on, with no switch: it is in with the Kit's other hooks, and it acts only on a note in a repo with
+tools/whats-new.py. It reads the call and checks the path first, and loads importlib.util, subprocess and contextlib
+only after that, so other files cost almost nothing.
 
 Logged to ~/Library/Logs/sttark-claude-kit.log, lines starting "ste-note".
 STTARK_KIT_DIR and STTARK_KIT_LOG point it at a test folder and a test log.
 """
-import contextlib, fcntl, hashlib, importlib.util, json, os, subprocess, sys, time
+import fcntl, hashlib, json, os, re, sys, time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 LOG = os.environ.get('STTARK_KIT_LOG') or os.path.expanduser('~/Library/Logs/sttark-claude-kit.log')
@@ -36,6 +41,8 @@ CACHE = os.path.join(KIT, 'ste-note-cache.json')
 CACHE_MAX = 200     # answers the cache keeps
 TOOLS = ('Write', 'Edit', 'MultiEdit')
 TIMEOUT = 30        # seconds the call may take: the session waits for this hook; the hook entry allows 40
+BUDGET = 35         # seconds the whole hook plans for (the usage read comes before the call), under the 40 of the entry
+MIN_CALL = 3        # seconds: with less time left than this, the call is not made
 MAX_ANSWER = 1200   # characters: a longer answer is not the list the check asks for
 MAX_ITEMS = 8
 
@@ -49,6 +56,7 @@ def log(line):
 
 
 def load(path, name):
+    import importlib.util   # only a note needs it
     spec = importlib.util.spec_from_file_location(name, path)
     m = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(m)
@@ -94,16 +102,18 @@ def timeout():
     return seconds if seconds > 0 else TIMEOUT
 
 
-@contextlib.contextmanager
-def limited_call(m):
-    """For the call to Haiku: this hook's time limit, and no second look at the usage limit (the hook looked just
-    before). Put back after it."""
-    held_timeout, held_at_limit = m.TIMEOUT, m.at_limit
-    m.TIMEOUT, m.at_limit = timeout(), lambda *a, **k: False
-    try:
-        yield
-    finally:
-        m.TIMEOUT, m.at_limit = held_timeout, held_at_limit
+class limited_call:
+    """For the call to Haiku: its time limit, and no second look at the usage limit (the hook looked just before).
+    Put back after it."""
+    def __init__(self, m, seconds):
+        self.m, self.seconds = m, seconds
+
+    def __enter__(self):
+        self.held = self.m.TIMEOUT, self.m.at_limit
+        self.m.TIMEOUT, self.m.at_limit = self.seconds, lambda *a, **k: False
+
+    def __exit__(self, *exc):
+        self.m.TIMEOUT, self.m.at_limit = self.held
 
 
 def cache_read():
@@ -145,16 +155,33 @@ def cache_put(key, answer):
             raise
 
 
+BULLET = re.compile(r'^\s*(?:[-*\u2022]+|\d+[.)])\s*')
+
+
 def findings(answer):
-    """The list of breaks in Haiku's answer: empty for OK. None when the answer is not what the check asks for."""
+    """The list of breaks in Haiku's answer: empty for OK. None when the answer is not what the check asks for:
+    only an answer that is exactly OK, or that has list items, is. An item is a line with a bullet or a number
+    ("- utilize: use"), or one of the check's own shape, "word or phrase: what to use". A line of only dashes is not
+    an item. One line of prose ("The note follows STE.") and error text are not."""
     answer = answer.strip()
     if answer.upper().rstrip('.') == 'OK':
         return []
     if not answer or len(answer) > MAX_ANSWER:
         return None
-    items = [l.strip(' -*') for l in answer.splitlines() if l.strip()]
-    # "ASKS FOR A GO" is for the end of a reply: it means nothing for a note
-    return [l for l in items if l.upper().rstrip('.') not in ('ASKS FOR A GO', 'OK')][:MAX_ITEMS]
+    items, only_go = [], False
+    for line in answer.splitlines():
+        text = BULLET.sub('', line).strip(' -*')
+        if not text:
+            continue
+        # "ASKS FOR A GO" is for the end of a reply: it means nothing for a note
+        if text.upper().rstrip('.') == 'ASKS FOR A GO':
+            only_go = True
+        elif text.upper().rstrip('.') != 'OK' and not text.lower().startswith('error') and (
+                BULLET.match(line) or re.search(r'\S: \S', text)):
+            items.append(text)
+    if not items and not only_go:
+        return None
+    return items[:MAX_ITEMS]
 
 
 def message(name, items):
@@ -166,9 +193,11 @@ def message(name, items):
 
 def check(data):
     """The words for the session, or None. Nothing here raises: a failure is one log line."""
+    start = time.time()
     found = note_path(data)
     if not found:
         return None
+    import subprocess   # only a note needs it (the call, and its TimeoutExpired)
     path, root = found
     full = data.get('session_id') if isinstance(data.get('session_id'), str) else ''
     name = 'whats-new/' + os.path.basename(path)
@@ -191,7 +220,11 @@ def check(data):
             log('%s not checked, the session waits at its usage limit' % label)
             return None
         t0 = time.time()
-        with limited_call(m):
+        left = BUDGET - (t0 - start)   # the usage read above may have been slow: the whole hook stays under BUDGET
+        if left < MIN_CALL:
+            log('%s not checked, no time left after the usage read (%.1fs)' % (label, t0 - start))
+            return None
+        with limited_call(m, min(timeout(), left)):
             answer = m.ask(text, full or None, transcript)
         secs = time.time() - t0
         if not answer or not answer.strip():

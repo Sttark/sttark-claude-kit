@@ -109,7 +109,7 @@ def context(out):
 class Stub:
     """Stands in for working-rules-hook.py: ask() counts its calls and answers as told; at_limit() answers as told."""
     def __init__(self):
-        self.calls, self.answer, self.raises, self.held, self.TIMEOUT = [], 'OK', None, False, 45
+        self.calls, self.answer, self.raises, self.held, self.TIMEOUT, self.delay = [], 'OK', None, False, 45, 0
 
     def ask(self, text, sid=None, transcript=None):
         self.calls.append({'text': text, 'sid': sid, 'timeout': self.TIMEOUT})
@@ -118,6 +118,7 @@ class Stub:
         return self.answer
 
     def at_limit(self, sid=None, transcript=None):
+        time.sleep(self.delay)   # a slow usage read
         return self.held
 
 
@@ -132,7 +133,7 @@ def call0(key):
 
 
 def reset(answer='OK'):
-    stub.calls, stub.answer, stub.raises, stub.held, stub.TIMEOUT = [], answer, None, False, 45
+    stub.calls, stub.answer, stub.raises, stub.held, stub.TIMEOUT, stub.delay = [], answer, None, False, 45, 0
     for p in (CACHE, LOG):
         try:
             os.remove(p)
@@ -182,6 +183,25 @@ check('a line that is only for replies (ASKS FOR A GO) is left out',
       context(run(NOTE)) == SLUGLINE + ': utilize: use. Fix the note.')
 reset('ASKS FOR A GO')
 check('...and when it is all there is, the note passes', context(run(NOTE)) == SLUGLINE + ': passed.')
+
+# an answer that is not the list the check asks for is not a finding: not shown, not cached, one error line
+for what, said in (('one line of prose', 'The note follows STE.'), ('prose with two lines', 'The note follows STE.\nIt is clear.'),
+                   ('error text with exit 0', 'Error: Reached max turns (1)'), ('only dashes', '---'),
+                   ('dashes and stars', '- \n* \n---\n'), ('a line of ok words', 'Looks good to me')):
+    reset(said)
+    out = run(NOTE)
+    check('an answer that is %s: nothing shown, not cached, one error line' % what,
+          out is None and not os.path.exists(CACHE) and len(log_lines()) == 1 and 'error unreadable answer' in log_lines()[0],
+          (out, log_lines(), cache_now()))
+for what, said, want in (('dashed items', '- utilize: use\n- sentence too long: Each press job now', 'utilize: use; sentence too long: Each press job now'),
+                         ('numbered items', '1. utilize: use\n2) ensure: make sure', 'utilize: use; ensure: make sure'),
+                         ('a bullet with no colon', '- utilize the schedule', 'utilize the schedule'),
+                         ('a dash line between items', '- utilize: use\n---\n- ensure: make sure', 'utilize: use; ensure: make sure'),
+                         ('a lead line over a list', 'Breaks:\n- utilize: use', 'utilize: use')):
+    reset(said)
+    ctx = context(run(NOTE))
+    check('an answer with %s: the items are told, and no empty item' % what,
+          ctx == SLUGLINE + ': ' + want + '. Fix the note.' and os.path.exists(CACHE), (ctx, log_lines()))
 
 # what it leaves alone
 reset()
@@ -356,6 +376,38 @@ run(NOTE)
 check('a value that is not a number: the default', call0('timeout') == 30, call0('timeout'))
 del os.environ['STTARK_STE_TIMEOUT']
 
+# the whole hook stays inside its time (the entry allows 40 seconds): the usage read comes before the call, so the call gets the time left
+check('the hook plans for 35 seconds in all (the entry allows 40)', h.BUDGET == 35, h.BUDGET)
+reset()
+stub.delay = 2
+h.BUDGET = 6
+run(NOTE)
+check('a slow usage read (2 s of a 6 s budget): the call may take only the time left',
+      len(stub.calls) == 1 and 3.5 < call0('timeout') <= 4.0, call0('timeout'))
+reset()
+stub.delay = 1
+h.BUDGET = 100
+run(NOTE)
+check('a slow usage read in a long budget: the call keeps its own 30 seconds', call0('timeout') == 30, call0('timeout'))
+h.BUDGET = 35
+os.environ['STTARK_STE_TIMEOUT'] = '100'
+reset()
+stub.delay = 1
+run(NOTE)
+check('the budget is the cap when STTARK_STE_TIMEOUT is longer (1 s used of 35 s)', 33.5 < call0('timeout') <= 34.0, call0('timeout'))
+del os.environ['STTARK_STE_TIMEOUT']
+reset()
+stub.delay = 2
+h.BUDGET = 3     # 1 s left: too little for a call
+out = run(NOTE)
+check('almost no time left after the usage read: no call, nothing shown, nothing cached, one log line',
+      out is None and not stub.calls and not os.path.exists(CACHE) and len(log_lines()) == 1 and 'no time left' in log_lines()[0],
+      (out, len(stub.calls), log_lines()))
+h.BUDGET = 35
+reset()
+out = run(NOTE)
+check('a fast usage read: the full 30 seconds', call0('timeout') == 30, call0('timeout'))
+
 # whats-new.py: ste() and the hook read the same words, and `ste` still works by hand
 spec = importlib.util.spec_from_file_location('wn', os.path.join(KITREPO, 'tools', 'whats-new.py'))
 wn = importlib.util.module_from_spec(spec)
@@ -456,6 +508,20 @@ r = hook(payload(NOTE2), home=HOME_NONE)
 check('no Claude Code: exit 0, no output, no error shown, one log line',
       r.returncode == 0 and r.stdout == '' and r.stderr == '' and len(log_lines()) == 1 and 'FileNotFoundError' in log_lines()[0],
       (r.returncode, r.stdout, r.stderr, log_lines()))
+
+# a call that is not a note costs little: the heavy modules load only after the path check
+LAZY = ('importlib.util', 'subprocess', 'contextlib')
+probe = ('import io, sys\nsys.stdin = io.StringIO(%r)\nexec(compile(open(%r).read(), "hook", "exec"), {"__name__": "__main__", "__file__": %r})\n'
+         'print(",".join(m for m in %r if m in sys.modules))')
+for what, path in (('a file that is not a note', os.path.join(KITREPO, 'docs', 'notes.md')), ('a Python file', os.path.join(tmp, 'x.py'))):
+    r = subprocess.run(['/usr/bin/python3', '-c', probe % (json.dumps(payload(path)), HOOK, HOOK, LAZY)], capture_output=True, text=True,
+                       env=dict(os.environ, HOME=HOME_STUB), timeout=60)
+    check('%s: importlib.util, subprocess and contextlib are not loaded' % what, r.returncode == 0 and r.stdout.strip() == '',
+          (r.returncode, r.stdout, r.stderr))
+r = subprocess.run(['/usr/bin/python3', '-c', probe % (json.dumps(payload(NOTE2)), HOOK, HOOK, LAZY)], capture_output=True, text=True,
+                   env=dict(os.environ, HOME=HOME_STUB, STUB_CALLS=CALLS, STUB_ANSWER=ANSWER), timeout=60)
+check('a note: they load, for the check', r.returncode == 0 and 'subprocess' in r.stdout and 'importlib.util' in r.stdout,
+      (r.returncode, r.stdout, r.stderr))
 
 # whats-new.py ste, by hand, still works (now through ste_text)
 fresh()
