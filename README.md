@@ -36,6 +36,39 @@ The Kit sets your Mac up the way Sttark works with Claude: most of it is on from
 
 It only works on sessions that run through **Remote Control**: the ones you start from the Claude app, on your phone or any computer, on a Mac that runs a `claude rc` server, and sessions that connect to Remote Control when they start (a terminal session, or a desktop app session on **This computer**). Effort can't be changed from outside any other kind of session. The Kit sets both up by itself: see [Start sessions from the Claude app](#start-sessions-from-the-claude-app).
 
+## Orchestrator branch compared with main
+
+This part is for the test branch. Remove it when the branch goes to `main`.
+
+What the `orchestrator` branch has that `main` does not:
+
+- The **Orchestrator** switch adds skills and named agents. One main agent gives them the work and checks it ([Orchestrator](#orchestrator)).
+- While the switch is on, its working rules take the place of four Kit rules ([Sttark working rules](#sttark-working-rules)).
+- A `validator` agent checks the work, and only its verdict comes back to the chat ([Orchestrator](#orchestrator)).
+- An inline guard stops the main agent from doing a worker's job. A parallel reminder asks it to run more agents ([Orchestrator](#orchestrator), items 35 and 42 in [How it works](#how-it-works)).
+- `OPEN.md` holds each session's open questions and the tasks only you can do, and `claude-open` changes them ([Orchestrator](#orchestrator), item 44).
+- The day log, with `claude-daylog`, records each verdict and decision, and Asana sync reads it ([Orchestrator](#orchestrator), item 38).
+- Each session start restores the saved state, the open items and the findings. Hooks save what agents found ([Orchestrator](#orchestrator), item 41).
+- The **Production guard** switch stops a push to `main` and a merge until you approve. The `change-summary` agent writes the summary first ([Orchestrator](#orchestrator), item 40).
+- The secret scan reads every `git push` for keys, tokens and secret files. It has no switch ([Orchestrator](#orchestrator), item 43).
+- Specialist agents use the org skills, and the `asana-sync` skill updates Asana ([Orchestrator](#orchestrator)).
+- Subagents get the worker rules. A guard stops an implementer that skips page-check ([Orchestrator](#orchestrator), items 36 and 37).
+
+What `main` has instead:
+
+- `main` has one commit that the branch lacks: the working rules from pull request 195. They say that briefs give exact files, lines and values. Check-ins show the git change count of each agent.
+- With **Orchestrator** on, its own manager rule takes the place of that rule. With it off, the branch has the older rule.
+- `main` updates itself. The branch build does not, and the menu says **Orchestrator branch: updates off** ([Updates](#updates)).
+- `main` has nothing else that the branch dropped. The rotation hook and the saving of questions across `/clear` are only on the branch. The branch removed both.
+
+Why the branch is better:
+
+- A validator checks work before it counts as done. The builder's own report is not enough.
+- Open items live in one file, `OPEN.md`, and not in the chat. A new chat starts from the saved state.
+- A push to `main` and a merge need a summary from the `change-summary` agent and your approval.
+- The secret scan stops a push that holds a key or a secret file. The code does not leave your Mac.
+- The chat stays small, because agents do the work and the inline guard limits lookups in the chat.
+
 ## Install
 
 You need a Mac on macOS 14 or later, with [Claude Code](https://code.claude.com/docs/en/setup) installed and signed in (`claude` at `~/.local/bin/claude`).
