@@ -26,7 +26,7 @@ and exits 1, a hook logs `open error ...` and goes on. (A guess would start a se
 Each item holds: id, kind (ask, todo, work), text, why (background of a question; why only the person can do an action),
 rec (the recommendation), steps (of an action for the person: the exact commands and steps, a list), status (of work), session (the claude.ai id cse_..., found as claude-wait finds it, else the Claude Code id, else blank),
 session_name, added, closed, closed_by (you or agent) and answer. The data also holds the counters, `tops` (the top
-folders OPEN.md was written in) and `urls` (the stable claude-link URL of each OPEN.md). The last KEEP_CLOSED closed
+folders OPEN.md was written in) and `urls` (kept from older versions, no longer used). The last KEEP_CLOSED closed
 items are kept.
 
 OPEN.md is written again from the data after every change, in the top folder of the repo (the folder with the `.git`;
@@ -66,11 +66,8 @@ Commands (exit 0; an error goes to stderr with exit 1):
       without git), from any folder of any worktree, so a session whose folder moved (a cd into an agent's worktree)
       still links the right file. Outside a repo, or when the git folder is somewhere else (foo.git, so there is no
       main checkout to find), it is the OPEN.md in the working folder's top folder. The file is made first when it is
-      not there.
-      with ` · [phone](<url>)` after it while "Links to files" is on: one stable claude-link URL for each OPEN.md,
-      which the 30-day clean-up of links leaves (file-links.py keep_link), so a bookmark on a phone keeps working.
-      When a new URL is made (the old token folder is gone or holds another file), the old one loses its keep mark
-      (file-links.py unkeep_link) and goes with the clean-up.
+      not there. It prints only this link, never a web address of the Mac: the person opens the file in the Claude app,
+      and the "Links to files" switch does not change the line.
 
 Hooks (functions daylog.py calls with the hook input; each logs its own error and returns, never raises out):
   hook_prompt    UserPromptSubmit: a line of the prompt that starts with the ID of an open Q or A item (after a list
@@ -126,7 +123,6 @@ LEAD_RE = re.compile(r'^(?:\d{1,3}[.)]\s*|[-*•]\s+)?')
 ANSWER_RE = re.compile(r'^([QqAa]\d+)(?![A-Za-z0-9_])(?::|\)|\.(?!\d)|\s+-)\s*(.*)$', re.S)
 FENCE_RE = re.compile(r'^\s{0,3}(`{3,}|~{3,})')
 LINK_END_RE = re.compile(r'\]\([^)\s]*OPEN\.md\)\s*$')
-TOKEN_RE = re.compile(r'^[A-Za-z0-9_-]+\Z')   # the token folder of a claude-link URL (file-links.py make_link)
 ABBREV_RE = re.compile(r'(?:^|\s)(?:e\.g|i\.e|etc|vs|mr|mrs|ms|dr|approx|cf|[A-Za-z])\.$', re.I)
 
 
@@ -703,35 +699,6 @@ def link_line(d, top):
     return '[Open items: %s](%s)' % (', '.join(parts) or 'none', urllib.parse.quote(os.path.join(top, MD), safe='/.'))
 
 
-def phone_url(d, top):
-    """(url, changed): one stable claude-link URL for this top folder's OPEN.md while "Links to files" is on. A new
-    one is made only when the token folder of the old one is gone or no longer holds this file. The old token then
-    loses its keep mark, so the 30-day clean-up removes it, and no kept link is left that nothing uses."""
-    if not kit_state().get('file_links'):
-        return '', False
-    try:
-        fl = load_module('file-links')
-        path = os.path.join(top, MD)
-        url = d['urls'].get(top, '')
-        parts = [p for p in urllib.parse.urlsplit(url).path.split('/') if p] if isinstance(url, str) else []
-        old = os.path.join(fl.ROOT, parts[0]) if len(parts) == 2 and TOKEN_RE.match(parts[0]) else ''
-        if old:
-            held = os.path.join(old, MD)
-            if os.path.islink(held) and os.path.realpath(held) == os.path.realpath(path):
-                fl.keep_link(old)   # a link made by an older version lasts too
-                return url, False
-        url = fl.make_link(path, keep=True)   # the clean-up of old links never removes it: a phone bookmark keeps working
-        if not url:
-            return '', False
-        d['urls'][top] = url
-        if old:
-            fl.unkeep_link(old)
-        return url, True
-    except Exception as e:
-        log('error phone link: %s %s' % (type(e).__name__, str(e)[:160]))
-        return '', False
-
-
 # ---- the commands ----
 
 def required(value, flag, what):
@@ -899,12 +866,9 @@ def cmd_link(a):
             if top not in known:
                 tx.d['tops'].append(top)   # kept up to date from now on, like every top folder
             tx.touch = False   # making the file is not a change of the items
-            finish(tx)         # a link must open something: the file is made before its phone URL
-        url, changed = phone_url(tx.d, top)
-        if changed:
-            save(tx.where, tx.d)
+            finish(tx)         # a link must open something: the file is made first
         line = link_line(tx.d, top)
-    print(line + (' \u00b7 [phone](%s)' % url if url else ''))
+    print(line)
 
 
 class Parser(argparse.ArgumentParser):

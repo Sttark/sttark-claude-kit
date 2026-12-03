@@ -584,26 +584,15 @@ check('link outside a repo: the full path of OPEN.md in the working folder (a sp
       oi('link', cwd=LOOSE)[1].endswith('](%s)' % lk(LOOSE)) and '%20' in lk(LOOSE) and os.path.isfile(os.path.join(LOOSE, 'OPEN.md')), oi('link', cwd=LOOSE))
 state(file_links=True)
 rc, out, err = oi('link', cwd=LINKY)
-m = re.match(r'^\[Open items: 1 for you\]\(' + re.escape(lk(LINKY)) + r'\) · \[phone\]\((http://[^/]+:8732/([A-Za-z0-9_-]+)/OPEN\.md)\)$', out)
-check('link with the claude-link server in use: the phone link is added, a claude-link URL to OPEN.md', rc == 0 and bool(m), (rc, out, err))
-url, token = (m.group(1), m.group(2)) if m else ('', '')
-tokdir = os.path.join(KIT, 'links', token, 'OPEN.md')
-check('the URL is a token folder in the Kit\'s links folder that points at OPEN.md',
-      bool(token) and os.path.islink(tokdir) and os.path.realpath(tokdir) == os.path.realpath(os.path.join(LINKY, 'OPEN.md')), tokdir)
-ask('A change that must not make a new URL?', cwd=LINKY)
+check('link with Links to files on: only the link to OPEN.md, never a phone part',
+      (rc, out) == (0, '[Open items: 1 for you](%s)' % lk(LINKY)) and ' \u00b7 ' not in out and 'phone' not in out and '8732' not in out, (rc, out, err))
+ask('A change that must not add a phone part?', cwd=LINKY)
 rc, out2, err = oi('link', cwd=LINKY)
-check('the phone URL is stable: the same URL after a change and on every call', out2.endswith('(%s)' % url) and 'OPEN.md) · [phone]' in out2, (out, out2))
-check('the URL is kept in the data', url in json.dumps(data('linky').get('urls')), data('linky').get('urls'))
-tokens = os.listdir(os.path.join(KIT, 'links')) if os.path.isdir(os.path.join(KIT, 'links')) else []
-check('no second token folder was made', len(tokens) == 1, tokens)
-if token and os.path.isdir(os.path.join(KIT, 'links', token)):
-    shutil.rmtree(os.path.join(KIT, 'links', token))
-rc, out3, err = oi('link', cwd=LINKY)
-m3 = re.search(r'\((http://[^/]+:8732/([A-Za-z0-9_-]+)/OPEN\.md)\)$', out3)
-check('a new URL only when the token folder is gone', bool(m3) and m3.group(2) != token and os.path.islink(os.path.join(KIT, 'links', m3.group(2), 'OPEN.md')), (rc, out3, err))
-check('and it is stable again', oi('link', cwd=LINKY)[1].endswith('(%s)' % (m3.group(1) if m3 else '?')))
+check('...also after a change, and on every call', (rc, out2) == (0, '[Open items: 1 question, 1 for you](%s)' % lk(LINKY)), (rc, out2, err))
+check('no link folder was made, and no URL is kept in the data',
+      not os.path.isdir(os.path.join(KIT, 'links')) and not data('linky').get('urls'), (os.path.isdir(os.path.join(KIT, 'links')), data('linky').get('urls')))
 state(file_links=False)
-check('the switch off: no phone part again', ' · ' not in oi('link', cwd=LINKY)[1])
+check('Links to files off: the same line, no phone part', oi('link', cwd=LINKY)[1] == out2)
 state(file_links=True)
 # A session that moved its folder into an agent's worktree (cd in Bash) must still link the repo's own OPEN.md: the link
 # is the full path of the MAIN checkout's OPEN.md, found from the common git folder, from any folder of any worktree.
@@ -635,13 +624,11 @@ check('a main OPEN.md that claude-open did not make is never overwritten, and no
       rc == 1 and out == '' and 'OPEN.md' in err and open(os.path.join(WTN, 'OPEN.md')).read() == 'My own notes.\n', (rc, out, err))
 state(file_links=True)
 rc, out, err = oi('link', cwd=WTX)
-mw = re.search(r'\((http://[^/]+:8732/([A-Za-z0-9_-]+)/OPEN\.md)\)$', out)
-check('with the claude-link server in use: the phone link is kept as it was, after the full path, and points at the main checkout\'s OPEN.md',
-      rc == 0 and out.startswith('[Open items: 1 question, 1 for you](%s) · [phone](' % lk(WTM)) and bool(mw)
-      and os.path.realpath(os.path.join(KIT, 'links', mw.group(2), 'OPEN.md')) == os.path.realpath(os.path.join(WTM, 'OPEN.md')), (rc, out, err))
-check('...and the same URL from the main folder', oi('link', cwd=WTM)[1].endswith('(%s)' % (mw.group(1) if mw else '?')))
+check('Links to files on, from a worktree: the full path of the main checkout\'s OPEN.md, never a phone part',
+      (rc, out) == (0, '[Open items: 1 question, 1 for you](%s)' % lk(WTM)), (rc, out, err))
+check('...and the same line from the main folder', oi('link', cwd=WTM)[1] == out)
 
-# ---- 7. the link server shows .md as text ----
+# ---- 7. the link server shows .md as text (claude-link by hand; claude-open link makes no web link) ----
 os.environ['STTARK_KIT_DIR'] = KIT   # file-links.py reads it when it loads: its links folder is the test's
 spec = importlib.util.spec_from_file_location('file_links_under_test', FL)
 fl = importlib.util.module_from_spec(spec)
@@ -663,9 +650,11 @@ try:
         with opener.open(u, timeout=10) as r:
             return r.headers.get('Content-Type'), r.read().decode('utf-8')
 
-    cur = re.search(r'\((http://[^)]+)\)$', oi('link', cwd=LINKY)[1])
-    ctype, body = get(cur.group(1) if cur else url)
-    check('a phone browser gets OPEN.md as text/plain; charset=utf-8, so it shows and does not download', ctype == 'text/plain; charset=utf-8', ctype)
+    # claude-open link no longer makes a web link, but the server still shows a .md file as text, for claude-link by hand
+    r = subprocess.run([sys.executable, FL, os.path.join(LINKY, 'OPEN.md')], env=ENV, capture_output=True, text=True)
+    md_url = r.stdout.strip()
+    ctype, body = get(md_url) if r.returncode == 0 and md_url else (None, '')
+    check('a browser gets a .md file as text/plain; charset=utf-8, so it shows and does not download', ctype == 'text/plain; charset=utf-8', (r.returncode, md_url, ctype))
     check('and the text is the file as it is now', body == md(LINKY) and 'Open items: linky' in body)
     outs = []
     for f in (svg, page):
@@ -676,60 +665,13 @@ try:
           (get(outs[0][1])[0], get(outs[1][1])[0]))
     r = subprocess.run([sys.executable, FL, os.path.join(tmp, 'no-such-file.txt')], env=ENV, capture_output=True, text=True)
     check('claude-link for a file that is not there still exits 1 and says so', r.returncode == 1 and 'no such file' in r.stderr, (r.returncode, r.stderr))
-    # the 30-day clean-up of links keeps the OPEN.md link, so a bookmark on a phone keeps working
-    open_url = cur.group(1) if cur else url
-    m_open, m_plain = re.search(r':8732/([A-Za-z0-9_-]+)/OPEN\.md$', open_url), re.search(r':8732/([A-Za-z0-9_-]+)/', outs[0][1])
-    open_tok, plain_tok = (m_open.group(1) if m_open else '?'), (m_plain.group(1) if m_plain else '?')
+    m_plain = re.search(r':8732/([A-Za-z0-9_-]+)/', outs[0][1])
+    plain_tok = m_plain.group(1) if m_plain else '?'
     old = time.time() - 40 * 86400
-    for t_ in (open_tok, plain_tok):
-        if os.path.isdir(os.path.join(KIT, 'links', t_)):
-            os.utime(os.path.join(KIT, 'links', t_), (old, old))
+    if os.path.isdir(os.path.join(KIT, 'links', plain_tok)):
+        os.utime(os.path.join(KIT, 'links', plain_tok), (old, old))
     fl.prune()
     check('the 30-day clean-up removes an old link made by claude-link', not os.path.exists(os.path.join(KIT, 'links', plain_tok)), os.listdir(os.path.join(KIT, 'links')))
-    check('...and keeps the OPEN.md link: its URL still shows the file', os.path.isdir(os.path.join(KIT, 'links', open_tok)) and get(open_url)[1] == md(LINKY),
-          os.listdir(os.path.join(KIT, 'links')))
-    check('...and the next claude-open link gives the same URL', oi('link', cwd=LINKY)[1].endswith('(%s)' % open_url))
-    GONE = repo('gone')
-    ask('A repo that goes away?', cwd=GONE)
-    m_ = re.search(r'\((http://[^)]+:8732/([A-Za-z0-9_-]+)/OPEN\.md)\)$', oi('link', cwd=GONE)[1])
-    shutil.rmtree(GONE)
-    if m_ and os.path.isdir(os.path.join(KIT, 'links', m_.group(2))):
-        os.utime(os.path.join(KIT, 'links', m_.group(2)), (old, old))
-    fl.prune()
-    check('an old OPEN.md link whose file is gone is cleaned up like the others', bool(m_) and not os.path.exists(os.path.join(KIT, 'links', m_.group(2))))
-    NEWL = repo('newlink')
-    ask('A link that is made once and old at once?', cwd=NEWL)
-    m2 = re.search(r'\((http://[^)]+:8732/([A-Za-z0-9_-]+)/OPEN\.md)\)$', oi('link', cwd=NEWL)[1])
-    if m2 and os.path.isdir(os.path.join(KIT, 'links', m2.group(2))):
-        os.utime(os.path.join(KIT, 'links', m2.group(2)), (old, old))
-    fl.prune()
-    check('a link that was just made lasts too: the clean-up keeps it though no later claude-open link marked it',
-          bool(m2) and os.path.isdir(os.path.join(KIT, 'links', m2.group(2))) and get(m2.group(1))[1] == md(NEWL), (m2 and m2.group(1), os.listdir(os.path.join(KIT, 'links'))))
-    # a new token for an OPEN.md takes the keep marker off the old token, so the old one ages out like the others
-    SWAPL = repo('swaplink')
-    ask('A link whose token is replaced?', cwd=SWAPL)
-    m3 = re.search(r'\((http://[^)]+:8732/([A-Za-z0-9_-]+)/OPEN\.md)\)$', oi('link', cwd=SWAPL)[1])
-    old_dir = os.path.join(KIT, 'links', m3.group(2)) if m3 else os.path.join(KIT, 'links', '?')
-    other_md = os.path.join(tmp, 'another-file.md')
-    open(other_md, 'w').write('another file')
-    if m3 and os.path.islink(os.path.join(old_dir, 'OPEN.md')):   # the old token now points at another file that is there
-        os.remove(os.path.join(old_dir, 'OPEN.md'))
-        os.symlink(other_md, os.path.join(old_dir, 'OPEN.md'))
-    m4 = re.search(r'\((http://[^)]+:8732/([A-Za-z0-9_-]+)/OPEN\.md)\)$', oi('link', cwd=SWAPL)[1])
-    new_dir = os.path.join(KIT, 'links', m4.group(2)) if m4 else os.path.join(KIT, 'links', '?')
-    check('a link that no longer points at its OPEN.md gets a new token, which is kept', bool(m3) and bool(m4) and m3.group(2) != m4.group(2)
-          and os.path.exists(os.path.join(new_dir, '.keep')) and get(m4.group(1))[1] == md(SWAPL), (m3 and m3.group(1), m4 and m4.group(1)))
-    check('...and the old token loses its keep marker, so it ages out like the others', not os.path.exists(os.path.join(old_dir, '.keep')),
-          os.listdir(old_dir) if os.path.isdir(old_dir) else 'no old folder')
-    fl.prune()
-    check('...but the old folder is not removed at once: it is there until the 30 days are over, and so is the new one',
-          os.path.islink(os.path.join(old_dir, 'OPEN.md')) and os.path.isdir(new_dir), os.listdir(os.path.join(KIT, 'links')))
-    for d_ in (old_dir, new_dir):
-        if os.path.isdir(d_):
-            os.utime(d_, (old, old))
-    fl.prune()
-    check('...the clean-up removes the old token after 30 days and keeps the new one', not os.path.exists(old_dir) and os.path.isdir(new_dir),
-          os.listdir(os.path.join(KIT, 'links')))
     srv.shutdown()
 except Exception as e:   # no port, no Python 3.9 features: say it in the result
     check('the link server test ran', False, '%s: %s' % (type(e).__name__, e))
