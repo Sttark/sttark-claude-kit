@@ -38,7 +38,7 @@ It only works on sessions that run through **Remote Control**: the ones you star
 
 ## Orchestrator mode: what it adds and why
 
-What the `orchestrator` branch has that `main` does not:
+Orchestrator mode adds these parts:
 
 - The **Orchestrator** switch adds skills and named agents. One main agent gives them the work and checks it ([Orchestrator](#orchestrator)). The Kit installs these agents:
   - `implementer` builds one task, runs the given tests and returns a diff summary.
@@ -55,7 +55,7 @@ What the `orchestrator` branch has that `main` does not:
   - `strategy-specialist` reconciles strategy documents.
   - `supplier-specialist` finds and compares suppliers.
 - While the switch is on, its working rules take the place of four Kit rules ([Sttark working rules](#sttark-working-rules)).
-- An inline guard stops the main agent from doing a worker's job. A parallel reminder asks it to start an agent for each task that does not wait on another ([Orchestrator](#orchestrator), items 35 and 42 in [How it works](#how-it-works)). This keeps the main chat free for your direction and decisions. Tasks that do not depend on each other finish sooner. Each agent keeps its own context, so the main session uses fewer tokens.
+- An inline guard stops the main agent from doing a worker's job. A parallel reminder asks it to start an agent for each task that does not wait on another ([Orchestrator](#orchestrator), items 35 and 42 in [How it works](#how-it-works)). We saw the main agent often run fewer agents at the same time than the work allowed. This keeps the main chat free for your direction and decisions. Tasks that do not depend on each other finish sooner. Each agent keeps its own context, so the main session uses fewer tokens.
 - `OPEN.md` holds each session's open questions and the tasks only you can do, and `claude-open` changes them ([Orchestrator](#orchestrator), item 44). Open questions and actions do not get lost in the chat. The AI does not spend tokens to print the same long table of asks on each turn.
 - The day log, with `claude-daylog`, records each verdict and decision, and Asana sync reads it ([Orchestrator](#orchestrator), item 38).
 - Each session start restores the saved state, the open items and the findings. Hooks save what agents found ([Orchestrator](#orchestrator), item 41).
@@ -63,21 +63,6 @@ What the `orchestrator` branch has that `main` does not:
 - The secret scan reads every `git push` for keys, tokens and secret files. It is always on ([Orchestrator](#orchestrator), item 43).
 - Specialist agents use the org skills, and the `asana-sync` skill updates Asana ([Orchestrator](#orchestrator)).
 - Subagents get the worker rules. A guard stops an implementer that skips page-check ([Orchestrator](#orchestrator), items 36 and 37).
-
-What `main` has instead:
-
-- `main` has one commit that the branch lacks: the working rules from pull request 195. They say that briefs give exact files, lines and values. Check-ins show the git change count of each agent.
-- With **Orchestrator** on, its own manager rule takes the place of that rule. With it off, the branch has the older rule.
-- `main` updates itself. The branch build does not, and the menu says **Orchestrator branch: updates off** ([Updates](#updates)).
-- `main` has nothing else that the branch dropped. The rotation hook and the saving of questions across `/clear` are only on the branch. The branch removed both.
-
-Why the branch is better:
-
-- A validator checks work before it counts as done. The builder's own report is not enough.
-- Open items live in one file, `OPEN.md`, and not in the chat. A new chat starts from the saved state.
-- A push to `main` and a merge need a summary from the `change-summary` agent and your approval.
-- The secret scan stops a push that holds a key or a secret file. The code does not leave your Mac.
-- The chat stays small, because agents do the work and the inline guard limits lookups in the chat.
 
 ## Install
 
