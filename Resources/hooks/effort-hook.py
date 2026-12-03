@@ -33,7 +33,7 @@ Every decision is logged to ~/Library/Logs/sttark-claude-kit.log.
 STTARK_KIT_DIR and STTARK_KIT_LOG point it at a test folder and log. STTARK_EFFORT_DRY=1 sends no effort change
 to any session: --set still writes Manual and the level, and logs.
 """
-import calendar, fcntl, glob, importlib.util, json, os, re, shlex, signal, subprocess, sys, time, uuid
+import calendar, fcntl, glob, importlib.util, json, os, re, shlex, shutil, signal, subprocess, sys, time, uuid
 from contextlib import contextmanager
 
 LOG = os.environ.get('STTARK_KIT_LOG') or os.path.expanduser('~/Library/Logs/sttark-claude-kit.log')
@@ -1536,7 +1536,8 @@ def onboard():
 
 def edit_claude_json(edit, done, failed):
     """`edit(d)` changes ~/.claude.json's content and says whether it did, under Claude Code's own lock, through a
-    temp file that replaces the file. True when the file is right now; logs `done` when it wrote, `failed` + why."""
+    temp file that replaces the file, never without the lock (False, logged). Keeps a one-time copy of the file
+    (.kit-backup). True when the file is right now; logs `done` when it wrote, `failed` + why."""
     lock, held, end = CLAUDE_JSON + '.lock', False, time.time() + TRUST_LOCK_WAIT
     while True:
         try:
@@ -1549,10 +1550,13 @@ def edit_claude_json(edit, done, failed):
             except OSError:
                 stale = False  # let go just now: try again
             if stale or time.time() > end:
-                break
+                break  # not ours: no write below
             time.sleep(0.05)
         except OSError:
             break
+    if not held:  # a file Claude Code may be writing: never written without its lock; the next start tries again
+        log((failed + 'Claude Code\'s lock on the file is held or was left behind; the next start tries again')[:300])
+        return False
     target = os.path.realpath(CLAUDE_JSON)  # a link to the file stays a link
     tmp = f'{target}.kit-{os.getpid()}.tmp'
     try:
@@ -1565,6 +1569,9 @@ def edit_claude_json(edit, done, failed):
             f.flush()
             os.fsync(f.fileno())
         os.chmod(tmp, os.stat(target).st_mode & 0o777)
+        backup = target + '.kit-backup'  # once, from before the Kit's first edit
+        if not os.path.exists(backup):
+            shutil.copy2(target, backup)
         os.replace(tmp, target)
         log(done)
         return True

@@ -149,7 +149,7 @@ try:
     check('trust: every other key is kept, as it was', settings() == want, settings())
     check('trust: the file keeps its permissions', stat.S_IMODE(os.stat(CJ).st_mode) == 0o600, oct(os.stat(CJ).st_mode))
     check('trust: words in other languages stay as they were', '"café, naïve, ✓"' in open(CJ, encoding='utf-8').read())
-    check('trust: no temp file and no lock are left', sorted(os.listdir(T)) == ['claude', 'claude.json', 'kit', 'log', 'projects', 'src'],
+    check('trust: no temp file and no lock are left', sorted(os.listdir(T)) == ['claude', 'claude.json', 'claude.json.kit-backup', 'kit', 'log', 'projects', 'src'],
           os.listdir(T))
     check('trust: the log says so', any(l.endswith(f'trust  {a} trusted in Claude Code, so a chat that ran there starts '
                                                    'without its safety question') for l in log_lines()), log_lines()[-1:])
@@ -186,9 +186,12 @@ try:
     e = folder('delta')
     os.mkdir(CJ + '.lock')
     eh.TRUST_LOCK_WAIT = 0.3
+    before = open(CJ).read()
     t0 = time.time()
-    check('trust: a lock held too long: it writes anyway after the wait', eh.trust_folder(e) and trusted(e) and
-          0.25 <= time.time() - t0 < 2, time.time() - t0)
+    check('trust: a lock held too long: nothing is written, the next start tries again',
+          eh.trust_folder(e) is False and not trusted(e) and open(CJ).read() == before and 0.25 <= time.time() - t0 < 2,
+          time.time() - t0)
+    check('trust: and the log says the lock was the reason', any('lock' in l and 'trust' in l for l in log_lines()))
     check('trust: and leaves the other process\'s lock alone', os.path.isdir(CJ + '.lock'))
     os.rmdir(CJ + '.lock')
 
@@ -197,10 +200,17 @@ try:
     os.utime(CJ + '.lock', (time.time() - 60, time.time() - 60))
     eh.TRUST_LOCK_WAIT = 5
     t0 = time.time()
-    check('trust: a lock left behind (not touched for 10 s) is no reason to wait', eh.trust_folder(f_) and trusted(f_) and
-          time.time() - t0 < 1, time.time() - t0)
+    check('trust: a lock left behind (not touched for 10 s): no wait, and nothing written without the lock',
+          eh.trust_folder(f_) is False and not trusted(f_) and open(CJ).read() == before and time.time() - t0 < 1,
+          time.time() - t0)
     os.rmdir(CJ + '.lock')
     eh.TRUST_LOCK_WAIT = 2
+    check('trust: with the lock free again it writes', eh.trust_folder(f_) and trusted(f_))
+    check('trust: a one-time backup of the file, from before the first edit', open(CJ + '.kit-backup').read() == json.dumps(BASE, indent=2, ensure_ascii=False),
+          'no backup')
+    bk = open(CJ + '.kit-backup').read()
+    eh.trust_folder(folder('eta'))
+    check('trust: and the backup is not written again', open(CJ + '.kit-backup').read() == bk)
 
     g = folder('zeta')
     good = open(CJ).read()

@@ -1080,6 +1080,9 @@ def check(only=None, by=None):
                             x.pop('stage', None)
                             x.pop('tried_at', None)
                             x['back_tries'] = tries + 1
+                            # the same wake again at once, with no new check (an email already told is left out of it)
+                            x['ready'] = {'what': x.get('what', ''), 'late': x.get('late', False),
+                                          'found': x.get('back_found') or {}, 'found_ids': x.get('back_found_ids') or []}
                     change(again)
                     continue
                 res = fallback(dict(w, stage='out'), '%s. The Kit brought the session back %d times, but it did not start a '
@@ -1182,7 +1185,8 @@ def check(only=None, by=None):
             log('%s could not bring it back: %s: %s' % (wid, type(e).__name__, str(e)[:160]))
         if ok:
             log('%s brought "%s" back on its own link with what happened' % (wid, w.get('title', '')))
-            upd.update(stage='back', back_at=time.time(), what=what, late=late)
+            upd.update(stage='back', back_at=time.time(), what=what, late=late, back_found=w.get('found') or {},
+                       back_found_ids=w.get('found_ids') or [])
             change(save)
             result = 'brought'
             try:  # its thread, if it has one: a message the session keeps now is about it, and the person's reply counts

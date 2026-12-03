@@ -132,4 +132,25 @@ sent.clear()
 w.check()
 assert 't1' not in (w.peek().get('waits') or {}), 'the wait ends'
 assert len(sent) == 1 and 'did not start' in sent[0][0][1], sent
+
+# a retry delivers the SAME wake again at once, for every kind: no new check (an email already told is left out of the
+# next one, a model check waits for 7 AM to 9 PM, a pull request and a script for their interval)
+for kind in ('at', 'pr', 'email-reply', 'check-script', 'check-prompt'):
+    checked = []
+    real = w.CHECKS[kind]
+    w.CHECKS[kind] = lambda x: checked.append(x['id']) or (False, '')
+    found = {'id': 'm1', 'thread_id': 'th1'} if kind == 'email-reply' else {}
+    open(tp, 'w').write('')
+    json.dump({'waits': {'t1': dict(wt, kind=kind, at=time.time() + 999, stage='back', back_at=time.time() - w.STARTED_CHECK - 5,
+                                    what='the %s thing happened' % kind, late=False, back_found=found,
+                                    back_found_ids=['m1'] if found else [], read_at=time.time())}}, open(w.STATE, 'w'))
+    w.check()
+    x = w.peek()['waits']['t1']
+    assert x.get('stage') is None and (x.get('ready') or {}).get('what') == 'the %s thing happened' % kind, (kind, x)
+    brought.clear()
+    w.check()
+    assert not checked, (kind, 'the check ran again')
+    assert [b[0] for b in brought] == ['t1'] and w.peek()['waits']['t1']['stage'] == 'back', (kind, brought)
+    assert 'the %s thing happened' % kind in brought[0][1], (kind, brought[0][1])
+    w.CHECKS[kind] = real
 print('ok')
