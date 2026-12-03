@@ -689,6 +689,33 @@ enum Events {
                 e.detail.append("The session gets a note with its next prompt.")
             } else if x.contains("error") || x.contains("failed") { e.kind = .problem; e.level = .warn; e.text = "Reply check could not run" }
             else { e.text = "Reply check: " + x }
+        case "ste-note":   // ste-hook.py: the STE check of a note in whats-new: "<session> whats-new/<slug>.md <how it went>"
+            e.kind = .check
+            var w = words[...]
+            if let f = w.first, !f.hasPrefix("whats-new/"), f != "error" { who(f); w = w.dropFirst() }   // no session id on some lines
+            var note = ""
+            if let f = w.first, f.hasPrefix("whats-new/") { note = String(f); w = w.dropFirst() }
+            var x = w.joined(separator: " ")
+            if x.hasPrefix("cached ") { x = String(x.dropFirst(7)) }   // told again from the cache: the same as the first time
+            if let r = x.range(of: " (", options: .backwards), x.hasSuffix("s)"), Double(x[r.upperBound...].dropLast(2)) != nil {
+                x = String(x[..<r.lowerBound])   // the seconds are not for the person
+            }
+            let tail = note.isEmpty ? [] : ["Note: " + note + "."]
+            if x == "ok" { e.text = "STE check passed"; e.routine = true; e.detail = tail }
+            else if x.hasPrefix("noted") {
+                e.text = "STE check found words to fix"; e.routine = true
+                if let c = x.firstIndex(of: ":") { e.detail.append(String(x[x.index(after: c)...]).trimmingCharacters(in: .whitespaces)) }
+                e.detail += tail
+                e.detail.append("The session gets the findings, to fix the note.")
+            } else if x.hasPrefix("not checked") {
+                e.text = "STE check did not run"; e.routine = true
+                e.detail.append(sentence(Substring(x.dropFirst("not checked".count).drop { $0 == "," || $0 == " " })))
+                e.detail += tail
+            } else if x.hasPrefix("error") || x.contains("error") || x.contains("failed") {
+                e.kind = .problem; e.level = .warn; e.text = "STE check could not run"
+                e.detail.append(sentence(Substring(x.hasPrefix("error") ? x.dropFirst("error".count).drop { $0 == " " } : x[...])))
+                e.detail += tail
+            } else { e.text = "STE check: " + x.prefix(160) }
         case "agents":
             e.kind = .check; who(first)
             e.text = "Many tool calls in the chat with no agent"

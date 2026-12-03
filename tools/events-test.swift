@@ -24,6 +24,14 @@ import Foundation
             at(20) + " limit  hold   f46255ef/a10a43cb at 90%: the weekly limit is at 93%, until Sat 2:00 AM (Bash)",
             at(20) + " limit  wait   f46255ef/a10a43cb at 90%: the weekly limit is at 93%, until Sat 2:00 AM, with no model calls until it ends",
             at(10) + " ste    f46255ef ok (3.1s)",
+            at(9) + " ste-note f46255ef whats-new/press-schedule.md ok (2.4s)",
+            at(9) + " ste-note f46255ef whats-new/press-schedule.md noted: utilize: use; sentence too long: Each press job now... (3.1s)",
+            at(9) + " ste-note f46255ef whats-new/press-copy.md cached ok",
+            at(9) + " ste-note f46255ef whats-new/press-copy.md not checked, the session waits at its usage limit",
+            at(9) + " ste-note f46255ef whats-new/press-copy.md error timed out after 30.0s",
+            at(9) + " ste-note f46255ef whats-new/press-copy.md error unreadable answer 'The note follows STE.' (1.0s)",
+            at(9) + " ste-note  whats-new/half-written.md not checked, it does not parse yet: no title",
+            at(9) + " ste-note error RuntimeError: boom",
             at(8) + " agent  cse_01AAAtest1 Explore ->low (1.9s) low - Simple file search. | Find the color files",
             at(7) + " agent  cse_01AAAtest1 fork high->xhigh (2.2s) xhigh - Builds a feature end to end. | Build the page",
             at(6) + " agent  cse_01AAAtest1 general-purpose kept high - set in the call | Check the build",
@@ -51,10 +59,18 @@ import Foundation
         check(change?.detail.contains("Why: Needs judgment.") == true, "the reason is in the row's detail")
         let holds = ev.filter { $0.kind == .limit }
         check(holds.count == 1 && holds[0].text == "Held: the weekly limit is at 93%. Goes on Sat 2:00 AM", "a hold and its wait are one row")
-        let usage = ev.filter { $0.kind == .problem }
+        let usage = ev.filter { $0.kind == .problem && !$0.text.hasPrefix("STE check") }
         check(usage.count == 2 && usage[0].count == 8 && usage[0].level == .warn && usage[1].count == 3,
               "a problem that occurs again is one row a day, with that day's count")
         check(ev.first { $0.kind == .check }?.routine == true, "a reply check that passed is routine")
+        let ste = ev.filter { $0.text.hasPrefix("STE check") }
+        check(ste.contains { $0.text == "STE check passed" && $0.routine && $0.name == "Press color" }, "an STE check of a note that passed reads in plain words, routine, under the session's name")
+        let fix = ste.first { $0.text == "STE check found words to fix" }
+        check(fix?.detail.first == "utilize: use; sentence too long: Each press job now..." && fix?.detail.contains("Note: whats-new/press-schedule.md.") == true, "the findings are in the detail, without the seconds")
+        let broke = ste.filter { $0.text == "STE check could not run" }
+        check(broke.reduce(0) { $0 + $1.count } == 3 && broke.allSatisfy { $0.level == .warn && $0.kind == .problem }, "an error line of the STE check is a warning (also one with no session id)")
+        check(ste.filter { $0.text == "STE check did not run" && $0.routine }.count == 2, "a note not checked is routine, not a warning")
+        check(!ev.contains { $0.text.hasPrefix("Ste-note") }, "no raw tag as a title")
         check(ev.first?.last ?? .distantPast >= ev.last?.last ?? .distantFuture, "newest first")
         check(!ev.contains { $0.text.contains("cse_") || $0.text.contains("f46255ef") }, "no ids in the sentences")
         let agent = ev.first { $0.text == "Agent \u{201C}Find the color files\u{201D} set to Low effort" }
