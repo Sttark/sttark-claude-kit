@@ -39,7 +39,9 @@ jobs:
       - uses: ./.github/actions/ansible
         with:
           ssh-key: ${{ secrets.SSH_PRIVATE_KEY }}
-          secrets: ${{ toJSON(secrets) }}
+        # The secret backup-key.yml reads, and no others.
+        env:
+          VAULT_AGE_IDENTITY: ${{ secrets.VAULT_AGE_IDENTITY }}
       - name: ansible-playbook playbooks/backup-key.yml
         env:
           ACTION: ${{ inputs.action }}

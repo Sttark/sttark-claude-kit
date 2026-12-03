@@ -2,9 +2,10 @@
 # https://kit.sttark.com. Non-secret settings only: this repo is public.
 #
 # Secrets are never here. They are VAULT_* secrets in this repo's GitHub
-# production environment; the box workflows hand each one to ansible as the
-# lowercase vault_* var (VAULT_AGE_RECIPIENT -> vault_age_recipient), through
-# .github/actions/ansible. phone/README.md, "The box", lists them.
+# production environment; each box workflow hands its playbook the ones it
+# reads, as the lowercase vault_* var (VAULT_AGE_RECIPIENT ->
+# vault_age_recipient), through .github/actions/ansible. phone/README.md,
+# "The box", lists them.
 
 # ---- The Linode (playbooks/provision.yml) -----------------------------------
 linode_label: sttark-kit

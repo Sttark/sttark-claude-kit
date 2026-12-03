@@ -37,7 +37,9 @@ jobs:
       - uses: ./.github/actions/ansible
         with:
           ssh-key: ${{ secrets.SSH_PRIVATE_KEY }}
-          secrets: ${{ toJSON(secrets) }}
+        # The secret provision.yml reads (LINODE_TOKEN goes to its own step).
+        env:
+          VAULT_AGE_RECIPIENT: ${{ secrets.VAULT_AGE_RECIPIENT }}
       - name: age, to seal the new bucket key
         run: sudo apt-get install -y -qq age
       - name: ansible-playbook playbooks/provision.yml

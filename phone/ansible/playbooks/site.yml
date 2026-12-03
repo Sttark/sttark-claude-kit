@@ -4,8 +4,8 @@
 # safe to re-run. Code arrives with the phone-deploy workflow, never here.
 #
 # Runs from the phone-site workflow (a dry run unless check is turned off),
-# which passes every VAULT_* secret of the GitHub production environment as
-# a vault_* var.
+# which passes the VAULT_* secrets it reads from the GitHub production
+# environment, each as a vault_* var.
 #
 #   gh workflow run phone-site.yml -R Sttark/sttark-claude-kit -f check=true    # dry run
 #   gh workflow run phone-site.yml -R Sttark/sttark-claude-kit -f check=false   # apply
