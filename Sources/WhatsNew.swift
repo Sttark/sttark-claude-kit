@@ -356,7 +356,9 @@ struct NotePicture: NSViewRepresentable {
         let path = WhatsNew.dir.appendingPathComponent(n.picture).path
         if let s = sizes[path] { return s }
         guard let img = NSImage(contentsOfFile: path) else { return nil }
-        let px = img.representations.first.map { NSSize(width: $0.pixelsWide, height: $0.pixelsHigh) } ?? img.size
+        // An SVG has no pixels (its pixelsWide is 0): its width and height, drawn at 2x, are its size.
+        let px = img.representations.first.flatMap { $0.pixelsWide > 0 && $0.pixelsHigh > 0
+            ? NSSize(width: $0.pixelsWide, height: $0.pixelsHigh) : nil } ?? img.size
         let s = (ratio: px.height > 0 ? px.width / px.height : 2, width: px.width / 2)
         sizes[path] = s
         return s

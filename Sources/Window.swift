@@ -2224,7 +2224,7 @@ struct SettingsPage: View {
                    help: "When a session sends an agent or a long command to the background, the Kit asks it to set a timer in Claude Code. Every 15 minutes, while its turn is idle, the timer puts a check-in in the session's chat, and the session answers in a line or two, with no new work. When its work ends, the session deletes the timer. This works in every session on this Mac. Turn it off to save those turns.") { c?.toggleCheckinsChat() }
             Hairline()
             toggle("Sttark working rules", "Rules in front of every prompt; a Simplified Technical English check on every reply.",
-                   f.workingRules) { c?.toggleWorkingRules() }
+                   f.workingRules, help: "Also puts the Sttark skills in ~/.claude/skills: rules for purchases, message drafts, docs.sttark.com pages, drawings and CAD, and UI reviews, which Claude loads when that work starts. Off takes them out.") { c?.toggleWorkingRules() }
             Hairline()
             toggle("Sync Claude profile instructions",
                    f.profileSettingUp ? "Setting up…" : f.profile ? (f.profileLast.map { "Last sync: " + $0 } ?? "On") : "Copies your Claude profile instructions into Claude Code.",

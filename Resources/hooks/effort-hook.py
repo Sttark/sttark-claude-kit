@@ -117,8 +117,9 @@ BROWSER_RULE = ("Browser rule from Sttark Claude Kit: when you need the person's
                 "window, claude-window gets one by itself and goes on. For localhost and public pages, the built-in "
                 "browser pane (mcp__Claude_Browser__* tools) is fine. The Kit blocks Claude in Chrome "
                 "(mcp__claude-in-chrome__*), Control Chrome (mcp__Control_Chrome__*), open -a Chrome, open <url> and "
-                "osascript to Chrome, for this session and its agents. Tell any agent you start that needs a browser "
-                "to use claude-window too. Only the person can allow Claude in Chrome for a session: they ask for it "
+                "osascript to Chrome, for this session and its agents. On a sign-in page, sign in yourself with the "
+                "password manager's fill; ask the person only for a code you cannot read. Tell any agent you start that "
+                "needs a browser to use claude-window and to sign in itself too. Only the person can allow Claude in Chrome for a session: they ask for it "
                 "by name in a message (for example \"use Claude in Chrome\").")
 
 FILE_RULE = ("Files from Sttark Claude Kit: when you give the person a file on this Mac (a picture, page, PDF, "
