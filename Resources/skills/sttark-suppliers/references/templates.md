@@ -235,7 +235,10 @@ When the talks agree, close the same way each time: "Please make the order on [A
 
 ## CAD letter (when a supplier refuses 3D CAD for IP reasons)
 
-It worked many times, also on whole machines that cost hundreds of thousands of dollars. Send the Chinese version alone. The English version is for the person, or for a supplier who works in English; never both in one message. Keep the list of factories current: add each supplier who agrees, because the named list is what reassures most. While the letter does its work, still ask for the file of their standard unit today (the decoupling step in `negotiation.md`).
+Fill the factory lines from the list "Factories That Already Gave CAD" in the Engineering Handbook's China Direct Sourcing section on docs.sttark.com (Source chapter). The list is not kept here because this repo is public.
+
+
+It worked many times, also on whole machines that cost hundreds of thousands of dollars. Send the Chinese version alone. The English version is for the person, or for a supplier who works in English; never both in one message. Keep the handbook list current: add each supplier who agrees, because the named list is what reassures most. While the letter does its work, still ask for the file of their standard unit today (the decoupling step in `negotiation.md`).
 
 English version:
 
@@ -273,11 +276,8 @@ We would be happy to sign any confidentiality agreements needed to protect your 
 
 For your confidence, several Chinese manufacturers have already agreed or provided CAD for larger and more expensive machines, including:
 
-* EcooGraphix (https://www.ecoographixsolution.com/)
-* Vorey (https://www.voreychina.com/)
-* Daba Machinery (http://www.dabamachine.com.cn/)
-* Hebei Haosen Leituo Machinery (https://www.hsbagmachinery.com/)
-* ZOMAGTC Machinery (https://www.zomachine.com/)
+* [Factory name (website)]
+* [one line for each factory in the list]
 
 This should put your team at ease that we are trustworthy and that there is a clear precedent for this practice.
 
@@ -322,11 +322,8 @@ Chinese version:
 
 为了让贵司放心：多家中国制造商已经为更大、更贵的设备同意或提供了CAD，包括：
 
-* EcooGraphix (https://www.ecoographixsolution.com/)
-* Vorey (https://www.voreychina.com/)
-* Daba Machinery (http://www.dabamachine.com.cn/)
-* Hebei Haosen Leituo Machinery (https://www.hsbagmachinery.com/)
-* ZOMAGTC Machinery (https://www.zomachine.com/)
+* [Factory name (website)]
+* [one line for each factory in the list]
 
 相信这能让贵司团队放心：我们值得信赖，而且这种做法已有明确先例。
 
