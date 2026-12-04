@@ -4,9 +4,10 @@ a temporary Kit folder and log. Claude Code shows a session at most 10,000 chara
 it shows only the first 2,000, and every rule after them is lost. build.sh runs this test, so a release whose rules
 need more parts than install-hooks.py adds, or a part over SIZE, does not build.
 Also tests the Sttark skills (Resources/skills/<name>/SKILL.md): each has its name, a description that says when to
-load it, the Kit's mark and no person's name; and install-hooks.py, on a temporary home folder, puts them in
-~/.claude/skills, brings back the Kit's text after a change on the Mac, removes one the Kit dropped, never touches a
-folder without the mark, and takes them out with the working rules switch off and on --remove.
+load it, the Kit's mark and no person's name, and SKILL.md names each of its other files (references/, scripts/);
+and install-hooks.py, on a temporary home folder, puts them in ~/.claude/skills with their subfolders, brings back
+the Kit's text after a change on the Mac, removes one the Kit dropped, never touches a folder without the mark, and
+takes them out with the working rules switch off and on --remove.
 Run: /usr/bin/python3 tools/working-rules-test.py"""
 import importlib.util, json, os, re, subprocess, sys, tempfile
 
@@ -156,6 +157,21 @@ for n in names:
     check('%s: no em-dash, no person\'s name, no card digits' % n, '—' not in text and ' -- ' not in text
           and not PEOPLE.search(text) and not re.search(r'\b\d{4}\b(?! *-ton)', re.sub(r'R-410A|7\.5', '', text)),
           (PEOPLE.search(text) or re.search(r'\b\d{4}\b', text) or [''])[0])
+    # A skill's other files (references/, scripts/): SKILL.md names each one, so a session finds it, and each name
+    # it gives is there; and none has an em-dash or a person's name.
+    extra = sorted(os.path.relpath(os.path.join(r, f), os.path.join(SKILLS, n))
+                   for r, _, fs in os.walk(os.path.join(SKILLS, n)) for f in fs
+                   if (f != 'SKILL.md' or r != os.path.join(SKILLS, n)) and not f.startswith('.'))
+    named = set(re.findall(r'`((?:references|scripts)/[^`\s]+)`', text))
+    check('%s: SKILL.md names each of its other files, and each file it names is there (%s)' % (n, ', '.join(extra) or 'none'),
+          set(extra) == named, sorted(set(extra) ^ named))
+    for rel in extra:
+        body = open(os.path.join(SKILLS, n, rel), encoding='utf-8').read()
+        check('%s/%s: no em-dash, no person\'s name' % (n, rel), '—' not in body and ' -- ' not in body
+              and not PEOPLE.search(body), (PEOPLE.search(body) or [''])[0])
+check('the suppliers skill points to the purchases and drafts skills, not their rules again (card fill, signature)',
+      all(s in skill.get('sttark-suppliers', '') for s in ('`sttark-purchases`', '`sttark-message-drafts`'))
+      and not any(s in skill.get('sttark-suppliers', '').lower() for s in ('clipboard', 'signature', 'password manager')))
 
 home = os.path.join(tmp, 'home')
 own = os.path.join(home, '.claude/skills')
@@ -185,10 +201,22 @@ def kit(n):
     return open(os.path.join(SKILLS, n, 'SKILL.md'), 'rb').read()
 
 
+def kit_files(n):
+    """{'<name>/<relative path>': bytes} of every file in a Kit skill's folder, subfolders too."""
+    out = {}
+    for root, _, files in os.walk(os.path.join(SKILLS, n)):
+        for f in files:
+            out[os.path.relpath(os.path.join(root, f), SKILLS)] = open(os.path.join(root, f), 'rb').read()
+    return out
+
+
 out = install()
 got = snapshot()
 check('install puts each Kit skill in ~/.claude/skills, the same as in the Kit (%s)' % out,
       all(got.get(n + '/SKILL.md') == kit(n) for n in names) and 'skills ' in out)
+deep = {k: v for n in names for k, v in kit_files(n).items() if k.count('/') > 1}
+check('install puts in each skill\'s whole folder, its subfolders too (%d files in references/ and scripts/)' % len(deep),
+      deep and all(got.get(k) == v for k, v in deep.items()))
 check('the person\'s own skills stay as they are', got.get('youtube-picks/SKILL.md', b'').endswith(b'Mine.\n')
       and got.get('synced/abc/SKILL.md') == b'synced from claude.ai\n')
 check('a Kit skill that the Kit no longer has is removed', 'sttark-old/SKILL.md' not in got and '-sttark-old' in out)
