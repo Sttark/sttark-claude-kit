@@ -4,11 +4,12 @@
 Claude Code sessions save pictures, pages and PDFs on the Mac, but the person reads the reply in the Claude app,
 often on their phone, where a file path opens nothing. With "Links to files" on in Sttark Claude Kit:
 
-    claude-link <file or folder> ...    print a link for each, like http://Your-Mac.local:8732/k3J.../chart.svg
+    claude-link <file or folder> ...    print a link for each, like http://192.168.1.20:8732/k3J.../chart.svg
 
-Each link gets its own unguessable folder in Application Support (links/<token>/<name>, a link to the real
-file), so the server shows only what a session chose to share, and the link shows the file as it is now.
-Links older than 30 days are removed.
+The link uses the Mac's address on the local network (en0, else en1), because a phone does not always find a .local
+name; with no network address it uses the Mac's Bonjour name (Your-Mac.local). Each link gets its own unguessable
+folder in Application Support (links/<token>/<name>, a link to the real file), so the server shows only what a
+session chose to share, and the link shows the file as it is now. Links older than 30 days are removed.
 
     file-links.py --serve               the server itself, run at login by the LaunchAgent com.sttark.claude-file-links
 """
@@ -28,7 +29,16 @@ KEEP_DAYS = 30
 
 
 def host():
-    """The Mac's Bonjour name, which phones and computers on the same network can reach and which doesn't change."""
+    """The Mac's address on the local network (Wi-Fi or Ethernet: en0, then en1), which a phone on the same network
+    opens every time; a .local name often does not open on a phone. With no address, the Mac's Bonjour name; with
+    neither, localhost."""
+    for iface in ('en0', 'en1'):
+        try:
+            ip = subprocess.run(['ipconfig', 'getifaddr', iface], capture_output=True, text=True, timeout=3).stdout.strip()
+        except (OSError, subprocess.SubprocessError):
+            ip = ''
+        if ip:
+            return ip
     name = subprocess.run(['scutil', '--get', 'LocalHostName'], capture_output=True, text=True).stdout.strip()
     return f'{name}.local' if name else 'localhost'
 
@@ -92,7 +102,7 @@ def main():
         serve()
         return
     if not args or args[0] in ('-h', '--help'):
-        print(__doc__.split('\n\n')[1] if not args else __doc__)
+        print(__doc__.split('\n\n')[2] if not args else __doc__)  # no file: the usage line
         sys.exit(2)
     os.makedirs(ROOT, exist_ok=True)
     ok = all([link(a) for a in args])

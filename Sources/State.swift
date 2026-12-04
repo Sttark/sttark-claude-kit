@@ -303,6 +303,13 @@ enum Setup {
             try? fm.copyItem(at: src.appendingPathComponent(name), to: to)
             try? fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: to.path)
         }
+        // The Sttark skills (Resources/skills/<name>/SKILL.md), copied whole, so a skill the Kit drops goes too.
+        // install-hooks.py puts them in ~/.claude/skills while the Sttark working rules switch is on.
+        if let skills = Bundle.main.resourceURL?.appendingPathComponent("skills"), fm.fileExists(atPath: skills.path) {
+            let to = supportDir.appendingPathComponent("skills")
+            try? fm.removeItem(at: to)
+            try? fm.copyItem(at: skills, to: to)
+        }
         let out = Updater.run("/usr/bin/python3", [hooksDir.appendingPathComponent("install-hooks.py").path])
         let r = out.1.trimmingCharacters(in: .whitespacesAndNewlines)
         if r != "unchanged" { note("hooks: \(r)") }
