@@ -27,6 +27,7 @@
       "properties": {
         "paused": { "type": "boolean", "description": "Auto effort is off for every session." },
         "credits_all": { "type": "boolean", "description": "Use credits at the usage limit, from the Kit's Settings." },
+        "effort_range": { "$ref": "#/$defs/effort_range", "description": "Levels Claude can pick in the Kit's Settings: the range of each session with no range of its own. Optional: a Kit from before it sends none, and the phone reads that as Low to Max." },
         "alerts_off": { "type": "boolean", "description": "Sent, as true, only while Alerts are off in Reach me by on this Mac: nothing alerts outside the Kit (no email, Chat, text, Mac notice or Needs you push), and each message is kept in the Kit (rows[].messages). Absent: alerts are on, as from a Kit before this field." }
       }
     },
@@ -89,6 +90,11 @@
     "label_or_null": { "type": ["string", "null"], "maxLength": 160 },
     "id": { "type": "string", "minLength": 1, "maxLength": 80, "pattern": "^[A-Za-z0-9_.:-]+$" },
     "level": { "enum": ["low", "medium", "high", "xhigh", "max"], "description": "Effort. The phone shows xhigh as Extra." },
+    "effort_range": {
+      "type": "object", "additionalProperties": false, "required": ["min", "max"],
+      "description": "Levels Claude can pick: the lowest and the highest level Auto effort and the agents it starts may get.",
+      "properties": { "min": { "$ref": "#/$defs/level" }, "max": { "$ref": "#/$defs/level" } }
+    },
     "url": { "type": "string", "maxLength": 300, "pattern": "^https://claude\\.ai/[A-Za-z0-9_./?=&%-]*$", "description": "The claude.ai link that Open in Claude uses." },
     "row": {
       "type": "object",
@@ -117,7 +123,8 @@
             "needs_you": { "type": "boolean" },
             "why": { "$ref": "#/$defs/label_or_null", "description": "Why it needs the person, in one short line." },
             "waiting_since": { "$ref": "#/$defs/time_or_null" },
-            "turn_at": { "$ref": "#/$defs/time_or_null", "description": "When the turn now running started." }
+            "turn_at": { "$ref": "#/$defs/time_or_null", "description": "When the turn now running started." },
+            "effort_range": { "oneOf": [{ "$ref": "#/$defs/effort_range" }, { "type": "null" }], "description": "The session's own Levels Claude can pick, which replaces flags.effort_range for it and each agent it starts; null: Same as Settings. Optional: a Kit from before it sends none, and the phone then shows no control for it, as that Kit cannot run set_range." }
           }
         },
         "background": {

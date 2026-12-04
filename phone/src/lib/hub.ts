@@ -448,6 +448,8 @@ function describe(act: string, args: any): string {
       return `Set effort to ${LEVEL[args.level] ?? args.level} from the phone.`;
     case 'set_auto':
       return args.on ? 'Turned Auto on from the phone.' : 'Turned Auto off from the phone.';
+    case 'set_range':
+      return `Set Levels Claude can pick to ${!args.range ? 'Same as Settings' : args.range.min === args.range.max ? `${LEVEL[args.range.min] ?? args.range.min} only` : `${LEVEL[args.range.min] ?? args.range.min} to ${LEVEL[args.range.max] ?? args.range.max}`} from the phone.`;
     case 'set_limit':
       return `Set At the usage limit to ${args.mode === 'follow' ? 'Same as Settings' : args.mode === 'credits' ? 'Always use credits' : `Never use credits; hold at ${args.at}%`} from the phone.`;
     case 'set_alerts':

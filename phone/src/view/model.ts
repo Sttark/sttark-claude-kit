@@ -56,6 +56,10 @@ export type Row = {
     why: string | null;
     waiting_since: number | null;
     turn_at: number | null;
+    /** Its own Levels Claude can pick, which replaces the range in
+     *  Settings for it and each agent it starts; null: Same as Settings. A
+     *  Kit from before it sends no key, and cannot set one: no control. */
+    effort_range?: EffortRange | null;
   } | null;
   background: { agents: number; bash: number; what: string; since: number | null } | null;
   /** The latest progress check-in of the work that runs now (Claude working
@@ -134,6 +138,20 @@ export const alertsOn = (row: Row) => row.alerts !== false;
 /** The Reach me by ways, as the Kit's Settings name them. */
 export const REACH_WAYS = { email: 'Email', push: 'Claude app', chat: 'Google Chat', text: 'Text message', mac: 'Mac notice' } as const;
 
+/** Levels Claude can pick: the lowest and the highest level Auto effort and
+ *  the agents it starts may get. */
+export type EffortRange = { min: Level; max: Level };
+/** Levels Claude can pick in Settings on a Mac; a Kit from before it sends
+ *  none, which is every level. */
+export const settingsRange = (snap: Snapshot): EffortRange => snap.flags.effort_range ?? { min: 'low', max: 'max' };
+/** A range with one end picked: an end picked past the other end moves the
+ *  other end with it, as in the Mac window. */
+export function rangeWith(r: EffortRange, end: 'min' | 'max', level: Level): EffortRange {
+  const at = (l: Level) => LEVELS.findIndex((x) => x.key === l);
+  if (end === 'min') return { min: level, max: at(level) > at(r.max) ? level : r.max };
+  return { min: at(level) < at(r.min) ? level : r.min, max: level };
+}
+
 export type Bar = { kind: string; name: string; percent: number; resets: number | null };
 export type Usage = { at: number | null; bars: Bar[]; reached: { name: string; until: number | null } | null };
 
@@ -141,9 +159,10 @@ export type Snapshot = {
   v: 1;
   at: number;
   mac: { name: string; kit: string; tz: string; account: string };
-  /** alerts_off: true only while Alerts are off in Reach me by on that Mac
+  /** effort_range: Levels Claude can pick in Settings (settingsRange).
+   *  alerts_off: true only while Alerts are off in Reach me by on that Mac
    *  (absent from a Kit before it, and while they are on). */
-  flags: { paused: boolean; credits_all: boolean; alerts_off?: boolean };
+  flags: { paused: boolean; credits_all: boolean; effort_range?: EffortRange; alerts_off?: boolean };
   reach: string[];
   usage: Usage;
   rows: Row[];
@@ -287,7 +306,7 @@ export type Ui = {
 };
 
 export type Reason = 'ok' | 'gone' | 'not_now' | 'not_here' | 'bad' | 'offline' | 'timeout' | 'denied';
-export type Result = { scope: string; sec: 'top' | 'waits' | 'effort' | 'limit' | 'alerts'; reason: Reason; words: string };
+export type Result = { scope: string; sec: 'top' | 'waits' | 'effort' | 'range' | 'limit' | 'alerts'; reason: Reason; words: string };
 
 export const emptyUi = (): Ui => ({ notes: [], sending: null, result: null, confirm: null, q: '', find: false, notices: null, agentsOpen: false });
 

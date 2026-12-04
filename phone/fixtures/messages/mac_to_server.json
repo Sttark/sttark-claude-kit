@@ -615,6 +615,42 @@
     }
   },
   {
+    "event": "result",
+    "success": true,
+    "payload": {
+      "id": "act-0011",
+      "reason": "ok",
+      "words": "Claude picks only High to Max for this session and its agents now.",
+      "before": {
+        "effort_range": null
+      },
+      "after": {
+        "effort_range": {
+          "min": "high",
+          "max": "max"
+        }
+      }
+    }
+  },
+  {
+    "event": "result",
+    "success": true,
+    "payload": {
+      "id": "act-0012",
+      "reason": "ok",
+      "words": "It uses the levels in Settings now: Medium to Extra.",
+      "before": {
+        "effort_range": {
+          "min": "high",
+          "max": "max"
+        }
+      },
+      "after": {
+        "effort_range": null
+      }
+    }
+  },
+  {
     "event": "remind",
     "success": true,
     "payload": {

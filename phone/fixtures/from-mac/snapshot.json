@@ -4,6 +4,10 @@
   "at": 1794587400,
   "flags": {
     "credits_all": false,
+    "effort_range": {
+      "max": "xhigh",
+      "min": "medium"
+    },
     "paused": false
   },
   "mac": {
@@ -34,6 +38,7 @@
         "mode": "follow"
       },
       "session": {
+        "effort_range": null,
         "level": "high",
         "manual": false,
         "needs_you": true,
@@ -66,6 +71,7 @@
         "mode": "follow"
       },
       "session": {
+        "effort_range": null,
         "level": "medium",
         "manual": false,
         "needs_you": true,
@@ -97,6 +103,7 @@
         "mode": "follow"
       },
       "session": {
+        "effort_range": null,
         "level": null,
         "manual": false,
         "needs_you": true,
@@ -129,6 +136,7 @@
         "mode": "credits"
       },
       "session": {
+        "effort_range": null,
         "level": "high",
         "manual": true,
         "needs_you": false,
@@ -207,6 +215,7 @@
         "mode": "follow"
       },
       "session": {
+        "effort_range": null,
         "level": "medium",
         "manual": false,
         "needs_you": false,
@@ -239,6 +248,10 @@
         "mode": "follow"
       },
       "session": {
+        "effort_range": {
+          "max": "max",
+          "min": "high"
+        },
         "level": "xhigh",
         "manual": false,
         "needs_you": false,
@@ -276,6 +289,7 @@
         "mode": "follow"
       },
       "session": {
+        "effort_range": null,
         "level": "low",
         "manual": false,
         "needs_you": false,
@@ -393,6 +407,7 @@
         "mode": "follow"
       },
       "session": {
+        "effort_range": null,
         "level": "medium",
         "manual": false,
         "needs_you": false,
@@ -616,6 +631,7 @@
         "mode": "hold"
       },
       "session": {
+        "effort_range": null,
         "level": "medium",
         "manual": false,
         "needs_you": false,
@@ -656,6 +672,7 @@
         "mode": "hold"
       },
       "session": {
+        "effort_range": null,
         "level": "high",
         "manual": false,
         "needs_you": false,
@@ -696,6 +713,7 @@
         "mode": "follow"
       },
       "session": {
+        "effort_range": null,
         "level": "medium",
         "manual": false,
         "needs_you": false,

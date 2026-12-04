@@ -5,7 +5,7 @@
 import { describe, it, expect, beforeEach } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { agentTime, draw, resultHtml, type View } from '../src/view/render.ts';
-import { emptyUi, periodOf, usageQuery, usageView, type Kit, type MacInfo, type Snapshot, type UsageView } from '../src/view/model.ts';
+import { emptyUi, periodOf, rangeWith, usageQuery, usageView, type Kit, type MacInfo, type Snapshot, type UsageView } from '../src/view/model.ts';
 import { ago, span, until, when } from '../src/view/time.ts';
 import { db, resetDbForTests } from '../src/lib/db.ts';
 import { loadKit, kitJson } from '../src/lib/state.ts';
@@ -234,6 +234,72 @@ describe('One session', () => {
     expect(html({ page: 'session', cse: 'session_01SampleLaminator', from: 'sessions' })).toContain(
       'On, but alerts are off for every session in Reach me by on your Mac, so its messages stay in the Kit.',
     );
+  });
+  it('has Levels Claude can pick under Effort, before At the usage limit: Same as Settings with the range in Settings', () => {
+    // a session that waits gets it too: a range is a lasting setting
+    const h = html({ page: 'session', cse: 'session_01SampleLaminator', from: 'sessions' });
+    expect(h).toContain('<label class="sub-h" for="range-sel">Levels Claude can pick</label>');
+    expect(h.indexOf('id="eff-h"')).toBeLessThan(h.indexOf('for="range-sel"'));
+    expect(h.indexOf('for="range-sel"')).toBeLessThan(h.indexOf('for="limit-sel"'));
+    expect(h).toMatch(/<select id="range-sel" data-act="range" data-k="range"><option value="settings" selected>Same as Settings \(Medium to Extra\)<\/option><option value="own">Its own levels<\/option><\/select>/);
+    expect(h).not.toContain('class="range-ends"');
+    expect(h).toContain('<p class="why">Settings: Auto effort and its agents pick from Medium to Extra. A level you pick yourself can be any level.</p>');
+    // a Kit with no range in Settings sends none: every level
+    const k = kit();
+    delete k.snaps[PRO].flags.effort_range;
+    expect(html({ page: 'session', cse: 'session_01SampleLaminator', from: 'sessions' }, k)).toContain('>Same as Settings (Low to Max)</option>');
+  });
+  it('has Its own levels with From and To, each with its label, under the select', () => {
+    const h = html({ page: 'session', cse: 'session_01SampleKitDesign', from: 'sessions' });
+    expect(h).toContain('<option value="own" selected>Its own levels</option>');
+    expect(h).toMatch(/<div class="range-ends"><div class="range-end"><label for="range-min">From<\/label><div class="select-wrap"><select id="range-min" data-act="range" data-k="range:min">.*?<\/select>/);
+    expect(h).toMatch(/<label for="range-max">To<\/label><div class="select-wrap"><select id="range-max" data-act="range" data-k="range:max">/);
+    expect(h).toContain('<option value="low">Low</option><option value="medium">Medium</option><option value="high" selected>High</option><option value="xhigh">Extra</option><option value="max">Max</option></select>');
+    expect(h).toMatch(/<option value="xhigh">Extra<\/option><option value="max" selected>Max<\/option><\/select>.*?<\/div><\/div><\/div><p class="why">Only this session/);
+    expect(h).toContain('Only this session: Auto effort and its agents pick from High to Max, whatever Settings says. A level you pick yourself can be any level.');
+    expect(h.indexOf('id="range-sel"')).toBeLessThan(h.indexOf('id="range-min"'));
+  });
+  it('shows "Sending..." in the select that sent, and holds the others', () => {
+    const k = kit();
+    const min = html({ page: 'session', cse: 'session_01SampleKitDesign', from: 'sessions' }, k, { ...emptyUi(), sending: 'range:min' });
+    expect(min).toContain('<select id="range-min" data-act="range" data-k="range:min" disabled><option>Sending...</option></select>');
+    expect(min).toMatch(/<select id="range-max"[^>]* disabled><option value="low">/);
+    expect(min).toMatch(/<select id="range-sel"[^>]* disabled><option value="settings">/);
+    expect(min).toMatch(/<select id="limit-sel"[^>]* disabled>/);
+    const sel = html({ page: 'session', cse: 'session_01SampleLaminator', from: 'sessions' }, k, { ...emptyUi(), sending: 'range' });
+    expect(sel).toContain('<div class="select-wrap sending"><select id="range-sel" data-act="range" data-k="range" disabled><option>Sending...</option></select>');
+  });
+  it('shows the answer under Levels Claude can pick, and at the top for a session that has none', () => {
+    const r = { scope: 'session_01SampleKitDesign', sec: 'range' as const, reason: 'ok' as const, words: 'Claude picks only High to Max for this session and its agents now.' };
+    const h = html({ page: 'session', cse: 'session_01SampleKitDesign', from: 'sessions' }, kit(), { ...emptyUi(), result: r });
+    expect(h.match(/result ok/g)?.length).toBe(1);
+    expect(h.indexOf('result ok')).toBeGreaterThan(h.indexOf('id="range-max"'));
+    expect(h.indexOf('result ok')).toBeLessThan(h.indexOf('Only this session:'));
+    const k = kit();
+    for (const row of k.snaps[PRO].rows) if (row.session) delete row.session.effort_range;
+    const top = html({ page: 'session', cse: 'session_01SampleKitDesign', from: 'sessions' }, k, { ...emptyUi(), result: r });
+    expect(top.indexOf('result ok')).toBeLessThan(top.indexOf('Open in Claude'));
+  });
+  it('shows no Levels Claude can pick for a Kit from before it, and the levels as words for a Mac that is away', () => {
+    const k = kit();
+    for (const row of k.snaps[PRO].rows) if (row.session) delete row.session.effort_range;
+    const old = html({ page: 'session', cse: 'session_01SampleKitDesign', from: 'sessions' }, k);
+    expect(old).not.toContain('Levels Claude can pick');
+    expect(old).toContain('for="limit-sel"');
+    // Mac mini's Kit is from before it
+    expect(html({ page: 'session', cse: 'session_01SampleNozzleCheck', from: `mac:${MINI}` })).not.toContain('Levels Claude can pick');
+    const away = kit({}, [{ id: PRO, name: 'MacBook Pro', state: 'asleep', last_seen: AT, kit: '1.140' }]);
+    const own = html({ page: 'session', cse: 'session_01SampleKitDesign', from: 'sessions' }, away);
+    expect(own).not.toContain('id="range-sel"');
+    expect(own).toContain('<h2 class="sub-h" id="rng-h">Levels Claude can pick</h2><div class="card readout"><span>Its own levels: High to Max</span></div>');
+    expect(html({ page: 'session', cse: 'session_01SampleLaminator', from: 'sessions' }, away)).toContain('<div class="card readout"><span>Same as Settings (Medium to Extra)</span></div>');
+  });
+  it('moves the other end with an end picked past it', () => {
+    const r = { min: 'medium', max: 'xhigh' } as const;
+    expect(rangeWith(r, 'min', 'low')).toEqual({ min: 'low', max: 'xhigh' });
+    expect(rangeWith(r, 'min', 'max')).toEqual({ min: 'max', max: 'max' });
+    expect(rangeWith(r, 'max', 'high')).toEqual({ min: 'medium', max: 'high' });
+    expect(rangeWith(r, 'max', 'low')).toEqual({ min: 'low', max: 'low' });
   });
   it('shows a session of a Mac that is away with its alerts as words, and a Kit from before the switch as on', () => {
     const h = html({ page: 'session', cse: 'session_01SampleNozzleCheck', from: `mac:${MINI}` });

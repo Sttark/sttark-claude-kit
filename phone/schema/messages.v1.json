@@ -10,13 +10,14 @@
     "words": { "type": "string", "maxLength": 160, "description": "One short line for the person." },
     "empty": { "type": "object", "additionalProperties": false, "properties": {} },
 
-    "act": { "enum": ["bring_back", "stop_waits", "set_level", "set_auto", "set_limit", "set_alerts", "unarchive"], "description": "The only actions that exist. The server sends no free text, no command and no prompt." },
+    "act": { "enum": ["bring_back", "stop_waits", "set_level", "set_auto", "set_range", "set_limit", "set_alerts", "unarchive"], "description": "The only actions that exist. The server sends no free text, no command and no prompt." },
     "args": {
       "oneOf": [
         { "$ref": "#/$defs/args.bring_back" },
         { "$ref": "#/$defs/args.stop_waits" },
         { "$ref": "#/$defs/args.set_level" },
         { "$ref": "#/$defs/args.set_auto" },
+        { "$ref": "#/$defs/args.set_range" },
         { "$ref": "#/$defs/args.set_limit" },
         { "$ref": "#/$defs/args.set_alerts" },
         { "$ref": "#/$defs/args.unarchive" }
@@ -26,6 +27,12 @@
     "args.stop_waits": { "type": "object", "additionalProperties": false, "required": ["waits"], "description": "Stop waiting (every wait the phone showed) or Stop (one wait). The Mac stops only these ids.", "properties": { "waits": { "type": "array", "minItems": 1, "maxItems": 20, "items": { "$ref": "#/$defs/id" } } } },
     "args.set_level": { "type": "object", "additionalProperties": false, "required": ["cse", "level"], "description": "Set the effort; this turns Auto off for the session.", "properties": { "cse": { "$ref": "#/$defs/id" }, "level": { "enum": ["low", "medium", "high", "xhigh", "max"] } } },
     "args.set_auto": { "type": "object", "additionalProperties": false, "required": ["cse", "on"], "properties": { "cse": { "$ref": "#/$defs/id" }, "on": { "type": "boolean" } } },
+    "effort_range": {
+      "type": ["object", "null"], "additionalProperties": false, "required": ["min", "max"],
+      "description": "A session's Levels Claude can pick: the lowest and highest level Auto effort and the agents it starts may get. null: Same as Settings (the snapshot's flags.effort_range).",
+      "properties": { "min": { "enum": ["low", "medium", "high", "xhigh", "max"] }, "max": { "enum": ["low", "medium", "high", "xhigh", "max"] } }
+    },
+    "args.set_range": { "type": "object", "additionalProperties": false, "required": ["cse", "range"], "description": "The session's Levels Claude can pick. {min, max}: its own range, which replaces the range in Settings for the session and each agent it starts. null: Same as Settings. The Mac answers bad for a min above the max.", "properties": { "cse": { "$ref": "#/$defs/id" }, "range": { "$ref": "#/$defs/effort_range" } } },
     "args.set_limit": {
       "type": "object", "additionalProperties": false, "required": ["cse", "sid", "mode", "at"],
       "description": "The session's At the usage limit setting.",
@@ -45,6 +52,7 @@
         { "if": { "properties": { "act": { "const": "stop_waits" } }, "required": ["act"] }, "then": { "properties": { "args": { "$ref": "#/$defs/args.stop_waits" } } } },
         { "if": { "properties": { "act": { "const": "set_level" } }, "required": ["act"] }, "then": { "properties": { "args": { "$ref": "#/$defs/args.set_level" } } } },
         { "if": { "properties": { "act": { "const": "set_auto" } }, "required": ["act"] }, "then": { "properties": { "args": { "$ref": "#/$defs/args.set_auto" } } } },
+        { "if": { "properties": { "act": { "const": "set_range" } }, "required": ["act"] }, "then": { "properties": { "args": { "$ref": "#/$defs/args.set_range" } } } },
         { "if": { "properties": { "act": { "const": "set_limit" } }, "required": ["act"] }, "then": { "properties": { "args": { "$ref": "#/$defs/args.set_limit" } } } },
         { "if": { "properties": { "act": { "const": "set_alerts" } }, "required": ["act"] }, "then": { "properties": { "args": { "$ref": "#/$defs/args.set_alerts" } } } },
         { "if": { "properties": { "act": { "const": "unarchive" } }, "required": ["act"] }, "then": { "properties": { "args": { "$ref": "#/$defs/args.unarchive" } } } }
@@ -57,6 +65,7 @@
       "properties": {
         "level": { "enum": ["low", "medium", "high", "xhigh", "max", null] },
         "manual": { "type": "boolean" },
+        "effort_range": { "$ref": "#/$defs/effort_range", "description": "The session's own Levels Claude can pick, or null for Same as Settings." },
         "limit_mode": {
           "type": "object", "additionalProperties": false, "required": ["mode", "at"],
           "properties": { "mode": { "enum": ["follow", "credits", "hold"] }, "at": { "type": ["integer", "null"], "minimum": 1, "maximum": 100 } }

@@ -697,6 +697,30 @@
     }
   },
   {
+    "event": "record",
+    "success": true,
+    "payload": {
+      "at": 1794587580,
+      "mac": "mac_7Hq2Lx9Kp4",
+      "mac_name": "MacBook Pro",
+      "cse": "session_01SampleKitDesign",
+      "session_title": "Sttark Claude Kit",
+      "act": "set_range",
+      "by_name": "Sample Person",
+      "reason": "ok",
+      "words": "Set Levels Claude can pick to High to Max from the phone.",
+      "before": {
+        "effort_range": null
+      },
+      "after": {
+        "effort_range": {
+          "min": "high",
+          "max": "max"
+        }
+      }
+    }
+  },
+  {
     "event": "error",
     "success": false,
     "payload": {

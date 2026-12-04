@@ -33,10 +33,12 @@ import {
   rowsOf,
   searchAll,
   sessionLink,
+  settingsRange,
   tzOf,
   usageBlocks,
   waitsInWords,
   type Agent,
+  type EffortRange,
   type Kit,
   type MacInfo,
   type Notices,
@@ -521,10 +523,20 @@ function pageSession(k: Kit, cse: string, from: string, ui: Ui): Drawn {
   if (where.length) html += `<p class="page-sub">${where.join(' · ')}</p>`;
   if (ro) html += `<div class="card away-head">${ic('moon')}<span><b>${esc(awayHead(mac))}</b> Actions work when this Mac is back.</span></div>`;
   const effortHere = !ro && !!row.session;
+  // A Kit from before Levels Claude can pick sends no key and cannot set it.
+  const rangeHere = !ro && !!row.session && 'effort_range' in row.session;
   const waitsHere = row.group === 'waiting' && row.waits.length > 0;
   const r = ui.result && ui.result.scope === cse ? ui.result : null;
   // An answer shows where it was asked, or at the top when that part is gone.
-  if (r && (r.sec === 'top' || (r.sec === 'waits' && !waitsHere) || (r.sec === 'effort' && !effortHere) || ((r.sec === 'limit' || r.sec === 'alerts') && ro))) html += resultHtml(r);
+  if (
+    r &&
+    (r.sec === 'top' ||
+      (r.sec === 'waits' && !waitsHere) ||
+      (r.sec === 'effort' && !effortHere) ||
+      (r.sec === 'range' && !rangeHere) ||
+      ((r.sec === 'limit' || r.sec === 'alerts') && ro))
+  )
+    html += resultHtml(r);
   html += openLink(row.url, 'btn full', true);
   // Reading the message is why the person opened the page: right under Open in Claude.
   html += messagesHtml(k, row, tz);
@@ -614,6 +626,10 @@ function pageSession(k: Kit, cse: string, from: string, ui: Ui): Drawn {
     }
   }
 
+  // Levels Claude can pick: the range in Settings, or its own. A lasting
+  // setting, like At the usage limit, so a session that waits gets it too.
+  if (row.session && 'effort_range' in row.session) html += rangeHtml(ui, cse, row.session.effort_range ?? null, settingsRange(snap), ro);
+
   // At the usage limit.
   const choices = limitChoices(row, snap.flags.credits_all);
   const value = limitValue(row);
@@ -655,6 +671,49 @@ function pageSession(k: Kit, cse: string, from: string, ui: Ui): Drawn {
   }
   html += changesHtml(k, cse);
   return { title: row.title, tab: back.tab, status: 200, html };
+}
+
+/** "Medium to Extra". */
+const rangeWords = (r: EffortRange) => (r.min === r.max ? `${levelLabel(r.min)} only` : `${levelLabel(r.min)} to ${levelLabel(r.max)}`);
+/** "from High to Max", or "only High" for a range of one level. */
+const pickWords = (r: EffortRange) => (r.min === r.max ? `only ${levelLabel(r.min)}` : `from ${levelLabel(r.min)} to ${levelLabel(r.max)}`);
+
+/** Levels Claude can pick for one session: Same as Settings or Its own
+ *  levels, and with its own, From and To under it. As the Mac window has it
+ *  under Effort. */
+function rangeHtml(ui: Ui, cse: string, own: EffortRange | null, set: EffortRange, ro: boolean): string {
+  const same = `Same as Settings (${rangeWords(set)})`;
+  if (ro) {
+    return `<section class="sec" aria-labelledby="rng-h"><h2 class="sub-h" id="rng-h">Levels Claude can pick</h2><div class="card readout"><span>${esc(own ? `Its own levels: ${rangeWords(own)}` : same)}</span></div></section>`;
+  }
+  const busy = !!ui.sending;
+  const sending = ui.sending === 'range';
+  /** From or To: the five levels, or Sending... while its answer is out. */
+  const end = (key: 'min' | 'max', label: string, value: string) => {
+    const k = `range:${key}`;
+    const out = ui.sending === k;
+    return (
+      `<div class="range-end"><label for="range-${key}">${label}</label><div class="select-wrap${out ? ' sending' : ''}">` +
+      `<select id="range-${key}" data-act="range" data-k="${k}"${busy ? ' disabled' : ''}>` +
+      (out ? `<option>Sending...</option>` : LEVELS.map((l) => `<option value="${l.key}"${l.key === value ? ' selected' : ''}>${esc(l.label)}</option>`).join('')) +
+      `</select>${ic('chevron-down')}</div></div>`
+    );
+  };
+  return (
+    `<section class="sec"><label class="sub-h" for="range-sel">Levels Claude can pick</label><div class="select-wrap${sending ? ' sending' : ''}">` +
+    `<select id="range-sel" data-act="range" data-k="range"${busy ? ' disabled' : ''}>` +
+    (sending
+      ? `<option>Sending...</option>`
+      : `<option value="settings"${own ? '' : ' selected'}>${esc(same)}</option><option value="own"${own ? ' selected' : ''}>Its own levels</option>`) +
+    `</select>${ic('chevron-down')}</div>` +
+    (own ? `<div class="range-ends">${end('min', 'From', own.min)}${end('max', 'To', own.max)}</div>` : '') +
+    resultAt(ui, cse, 'range') +
+    `<p class="why">${esc(
+      own
+        ? `Only this session: Auto effort and its agents pick ${pickWords(own)}, whatever Settings says. A level you pick yourself can be any level.`
+        : `Settings: Auto effort and its agents pick ${pickWords(set)}. A level you pick yourself can be any level.`,
+    )}</p></section>`
+  );
 }
 
 // ---------- Archived ----------

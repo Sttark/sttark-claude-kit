@@ -49,6 +49,8 @@ struct Session {
     var needsYou = false
     /// The folder it works in (a full path; it stays on this Mac), from its saved conversation. Empty when not known.
     var folder: String = ""
+    /// The levels Auto effort can pick for this session when it has its own range; nil: the range in Settings.
+    var ownRange: (min: String, max: String)? = nil
 }
 
 /// The folder a session works in: the last "cwd" its saved conversation names, read from the end of the file (else its
@@ -150,11 +152,44 @@ enum State {
 
     /// The levels Auto effort and agents may get, lowest first ("low" … "max"): state.effort_range {"min", "max"}. No key,
     /// a level the Kit doesn't know, or a min above the max reads as the full range. The effort hook reads the same key.
-    static var effortRange: (min: String, max: String) {
-        let r = read()["effort_range"] as? [String: Any]
+    static var effortRange: (min: String, max: String) { effortRange(read()["effort_range"]) ?? ("low", "max") }
+
+    /// A range of levels from an effort_range value {"min", "max"}; nil when it is not one (no value, a field missing, a
+    /// level the Kit doesn't know, a min above the max). The effort hook reads it the same way (range_value()).
+    static func effortRange(_ v: Any?) -> (min: String, max: String)? {
+        let r = v as? [String: Any]
         let lo = r?["min"] as? String ?? "", hi = r?["max"] as? String ?? ""
-        guard let a = K.levels.firstIndex(of: lo), let b = K.levels.firstIndex(of: hi), a <= b else { return ("low", "max") }
+        guard let a = K.levels.firstIndex(of: lo), let b = K.levels.firstIndex(of: hi), a <= b else { return nil }
         return (lo, hi)
+    }
+
+    /// One session's own range (effort_range in its record): it replaces the range in Settings for the session and for
+    /// each agent it starts. Nil: Same as Settings. A bad value reads as Same as Settings, as the hook reads it.
+    static func sessionEffortRange(_ id: String, in s: [String: Any]? = nil) -> (min: String, max: String)? {
+        effortRange(((s ?? read())["sessions"] as? [String: Any])?[id].flatMap { $0 as? [String: Any] }?["effort_range"])
+    }
+
+    /// Sets one session's own range, or Same as Settings (nil), and logs the change as the hook does
+    /// (effort-hook.py set_range()): "range  cse_… medium-xhigh, its own (window)". KitActions.setRange runs it.
+    /// True when it changed.
+    @discardableResult
+    static func setSessionEffortRange(_ id: String, _ r: (min: String, max: String)?, by origin: KitActions.Origin) -> Bool {
+        if let r, !(K.levels.contains(r.min) && K.levels.contains(r.max)) { return false }
+        var changed = false
+        change { s in
+            var all = s["sessions"] as? [String: Any] ?? [:]
+            var x = all[id] as? [String: Any] ?? [:]
+            let before = effortRange(x["effort_range"])
+            guard before.map({ [$0.min, $0.max] }) != r.map({ [$0.min, $0.max] }) else { return }
+            changed = true
+            if let r {
+                x["effort_range"] = ["min": r.min, "max": r.max, "by": origin.rawValue, "set_at": Date().timeIntervalSince1970] as [String: Any]
+            } else { x.removeValue(forKey: "effort_range") }
+            all[id] = x
+            s["sessions"] = all
+        }
+        if changed { logLine("range", "\(id) " + (r.map { "\($0.min)-\($0.max), its own" } ?? "same as Settings") + " (\(origin.rawValue))") }
+        return changed
     }
 
     /// The range after one end is picked in Settings: an end picked past the other end moves the other end with it,
@@ -209,6 +244,7 @@ enum State {
             var s = Session(id: id, title: t.isEmpty ? "Session " + id.suffix(6) : t,
                             level: x["level"] as? String ?? "?", reason: x["reason"] as? String ?? "",
                             manual: x["manual"] as? Bool ?? false, at: at)
+            s.ownRange = effortRange(x["effort_range"])
             if let tp = x["transcript"] as? String, tp.hasSuffix(".jsonl") {
                 s.sid = String((tp as NSString).lastPathComponent.dropLast(6))
                 s.folder = Folders.of(transcript: tp)
