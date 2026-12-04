@@ -8,8 +8,8 @@ description: Sttark rules for messages written for a person. Load before you dra
 
 ## What a draft says
 
-- A draft in a person's voice carries only the points that they gave. Do not add asks, offers, promises or new ideas. When a sentence adds one, cut it or ask first.
-- No intensifiers ("really", "super"). Do not state other people's feelings as fact ("we think he has the respect of the team", not "he has the respect of the team"). Say who decided ("we asked the shift lead to take this on").
+- A draft in a person's voice carries only the points that they gave. Do not add asks, offers, promises or new ideas. When a sentence adds one, cut it or ask first. One exception: when the draft leaves a real open question for the reader, you may ask what they think.
+- Day to day, no intensifiers ("really", "super"). A big moment (a promotion, a new hire, a milestone) gets a greeting, real excitement and a warm close. Do not state other people's feelings as fact ("we think he has the respect of the team", not "he has the respect of the team"). Say who decided ("we asked the shift lead to take this on").
 - The person's edits change the meaning, not only the style. Keep that meaning in later drafts and summaries. Do not go back to words that they cut.
 - Short, plain sentences. No stock lines that claim thought or time that did not occur ("What I keep coming back to").
 - Check the facts in the first line against what you found.

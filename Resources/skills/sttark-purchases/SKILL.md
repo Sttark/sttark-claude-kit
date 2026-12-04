@@ -18,8 +18,9 @@ description: Sttark rules for buying and paying. Load before you pick parts or s
 
 ## Card numbers and tax IDs
 
-- Right before you paste or type a card number, a security code or a tax ID, check in one step: Chrome is the front app, this session's Claude window is the front window, your tab is its front tab, and the field with focus is the correct field. Stop when one check fails.
-- Use the password manager's fill in each card field when you can, not the clipboard. Clear the clipboard after.
+- Fill a card number, a security code or a tax ID in this session's Claude window: the password manager's fill, or a value set in the field with `claude-window js`. Neither needs Chrome in front, so never bring it forward for this.
+- Right before the fill, check in one step that your tab is the one with the checkout and the target is the correct field. Stop when the check fails.
+- Do not use the clipboard for these values. A paste goes to whatever window is in front, which can be another session's tab.
 - Only one agent clicks and types in a browser at a time.
 
 ## After the order
