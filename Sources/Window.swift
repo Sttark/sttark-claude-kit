@@ -583,14 +583,115 @@ struct GreenButtonStyle: ButtonStyle {
     }
 }
 
+// MARK: panels people can size
+
+/// The widths of the window's left sidebar and its right panel (the selected session, an archived session, a usage
+/// line), as people drag their edges. Kept per Mac in the app's defaults; 0 means the default width. A double-click
+/// on an edge puts its default back. Every right panel shares one width, so the panel does not jump between pages.
+enum Panels {
+    static let sidebarKey = "kitSidebarWidth", detailKey = "kitDetailWidth"
+    static var sidebarDefault: Double { Double(min(K.z(220), 280)) }
+    static var detailDefault: Double { Double(min(K.z(340), 420)) }
+    static var sidebarRange: ClosedRange<Double> { Double(K.z(190))...Double(K.z(420)) }
+    static var detailRange: ClosedRange<Double> { Double(K.z(280))...Double(K.z(900)) }
+    /// The room the list in the middle always keeps.
+    static var middleMin: Double { Double(K.z(320)) }
+
+    static func sidebarWidth(_ stored: Double) -> CGFloat {
+        CGFloat(stored > 0 ? min(max(stored, sidebarRange.lowerBound), sidebarRange.upperBound) : sidebarDefault)
+    }
+    /// The right panel's width: the stored one in its range, and never so wide that the list in the middle gets
+    /// under middleMin in a window of `room` (the width right of the sidebar).
+    static func detailMax(_ room: Double) -> Double {
+        max(detailRange.lowerBound, min(detailRange.upperBound, room - middleMin - 1))
+    }
+    static func detailWidth(_ stored: Double, room: Double) -> CGFloat {
+        CGFloat(min(stored > 0 ? max(stored, detailRange.lowerBound) : detailDefault, detailMax(room)))
+    }
+}
+
+private struct PanelRoomKey: EnvironmentKey { static let defaultValue = Double.infinity }
+extension EnvironmentValues {
+    /// The window's width right of the sidebar, for the right panel's widest width.
+    var panelRoom: Double {
+        get { self[PanelRoomKey.self] }
+        set { self[PanelRoomKey.self] = newValue }
+    }
+}
+
+/// The line between two panels, which people drag to size the panel beside it. It shows the resize pointer over a
+/// strip 9 points wide; a double-click puts the default width back (a stored 0).
+struct PanelEdge: View {
+    @Binding var width: Double
+    /// The panel's width on screen now, where a drag starts from.
+    let now: CGFloat
+    let range: ClosedRange<Double>
+    /// true when the panel is left of the edge, so a drag to the right makes it wider.
+    let panelOnLeft: Bool
+    /// Where the drag of each edge started (by its side) and whether this edge set the resize pointer. Kept outside
+    /// the view, since SwiftUI makes the view again at each step of a drag.
+    private static var start: [Bool: Double] = [:]
+    private static var pushed = false
+
+    var body: some View {
+        Rectangle().fill(K.hair).frame(width: 1)
+            .overlay(
+                Color.clear.frame(width: 9).contentShape(Rectangle())
+                    .onHover { inside in
+                        if inside && !Self.pushed { NSCursor.resizeLeftRight.push(); Self.pushed = true }
+                        if !inside && Self.pushed && Self.start[panelOnLeft] == nil { NSCursor.pop(); Self.pushed = false }
+                    }
+                    .gesture(DragGesture(minimumDistance: 0, coordinateSpace: .global)
+                        .onChanged { g in
+                            let s = Self.start[panelOnLeft] ?? Double(now)
+                            Self.start[panelOnLeft] = s
+                            let d = Double(g.translation.width)
+                            width = min(max(s + (panelOnLeft ? d : -d), range.lowerBound), range.upperBound)
+                        }
+                        .onEnded { g in
+                            Self.start[panelOnLeft] = nil
+                            // a double-click (no move) puts the usual width back
+                            if abs(g.translation.width) < 1, (NSApp.currentEvent?.clickCount ?? 0) >= 2 { width = 0 }
+                            if Self.pushed { NSCursor.pop(); Self.pushed = false }
+                        })
+                    .help("Drag to change the width. Double-click for the usual width.")
+            )
+            .zIndex(1)
+    }
+}
+
+/// The edge of a right panel, with its shared stored width.
+struct DetailEdge: View {
+    @AppStorage(Panels.detailKey) private var detail: Double = 0
+    @Environment(\.panelRoom) private var room
+    var body: some View {
+        let top = Panels.detailMax(room)
+        PanelEdge(width: $detail, now: Panels.detailWidth(detail, room: room),
+                  range: Panels.detailRange.lowerBound...max(Panels.detailRange.lowerBound, top), panelOnLeft: false)
+    }
+}
+
+private struct DetailWidth: ViewModifier {
+    @AppStorage(Panels.detailKey) private var detail: Double = 0
+    @Environment(\.panelRoom) private var room
+    func body(content: Content) -> some View { content.frame(width: Panels.detailWidth(detail, room: room)) }
+}
+
+extension View {
+    /// A right panel at the width people set by dragging its edge (Panels).
+    func detailWidth() -> some View { modifier(DetailWidth()) }
+}
+
 // MARK: the window
 
 struct KitRoot: View {
     @ObservedObject var model: KitModel
+    @AppStorage(Panels.sidebarKey) private var sidebar: Double = 0
     var body: some View {
+        GeometryReader { g in
         HStack(spacing: 0) {
-            Sidebar(model: model).frame(width: min(K.z(220), 280))
-            Rectangle().fill(K.hair).frame(width: 1)
+            Sidebar(model: model).frame(width: Panels.sidebarWidth(sidebar))
+            PanelEdge(width: $sidebar, now: Panels.sidebarWidth(sidebar), range: Panels.sidebarRange, panelOnLeft: true)
             VStack(spacing: 0) {
                 Header(model: model)
                 Rectangle().fill(K.hair).frame(height: 1)
@@ -609,6 +710,9 @@ struct KitRoot: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background(K.card)
+        }
+        .frame(width: g.size.width, height: g.size.height)
+        .environment(\.panelRoom, Double(g.size.width) - Panels.sidebarWidth(sidebar) - 1)
         }
         .font(K.font(13))
         .foregroundColor(K.ink)
@@ -801,13 +905,13 @@ struct SessionsPage: View {
                 .padding(.top, 8)
                 .padding(.bottom, 16)
             }
-            Rectangle().fill(K.hair).frame(width: 1)
+            DetailEdge()
             Group {
                 if let r = model.row { DetailView(model: model, row: r).id(r.id) } else {
                     Text("Pick a session to see it here.").foregroundColor(K.steel).frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
             }
-            .frame(width: min(K.z(340), 420))
+            .detailWidth()
             .background(K.panel)
         }
     }
@@ -1754,7 +1858,7 @@ struct SearchPage: View {
                 .padding(.top, 8)
                 .padding(.bottom, 16)
             }
-            Rectangle().fill(K.hair).frame(width: 1)
+            DetailEdge()
             Group {
                 switch model.picked {
                 case .row(let r)?: DetailView(model: model, row: r).id(r.id)
@@ -1762,7 +1866,7 @@ struct SearchPage: View {
                 case nil: Color.clear
                 }
             }
-            .frame(width: min(K.z(340), 420))
+            .detailWidth()
             .frame(maxHeight: .infinity)
             .background(K.panel)
         }
@@ -1807,7 +1911,7 @@ struct ArchivedPage: View {
                 .padding(.top, 8)
                 .padding(.bottom, 16)
             }
-            Rectangle().fill(K.hair).frame(width: 1)
+            DetailEdge()
             Group {
                 if let x = model.archivedItem { ArchivedDetail(model: model, item: x).id(x.id) } else {
                     Text("Pick a session to see it here.")
@@ -1815,7 +1919,7 @@ struct ArchivedPage: View {
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
             }
-            .frame(width: min(K.z(340), 420))
+            .detailWidth()
             .background(K.panel)
         }
     }
