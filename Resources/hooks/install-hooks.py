@@ -134,9 +134,9 @@ def tree(folder):
 
 def set_skills(on):
     """The Sttark skills, part of the "Sttark working rules" switch: rules for one kind of work (purchases, drafts,
-    docs pages, drawings, UI reviews) that Claude Code loads only when that work starts, so the rules in front of
-    every prompt stay short. On: each skills/<name>/ folder in the Kit's folder (Resources/skills in the app) goes to
-    ~/.claude/skills/<name>/ when it differs, so each Kit update brings the new text; a folder there with the Kit's
+    docs pages, drawings, UI reviews, suppliers) that Claude Code loads only when that work starts, so the rules in
+    front of every prompt stay short. On: each skills/<name>/ folder in the Kit's folder (Resources/skills in the app),
+    whole with its subfolders (references/, scripts/), goes to ~/.claude/skills/<name>/ when it differs, so each Kit update brings the new text; a folder there with the Kit's
     mark that the Kit no longer has is removed. Off: every folder with the Kit's mark is removed. A folder without
     the mark (the person's own skills, the profile sync's) is never touched, also when its name is the same.
     Returns the changes, such as ['sttark-purchases', '-sttark-old']."""
