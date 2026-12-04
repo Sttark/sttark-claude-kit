@@ -1479,9 +1479,10 @@ struct DetailView: View {
                 }
                 .font(K.font(12.5))
             }
-            Text((s.ownRange == nil ? "Settings: " : "Only this session: ")
-                 + "Auto effort and its agents pick " + (r.min == r.max ? "only \(name(r.min))" : "from \(name(r.min)) to \(name(r.max))")
-                 + (s.ownRange == nil ? "." : ", whatever Settings says.") + " A level you pick yourself can be any level.")
+            let who: String = s.ownRange == nil ? "Settings: " : "Only this session: "
+            let levels: String = r.min == r.max ? "only \(name(r.min))" : "from \(name(r.min)) to \(name(r.max))"
+            let tail: String = s.ownRange == nil ? "." : ", whatever Settings says."
+            Text(who + "Auto effort and its agents pick " + levels + tail + " A level you pick yourself can be any level.")
                 .font(K.font(12)).foregroundColor(K.steel).fixedSize(horizontal: false, vertical: true)
         }
         .padding(.top, 20)
