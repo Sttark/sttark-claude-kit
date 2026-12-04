@@ -549,8 +549,9 @@ def prompt_for(w, what, late):
         lines.append('The deadline came and it has not happened. Find out first whether it happened some other way '
                      '(read the thread or the pull request). If it still has not: get the next step ready so one word '
                      'from the person does it (for an email, a follow-up draft, written by the rules for that '
-                     'recipient), and ask in one line, for example "New Star has still not replied about the '
-                     'laminator quote. Should I send the follow-up now?" Do not send anything before they answer.')
+                     'recipient), and ask for the go in your claude-notify message (below), for example "New Star has '
+                     'still not replied about the laminator quote. Should I send the follow-up now?" Send nothing to '
+                     'anyone else before they answer.')
     if w['kind'] == 'email-reply' and (w.get('mailbox') or w.get('via') == 'mail'):
         box, f = mailbox(w), w.get('found') or {}
         lines.append('The Kit reads %s itself: %sclaude-mail search %s "<Gmail search>" finds more.'

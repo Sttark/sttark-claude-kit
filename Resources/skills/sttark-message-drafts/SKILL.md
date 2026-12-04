@@ -25,7 +25,7 @@ description: Sttark rules for messages written for a person. Load before you dra
 
 ## Format
 
-- Do not type a name, title, phone number or sign-off at the end of an email. The Sttark mail server adds the signature. The body ends at its last line of content. Messenger chats get no signature either.
+- Do not type a name, title, phone number or sign-off at the end of an email. The Sttark mail server adds the signature. The body ends at its last line of content; a warm closing sentence is content. Messenger chats get no signature either.
 - Show a draft that the person will paste into another app as plain paragraphs, with a short label line before it ("Draft for the Asana comment:"). Never put it in a quote block or a code block: the paste loses its blank lines.
 
 ## Gmail drafts
@@ -37,7 +37,6 @@ description: Sttark rules for messages written for a person. Load before you dra
 
 ## Before and after a send
 
-- Before anything goes outside Sttark, open each attachment and check that it is what its label says, and check each number, fact and claim against the source now.
 - A screenshot is a real capture of the page. A table that you typed from a page is a summary: call it a summary.
 - Each agent brief that sends anything says: check each attachment and fact before you send, and report what you checked. Check the agent's sent item yourself before you report it.
 - Before you paste into a compose box, select all, delete, and check that the box is empty. Do not send while other agents use the same browser window.

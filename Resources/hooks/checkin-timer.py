@@ -65,8 +65,8 @@ AGENT_TOOLS = ('Agent', 'Task')
 LIST_MAX = 6           # pieces of work named at most in the context
 STUCK = 20 * 60        # seconds an agent may run with no file changed in its folder before the check-in names it
 
-PROMPT = (MARK + ' Tell me in one or two lines how your work in the background goes. Use no tools and start no new '
-          'work. When none of it still runs, delete this timer with CronDelete.')  # short: the person sees it each time
+PROMPT = (MARK + ' Tell me in one or two lines how your work in the background goes. Use no tool but CronDelete, and '
+          'start no new work. When none of it still runs, delete this timer with CronDelete.')  # short: the person sees it each time
 REPLY = ('Reply with only one or two short lines on the progress, in the person\'s terms, with no status table. Use no '
          'tools but CronDelete, send no claude-notify, ask nothing, and start no new work.')
 
@@ -397,9 +397,9 @@ def work_lines(work, now):
     if more > 0:
         lines.append('- and %d more' % more)
     if stuck:
-        lines.append('%s %s ran %d minutes or more and changed no file. If %s job is to change files, in this '
-                     'check-in only you may stop %s with TaskStop and start a new agent with a tighter brief: the '
-                     'exact files, lines and values. Say in your line that you did.' % (
+        lines.append('%s %s ran %d minutes or more and changed no file. If %s job is to change files, you may stop %s '
+                     'with TaskStop and start a new agent with a tighter brief (the exact files, lines and values). That '
+                     'is the one exception to "no tools and no new work" in a check-in. Say in your line that you did.' % (
                          'Agent' if len(stuck) == 1 else 'Agents', ', '.join(stuck),
                          STUCK // 60, 'its' if len(stuck) == 1 else 'their', 'it' if len(stuck) == 1 else 'them'))
     return lines

@@ -1,6 +1,6 @@
 ---
 name: sttark-ui-review
-description: Sttark rules for checking a web app's pages and usability. Load before you run or brief a usability review, a UI check or a sweep of a Sttark web app's pages, and before you say that UI work is done.
+description: Sttark rules for checking a web app's pages and usability. Load before you run or brief a usability review, a UI check or a sweep of a Sttark web app's pages, and before you say that UI work on such an app is done.
 ---
 <!-- sttark-claude-kit-skill: Sttark Claude Kit installs this file and replaces it at each update. Change it in Sttark/sttark-claude-kit, Resources/skills. -->
 
@@ -25,4 +25,4 @@ description: Sttark rules for checking a web app's pages and usability. Load bef
 ## Before you report
 
 - Look at the live pages yourself and spot-check each agent's findings before you report the review done.
-- In review rounds, start a new review agent for each round. Do not resume the last one.
+- In review rounds, start a new review agent for each round. Give it the brief, the pages and the checklist, not your conclusions. Do not resume an earlier reviewer.
