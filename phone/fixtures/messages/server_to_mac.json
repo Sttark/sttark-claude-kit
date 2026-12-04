@@ -159,6 +159,41 @@
     "event": "action",
     "success": true,
     "payload": {
+      "id": "act-0011",
+      "act": "set_range",
+      "args": {
+        "cse": "session_01SampleKitDesign",
+        "range": {
+          "min": "high",
+          "max": "max"
+        }
+      },
+      "by": {
+        "email": "person@sttark.com",
+        "name": "Sample Person"
+      }
+    }
+  },
+  {
+    "event": "action",
+    "success": true,
+    "payload": {
+      "id": "act-0012",
+      "act": "set_range",
+      "args": {
+        "cse": "session_01SampleKitDesign",
+        "range": null
+      },
+      "by": {
+        "email": "person@sttark.com",
+        "name": "Sample Person"
+      }
+    }
+  },
+  {
+    "event": "action",
+    "success": true,
+    "payload": {
       "id": "act-0006",
       "act": "unarchive",
       "args": {

@@ -89,6 +89,27 @@ describe('contract', () => {
     for (const c of read('invalid', 'snapshot.json')) expect(checkMessage('mac_to_server', snapshot(c.value)).ok, c.why).toBe(false);
   });
 
+  it('a snapshot takes Levels Claude can pick, in Settings and for one session; one from a Kit before it still passes', () => {
+    const snapshot = (payload: any) => ({ event: 'snapshot', success: true, payload });
+    const snap = read('snapshot.macbook-pro.json');
+    expect(snap.flags.effort_range).toEqual({ min: 'medium', max: 'xhigh' });
+    expect(snap.rows.filter((r: any) => r.session?.effort_range).length).toBe(1);
+    expect(snap.rows.some((r: any) => r.session && r.session.effort_range === null)).toBe(true);
+    const old = structuredClone(snap);
+    delete old.flags.effort_range;
+    for (const r of old.rows) if (r.session) delete r.session.effort_range;
+    expect(checkMessage('mac_to_server', snapshot(old))).toMatchObject({ ok: true });
+    const bad = (change: (s: any) => void) => {
+      const s = structuredClone(snap);
+      change(s);
+      return checkMessage('mac_to_server', snapshot(s)).ok;
+    };
+    expect(bad((s) => (s.flags.effort_range = null))).toBe(false);
+    expect(bad((s) => (s.flags.effort_range = { min: 'medium' }))).toBe(false);
+    expect(bad((s) => (s.rows[0].session.effort_range = { min: 'low', max: 'extra' }))).toBe(false);
+    expect(bad((s) => (s.rows[0].session.effort_range = 'low'))).toBe(false);
+  });
+
   it('refuses an event of the other direction, and what is not a message', () => {
     expect(checkMessage('mac_to_server', { event: 'welcome', success: true, payload: { phones: 0, watching: false } }).ok).toBe(false);
     expect(checkMessage('phone_to_server', [1]).ok).toBe(false);

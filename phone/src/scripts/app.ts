@@ -12,8 +12,8 @@
 // It knows nothing of how the socket is served: only the messages.
 import { draw, drawList, type View } from '../view/render.ts';
 import {
-  NO_SERVER_WORDS, emptyUi, findArchived, findRow, needsCount, noticesOf, periodOf, usageQuery,
-  type Kit, type MacInfo, type Notices, type Reason, type Result, type Ui, type UsagePick, type UsageView,
+  NO_SERVER_WORDS, emptyUi, findArchived, findRow, needsCount, noticesOf, periodOf, rangeWith, settingsRange, usageQuery,
+  type Kit, type Level, type MacInfo, type Notices, type Reason, type Result, type Ui, type UsagePick, type UsageView,
 } from '../view/model.ts';
 import { dayKey } from '../view/time.ts';
 
@@ -338,11 +338,29 @@ function run(kit: Kit, view: View, ui: Ui, root: HTMLElement) {
 
   root.addEventListener('change', (ev) => {
     const sel = ev.target as HTMLSelectElement;
-    if (sel.id !== 'limit-sel') return;
-    const row = rowHere();
-    if (!row) return;
-    const [mode, at] = sel.value.split(':');
-    act('limit', 'limit', 'set_limit', { cse: row.cse, sid: row.sid, mode, at: mode === 'hold' ? Number(at) : null });
+    const here = view.page === 'session' ? findRow(kit, view.cse) : undefined;
+    if (!here) return;
+    const { row, snap } = here;
+    switch (sel.id) {
+      case 'limit-sel': {
+        const [mode, at] = sel.value.split(':');
+        act('limit', 'limit', 'set_limit', { cse: row.cse, sid: row.sid, mode, at: mode === 'hold' ? Number(at) : null });
+        return;
+      }
+      // Levels Claude can pick: its own starts from the range in Settings.
+      case 'range-sel':
+        act('range', 'range', 'set_range', { cse: row.cse, range: sel.value === 'own' ? settingsRange(snap) : null });
+        return;
+      // From or To: an end picked past the other end moves the other end with it.
+      case 'range-min':
+      case 'range-max': {
+        const own = row.session?.effort_range;
+        if (!own) return;
+        const end = sel.id === 'range-min' ? 'min' : 'max';
+        act(`range:${end}`, 'range', 'set_range', { cse: row.cse, range: rangeWith(own, end, sel.value as Level) });
+        return;
+      }
+    }
   });
 
   root.addEventListener('input', (ev) => {

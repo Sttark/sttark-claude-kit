@@ -369,6 +369,23 @@ enum Events {
                 e.detail.append("Not checked now. " + sentence(reason[r.upperBound...]))
             } else if !reason.isEmpty { e.detail.append("Why: " + reason) }
             promptDetail(prompt)
+        case "range":   // a session's own Levels Claude can pick: "cse_… medium-xhigh, its own (window)", "cse_… same as Settings (command)"
+            e.kind = .effort
+            who(first)
+            var x = words.dropFirst().joined(separator: " ")
+            if let r = x.range(of: #" \([a-z]+\)$"#, options: .regularExpression) {
+                let src = String(x[r].dropFirst(2).dropLast())
+                x = String(x[..<r.lowerBound])
+                if let d = ["window": "From the Kit window.", "phone": "From the phone.", "command": "From the claude-effort-range command."][src] {
+                    e.detail.append(d)
+                }
+            }
+            let ends = (x.split(separator: ",").first ?? "").split(separator: "-")
+            if x.hasPrefix("same as Settings") { e.text = "Levels Claude can pick: same as Settings" }
+            else if ends.count == 2 {
+                e.text = "Levels Claude can pick: " + (ends[0] == ends[1] ? "\(level(ends[0])) only" : "\(level(ends[0])) to \(level(ends[1]))") + ", only for this session"
+            }
+            else { e.text = "Levels Claude can pick: " + x }
         case "manual":
             e.kind = .effort
             let (main, _, prompt) = split(rest)

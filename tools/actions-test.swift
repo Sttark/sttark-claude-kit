@@ -157,6 +157,25 @@ import Foundation
         r = act("set_limit hold 0") { KitActions.setLimit(cse: "cse_IDLE", sid: nil, mode: .hold(0), origin: .phone, done: $0) }
         check("hold at 0%: bad, nothing changed", r.reason == .bad && Limit.mode(Limit.Target(sid: "sid-idle-1", cse: "cse_IDLE", title: "")) == .credits)
 
+        // set_range: one session's own Levels Claude can pick, or Same as Settings
+        r = act("set_range cse_IDLE high-max (phone)") { KitActions.setRange(cse: "cse_IDLE", range: .own("high", "max"), origin: .phone, done: $0) }
+        check("set_range: ok, before and after, in the session's record by the phone", r.reason == .ok && r.before?.range == .settings
+              && r.after?.range == .own("high", "max") && (session("cse_IDLE")["effort_range"] as? [String: Any])?["by"] as? String == "phone"
+              && r.words == "Claude picks only High to Max for this session and its agents now.")
+        check("set_range: the range line says the phone", log().contains("range  cse_IDLE high-max, its own (phone)"))
+        r = act("set_range while it waits (window)") { KitActions.setRange(cse: "cse_WAIT", range: .own("low", "low"), origin: .window, done: $0) }
+        check("set_range while the session waits: ok, it counts at its next check", r.reason == .ok && r.after?.range == .own("low", "low"))
+        r = act("set_range lowest over highest") { KitActions.setRange(cse: "cse_IDLE", range: .own("max", "low"), origin: .phone, done: $0) }
+        check("set_range max-low: bad, nothing changed", r.reason == .bad && State.sessionEffortRange("cse_IDLE").map { $0 == ("high", "max") } == true)
+        r = act("set_range a level that does not exist") { KitActions.setRange(cse: "cse_IDLE", range: .own("low", "huge"), origin: .phone, done: $0) }
+        check("set_range low-huge: bad", r.reason == .bad)
+        r = act("set_range for a session in no group") { KitActions.setRange(cse: "cse_NONE", range: .own("low", "high"), origin: .window, done: $0) }
+        check("set_range for a session in no group: gone, nothing stored", r.reason == .gone && State.sessionEffortRange("cse_NONE") == nil)
+        r = act("set_range Same as Settings (window)") { KitActions.setRange(cse: "cse_IDLE", range: .settings, origin: .window, done: $0) }
+        check("set_range Same as Settings: ok, the key is gone", r.reason == .ok && r.after?.range == .settings
+              && session("cse_IDLE")["effort_range"] == nil && log().contains("range  cse_IDLE same as Settings (window)")
+              && r.words.hasPrefix("It uses the levels in Settings now: "))
+
         // set_alerts: every session starts off; each choice by hand is kept, on or off
         func alerts() -> [String: [String: Any]] { Limit.dicts(State.read()["alerts"]) }
         let fresh = Inbox.snapshot(hours: 24)

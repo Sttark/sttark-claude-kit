@@ -1134,7 +1134,7 @@ struct DetailView: View {
                 messages
                 waitList
                 actions
-                if let s = row.session, row.wait == nil { effort(s) }
+                if let s = row.session, row.wait == nil { effort(s); levelRange(s) }
                 if !row.agents.isEmpty { agents(row.agents) }
                 if let t = row.target { usage(t) }
                 if let on = model.snap.alerts(row) { alerts(on) }
@@ -1429,6 +1429,59 @@ struct DetailView: View {
             Text(s.manual ? "Manual: you set the effort. Pick a level, or turn Auto on to let Claude pick it."
                  : s.reason.isEmpty ? "Auto: Claude picks the level for each task. Pick one to set it yourself."
                  : "Why \(levelNames[s.level] ?? s.level): \(s.reason)")
+                .font(K.font(12)).foregroundColor(K.steel).fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(.top, 20)
+    }
+
+    /// Levels Claude can pick for this session and the agents it starts: Same as Settings, with the range Settings has
+    /// now (as the usage limit menu shows its setting), or its own From and To levels, which replace the range in Settings.
+    /// An end picked past the other end moves the other end with it, as in Settings (State.effortRange(_:from:to:)).
+    func levelRange(_ s: Session) -> some View {
+        let settings = model.snap.effortRange
+        func name(_ l: String) -> String { levelNames[l] ?? l }
+        func words(_ r: (min: String, max: String)) -> String { r.min == r.max ? name(r.min) + " only" : name(r.min) + " to " + name(r.max) }
+        func set(_ r: (min: String, max: String)?) {
+            KitActions.setRange(cse: s.id, range: KitActions.Range(r), origin: .window) { _ in model.changed() }
+        }
+        // Its own levels starts from the range in Settings; Same as Settings removes the session's own range
+        let pick = Binding<String>(get: { s.ownRange == nil ? "settings" : "own" }, set: { v in
+            if v == "settings" { set(nil) } else if s.ownRange == nil { set(settings) }
+        })
+        func end(from: String? = nil, to: String? = nil) {
+            // from the state, not the row: the row loads off the main thread, and a quick second pick would undo the first
+            set(State.effortRange(State.sessionEffortRange(s.id) ?? settings, from: from, to: to))
+        }
+        func menu(_ label: String, _ value: String, _ set: @escaping (String) -> Void) -> some View {
+            Picker(label, selection: Binding(get: { value }, set: set)) {
+                ForEach(K.levels, id: \.self) { Text(name($0)).tag($0) }
+            }
+            .labelsHidden().pickerStyle(.menu).fixedSize()
+        }
+        let r = s.ownRange ?? settings
+        return VStack(alignment: .leading, spacing: 6) {
+            Text("Levels Claude can pick").font(K.font(12.5, true))
+            Picker("Levels Claude can pick", selection: pick) {
+                Text("Same as Settings (\(words(settings)))").tag("settings")
+                Text("Its own levels").tag("own")
+            }
+            .labelsHidden()
+            .pickerStyle(.menu)
+            if let own = s.ownRange {
+                HStack(spacing: 8) {
+                    Text("From").foregroundColor(K.steel)
+                    menu("From", own.min) { end(from: $0) }
+                        .help("The lowest level Claude can pick for this session. Pick one above the highest level and the highest level moves up too.")
+                    Text("to").foregroundColor(K.steel).padding(.leading, 4)
+                    menu("To", own.max) { end(to: $0) }
+                        .help("The highest level Claude can pick for this session. Pick one below the lowest level and the lowest level moves down too.")
+                    Spacer()
+                }
+                .font(K.font(12.5))
+            }
+            Text((s.ownRange == nil ? "Settings: " : "Only this session: ")
+                 + "Auto effort and its agents pick " + (r.min == r.max ? "only \(name(r.min))" : "from \(name(r.min)) to \(name(r.max))")
+                 + (s.ownRange == nil ? "." : ", whatever Settings says.") + " A level you pick yourself can be any level.")
                 .font(K.font(12)).foregroundColor(K.steel).fixedSize(horizontal: false, vertical: true)
         }
         .padding(.top, 20)
@@ -1936,7 +1989,7 @@ struct SettingsPage: View {
         // as a SettingRow, with the two menus on a line of their own under the words: beside them the words had no room
         return VStack(alignment: .leading, spacing: 2) {
             Text("Levels Claude can pick").font(K.font(13))
-            Text("Auto effort and agents pick only levels in this range. A level you pick yourself can be any level.")
+            Text("Auto effort and agents pick only levels in this range, except in a session with its own levels. A level you pick yourself can be any level.")
                 .font(K.font(12)).foregroundColor(K.steel).fixedSize(horizontal: false, vertical: true)
             HStack(spacing: 8) {
                 Text("From").foregroundColor(K.steel)

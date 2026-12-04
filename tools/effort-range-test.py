@@ -3,7 +3,9 @@
 Claude can pick") in Resources/hooks/effort-hook.py: level_range(), clamp(), ranged_rules(), ranged(), and the picks
 that use them: the check at a prompt (on_prompt), the check at 10, 25 and 50 steps (on_tool), an agent's level
 (on_agent) and the level for a prompt the Kit types in (wait.py pick_level()). Also what the range never changes: a
-level the person picks (set_level), a session on Manual. On copies: a temp state folder, log and HOME. The model
+level the person picks (set_level), a session on Manual. Then a session's own range (`effort_range` in its record),
+which beats the range in Settings for its picks and its agents' and falls back to it when absent or bad, and the
+command claude-effort-range (effort-hook.py --range, and the link name). On copies: a temp state folder, log and HOME. The model
 check, the send to the server and the read of the transcript are stand-ins, so no model is called and no session is
 changed. Prints each case; exits 1 if any fails.
 Run: /usr/bin/python3 tools/effort-range-test.py"""
@@ -247,6 +249,142 @@ state()
 lv, why = wait.pick_level(eh, SID, TP, 'x')
 check('typed prompt, no key: max as before', (lv, why) == ('max', 'a test level'), (lv, why))
 del os.environ['STTARK_WAIT_LEVEL']
+
+# The session's own range (effort_range in its record): it replaces the range in Settings for the session and for each
+# agent it starts, and is not cut to the range in Settings
+OWN = {'min': 'high', 'max': 'max'}
+state(rng=MID, effort_range=OWN)
+check('own range beats Settings', eh.range_of(None, SID) == ('high', 'max', True) and eh.level_range(None, SID) == ('high', 'max'),
+      eh.range_of(None, SID))
+check('own range: another session still has the Settings range', eh.range_of(None, 'cse_01OTHER') == ('medium', 'xhigh', False))
+check('own range: no session given, the Settings range', eh.level_range() == ('medium', 'xhigh'))
+check('own range: the model is told the session\'s levels', 'only these levels: high, xhigh, max.' in eh.ranged_rules(eh.RULES, None, SID))
+prompt('low', 'low - Simple lookup.')
+check('own range: prompt low -> high, not medium', sent == [] and session().get('level') == 'high'
+      and '[low->high (session range high-max)]' in last_log() and 'keep   cse_01TESTrange high' in last_log(), (sent, last_log()))
+check('own range: the stored reason says session range', session().get('reason') == 'Simple lookup. [low->high (session range high-max)]', session())
+state(rng=MID, effort_range=OWN)
+prompt('max', 'max - Earlier fixes failed.')
+check('own range: prompt max stays max, over the Settings range', sent == [(SID, 'max')] and '(range' not in last_log(), (sent, last_log()))
+state(level='max', rng=MID, effort_range=OWN)
+recheck('medium', 'medium - Only repeat edits left.', now='max')
+check('own range: recheck medium -> high', sent == [(SID, 'high')] and 'lower  cse_01TESTrange max->high at 10 steps' in last_log()
+      and '[medium->high (session range high-max)]' in last_log(), (sent, last_log()))
+check('own range: the recheck model saw the session levels', asked and 'high, xhigh, max' in asked[0])
+state(rng=MID, effort_range=OWN)
+check("own range: the session's agent low -> high", agent('low', 'low - Simple file search.') == 'high'
+      and 'Explore ->high' in last_log() and '[low->high (session range high-max)]' in last_log(), last_log())
+check("own range: its agent's entry says session range", session()['agents'][-1].get('reason') == 'Simple file search. [low->high (session range high-max)]',
+      session()['agents'][-1])
+check("own range: the session's agent max stays max", agent('max', 'max - Deep design work.') == 'max', last_log())
+check("own range: the agent's model saw the session levels", asked and 'high, xhigh, max' in asked[-1], asked[-1:])
+state(rng=MID, effort_range={'min': 'low', 'max': 'low'})
+check('own range low-low: an agent of the session gets low', agent('max', 'max - Deep design work.') == 'low'
+      and '[max->low (session range low-low)]' in last_log(), last_log())
+state(rng=MID, effort_range=OWN)
+answer['v'] = ('low', 'low - Simple file search.')
+ti = {'description': 'Find the press files', 'prompt': 'List the press job files.', 'subagent_type': 'Explore'}
+out = eh.on_agent({'hook_event_name': 'PreToolUse', 'tool_name': 'Agent', 'tool_input': ti, 'effort': {'level': 'high'},
+                   'session_id': 'f46255ef-1111', 'cwd': T, 'transcript_path': TP, 'tool_use_id': 'toolu_other'}, 'cse_01OTHER')
+check('own range: an agent of another session gets the Settings range', out['hookSpecificOutput']['updatedInput']['effort'] == 'medium'
+      and '(range medium-xhigh)' in last_log(), last_log())
+state(level='low', rng=MID, effort_range=OWN, manual=True)
+prompt('max', 'max - x')
+check('own range: Manual is still not checked', sent == [] and asked == [], (sent, asked))
+state(rng=MID, effort_range=OWN)
+check("own range: set_level('low') still sets low", eh.set_level(SID, 'low') == 0 and sent == [(SID, 'low')], sent)
+os.environ['STTARK_WAIT_LEVEL'] = 'low'
+state(rng=MID, effort_range=OWN)
+lv, why = wait.pick_level(eh, SID, TP, 'x')
+check('own range: typed prompt low -> high', (lv, why) == ('high', 'a test level [low->high (session range high-max)]'), (lv, why))
+del os.environ['STTARK_WAIT_LEVEL']
+
+# Same as Settings: no key in the record falls back to the range in Settings
+state(rng=MID)
+check('follow: the Settings range', eh.range_of(None, SID) == ('medium', 'xhigh', False))
+prompt('low', 'low - Simple lookup.')
+check('follow: prompt low -> medium, range in Settings', sent == [(SID, 'medium')] and '[low->medium (range medium-xhigh)]' in last_log(), last_log())
+state(effort_range=OWN)
+check('own range, no Settings range: the own range', eh.level_range(None, SID) == ('high', 'max'))
+
+# A bad session value: one error line in a run, then the range in Settings
+for bad in ({'min': 'max', 'max': 'low'}, {'min': 'high'}, {'min': 'huge', 'max': 'max'}, 'high', ['high', 'max']):
+    state(rng=MID, effort_range=bad)
+    before = len(log_lines())
+    ok = eh.level_range(None, SID) == ('medium', 'xhigh') and eh.clamp('low', None, SID) == 'medium'
+    eh.level_range(None, SID)
+    new = log_lines()[before:]
+    check(f'bad session range {json.dumps(bad)}: the Settings range, 1 error line', ok and len(new) == 1
+          and new[0][20:].startswith(f"error  {SID} Levels Claude can pick: the session's effort_range")
+          and new[0].endswith('so Auto effort uses the range in Settings'), new)
+state(rng=MID, effort_range={'min': 'max', 'max': 'low'})
+prompt('low', 'low - Simple lookup.')
+check('bad session range: a prompt uses the Settings range', sent == [(SID, 'medium')] and '(range medium-xhigh)' in last_log(), (sent, last_log()))
+
+# The command: claude-effort-range
+print('-- claude-effort-range')
+import subprocess
+HOOK = os.path.join(HOOKS, 'effort-hook.py')
+SID_UUID = 'f46255ef-0000-4000-8000-000000000000'
+os.makedirs(os.path.join(HOME, '.claude', 'projects', 'p'), exist_ok=True)
+TPU = os.path.join(HOME, '.claude', 'projects', 'p', SID_UUID + '.jsonl')
+open(TPU, 'w').close()
+
+
+def cmd_state(**x):
+    s = {'effort_range': MID, 'sessions': {
+        SID: dict({'title': 'Press 3 job report', 'level': 'high', 'transcript': TPU}, **x),
+        'cse_01LOCALonly': {'title': 'Supplier quote', 'level': 'high'}}}
+    with open(eh.STATE, 'w') as f:
+        json.dump(s, f)
+
+
+def run(*args, env=None, name=None):
+    e = dict(os.environ, **(env or {}))
+    argv = ['/usr/bin/python3', name] if name else ['/usr/bin/python3', HOOK, '--range']
+    return subprocess.run(argv + list(args), capture_output=True, text=True, env=e)
+
+
+cmd_state()
+r = run('cse_01TESTrange')
+check('range <session>: same as Settings', r.returncode == 0 and r.stdout.strip() == 'Press 3 job report (f46255ef): same as Settings (medium to xhigh)',
+      r.stdout + r.stderr)
+r = run('Press 3 job report', 'high', 'extra')
+check('range <name> high extra: its own', r.returncode == 0 and r.stdout.strip() == 'Press 3 job report (f46255ef): high to xhigh, its own range'
+      and session()['effort_range']['min'] == 'high' and session()['effort_range']['max'] == 'xhigh' and session()['effort_range']['by'] == 'command',
+      r.stdout + r.stderr)
+check('range: the log line', last_log()[20:] == 'range  cse_01TESTrange high-xhigh, its own (command)', last_log())
+r = run('cse_01TESTra', 'high', 'xhigh')
+check('range: the same range again logs nothing', r.returncode == 0 and last_log()[20:] == 'range  cse_01TESTrange high-xhigh, its own (command)'
+      and len([x for x in log_lines() if x[20:].startswith('range  ')]) == 1, log_lines()[-2:])
+r = run('--list')
+check('range --list', r.returncode == 0 and r.stdout.startswith('Press 3 job report (01TESTra): high to xhigh, its own range (set by command, '),
+      r.stdout + r.stderr)
+r = run('high', 'max', env={'CLAUDE_CODE_BRIDGE_SESSION_ID': 'session_01TESTrange', 'CLAUDE_CODE_SESSION_ID': SID_UUID})
+check('range high max: this session (in a session)', r.returncode == 0 and session()['effort_range']['max'] == 'max', r.stdout + r.stderr)
+r = run(env={'CLAUDE_CODE_BRIDGE_SESSION_ID': 'session_01TESTrange', 'CLAUDE_CODE_SESSION_ID': SID_UUID})
+check('range: no args, this session', r.returncode == 0 and r.stdout.strip().endswith(': high to max, its own range'), r.stdout + r.stderr)
+r = run('follow', env={'CLAUDE_CODE_BRIDGE_SESSION_ID': 'session_01TESTrange', 'CLAUDE_CODE_SESSION_ID': SID_UUID})
+check('range follow: same as Settings again', r.returncode == 0 and 'effort_range' not in session()
+      and r.stdout.strip().endswith('same as Settings (medium to xhigh)') and last_log()[20:] == 'range  cse_01TESTrange same as Settings (command)',
+      r.stdout + r.stderr + last_log())
+r = run('--list')
+check('range --list, none', r.returncode == 0 and r.stdout.strip() == 'No session has its own range: every session uses the range in Settings (medium to xhigh).',
+      r.stdout)
+for args, why in ((('cse_01TESTrange', 'max', 'low'), 'lowest over highest'), (('cse_01TESTrange', 'huge', 'max'), 'not a level'),
+                  (('cse_01TESTrange', 'high'), 'one level'), (('cse_01TESTrange', 'low', 'high', 'max'), 'three levels'),
+                  (('cse_01NOSUCHsession',), 'no such session'), (('Nobody here',), 'no such name'), (('high', 'max'), 'not in a session')):
+    cmd_state()
+    r = run(*args)
+    check(f'range {" ".join(args)} -> exit 2 ({why})', r.returncode == 2 and r.stderr.startswith('claude-effort-range: ')
+          and 'effort_range' not in session(), r.stdout + r.stderr)
+link = os.path.join(T, 'bin', 'claude-effort-range')
+os.makedirs(os.path.dirname(link), exist_ok=True)
+os.symlink(HOOK, link)
+r = run('cse_01TESTrange', name=link)
+check('called as claude-effort-range (the link name)', r.returncode == 0 and r.stdout.strip().endswith('same as Settings (medium to xhigh)'), r.stdout + r.stderr)
+r = run('--help', name=link)
+check('range --help', r.returncode == 0 and r.stdout.startswith('usage: claude-effort-range'))
 
 shutil.rmtree(T, ignore_errors=True)
 print(f'\n{len(failed)} failed' if failed else '\nall passed')

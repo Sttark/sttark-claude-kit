@@ -260,6 +260,37 @@ describe('actions', () => {
     expect(c.inbox.filter((m: any) => m.event === 'action')).toEqual([]);
   });
 
+  it('sets a session’s own Levels Claude can pick, and Same as Settings, with each record in words', async () => {
+    const k = linkedMac(ADA);
+    const c = await mac(k);
+    c.send(snap());
+    const p = await phoneOf(ADA);
+    await p.next('snapshot');
+    p.send(action('act-8', k.mac, 'set_range', { cse: 'session_01SamplePressColor', range: { min: 'high', max: 'max' } }));
+    const sent = await c.next('action');
+    expect(sent.payload).toMatchObject({ act: 'set_range', args: { cse: 'session_01SamplePressColor', range: { min: 'high', max: 'max' } }, by: { email: ADA } });
+    c.send({ event: 'result', success: true, payload: { id: sent.payload.id, reason: 'ok', words: 'Claude picks only High to Max for this session and its agents now.', before: { effort_range: null }, after: { effort_range: { min: 'high', max: 'max' } } } });
+    expect((await p.next('action_result')).payload).toMatchObject({ id: 'act-8', reason: 'ok', words: 'Claude picks only High to Max for this session and its agents now.' });
+    expect((await p.next('record')).payload).toMatchObject({ act: 'set_range', session_title: 'Press color', words: 'Set Levels Claude can pick to High to Max from the phone.', before: { effort_range: null }, after: { effort_range: { min: 'high', max: 'max' } } });
+    p.send(action('act-9', k.mac, 'set_range', { cse: 'session_01SamplePressColor', range: null }));
+    const back = await c.next('action');
+    expect(back.payload).toMatchObject({ act: 'set_range', args: { cse: 'session_01SamplePressColor', range: null } });
+    c.send({ event: 'result', success: true, payload: { id: back.payload.id, reason: 'ok', words: 'It uses the levels in Settings now: Medium to Extra.', before: { effort_range: { min: 'high', max: 'max' } }, after: { effort_range: null } } });
+    expect((await p.next('action_result')).payload).toMatchObject({ id: 'act-9', reason: 'ok' });
+    expect((await p.next('record')).payload).toMatchObject({ act: 'set_range', words: 'Set Levels Claude can pick to Same as Settings from the phone.' });
+    expect(records().map((r) => [r.action, r.before, r.after, r.result])).toEqual([
+      ['set_range', '{"effort_range":null}', '{"effort_range":{"min":"high","max":"max"}}', 'ok'],
+      ['set_range', '{"effort_range":{"min":"high","max":"max"}}', '{"effort_range":null}', 'ok'],
+    ]);
+    // a range as words, one end only, or set_level's args: the server refuses each, and the Mac never hears of it
+    for (const args of [{ cse: 'session_01SamplePressColor', range: 'high-max' }, { cse: 'session_01SamplePressColor', range: { max: 'max' } }, { cse: 'session_01SamplePressColor', level: 'max' }]) {
+      p.send(action('act-10', k.mac, 'set_range', args));
+      expect((await p.next('error')).payload.code).toBe('bad_message');
+    }
+    await sleep(50);
+    expect(c.inbox.filter((m: any) => m.event === 'action')).toEqual([]);
+  });
+
   it("one person acting on another's Mac is denied, and that Mac never hears of it", async () => {
     const kb = linkedMac(BIX);
     const cb = await mac(kb);

@@ -93,6 +93,7 @@ The contract is in this folder and is the source of truth for every message: `as
 | `mac.name`, `mac.kit`, `mac.tz` | Mac name, Kit version, time zone | |
 | `mac.account` | Short hash of the Claude Code login, to merge usage across Macs | `Reach.loginEmail` (`~/.claude.json`) |
 | `flags.paused`, `flags.credits_all` | Auto effort off; Use credits at the usage limit | `Inbox.Snapshot.paused`, `.creditsAll` (`paused`, `limit_credits_all`) |
+| `flags.effort_range` (`min`, `max`) | Levels Claude can pick in Settings: the range of each session with no range of its own. Optional: a Kit from before it sends none, which reads as Low to Max | `Inbox.Snapshot.effortRange` (`effort_range`) |
 | `flags.alerts_off` | Sent, as true, only while Alerts are off in Reach me by: nothing alerts outside the Kit, and each message is kept in it. Absent: on | Reach me by's Alerts switch |
 | `reach` | The names of the Reach me by ways only | `Reach.summary()` (`reach.ways`) |
 | `usage.at`, `usage.bars[]` (`kind`, `name`, `percent`, `resets`) | The 5-hour and weekly bars | `Usage.read()` (`usage.json`) |
@@ -102,6 +103,7 @@ The contract is in this folder and is the source of truth for every message: `as
 | `rows[].time_at` | What the time column counts from or to | `waitingSince`, turn or background start, `wait.by`, `hold.until` |
 | `rows[].url` | The claude.ai link that Open in Claude uses | `Inbox.Row.url` |
 | `rows[].session` (`level`, `manual`, `reason`, `needs_you`, `why`, `waiting_since`, `turn_at`) | Effort and why it needs you | `State.sessions()` (`sessions[cse]`, `.app`, `app_list`) |
+| `rows[].session.effort_range` (`min`, `max`) | The session's own Levels Claude can pick, which replaces the range in Settings for it and each agent it starts; `null`: Same as Settings. Optional: a Kit from before it sends no key, and the phone shows no control for that session | `State.sessionEffortRange(cse)` (`sessions[cse].effort_range`) |
 | `rows[].background` (`agents`, `bash`, `what`, `since`) | What still runs after the turn | `Inbox.background()` |
 | `rows[].checkin` (`note`, `at`) | Optional. The last progress check-in of the work that runs (Claude working only): the Kit's 2 or 3 sentences, cut to 400 characters, and when it wrote them. Null when there is none, and when the work ends; a Kit from before it sends none | `Checkins.latest()` (`checkins.json`, which `checkin.py` writes) |
 | `rows[].waits[]` (`id`, `kind`, `what`, `from`, `why`, `by`, `checks`, `failing`, `failing_since`, `replied`) | Each wait, its deadline and how the Kit checks it. `replied`, optional, on an email reply: when the person replied in its thread themselves (the wait goes on: it still waits for the other person); the page says "You replied" and the time, on the wait and first on its row. Never the thread or what they wrote | `Waits.list()` (`state.waits`, `replied` from the reply watch), `Inbox.checks()` |
@@ -134,13 +136,14 @@ A kept message's subject and text do go up (the last 24 hours, at most 3 per ses
 | Stop (one wait) | `stop_waits {waits: [id]}` | `stopWaits(_:origin:)` with one id | `wait.py --cancel <id> --by <origin>` |
 | Effort level | `set_level {cse, level}` | `setLevel(cse:level:origin:)` | `effort-hook.py --set <cse> <level> --by <origin>`: Manual, then `apply_flag_settings` |
 | Auto | `set_auto {cse, on}` | `setAuto(cse:on:origin:)` | `State.setManual`: `sessions[cse].manual` |
+| Levels Claude can pick | `set_range {cse, range}`: `range` is `{min, max}` (its own levels) or `null` (Same as Settings); the Mac answers `bad` for a `min` above the `max` | `setRange(cse:range:origin:)` | `State.setSessionEffortRange`: `sessions[cse].effort_range`, which the effort hook reads |
 | At the usage limit | `set_limit {cse, sid, mode, at}` | `setLimit(cse:sid:mode:origin:)` | `Limit.setMode`: `limit_modes` |
 | Alerts | `set_alerts {cse, alerts}` | `setAlerts(cse:on:origin:)` | `Alerts.set`: `alerts[cse]`, `{on, at, by, title}`, which `notify.py` and `Waiting.notifyDue` read |
 | Unarchive (Archived, and an archived session that waits) | `unarchive {cse}` | `unarchive(cse:origin:)` (section 13) | `wait.py --unarchive <cse> --by <origin>`, then the existing `bring_back(w, None)` |
 | Open in Claude | none | `Waiting.open` | The phone opens the claude.ai link. Nothing runs on the Mac |
 | Use credits at the usage limit | none | `Menu.toggleCredits` | Read only on the phone: "Change it in Settings on your Mac" |
 
-No other action exists. The server sends no free text, no command and no prompt. A server that someone broke into can do only these eight things, and only to linked Macs, and each one is in the Mac's log.
+No other action exists. The server sends no free text, no command and no prompt. A server that someone broke into can do only these nine things, and only to linked Macs, and each one is in the Mac's log.
 
 **The flow.**
 1. The phone sends `action` with an id, the Mac, the action and the snapshot time it saw. The button says "Sending...".

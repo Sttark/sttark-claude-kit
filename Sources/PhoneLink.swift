@@ -784,9 +784,9 @@ enum PhoneLink {
     // MARK: actions from the phone
 
     /// The words for each action in the log and on the Events page.
-    static let acts = ["bring_back", "stop_waits", "set_level", "set_auto", "set_limit", "set_alerts", "unarchive"]
+    static let acts = ["bring_back", "stop_waits", "set_level", "set_auto", "set_range", "set_limit", "set_alerts", "unarchive"]
 
-    /// One action from the phone (server_to_mac.action): only the seven the contract names, each run by its KitActions
+    /// One action from the phone (server_to_mac.action): only the eight the contract names, each run by its KitActions
     /// function with the origin phone. That function reads the state again when it runs, runs off the main thread,
     /// and answers on it. `reply` gets the whole result message; a `phone` line in the log says who asked and how it went.
     static func act(_ p: [String: Any], reply: @escaping ([String: Any]) -> Void) {
@@ -830,6 +830,14 @@ enum PhoneLink {
         case "set_auto":
             guard !session.isEmpty, let on = strictBool(args["on"]) else { return bad() }
             KitActions.setAuto(cse: session, on: on, origin: .phone, done: done)
+        case "set_range":   // {"min", "max"}: its own range; null: Same as Settings
+            guard !session.isEmpty, args.keys.contains("range") else { return bad() }
+            let range: KitActions.Range
+            if args["range"] is NSNull { range = .settings }
+            else if let r = args["range"] as? [String: Any], r.count == 2, let lo = r["min"] as? String, let hi = r["max"] as? String,
+                    let a = K.levels.firstIndex(of: lo), let b = K.levels.firstIndex(of: hi), a <= b { range = .own(lo, hi) }
+            else { return bad() }
+            KitActions.setRange(cse: session, range: range, origin: .phone, done: done)
         case "set_alerts":
             guard !session.isEmpty, let on = strictBool(args["alerts"]) else { return bad() }
             KitActions.setAlerts(cse: session, on: on, origin: .phone, done: done)

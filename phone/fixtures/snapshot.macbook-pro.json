@@ -10,6 +10,10 @@
   "flags": {
     "paused": false,
     "credits_all": false,
+    "effort_range": {
+      "min": "medium",
+      "max": "xhigh"
+    },
     "alerts_off": true
   },
   "reach": [
@@ -57,7 +61,8 @@
         "needs_you": true,
         "why": "A plan waits for your go-ahead",
         "waiting_since": 1794586080,
-        "turn_at": null
+        "turn_at": null,
+        "effort_range": null
       },
       "background": null,
       "waits": [],
@@ -107,7 +112,8 @@
         "needs_you": false,
         "why": null,
         "waiting_since": null,
-        "turn_at": 1794585480
+        "turn_at": 1794585480,
+        "effort_range": null
       },
       "background": null,
       "checkin": {
@@ -142,7 +148,8 @@
         "needs_you": false,
         "why": null,
         "waiting_since": null,
-        "turn_at": 1794586860
+        "turn_at": 1794586860,
+        "effort_range": null
       },
       "background": {
         "agents": 2,
@@ -242,7 +249,11 @@
         "needs_you": false,
         "why": null,
         "waiting_since": null,
-        "turn_at": 1794587040
+        "turn_at": 1794587040,
+        "effort_range": {
+          "min": "high",
+          "max": "max"
+        }
       },
       "background": null,
       "waits": [],
@@ -292,7 +303,8 @@
         "needs_you": false,
         "why": null,
         "waiting_since": null,
-        "turn_at": null
+        "turn_at": null,
+        "effort_range": null
       },
       "background": null,
       "waits": [
@@ -335,7 +347,8 @@
         "needs_you": false,
         "why": null,
         "waiting_since": null,
-        "turn_at": null
+        "turn_at": null,
+        "effort_range": null
       },
       "background": null,
       "waits": [
@@ -390,7 +403,8 @@
         "needs_you": false,
         "why": null,
         "waiting_since": null,
-        "turn_at": null
+        "turn_at": null,
+        "effort_range": null
       },
       "background": null,
       "waits": [
@@ -432,7 +446,8 @@
         "needs_you": false,
         "why": null,
         "waiting_since": null,
-        "turn_at": null
+        "turn_at": null,
+        "effort_range": null
       },
       "background": null,
       "waits": [],
@@ -481,7 +496,8 @@
         "needs_you": false,
         "why": null,
         "waiting_since": null,
-        "turn_at": null
+        "turn_at": null,
+        "effort_range": null
       },
       "background": null,
       "waits": [],
@@ -519,7 +535,8 @@
         "needs_you": false,
         "why": null,
         "waiting_since": null,
-        "turn_at": null
+        "turn_at": null,
+        "effort_range": null
       },
       "background": null,
       "waits": [],
@@ -565,7 +582,8 @@
         "needs_you": false,
         "why": null,
         "waiting_since": null,
-        "turn_at": null
+        "turn_at": null,
+        "effort_range": null
       },
       "background": null,
       "waits": [],

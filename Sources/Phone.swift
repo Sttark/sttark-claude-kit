@@ -92,10 +92,11 @@ enum Phone {
         ]
     }
 
-    /// Auto effort off, Use credits at the usage limit, and Reach me by's alerts off, which goes up only when it is
-    /// off (an optional field, so a server from before it still takes every other Mac's snapshot).
+    /// Auto effort off, Use credits at the usage limit, Levels Claude can pick, and Reach me by's alerts off, which goes
+    /// up only when it is off (an optional field, so a server from before it still takes every other Mac's snapshot).
     static func flags(_ snap: Inbox.Snapshot) -> [String: Any] {
-        var f: [String: Any] = ["paused": snap.paused, "credits_all": snap.creditsAll]
+        var f: [String: Any] = ["paused": snap.paused, "credits_all": snap.creditsAll,
+                                "effort_range": ["min": snap.effortRange.min, "max": snap.effortRange.max]]
         if !snap.reach.alerts { f["alerts_off"] = true }
         return f
     }
@@ -155,6 +156,9 @@ enum Phone {
                 "why": label(s.why),
                 "waiting_since": time(s.waitingSince),
                 "turn_at": r.group == .working && r.background == nil ? time(r.timeAt) : NSNull(),
+                // its own Levels Claude can pick, or null for Same as Settings (flags.effort_range); a Kit from before
+                // it sends no key, and the phone then shows no control for it
+                "effort_range": s.ownRange.map { ["min": $0.min, "max": $0.max] as Any } ?? NSNull(),
             ] as [String: Any]
         }
         if let b = r.background {

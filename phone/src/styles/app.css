@@ -1230,6 +1230,26 @@ main > div > h1.page-title,
 .select-wrap.sending select {
   color: var(--steel);
 }
+/* Levels Claude can pick, its own: From and To side by side under the
+   select, each with its label above it, on one line; they stack only where
+   two do not fit. */
+.range-ends {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(128px, 1fr));
+  align-items: end;
+  gap: 12px;
+  margin-top: 12px;
+}
+.range-end {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+.range-end label {
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 18px;
+}
 .readout {
   display: flex;
   align-items: center;

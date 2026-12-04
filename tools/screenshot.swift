@@ -435,6 +435,23 @@ import SwiftUI
                 Shot.capture(aw, to: "whats-new/session-alerts-start-off" + (look ? "-dark" : "") + ".png")
                 aw.close()
             }
+            // the session-levels note's picture: a working session's Effort and its own Levels Claude can pick (High to Max,
+            // over the Medium to Extra in Settings), as its panel shows them
+            if let r = model.snap.rows.first(where: { $0.session?.ownRange != nil }), let s = r.session {
+                let lw = ShotWindow(contentRect: NSRect(x: ShotWindow.away, y: 0, width: 400, height: 240), styleMask: [.borderless], backing: .buffered, defer: false)
+                lw.appearance = w.appearance
+                lw.isReleasedWhenClosed = false
+                let d = DetailView(model: model, row: r)
+                lw.contentView = NSHostingView(rootView: VStack(alignment: .leading, spacing: 0) {
+                    d.effort(s)
+                    d.levelRange(s)
+                    Spacer(minLength: 0)
+                }.padding(.horizontal, 16).padding(.bottom, 16).padding(.top, -4).frame(width: 400, height: 240, alignment: .top)
+                    .background(K.card).font(K.font(13)).foregroundColor(K.ink).controlSize(K.control))
+                lw.setFrameOrigin(NSPoint(x: ShotWindow.away, y: 0))
+                Shot.capture(lw, to: "whats-new/session-levels" + (look ? "-dark" : "") + ".png")
+                lw.close()
+            }
             model.selected = before
             // Reach me by's alerts off: the Settings box (the alerts-off note's picture), and a session's message kept in
             // the Kit on the Sessions page and the Events page. The log and the state go back as they were after.
@@ -812,13 +829,14 @@ enum Sample {
         let text = lines.sorted { $0.0 > $1.0 }.map { logAt($0.0) + " " + $0.1 }.joined(separator: "\n") + "\n"
         try? text.write(to: dir.appendingPathComponent("log"), atomically: true, encoding: .utf8)
         func session(_ n: Int, _ title: String, _ level: String, ago: Double, reason: String = "", manual: Bool = false,
-                     app: [String: Any] = [:], turn: Double? = nil, agents: [[String: Any]] = []) -> (String, [String: Any]) {
+                     app: [String: Any] = [:], turn: Double? = nil, agents: [[String: Any]] = [], range: [String: Any]? = nil) -> (String, [String: Any]) {
             var a: [String: Any] = ["url": "https://claude.ai/code/session_sample\(n)", "working": false, "archived": false]
             a.merge(app) { $1 }
             var x: [String: Any] = ["title": title, "level": level, "reason": reason, "manual": manual, "at": now - ago * 60,
                                     "transcript": "/sample/sid-sample-\(n).jsonl", "app": a]
             if let turn { x["turn_at"] = now - turn * 60 }
             if !agents.isEmpty { x["agents"] = agents }
+            if let range { x["effort_range"] = range }   // its own Levels Claude can pick
             return ("cse_01Sample\(n)", x)
         }
         // an agent as the effort hook records it: its type, task, level, who set it and why, and when it started and
@@ -854,7 +872,7 @@ enum Sample {
                     agents: rewinderAgents),
             session(3, "Dock door repair", "low", ago: 8, app: ["unseen": true, "last_event_at": ago(8)]),
             session(4, "Press 2 job board", "max", ago: 0, reason: "Three builds at once, and each must be right", app: ["working": true], turn: 6,
-                    agents: buildAgents),
+                    agents: buildAgents, range: ["min": "high", "max": "max", "by": "window", "set_at": now - 20 * 60]),
             session(5, "Slitter blade change", "medium", ago: 1, reason: "Summarizes the agents' photos",
                     app: ["checked": now, "background": ["agents": 2, "bash": 0, "what": "Photos of the slitter blades", "since": now - 31 * 60]],
                     agents: bladeAgents),
