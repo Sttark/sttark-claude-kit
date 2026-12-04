@@ -9,14 +9,12 @@ description: Sttark rules for buying and paying. Load before you pick parts or s
 ## Pick what to buy
 
 - Pick Amazon Prime items first for parts and supplies. Use another store only when Prime has nothing that fits, and say why.
-- Give each item as a link with its delivery date. Open each link in the browser and check the price, the stock and the buy button before you give it. Pick the option on the page yourself before you say what the page shows for it.
+- Give each item as a link with its delivery date. On each link's page, check the price, the stock and the buy button before you give it. Pick the option on the page yourself before you say what the page shows for it.
 
 ## After the go
 
 - Get the person's go for the purchase itself. After the go, do every step yourself until the order is confirmed: sign in, fill the card, fix small blockers (a slow or broken button, a small account fee), place the order and find the confirmation mail. Do not hand a step back ("click Continue", "type the code").
-- Do the checkout in this session, where the approval is. Do not use a fork agent for it. When an agent does not act on an approval that you relay, do the step yourself in this session.
-- On a sign-in page, sign in yourself with the password manager's fill. When it does not fill, find out why and fix it. Read a sign-in code from mail or messages when you can. Ask the person only for a code that you cannot read.
-- When an automatic money step does not occur at its first chance (a broker sale for a withdrawal, a scheduled payment), think that it will not occur. Do the step yourself at once, within what the person approved, and check the result.
+- Do the checkout in this session, where the approval is. When an agent does not act on an approval that you relay, do the step yourself in this session.
 
 ## Card numbers and tax IDs
 

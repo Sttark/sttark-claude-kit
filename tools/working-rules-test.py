@@ -46,10 +46,62 @@ check('a rule for a Kit prompt is in that prompt, not here (wait ended, new mess
       not any(s in w.RULES for s in ('A wait you handed', 'New messages came in', 'replied themselves', 'Check-in:',
                                      'claude-notify', 'CronCreate')))
 waits = [r for r in rules if r.startswith('- Waits on others:')]
-check('the waits rule says when and points at claude-wait --help for the forms, which are not here',
+WAIT = open(os.path.join(ROOT, 'Resources/hooks/wait.py')).read()
+check('the waits rule says when and points at claude-wait --help for the forms and the deadline, which are not here',
       len(waits) == 1 and 'claude-wait --help' in waits[0] and 'channel that the answer comes on' in waits[0]
-      and 'safety net' in waits[0] and '--why' in waits[0] and 'handoff line' in waits[0]
-      and not any(s in w.RULES for s in ('check-script', 'check-prompt', '--query', '--mailbox', 'email-reply')))
+      and 'safety net' in waits[0] and 'handoff line' in waits[0]
+      and not any(s in w.RULES for s in ('check-script', 'check-prompt', '--query', '--mailbox', 'email-reply',
+                                         '--why', 'weekends', 'You can archive this session')))
+check('claude-wait itself says how to pick the deadline (--help) and gives the handoff line (its output)',
+      'Put the deadline and its reason in --why' in WAIT and 'End your turn with one handoff line' in WAIT)
+
+
+def constant(path, name):
+    """A string constant of a hook, read without running the hook."""
+    import ast
+    for n in ast.parse(open(path).read()).body:
+        if isinstance(n, ast.Assign) and any(getattr(t, 'id', '') == name for t in n.targets):
+            return ast.literal_eval(n.value)
+    return ''
+
+
+# One home for each instruction: a session gets the rules, the Kit's other texts and a skill at once, so a rule is
+# in one of them, and a text that restates one at the moment it applies says the same thing.
+skill = {n: open(os.path.join(ROOT, 'Resources/skills', n, 'SKILL.md')).read()
+         for n in os.listdir(os.path.join(ROOT, 'Resources/skills'))
+         if os.path.isfile(os.path.join(ROOT, 'Resources/skills', n, 'SKILL.md'))}
+BROWSER = constant(os.path.join(ROOT, 'Resources/hooks/effort-hook.py'), 'BROWSER_RULE')
+check('one rule for the end of turn, with the status table in it',
+      len([r for r in rules if 'End of turn' in r or 'end of turn' in r]) == 1
+      and any(r.startswith('- End of turn:') and 'table' in r and 'one line when nothing is left' in r for r in rules))
+check('a question is not an instruction is in the answer-first rule, not a rule of its own',
+      len([r for r in rules if 'question is not an instruction' in r]) == 1
+      and not any(r.startswith('- A question is not') for r in rules))
+check('the attachment and number check is in the rules, not again in the drafts skill',
+      'open each attachment to check that it is what its label says' in w.RULES
+      and 'open each attachment' not in skill.get('sttark-message-drafts', ''))
+check('an automatic step that misses its first chance is in the rules, not again in the purchases skill',
+      'first chance' in w.RULES and 'first chance' not in skill.get('sttark-purchases', ''))
+check('the sign-in rule is in the browser rule, not again in the purchases skill',
+      'find out why and fix it' in BROWSER and 'only for a code you cannot read' in BROWSER
+      and 'password manager\'s fill. When it does not fill' not in skill.get('sttark-purchases', ''))
+check('no skill repeats the no-fork rule (the rules say it, and the Kit stops a fork)',
+      not any('fork' in t for t in skill.values()))
+check('several tasks get an agent each only when they are larger than a small change',
+      'several larger tasks' in w.RULES and 'Do small changes in the chat' in w.RULES)
+check('the drawings skill says north-up once', skill.get('sttark-drawings-and-cad', '').count('north-up') == 1)
+check('both skills with review rounds say the same: a new reviewer each round, not an earlier one resumed',
+      all('start a new review agent for each round' in skill.get(n, '') and 'not your conclusions' in skill.get(n, '')
+          and 'Do not resume an earlier reviewer' in skill.get(n, '') for n in ('sttark-drawings-and-cad', 'sttark-ui-review')))
+check('the UI review skill is for Sttark web apps only, as its content is',
+      'UI work on such an app is done' in skill.get('sttark-ui-review', ''))
+check('a draft in a person\'s voice is not held to STE: the rules say so and the check skips it',
+      'A draft in a person\'s voice keeps their words' in w.RULES and 'Skip a draft in a person\'s voice' in w.CHECK)
+check('the go check allows the check-in that the plan rule asks for when the work grows past its step count',
+      'If the work grows past that step count, stop and check in' in w.RULES
+      and 'grew past the step count of the plan' in w.CHECK)
+check('the stranger rule says "stands without this chat", so a reply in a running thread is not held to it',
+      'stands without this chat' in w.RULES and 'for a stranger' not in w.RULES)
 check('the agent rule says to use no fork agents, to give exact files in a brief and to stop an agent when its spec changes',
       'Do not use fork agents' in w.RULES and 'exact files' in w.RULES and 'Never add scope with SendMessage' in w.RULES
       )

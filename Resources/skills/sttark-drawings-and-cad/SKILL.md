@@ -16,7 +16,7 @@ description: Sttark rules for drawings, CAD models (Onshape), site plans and map
 - Before you call a CAD change done, or advise to accept or pay for CAD work, render close-ups of each changed area from two or more directions (hidden and sectioned areas too). Look at each image yourself.
 - Check function: chains on sprockets, shafts in bores, bearings against their shoulders, cap flanges on the plate face, nothing through a wall. A match to a source file is not proof.
 - Position from the support out: the frame (holes, bores, housings, brackets), then the shaft in it, then the parts on the shaft, then the chains. Never position a part to a part that floats.
-- When the person gives an example, find and fix that exact one first and show it. Then fix the other cases of the same kind.
+- When the person gives an example, fix that exact one first and show it. Then fix every other instance.
 - Give each CAD agent a visual review step, and look at its images yourself before you pass on its result.
 
 ## Photos and maps
@@ -24,7 +24,7 @@ description: Sttark rules for drawings, CAD models (Onshape), site plans and map
 - Every task with photos starts with the camera: find where each photo was taken and which way it faces, from known landmarks (columns, corners, doors, the ceiling grid, known part sizes). Write it down for each photo. Left and right mean nothing before that.
 - Then place or measure items, from two or more photos when you can. Prove each placement: draw the plan back on each photo and look at those overlays yourself. Brief agents to do the same.
 - When a drawing joins a model with a map or satellite image, the real image is the truth for shape and place. Place each building by a measured part, not by a corner of an approximate outline. Overlay the drawing on the image at the same scale and check it before you publish.
-- Site maps stay north-up.
+- Site maps stay north-up and the same on every page.
 
 ## Handoffs
 
@@ -40,5 +40,5 @@ description: Sttark rules for drawings, CAD models (Onshape), site plans and map
 ## Design and layout asks
 
 - A request for a layout or design idea gets a small brief: one rough recommendation, at most two screenshots (desktop, and phone when it matters), about 10 minutes of work. No matrix of states, themes or widths, no new shared parts, and no review loop.
-- Before the brief, decide yourself what must stay the same. Maps stay north-up and unchanged, the same on every page.
-- In design rounds, start a new review agent for each round. Give it the brief, the round's files and the checklist, not your conclusions. Do not resume the reviewer of an earlier round.
+- Before the brief, decide yourself what must stay the same, such as the site maps.
+- In design rounds, start a new review agent for each round. Give it the brief, the round's files and the checklist, not your conclusions. Do not resume an earlier reviewer.

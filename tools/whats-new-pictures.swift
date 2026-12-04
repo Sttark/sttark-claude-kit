@@ -628,7 +628,7 @@ func chatTimerPicture() -> NSBitmapImageRep {
         text(later, (W - width(later, size: 12)) / 2, y, size: 12, color: C.steel)
         y += 22
         // the timer's prompt, on the person's side of the chat
-        let p = "[Sttark Claude Kit] Check-in: Tell me in one or two lines how your work in the background goes. Use no tools and start no new work. When none of it still runs, delete this timer with CronDelete."
+        let p = "[Sttark Claude Kit] Check-in: Tell me in one or two lines how your work in the background goes. Use no tool but CronDelete, and start no new work. When none of it still runs, delete this timer with CronDelete."
         let pw = W - 56, inner = pw - 28
         let ph = tall(p, 13, width: inner) + 16
         let pr = NSRect(x: W - 16 - pw, y: y, width: pw, height: ph)
