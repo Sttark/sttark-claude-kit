@@ -1456,7 +1456,8 @@ struct DetailView: View {
             Picker(label, selection: Binding(get: { value }, set: set)) {
                 ForEach(K.levels, id: \.self) { Text(name($0)).tag($0) }
             }
-            .labelsHidden().pickerStyle(.menu).fixedSize()
+            // shrinks with a narrow panel, so the From and to labels keep their room
+            .labelsHidden().pickerStyle(.menu).frame(minWidth: 70, maxWidth: 160)
         }
         let r = s.ownRange ?? settings
         return VStack(alignment: .leading, spacing: 6) {
@@ -1469,10 +1470,10 @@ struct DetailView: View {
             .pickerStyle(.menu)
             if let own = s.ownRange {
                 HStack(spacing: 8) {
-                    Text("From").foregroundColor(K.steel)
+                    Text("From").foregroundColor(K.steel).lineLimit(1).fixedSize()
                     menu("From", own.min) { end(from: $0) }
                         .help("The lowest level Claude can pick for this session. Pick one above the highest level and the highest level moves up too.")
-                    Text("to").foregroundColor(K.steel).padding(.leading, 4)
+                    Text("to").foregroundColor(K.steel).lineLimit(1).fixedSize().padding(.leading, 4)
                     menu("To", own.max) { end(to: $0) }
                         .help("The highest level Claude can pick for this session. Pick one below the lowest level and the lowest level moves down too.")
                     Spacer()
@@ -1993,10 +1994,10 @@ struct SettingsPage: View {
             Text("Auto effort and agents pick only levels in this range, except in a session with its own levels. A level you pick yourself can be any level.")
                 .font(K.font(12)).foregroundColor(K.steel).fixedSize(horizontal: false, vertical: true)
             HStack(spacing: 8) {
-                Text("From").foregroundColor(K.steel)
+                Text("From").foregroundColor(K.steel).lineLimit(1).fixedSize()
                 menu("From", now.min) { pick(from: $0) }
                     .help("The lowest level Claude can pick. Pick one above the highest level and the highest level moves up too.")
-                Text("to").foregroundColor(K.steel).padding(.leading, 4)
+                Text("to").foregroundColor(K.steel).lineLimit(1).fixedSize().padding(.leading, 4)
                 menu("To", now.max) { pick(to: $0) }
                     .help("The highest level Claude can pick. Pick one below the lowest level and the lowest level moves down too.")
                 Spacer()
