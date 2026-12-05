@@ -3,7 +3,7 @@
 # key limited to that bucket.
 #
 # STRICTLY CREATE-ONLY, the same contract as Sttark/building's and
-# Sttark/sttark-projects' provision.yml: each resource is looked up by its
+# Sttark/sttark-fabrica' provision.yml: each resource is looked up by its
 # label and adopted (its id is reported), or created. Nothing is modified,
 # resized, rebooted or deleted, so a re-run is always safe.
 #
