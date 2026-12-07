@@ -27,7 +27,7 @@ check('timeout then bash -c nests', 'make' in sc.commands('timeout 5 bash -c "ma
 check('gtimeout then sh -c nests', 'claude-window go x' in sc.commands('gtimeout 5 sh -c "claude-window go x"'))
 check('non-string gives []', sc.commands(None) == [])
 notes = []
-check('unbalanced quote: no split', sc.commands('echo "open; make', notes.append) == ['echo "open; make'])
+check('unbalanced quote: read as commands, every part', sc.commands('echo "open; make', notes.append) == ['echo "open', 'make'])
 check('unbalanced quote: noted once', len(notes) == 1 and notes[0].startswith('parse'))
 for cmd, want in [('timeout 600 npm test', 'npm test'), ('gtimeout -k 5 60 swift build', 'swift build'),
                   ('command make build', 'make build'), ('FOO=1 npm test', 'npm test'),
@@ -201,6 +201,78 @@ for c in ("cat <<'EOF'\n$(git push x)\nEOF", 'cat <<"EOF"\n`git push x`\nEOF', "
           "(echo 'git push x') | cat", "echo 'git push x' | tee >(cat)", "diff <(echo 'git push x') f", "echo `date` # git push x",
           "cat <<EOF\n\\$(git push x)\nEOF", "echo $'a\\'b' | cat", "cat <<EOF\n$((1 + 2))\nEOF", "x=$(echo git push x)", "x=`echo git push x`", "echo $(echo git push x)"):
     check('still data: ' + repr(c), not any(x.startswith('git push x') for x in cmds(c)))
+# Adjustments: heredocs() keeps its two-value form (the production guard of another branch unpacks it so); the quoted flag
+# comes from heredocs_quoted()
+_h, _b = sc.heredocs("cat <<EOF\nx\nEOF\ncat <<'EOF'\ny\nEOF")
+check('heredocs: (text, [(head, body)]) with 2-tuples, as on the base', _h.startswith('cat <<EOF') and [len(t) for t in _b] == [2, 2] and _b[0] == ('cat <<EOF', 'x'))
+check('heredocs: unpacks as head, body', all(len(t) == 2 for t in sc.heredocs('bash <<EOF\nmake\nEOF')[1]) and [h for h, b in sc.heredocs('bash <<EOF\nmake\nEOF')[1]] == ['bash <<EOF'])
+_h, _b = sc.heredocs_quoted("cat <<EOF\nx\nEOF\ncat <<'EOF'\ny\nEOF")
+check('heredocs_quoted: (head, body, quoted)', [(h, b, q) for h, b, q in _b] == [('cat <<EOF', 'x', False), ("cat <<'EOF'", 'y', True)])
+
+RUNS4 = [
+    ('a # in ${ } after a blank is no comment', 'echo ${x:- #}; CMD'), ('a # in a ${ } substitution', 'echo ${x/ #/y}; CMD'),
+    ('a # in ${ } with text', 'echo ${x:-a #b}; CMD'),
+    ('a quoted assignment value', 'GIT_SSH_COMMAND="ssh -i key" CMD'), ('a quoted assignment value, short', 'B="x y" CMD'),
+    ('a single-quoted assignment value', "B='x y' CMD"), ('a $\'..\' assignment value', "B=$'x y' CMD"), ('an escaped blank in an assignment value', 'B=x\\ y CMD'),
+    ('an escaped quote in an assignment value', 'B="x \\" y" CMD'), ('two quoted assignments', 'A="a b" B=\'c d\' CMD'), ('a quote that ends and goes on', 'A="a b"c d=1 CMD'),
+    ('a leading backslash on a command word', '\\sudo CMD'), ('a leading backslash after a prefix', 'time \\sudo CMD'),
+    ('a quoted prefix word', '"sudo" CMD'), ('a single-quoted prefix word', "'env' CMD"),
+    ('a redirect glued to a prefix word', 'exec<<<x CMD'), ('a redirect glued to time', 'time>f CMD'), ('a redirect glued to a prefix after a prefix', 'nohup exec>f CMD'),
+    ('a clobber redirect in front', '>|f  CMD'), ('a clobber redirect with a number', '2>|f CMD'), ('a clobber redirect, then more', '>|f  CMD bash -s3>&-'),
+    ('bash -c --', "bash -c -- 'CMD'"), ('sh -c --', "sh -c -- 'CMD'"), ('command --', 'command -- CMD'),
+    ('/usr/bin/time -l', '/usr/bin/time -l CMD'), ('time -lp', 'time -lp CMD'), ('time -f FORMAT', "time -f '%e' CMD"), ('time -o FILE', 'time -o /dev/null CMD'),
+    ('sudo -iu me', 'sudo -iu me CMD'), ('sudo -u me', 'sudo -u me CMD'), ('sudo -uroot', 'sudo -uroot CMD'), ('sudo -Eiu me', 'sudo -Eiu me CMD'),
+    ('sudo --user me', 'sudo --user me CMD'), ('sudo --user=me', 'sudo --user=me CMD'), ('sudo -i', 'sudo -i CMD'),
+    ('find -exec', 'find . -exec CMD \;'), ('find -execdir', 'find . -execdir CMD {} \;'), ('find -exec +', 'find . -name x -exec CMD {} +'),
+    ('find -ok', 'find . -ok CMD \;'),
+    ('find -exec after another -exec', 'find . -exec echo {} \; -exec CMD \;'),
+    ('script -q', 'script -q /dev/null CMD'), ('script file', 'script out.txt CMD'), ('script -c', "script -q -c 'CMD' /dev/null"),
+    ('trap', "trap 'CMD' EXIT"), ('trap --', "trap -- 'CMD' EXIT INT"),
+    ('eval of backticks', 'eval `echo CMD`'), ('eval of $( )', 'eval $(echo CMD)'), ('eval of a quoted $( )', 'eval "$(echo CMD)"'),
+    ('bash -c of backticks', 'bash -c `echo CMD`'),
+    ('timeout -s KILL', 'timeout -s KILL 10 CMD'), ('timeout -k 5 60', 'timeout -k 5 60 CMD'), ('timeout --signal=KILL', 'timeout --signal=KILL 10 CMD'),
+    ('env -P', 'env -P /usr/bin CMD'), ('su -c', "su -c 'CMD'"), ('su user -c', "su root -c 'CMD'"), ('coproc', 'coproc CMD'), ('coproc NAME { }', 'coproc NAME { CMD; }'),
+]
+for name, c in RUNS4:
+    check('shell runs it, so the parser sees it (adjustments): ' + name, any(x.startswith('git push x') for x in cmds(c.replace('CMD', 'git push x'))))
+# an unquoted word that only looks like a prefix stays as it is
+check('an assignment value with a quote keeps the command', cmds('A="x y" ls') == ['ls'] and cmds("A='x y' B=2 ls -l") == ['ls -l'])
+check('a backslash on a plain word is no prefix', cmds('\\ls -l') == ['ls -l'] and cmds('\\echo hi') == ['echo hi'])
+check('a quoted command word with a blank stays', cmds('"my cmd" x') == ['"my cmd" x'])
+
+# a quote inside $( ) inside "..." is a new quote: the string is balanced
+notes = []
+GIT_LOG = 'echo "$(git log -1 --format="%an\'s")"; git push x'
+check('"$(.. "..\' ..)": balanced, the push after it is a command', 'git push x' in sc.commands(GIT_LOG, notes.append) and not notes)
+check('"$(.. "..")": the command in the $( ) is read', 'git log -1 --format="%an\'s"' in sc.commands(GIT_LOG))
+sc.NOTED.clear()
+check('"$(echo "a b")" in a longer line', 'ls' in sc.commands('echo "x $(echo "a b") y"; ls') and not sc.NOTED)
+check('"$(( 1 + 2 ))" is no open quote', 'ls' in sc.commands('echo "$(( 1 + 2 ))"; ls', notes.append) and not notes)
+check('nested $( ) in "..." with a ) in a string', 'ls' in sc.commands('echo "$(echo ")")"; ls', notes.append) and not notes)
+for c in ('echo "$(git log -1 --format="%an\'s"; git push x', "echo 'a; git push x", 'echo "$(echo "a"; git push x', 'echo "a\\"; git push x',
+          "echo \"it's\" 'a; git push x"):
+    notes = []
+    sc.NOTED.clear()
+    r = sc.commands(c, notes.append)
+    check('an open quote is read as commands, every part: ' + repr(c), any(x.startswith('git push x') for x in r) and len(notes) == 1)
+sc.NOTED.clear()
+check('an open quote with a # reads the text after it too', any(x.startswith('git push x') for x in sc.commands('echo "a #b; git push x')))
+check('an open quote with a backslash reads the text after it too', any(x.startswith('git push x') for x in sc.commands("echo 'a\; git push x")))
+for c in ('git commit -m "it\'s fine"', "echo 'a b' \"c d\"", 'echo $(echo "a b")', 'echo "a $(echo \'x y\') b"', "echo it\\'s", 'echo "a \\" b"', "echo 'a'\\''b'",
+          'x=$(git log -1 --format="%an")'):
+    notes = []
+    sc.commands(c, notes.append)
+    check('a valid command raises no note: ' + c, not notes)
+
+# a backtick or $( ) in single quotes is text; in double quotes and unquoted text it runs
+for c in ("git commit -m 'Fix `npm run build` flake'", "git commit -m 'docs: explain `fly deploy` step'", "gh pr create --title t --body 'Then run `fly deploy` by hand.'",
+          "git commit -m 'run $(npm run build) later'", "echo 'a' 'b `npm run build`'", "echo $'a `npm run build`'", "echo \\`npm run build\\`"):
+    check('single-quoted backticks are text: ' + c, not any(x.startswith(('npm run build', 'fly deploy')) for x in sc.commands(c)))
+for c in ('git commit -m "Fix `npm run build` flake"', 'git commit -m "run $(npm run build) later"', 'echo `npm run build`', 'echo $(npm run build)',
+          "echo 'a' \"`npm run build`\"", "echo it's; echo `npm run build`; echo 'x'", 'echo "a \'b\' `npm run build`"', 'echo "$(echo \'a b\' `npm run build`)"'):
+    check('backticks and $( ) in double quotes or unquoted stay commands: ' + c, any(x.startswith('npm run build') for x in sc.commands(c)))
+check('NESTED_RE still finds the nested text, and skips single quotes',
+      [m.group(1) or m.group(2) for m in sc.NESTED_RE.finditer('echo `a` $(b) \'`c`\' "$(d)"')] == ['a', 'b', 'd'])
 check('$\'..\' with an escaped quote is one word', sc.commands("echo $'a\\'b'; ls") == ["echo $'a\\'b'", 'ls'])
 print(f'\n{len(passed)} passed, {len(failed)} failed')
 sys.exit(1 if failed else 0)

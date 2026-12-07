@@ -178,8 +178,24 @@ for cmd in ['(make)', 'echo $(npm install)', 'echo `make`', 'bash -c "make build
     run('UserPromptSubmit')
     check(f'nested long run denied: {cmd!r}', denied(tool('Bash', command=cmd), OPS))
 run('UserPromptSubmit')
-check('unbalanced quote: allowed', tool('Bash', command='echo "open; make') is None)
+check('unbalanced quote: read as commands, the long run in it is denied', denied(tool('Bash', command='echo "open; make'), OPS))
 check('unbalanced quote: logged once', sum('guard  parse' in l for l in open(LOG).read().splitlines()) == 1)
+
+# Adjustments: what the shell runs is a command, however it is hidden; text in single quotes is not
+GAP_RUNS = ['echo ${x:- #}; CMD', 'echo ${x/ #/y}; CMD', 'GIT_SSH_COMMAND="ssh -i key" CMD', 'B="x y" CMD', "B='x y' CMD", '\\sudo CMD', '>|f  CMD',
+            "bash -c -- 'CMD'", 'command -- CMD', '/usr/bin/time -l CMD', 'sudo -iu me CMD', 'find . -exec CMD \;', 'find . -execdir CMD {} \;',
+            'script -q /dev/null CMD', "trap 'CMD' EXIT", 'eval `echo CMD`', 'echo "$(git log -1 --format="%an\'s")"; CMD',
+            'echo "$(git log -1 --format="%an\'s"; CMD']
+for c in GAP_RUNS:
+    run('UserPromptSubmit')
+    check(f'long run the shell runs is denied: {c!r}', denied(tool('Bash', command=c.replace('CMD', 'npm run build')), OPS))
+for c in ["git commit -m 'Fix `npm run build` flake'", "git commit -m 'docs: explain `make` step'", "gh pr create --title t --body 'Then run `npm test` by hand.'",
+          "git commit -m 'a $(npm run build) b'", 'echo "$(git log -1 --format=\\"%an\\")"', 'git commit -m "it\'s fine"']:
+    run('UserPromptSubmit')
+    check(f'backticks in single quotes are text: {c!r}', tool('Bash', command=c) is None)
+for c in ['git commit -m "Fix `npm run build` flake"', 'echo $(npm run build)', 'echo `npm test`']:
+    run('UserPromptSubmit')
+    check(f'backticks in double quotes and unquoted text are commands: {c!r}', denied(tool('Bash', command=c), OPS))
 
 # I25: a heredoc body, a quoted string and a comment are text, not commands. A long-run word at the start of a line in
 # them is not a long run. The command around them, and a body that a shell reads, still are.

@@ -16,15 +16,147 @@ of a heredoc is read as the shell reads it (`<<EOF`, `<<-EOF`, `<<'EOF'`, `<<"EO
 must be that word exactly. A comment (a `#` that starts a word, to the end of the line) is text: a quote in it does not
 open a string. A body or a comment is text only when the shell surely reads it as text; in any doubt the text is read as
 commands (the guards may see too much, never too little).
+A quote that does not close is read as the shell may read it in no way we can tell: the text is read again with every quote,
+comment and backslash as plain text, split at every `;`, `|`, `&`, `(`, `)`, backtick and new line. A `$( )` in `"..."` has its
+own quotes. A `#` in `${ }` is no comment. Backticks and `$( )` in single quotes are text (nested_texts, NESTED_RE).
+Also read: quoted values in VAR=x prefixes, a backslash or quotes on a command word, `>|`, `sudo -iu me`, `time -l`,
+`command --`, `bash -c -- 'x'`, `find -exec`, `script`, `su -c`, `trap 'x' SIG`, and eval of backticks or `$( )`.
+heredocs() gives (head, body) pairs; heredocs_quoted() adds whether the end word was quoted.
 """
 import os, re, shlex
 
-PREFIX_RE = re.compile(r'^(?:(?:\w+=\S*|(?:\S*/)?sudo(?:\s+-[ugCDhpRrT]\s+\S+|\s+-\S+)*|(?:\S*/)?time(?:\s+-p)?|function\s+[\w.:-]+|(?:\S*/)?env(?:\s+(?:-u\s+\S+|-C\s+\S+|-\S+))*|(?:\S*/)?nohup|exec(?:\s+(?:-a\s+\S+|-\S+))*|command(?:\s+-[pP])*|builtin|noglob|nocorrect|caffeinate(?:\s+-[a-z]+(?:\s+\d+)?)*|arch(?:\s+-\S+)*|stdbuf(?:\s+-\S+)*|if|then|else|elif|do|while|until|\{|\}|!|(?:\S*/)?nice(?:\s+-n\s*\d+|\s+-\d+)*|(?:\S*/)?g?timeout\s+(?:-\S+\s+(?:(?=\d\S*\s+\d)\S+\s+)?)*\d\S*)\s+)*')
+# A word, with its quotes ('..', "..", $'..') and backslashes: a blank in them does not end it.
+_QUOTED = r"""(?:\$'(?:[^'\\]|\\.)*'|'[^']*'|"(?:[^"\\]|\\.)*"|\\.|[^\s'"\\])"""
+_SUDO_LONG = 'user|group|chdir|chroot|host|prompt|role|type|other-user|close-from|command-timeout'
+_SUDO = r'(?:\S*/)?sudo(?:\s+(?:--(?:%s)\s+\S+|-[^ugCDhprRtTU\s-]*(?:[ugCDhprRtTU](?:\S+|\s+\S+))?|-\S*))*' % _SUDO_LONG   # -iu me, -uroot, --user me
+PREFIX_RE = re.compile(r'^(?:(?:\w+=' + _QUOTED + r'*|' + _SUDO + r'|(?:\S*/)?time(?:\s+(?:-[fo]\s+' + _QUOTED + r'+|-\S+))*|function\s+[\w.:-]+|(?:\S*/)?env(?:\s+(?:-[uCP]\s+\S+|-\S+))*|(?:\S*/)?nohup|exec(?:\s+(?:-a\s+\S+|-\S+))*|command(?:\s+-[pP]+)*(?:\s+--)?|builtin|coproc(?:\s+[A-Za-z_]\w*(?=\s+\{))?|noglob|nocorrect|caffeinate(?:\s+-[a-z]+(?:\s+\d+)?)*|arch(?:\s+-\S+)*|stdbuf(?:\s+-\S+)*|if|then|else|elif|do|while|until|\{|\}|!|(?:\S*/)?nice(?:\s+-n\s*\d+|\s+-\d+)*|(?:\S*/)?g?timeout\s+(?:-[sk]\s+\S+\s+|-\S+\s+(?:(?=\d\S*\s+\d)\S+\s+)?)*\d\S*)\s+)*')
 
 SHELLS = {'bash', 'sh', 'zsh', 'dash', 'ksh', 'fish', 'ash', 'mksh', 'csh', 'tcsh'}
 NOTED = []   # one parse line per hook run
 WORD_END = ' \t\n;&|<>()'   # a heredoc's end word stops at a blank or one of these
-NESTED_RE = re.compile(r'\$\(([^()]*)\)|`([^`]*)`')
+
+
+def skip_dquote(s, i, depth=0):
+    """The index after the `"` that closes a double-quoted string whose text starts at s[i], or None. A `$( )` in it has
+    its own quotes."""
+    n = len(s)
+    while i < n:
+        c = s[i]
+        if c == '\\':
+            i += 2
+        elif c == '"':
+            return i + 1
+        elif c == '$' and s[i + 1:i + 2] == '(':
+            i = match_paren(s, i + 2, depth + 1)
+            if i is None:
+                return None
+        else:
+            i += 1
+    return None
+
+
+def match_paren(s, i, depth=0):
+    """The index after the `)` that closes a `$(` whose text starts at s[i], reading the quotes in it as the shell does
+    (a `)` in a string does not close it), or None when there is none (or the text nests too deep to read)."""
+    n = len(s)
+    if depth > 40:
+        return None
+    level = 1
+    while i < n:
+        c = s[i]
+        if c == '\\':
+            i += 2
+        elif c == "'":
+            i = s.find("'", i + 1)
+            if i < 0:
+                return None
+            i += 1
+        elif c == '$' and s[i + 1:i + 2] == "'":
+            i += 2
+            while i < n and s[i] != "'":
+                i += 2 if s[i] == '\\' else 1
+            i += 1
+        elif c == '"':
+            i = skip_dquote(s, i + 1, depth)
+            if i is None:
+                return None
+        elif c == '`':
+            i += 1
+            while i < n and s[i] != '`':
+                i += 2 if s[i] == '\\' else 1
+            i += 1
+        elif c == '(':
+            level += 1
+            i += 1
+        elif c == ')':
+            level -= 1
+            i += 1
+            if level == 0:
+                return i
+        else:
+            i += 1
+    return None
+
+
+def nested_texts(s):
+    """[(1 for `$( )` or 2 for backticks, the text inside it)] for each one that the shell runs in `s`: not in single
+    quotes or `$'..'` (text there), not after a backslash; in double quotes and in unquoted text, yes. A `$( )` with no
+    close, a pair of backticks with no close and a quote with no close are read to the end of the text (the guards may
+    see too much, never too little). The text of a `$((..))` is read for the `$( )` in it."""
+    out, i, n, dq = [], 0, len(s), False
+    while i < n:
+        c = s[i]
+        if c == '\\':
+            i += 2
+        elif not dq and c == "'":
+            j = s.find("'", i + 1)
+            i = i + 1 if j < 0 else j + 1
+        elif not dq and c == '$' and s[i + 1:i + 2] == "'":
+            j = i + 2
+            while j < n and s[j] != "'":
+                j += 2 if s[j] == '\\' else 1
+            i = i + 2 if j >= n else j + 1
+        elif c == '"':
+            dq = not dq
+            i += 1
+        elif c == '$' and s[i + 1:i + 2] == '(':
+            j = match_paren(s, i + 2)
+            if j is None:
+                out.append((1, s[i + 2:]))
+                break
+            if s[i + 2:i + 3] == '(' and s[j - 2:j] == '))':   # arithmetic: look for a $( ) in it
+                i += 3
+            else:
+                out.append((1, s[i + 2:j - 1]))
+                i = j
+        elif c == '`':
+            j = i + 1
+            while j < n and s[j] != '`':
+                j += 2 if s[j] == '\\' else 1
+            out.append((2, s[i + 1:j]))
+            i = j + 1
+        else:
+            i += 1
+    return out
+
+
+class _Hit:
+    def __init__(self, kind, text):
+        self.kind, self.text = kind, text
+
+    def group(self, k=0):
+        return self.text if k == self.kind else None
+
+
+class _Nested:
+    """What NESTED_RE was (a regular expression with group 1 for `$( )` and group 2 for backticks), now read with the
+    quotes: `finditer(text)` gives the hits outside single quotes. Another module that calls it keeps working."""
+    @staticmethod
+    def finditer(s):
+        return [_Hit(k, t) for k, t in nested_texts(s)]
+
+
+NESTED_RE = _Nested()
 
 
 def spaced(s):
@@ -116,10 +248,27 @@ def comment_at(s, i):
     return s[j] in ' \t\n;|&('
 
 
+def clobber(s, i):
+    """True when the `|` at s[i] ends a `>|` redirect (not a pipe): the `>` before it is not escaped."""
+    if s[i - 1:i] != '>':
+        return False
+    k = i - 1
+    while k > 0 and s[k - 1] == '\\':
+        k -= 1
+    return (i - 1 - k) % 2 == 0
+
+
 CMDLIKE = 'cpkn'   # contexts where the shell reads commands: base, $( ), backticks, ( )
 
 
 def heredocs(cmd):
+    """(the command without heredoc bodies, [(the line that opens it, its body)]), as in the base: two values per heredoc,
+    for callers that unpack `head, body`. heredocs_quoted() gives the third value."""
+    out, found = heredocs_quoted(cmd)
+    return out, [(head, body) for head, body, _ in found]
+
+
+def heredocs_quoted(cmd):
     """(the command without heredoc bodies, [(the line that opens it, its body, whether its end word was quoted)]). The
     text is read with a stack of what the shell is in (quotes, $( ), $(( )), ${ }, backticks, parens), over all lines. A
     `<<` is a heredoc where the shell reads commands (also inside `"$( )"`), not in quotes, a comment, `$(( ))`,
@@ -371,15 +520,15 @@ def commands(cmd, note=None, depth=0, all_bodies=False):
     """The commands in a Bash command line, as strings. Splits at ; & | and new lines, and at ( ) and backticks
     (which open a nested command), but not inside quotes ('...', "...", $'...'). A nested command in double
     quotes ($(...) or backticks) and the text after `bash -c`, `sh -c` or `zsh -c` are split too.
-    `note` is called once per run with a text when a quote is left open (the command is then not split).
+    `note` is called once per run with a text when a quote is left open: the text is then read again with every quote,
+    comment and backslash as plain text, split at every ; | & ( ) ` and new line (every part is read as a command).
     `all_bodies`: the text is run by `eval` or `bash -c` and may hold what a command writes: every heredoc body in it
     and the text of every echo or printf in it is read as commands."""
     if not isinstance(cmd, str) or depth > 4:
         return []
-    cmd, bodies = heredocs(cmd) if '<<' in cmd else (cmd, [])
-    out, seps, buf, quote, i, n = [], [], [], None, 0, len(cmd)
-    qbt = bt = False   # bt: inside backticks; qbt: the open quote began inside backticks
-    opened, closed, piped, last_close = [], [], [], None   # groups ( ): (first segment, kind), and the closed ones
+    cmd, bodies = heredocs_quoted(cmd) if '<<' in cmd else (cmd, [])
+    n = len(cmd)
+    out, seps, buf = [], [], []
 
     def end(sep=';'):
         seg = ''.join(buf).strip()
@@ -387,62 +536,88 @@ def commands(cmd, note=None, depth=0, all_bodies=False):
         if seg:
             out.append(seg)
             seps.append(sep)   # '|' when a pipe follows
-    while i < n:
-        c = cmd[i]
-        if c not in ' \t|' and not quote:
-            last_close = None
-        if quote:
-            if c == '`' and qbt:   # the shell ends the backticks here, quote or not: read the rest as commands
-                quote, bt = None, False
-                end()
+    for loose in (False, True):   # loose: a quote that did not close, so every quote, comment and backslash is plain text
+        out.clear()
+        seps.clear()
+        buf.clear()
+        quote, i, brace = None, 0, 0   # brace: how many `${` are open (a # in them is no comment)
+        qbt = bt = False   # bt: inside backticks; qbt: the open quote began inside backticks
+        opened, closed, piped, last_close = [], [], [], None   # groups ( ): (first segment, kind), and the closed ones
+        while i < n:
+            c = cmd[i]
+            if c not in ' \t|' and not quote:
+                last_close = None
+            if loose:
+                if c in ';|\n(`)' or (c == '&' and cmd[i - 1:i] not in ('>', '<') and cmd[i + 1:i + 2] != '>'):
+                    single = c == '|' and cmd[i + 1:i + 2] != '|' and cmd[i - 1:i] != '|'
+                    end('|' if single else ';')
+                else:
+                    buf.append(c)
+            elif quote:
+                if c == '`' and qbt:   # the shell ends the backticks here, quote or not: read the rest as commands
+                    quote, bt = None, False
+                    end()
+                elif c == '$' and quote == '"' and cmd[i + 1:i + 2] == '(' and match_paren(cmd, i + 2):   # a $( ) in a string has its own quotes
+                    j = match_paren(cmd, i + 2)
+                    buf.append(cmd[i:j])
+                    i = j - 1
+                else:
+                    buf.append(c)
+                    if c == '\\' and quote != "'" and i + 1 < n:
+                        buf.append(cmd[i + 1])
+                        i += 1
+                    elif c == quote[-1]:
+                        quote = None
+            elif c == '\\' and i + 1 < n:
+                if cmd[i + 1] != '\n':   # a backslash-newline joins two lines: the shell drops it
+                    buf.append(c + cmd[i + 1])
+                i += 1
+            elif c == "'" or c == '"':
+                quote, qbt = c, bt
+                buf.append(c)
+            elif c == '$' and cmd[i + 1:i + 2] == "'":
+                quote, qbt = "$'", bt   # a backslash takes the next character, a quote too
+                buf.append("$'")
+                i += 1
+            elif c == '$' and cmd[i + 1:i + 2] == '{':
+                brace += 1
+                buf.append('${')
+                i += 1
+            elif c == '}' and brace:
+                brace -= 1
+                buf.append(c)
+            elif not brace and comment_at(cmd, i):   # a comment runs to the end of the line (in backticks: to the closing backtick)
+                while i + 1 < n and cmd[i + 1] != '\n' and not (bt and cmd[i + 1] == '`'):
+                    i += 1
+            elif (c in ';|\n(`)' and not (c == '|' and clobber(cmd, i))) or (c == '&' and cmd[i - 1:i] not in ('>', '<') and cmd[i + 1:i + 2] != '>'):
+                single = c == '|' and cmd[i + 1:i + 2] != '|' and cmd[i - 1:i] != '|'
+                empty = ''.join(buf).strip() in ('', '$')   # a substitution at the start of a command: its output is run
+                if c == '`':
+                    bt = not bt
+                    if bt:
+                        opened.append((len(out) + (1 if ''.join(buf).strip() else 0), 'cmdsub' if empty else 'sub'))
+                    elif opened:
+                        first, kind = opened.pop()
+                        closed.append((first, len(out) + (1 if ''.join(buf).strip() else 0), kind))
+                if c == '|' and single and not ''.join(buf).strip() and last_close:   # ( ... ) | next: the group writes into the pipe
+                    piped.append((last_close, len(out)))
+                end('|' if single else ';')
+                if c == '(':
+                    opened.append((len(out), 'cmdsub' if cmd[i - 1:i] == '$' and empty else {'<': 'proc<', '>': 'proc>', '$': 'sub'}.get(cmd[i - 1:i], 'plain')))
+                elif c == ')' and opened:
+                    first, kind = opened.pop()
+                    last_close = (first, len(out), kind)
+                    closed.append(last_close)
             else:
                 buf.append(c)
-                if c == '\\' and quote != "'" and i + 1 < n:
-                    buf.append(cmd[i + 1])
-                    i += 1
-                elif c == quote[-1]:
-                    quote = None
-        elif c == '\\' and i + 1 < n:
-            if cmd[i + 1] != '\n':   # a backslash-newline joins two lines: the shell drops it
-                buf.append(c + cmd[i + 1])
             i += 1
-        elif c == "'" or c == '"':
-            quote, qbt = c, bt
-            buf.append(c)
-        elif c == '$' and cmd[i + 1:i + 2] == "'":
-            quote, qbt = "$'", bt   # a backslash takes the next character, a quote too
-            buf.append("$'")
-            i += 1
-        elif comment_at(cmd, i):   # a comment runs to the end of the line (in backticks: to the closing backtick)
-            while i + 1 < n and cmd[i + 1] != '\n' and not (bt and cmd[i + 1] == '`'):
-                i += 1
-        elif c in ';|\n(`)' or (c == '&' and cmd[i - 1:i] not in ('>', '<') and cmd[i + 1:i + 2] != '>'):
-            single = c == '|' and cmd[i + 1:i + 2] != '|' and cmd[i - 1:i] != '|'
-            empty = ''.join(buf).strip() in ('', '$')   # a substitution at the start of a command: its output is run
-            if c == '`':
-                bt = not bt
-                if bt:
-                    opened.append((len(out) + (1 if ''.join(buf).strip() else 0), 'cmdsub' if empty else 'sub'))
-                elif opened:
-                    first, kind = opened.pop()
-                    closed.append((first, len(out) + (1 if ''.join(buf).strip() else 0), kind))
-            if c == '|' and single and not ''.join(buf).strip() and last_close:   # ( ... ) | next: the group writes into the pipe
-                piped.append((last_close, len(out)))
-            end('|' if single else ';')
-            if c == '(':
-                opened.append((len(out), 'cmdsub' if cmd[i - 1:i] == '$' and empty else {'<': 'proc<', '>': 'proc>', '$': 'sub'}.get(cmd[i - 1:i], 'plain')))
-            elif c == ')' and opened:
-                first, kind = opened.pop()
-                last_close = (first, len(out), kind)
-                closed.append(last_close)
-        else:
-            buf.append(c)
-        i += 1
-    end()
-    if quote and depth == 0 and not NOTED:   # an open quote: the command is not split, and the call is let through
-        NOTED.append(1)
-        if note:
-            note(f'parse  unbalanced quote: {cmd[:60]!r}')
+        end()
+        if not quote or loose:
+            break
+        if depth == 0 and not NOTED:   # an open quote: the shell reads it its own way, so the text is read again with every part as commands
+            NOTED.append(1)
+            if note:
+                note(f'parse  unbalanced quote: {cmd[:60]!r}')
     more, every_body = [], all_bodies
     parsed = [None] * len(out)
 
@@ -502,6 +677,10 @@ def commands(cmd, note=None, depth=0, all_bodies=False):
             feeding.update(range(first, last))
         if kind == 'cmdsub':   # `echo x` or $(echo x) as the command: what it writes is run
             feeding.update(range(first, last))
+        if kind == 'sub' and first > 0:   # eval `echo x`, bash -c `echo x`: what it writes is run
+            w = parse(first - 1)[0]
+            if w and (os.path.basename(w[0]) == 'eval' or (os.path.basename(w[0]) in SHELLS and any(re.match(r'^-\w*c$', x) for x in w[1:]))):
+                feeding.update(range(first, last))
     for k in range(len(out) - 1, -1, -1):
         if any(t in feeding or consumer(t) for t in links[k]):
             feeding.add(k)
@@ -510,8 +689,8 @@ def commands(cmd, note=None, depth=0, all_bodies=False):
             for t in literal_text(words) + [unquoted(tg) for op, tg in found if op.endswith('<<<')]:
                 more += commands(t, note, depth + 1, '$(' in t or '`' in t)
     for k, seg in enumerate(out):
-        for nested in NESTED_RE.finditer(seg):
-            more += commands(nested.group(1) or nested.group(2), note, depth + 1)
+        for text in (t for _, t in nested_texts(seg)):   # not what sits in single quotes
+            more += commands(text, note, depth + 1)
         words, found = parse(k)
         if words and os.path.basename(words[0]) in SHELLS:   # <<<'cmd' bash: a here-string in front of the shell
             for op, target in found:
@@ -524,14 +703,61 @@ def commands(cmd, note=None, depth=0, all_bodies=False):
         if words and os.path.basename(words[0]) in SHELLS and '<<<' in words[1:-1]:   # bash <<< 'cmd'
             text = words[words.index('<<<') + 1]
             more += commands(text, note, depth + 1, '$(' in text or '`' in text)
+        more += wrapped(words, note, depth)
         for j, w in enumerate(words):   # a shell anywhere in the command, with -c: sh -c 'x', find -exec sh -c 'x', xargs bash -c 'x'
             if os.path.basename(w) in SHELLS:
                 for k2, w2 in enumerate(words[j + 1:-1], j + 1):
                     if re.match(r'^-\w*c$', w2):
-                        more += commands(words[k2 + 1], note, depth + 1, '$(' in words[k2 + 1] or '`' in words[k2 + 1])
+                        t = words[k2 + 2] if words[k2 + 1] == '--' and k2 + 2 < len(words) else words[k2 + 1]   # -c -- 'cmd'
+                        more += commands(t, note, depth + 1, '$(' in t or '`' in t)
                         break
                 break
     return out + more
+
+
+SCRIPT_VALUE = ('-t', '-T', '-I', '-O', '-B', '-E', '-m', '-o')   # script options that take a value in the next word
+
+
+def wrapped(words, note, depth):
+    """The commands that `find -exec`/`-execdir`/`-ok`/`-okdir`, `script [-q] file cmd` (also `-c cmd`), `su -c 'cmd'` and `trap 'cmd' SIGNAL`
+    run, from the words of one command."""
+    more = []
+    prog = os.path.basename(words[0]) if words else ''
+    if prog == 'find':
+        for j, w in enumerate(words):
+            if w in ('-exec', '-execdir', '-ok', '-okdir'):
+                k = j + 1
+                while k < len(words) and words[k] not in (';', '+'):
+                    k += 1
+                if k > j + 1:
+                    more += commands(shlex.join(words[j + 1:k]), note, depth + 1)
+    elif prog == 'script':
+        k = 1
+        while k < len(words) and words[k].startswith('-') and words[k] != '--':
+            w = words[k]
+            if w in ('-c', '--command') and k + 1 < len(words):
+                more += commands(words[k + 1], note, depth + 1)
+                k += 1
+            elif w.startswith('--command='):
+                more += commands(w[len('--command='):], note, depth + 1)
+            elif w in SCRIPT_VALUE:
+                k += 1
+            k += 1
+        k += 1 if k < len(words) and words[k] == '--' else 0
+        if k + 1 < len(words):   # script [options] file command...
+            more += commands(shlex.join(words[k + 1:]), note, depth + 1)
+    elif prog == 'su':   # su [user] -c 'cmd'
+        for k, w in enumerate(words[1:-1], 1):
+            if w in ('-c', '--command'):
+                more += commands(words[k + 1], note, depth + 1)
+                break
+    elif prog == 'trap':
+        args = words[1:]
+        while args and args[0] in ('-p', '--'):
+            args = args[1:]
+        if len(args) > 1 and args[0] != '-' and not args[0].startswith('-'):
+            more += commands(args[0], note, depth + 1)
+    return more
 
 
 REDIR_RE = re.compile(r'(?:\d*(?:<<<|<<-?|>>|>&|<&|>\||>|<)|&>>?)')   # a redirect operator, with its file number
@@ -563,12 +789,27 @@ def word_end(s, i):
     return min(i, n) if i > start else None
 
 
+def plain_word(s):
+    """The text with a command word that has quotes or backslashes (`\\sudo`, `"sudo"`, `s'u'do`) written plain, as the
+    shell reads it: a plain word of letters, digits and . / + - _ only; any other word stays as it is. A redirect glued to
+    that word (`exec<<<x cmd`, `time>f cmd`) is set apart from it."""
+    s = re.sub(r'^([A-Za-z_][\w.-]*)(?=[<>])', r'\1 ', s)
+    e = word_end(s, 0)
+    if not e:
+        return s
+    w = s[:e]
+    if not re.search(r'[\\\'"]', w) or re.match(r'\w+=', w):
+        return s
+    t = unquoted(w)
+    return t + s[e:] if re.fullmatch(r'[\w./+-]+', t) else s
+
+
 def strip_redirects(part, found=None):
     """(the command with its prefixes and the redirects in front of it taken off, with their targets). `found` gets
     (operator, target word) for each one taken off. A text that is only redirects is kept."""
     s = part.strip().lstrip('(')
     while True:
-        t = PREFIX_RE.sub('', s)
+        t = PREFIX_RE.sub('', plain_word(s))
         m = REDIR_RE.match(t)
         if m:
             e = word_end(t, m.end())

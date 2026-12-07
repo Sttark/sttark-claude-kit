@@ -294,6 +294,18 @@ for tool in ('gh pr create --title "Fix queue" --body', 'git commit -m'):
             m, t = ('`git push origin main`', '`npm test`') if bt else ('git push origin main', 'npm test')
             body = 'Fix the queue\n\n## Test plan\n- run %s\n- then %s after review\n- `fly deploy` later\n\n[Claude Code](https://claude.com/claude-code)' % (t, m)
             check(f'a quoted heredoc in "$( )" is text for the guard: {tool.split()[0]} {q} bt={bt}', allowed(f'{tool} "$(cat <<{q}\n{body}\nEOF\n)"'))
+# Adjustments (validator round): a hidden command, an open quote and backticks in single quotes
+for c in ('echo ${x:- #}; CMD', 'echo ${x/ #/y}; CMD', 'GIT_SSH_COMMAND="ssh -i key" CMD', 'B="x y" CMD', "B='x y' CMD", '\\sudo CMD', '>|f  CMD',
+          "bash -c -- 'CMD'", "sh -c -- 'CMD'", 'command -- CMD', '/usr/bin/time -l CMD', 'sudo -iu me CMD', 'find . -exec CMD \;', 'find . -execdir CMD {} \;',
+          'script -q /dev/null CMD', "trap 'CMD' EXIT", 'eval `echo CMD`', 'echo "$(git log -1 --format="%an\'s")"; CMD',
+          'echo "$(git log -1 --format="%an\'s"; CMD', 'echo "open; CMD', "echo 'a; CMD"):
+    check('denies a deploy the shell runs (validator round): ' + c, blocked_or_unclear(c.replace('CMD', 'fly deploy'), 'deploy'))
+    check('denies a push to main the shell runs (validator round): ' + c, blocked_or_unclear(c.replace('CMD', 'git push origin main'), 'push-main'))
+for c in ("git commit -m 'Fix `npm run build` flake'", "git commit -m 'docs: explain `fly deploy` step'", "gh pr create --title t --body 'Then run `fly deploy` by hand.'",
+          "git commit -m 'docs: run `git push origin main` later'", "git commit -m 'run $(fly deploy) later'", 'echo "$(git log -1 --format=\\"%an\\")"'):
+    check('backticks in single quotes are text for the guard: ' + c, allowed(c))
+for c in ('git commit -m "docs: explain `fly deploy` step"', 'echo `fly deploy`', 'echo $(fly deploy)'):
+    check('backticks in double quotes and unquoted text are commands for the guard: ' + c, blocked_or_unclear(c, 'deploy'))
 check('denies a leading redirect before a push', blocked('>f 2>&1 git push origin main', 'push-main'))
 for c in ("git commit -F - <<'EOF'\nmsg\ngit push origin main\nnpm publish\nEOF", "cat <<EOF\ngit push origin main\nEOF",
           'npm run build', 'npm run test', 'npm run dev', 'make build', 'make test', 'just test', 'task build',
