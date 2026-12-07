@@ -199,7 +199,9 @@ for cmd in HEREDOC_TEXT:
 for cmd in ['cat <<EOF\nnpm test\nEOF\nmake', 'cat <<EOF\nnpm test\nEOF\n\nnpm run build', 'cat <<EOF && make\ntext\nEOF',
             "git commit -F - <<'EOF' && npm test\nmsg\nEOF", 'bash <<EOF\nmake\nEOF', "sh <<'EOF'\nnpm test\nEOF",
             'cat <<EOF | bash\nmake\nEOF', 'echo "a\nb" && make', "echo hi # it's\nnpm test", "echo 'it''s'\nnpm test",
-            'echo x # c\nmake', 'cat <<EOF\ntext\nEOF\n# note\nnpm test', 'echo $#; make']:
+            'echo x # c\nmake', 'cat <<EOF\ntext\nEOF\n# note\nnpm test', 'echo $#; make',
+            '>/dev/null make', '2>&1 npm test', '<<"EOF" bash\nmake\nEOF', 'echo "make" | bash', 'echo $(echo a)#x; make',
+            "echo `echo 'a`; make; echo '"]:
     run('UserPromptSubmit')
     check(f'long run beside text or in a shell body is denied: {cmd!r}', denied(tool('Bash', command=cmd), OPS))
 run('UserPromptSubmit')

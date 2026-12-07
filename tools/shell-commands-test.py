@@ -87,6 +87,8 @@ RUNS = [
     ('a << inside a single-quoted string over lines is no heredoc', "echo 'a\nx <<EOF\n'\nCMD\nEOF"),
     ('a backslash-newline before a command joins the lines', "true; \\\nCMD"),
     ('a backslash-newline inside a command joins the words', "git \\\npush x"),
+    ("a comment after a backslash-newline and a blank does not hide the next line", "echo a \\\n# it's\nCMD"),
+    ("a comment at the start after a backslash-newline does not hide the next line", "\\\n# it's\nCMD"),
     ('a # after a backslash-newline is no comment', "echo a\\\n#x; CMD"),
     ('a # after a backslash-newline on a later line is no comment', "true\necho a\\\n#x; CMD"),
     ('<< in $(( )) is a shift', "echo $(( 1 << 2 ))\nCMD\n2"),
@@ -113,5 +115,40 @@ for c in ("cat <<-EOF\n\tx\n\tEOF\nCMD", "cat <<EOF\nx\nEOF\nCMD", "cat <<$'EOF'
           "cat <<EOF\r\ngit push x\r\nEOF\r\n", "echo $(( 1 << 2 ))\nCMD", "cat <<EOF\nit's\ngit push x\nEOF"):
     check('still data: ' + repr(c), cmds(c.replace('CMD', 'ls')) is not None and 'git push x' not in cmds(c.replace('CMD', 'ls')))
 check('a data heredoc inside eval text with no $( ) stays data', 'git push x' not in cmds("bash -c 'cat <<EOF\ngit push x\nEOF'"))
+
+# I25 round 2: a command after leading redirects, data piped into a shell, a quote inside backticks, and a # that
+# is no comment. Each case runs `git push x` in the shell.
+RUNS2 = [
+    ('leading >file', '>/dev/null CMD'), ('leading 2>&1', '2>&1 CMD'), ('leading <file', '</dev/null CMD'),
+    ('two leading redirects', '>f 2>&1 CMD'), ('a quoted redirect target with a space', '>"a b" CMD'),
+    ('a redirect after a prefix', 'FOO=1 >f CMD'), ('a redirect before sudo', '>f sudo CMD'),
+    ('a redirect after a keyword', 'if true; then >f CMD; fi'), ('&> before the command', '&>f CMD'),
+    ('a leading heredoc to bash', '<<"EOF" bash\nCMD\nEOF'), ('a leading heredoc to sh', '<<EOF sh\nCMD\nEOF'),
+    ('a leading <<- heredoc to bash', '<<-EOF bash\n\tCMD\n\tEOF'),
+    ('a redirect, then a heredoc to bash', '>f <<EOF bash\nCMD\nEOF'),
+    ('a leading here-string to bash', "<<<'CMD' bash"), ('a leading here-string with an fd', "3<<<'CMD' bash"),
+    ('a here-string, then a redirect, to bash', "<<<'CMD' >f bash"),
+    ('a redirect before bash <<<', "bash >f <<<'CMD'"), ('a redirect before sudo bash <<<', ">f sudo bash <<<'CMD'"),
+    ('echo into bash', 'echo "CMD" | bash'), ('echo into sh', "echo 'CMD' | sh"), ('echo with no quotes into zsh', 'echo CMD | zsh'),
+    ('printf into sh', "printf '%s\\n' \"CMD\" | sh"), ('printf with \\n into sh', "printf 'true\\nCMD' | sh"),
+    ('echo into sh -s', 'echo CMD | sh -s'), ('echo into bash -', 'echo CMD | bash -'),
+    ('echo into sudo bash', 'echo CMD | sudo bash'), ('echo through tee into bash', 'echo CMD | tee f | bash'),
+    ('echo with a variable into bash', 'echo "CMD $x" | bash'), ('echo with $( ) into bash', 'echo "$(echo a) CMD" | bash'),
+    ('echo -e into bash', "echo -e 'true\\nCMD' | bash"), ('cat heredoc into zsh', 'cat <<EOF | zsh\nCMD\nEOF'),
+    ('cat here-string into bash', "cat <<<'CMD' | bash"), ('echo into xargs sh -c', "echo CMD | xargs -I{} sh -c '{}'"),
+    ('eval of $(echo ...)', 'eval "$(echo CMD)"'), ('bash -c of $(printf ...)', "bash -c \"$(printf '%s' 'CMD')\""),
+    ('a quote inside backticks', "echo `echo 'a`; CMD; echo '"), ('a double quote inside backticks', 'echo `echo "a`; CMD'),
+    ('a # after $( ) is no comment', 'echo $(echo a)#x; CMD'), ('a # after backticks is no comment', 'echo `echo a`#x; CMD'),
+    ('a # after an escaped space is no comment', 'echo a\\ #x; CMD'), ('a # after a double-quoted word is no comment', 'echo "a"#x; CMD'),
+    ('a # after a single-quoted word is no comment', "echo 'a'#x; CMD"), ('a # after ) is not read as a comment', '(echo a)#x; CMD'),
+]
+for name, c in RUNS2:   # a command with more words after it (`git push x $x`) counts as seen
+    check('shell runs it, so the parser sees it: ' + name, any(x.startswith('git push x') for x in cmds(c.replace('CMD', 'git push x'))))
+for c in ('echo "git push x"', "echo 'git push x' | grep x", "printf '%s' 'git push x' | tee f", 'echo "git push x" > notes.txt',
+          'cat <<EOF | tee f\ngit push x\nEOF', "echo 'git push x' | cat", '>f echo hi', 'echo a # git push x\nls', 'echo "a `b` c" # git push x'):
+    check('still data: ' + repr(c), 'git push x' not in cmds(c))
+check('leading redirects come off, the command stays', sc.strip_prefix('>/dev/null 2>&1 fly deploy') == 'fly deploy'
+      and sc.strip_prefix('>"a b" <in FOO=1 sudo make') == 'make' and sc.strip_prefix('2>&1') == '2>&1'
+      and sc.strip_prefix('fly deploy >/dev/null') == 'fly deploy >/dev/null')
 print(f'\n{len(passed)} passed, {len(failed)} failed')
 sys.exit(1 if failed else 0)

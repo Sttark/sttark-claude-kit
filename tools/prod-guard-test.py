@@ -267,6 +267,11 @@ for c in ("cat <<EOF\n  EOF\necho x <<'X'\nEOF\nCMD\nX", "cat <<-EOF\n  EOF\nech
           'eval "$(cat <<EOF\nCMD\nEOF\n)"', 'bash -c "$(cat <<EOF\nCMD\nEOF\n)"',
           "true; \\\nCMD", "fly \\\ndeploy"):
     check('denies a deploy the shell runs: ' + c.replace('\n', ' / '), blocked(c.replace('CMD', 'fly deploy'), 'deploy'))
+for c in ('>/dev/null CMD', '2>&1 CMD', '</dev/null CMD', '>f 2>&1 CMD', '<<"EOF" bash\nCMD\nEOF', "<<<'CMD' bash", 'echo "CMD" | bash',
+          "printf '%s\\n' \"CMD\" | sh", 'cat <<EOF | zsh\nCMD\nEOF', 'echo CMD | sh -s', 'echo CMD | bash -', "echo `echo 'a`; CMD; echo '",
+          'echo $(echo a)#x; CMD', 'echo a\\ #x; CMD', 'eval "$(echo CMD)"'):
+    check('denies a deploy the shell runs (round 2): ' + c.replace('\n', ' / '), blocked(c.replace('CMD', 'fly deploy'), 'deploy'))
+check('denies a leading redirect before a push', blocked('>f 2>&1 git push origin main', 'push-main'))
 for c in ("git commit -F - <<'EOF'\nmsg\ngit push origin main\nnpm publish\nEOF", "cat <<EOF\ngit push origin main\nEOF",
           'npm run build', 'npm run test', 'npm run dev', 'make build', 'make test', 'just test', 'task build',
           'npm test', 'echo make deploy', 'if true; then echo hi; fi', 'eval "echo hi"', 'bash <<EOF\necho hi\nEOF'):
