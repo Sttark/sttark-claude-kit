@@ -595,7 +595,8 @@ claude-window done                      close this session's page and give its w
 Claude Code sessions save what they make (a picture, a page, a PDF) on the Mac. You read the reply in the Claude app, often on your phone, where a path opens nothing. So every Claude Code prompt carries a rule that says how a session gives you a file. It has no switch, so Claude Code needs nothing from you:
 
 - **A file in the session's folders** (its working directory, or a folder added to the session): a Markdown link with the path from the working directory, for example `[README.md](README.md)`. The Claude app's file pane opens it.
-- **Any other file, or a reply you can read on your phone:** the session sends the file with its `SendUserFile` tool. It shows as a file card on the Mac and on the phone.
+- **Any other file, such as one an agent wrote in its own worktree:** the session runs `claude-show <path>` and gives the link it prints (see [`claude-show`](#a-file-in-another-folder-claude-show)). The Claude app opens it.
+- **A reply you can read on your phone:** the session sends the file with its `SendUserFile` tool. It shows as a file card on the Mac and on the phone.
 - **Never a path alone.** A session uses `claude-link` only when `SendUserFile` is not in the session and you turned on [Links to files](#links-to-files).
 - The rule used to give a web address of the Mac for every file (`claude-link`). That address works only on the same network, and in Chrome on some Macs it fails with `ERR_NAME_NOT_RESOLVED`. A file card and the file pane work from anywhere.
 
@@ -607,7 +608,8 @@ The Claude app opens a file from a link only when the file is inside the session
 - **Any other file:** it copies the file to `.claude-show/<name>` in the top folder and prints a link to the copy. The copy is a real file and a snapshot: run the command again after the file changes. The same name from another file gets a short suffix. A file that git tracks is never overwritten.
 - **Git stays clean:** `/.claude-show/` is added once to `info/exclude` of the common git folder.
 - **Refused, with a message:** a folder, a file that is not a regular file, and a file over 20 MB.
-- The Orchestrator skills tell the main session to run it on a file that an agent wrote for you. `tools/claude-show-test.py` tests it.
+- With the Orchestrator switch on, the Kit adds the permission rule `Bash(claude-show:*)` (as for `claude-open`), so a session runs it with no question.
+- Every prompt's rule about files tells the session to run it for a file in any other place, and the Orchestrator skills tell the main session to run it on a file that an agent wrote for you. `tools/claude-show-test.py` tests it.
 
 ## Links to files
 
