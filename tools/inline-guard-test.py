@@ -197,6 +197,18 @@ for c in ['git commit -m "Fix `npm run build` flake"', 'echo $(npm run build)', 
     run('UserPromptSubmit')
     check(f'backticks in double quotes and unquoted text are commands: {c!r}', denied(tool('Bash', command=c), OPS))
 
+# A command nested deeper than 4 levels cannot be read: denied, with no approve word
+def nest(n, inner):
+    return inner if n == 0 else 'echo "$(' + nest(n - 1, inner) + ')"'
+
+
+NEST5, NEST4 = nest(5, 'npm run build'), nest(4, 'npm run build')
+for c in (NEST5, nest(5, 'ls')):
+    run('UserPromptSubmit')
+    o = tool('Bash', command=c)
+    check(f'nested too deep: denied as unreadable: {c[:30]!r}', denied(o) and 'cannot read this command' in o['hookSpecificOutput']['permissionDecisionReason'] and 'approve' not in o['hookSpecificOutput']['permissionDecisionReason'].lower())
+run('UserPromptSubmit')
+check('nested 4 levels: read as before (a long run is denied as a long run)', denied(tool('Bash', command=NEST4), OPS))
 # I25: a heredoc body, a quoted string and a comment are text, not commands. A long-run word at the start of a line in
 # them is not a long run. The command around them, and a body that a shell reads, still are.
 HEREDOC_TEXT = [

@@ -21,6 +21,7 @@ comment and backslash as plain text, split at every `;`, `|`, `&`, `(`, `)`, bac
 own quotes. A `#` in `${ }` is no comment. Backticks and `$( )` in single quotes are text (nested_texts, NESTED_RE).
 Also read: quoted values in VAR=x prefixes, a backslash or quotes on a command word, `>|`, `sudo -iu me`, `time -l`,
 `command --`, `bash -c -- 'x'`, `find -exec`, `script`, `su -c`, `trap 'x' SIG`, and eval of backticks or `$( )`.
+A command nested deeper than 4 levels is not read: too_deep(cmd) says so and the guards deny it.
 heredocs() gives (head, body) pairs; heredocs_quoted() adds whether the end word was quoted.
 """
 import os, re, shlex
@@ -33,6 +34,8 @@ PREFIX_RE = re.compile(r'^(?:(?:\w+=' + _QUOTED + r'*|' + _SUDO + r'|(?:\S*/)?ti
 
 SHELLS = {'bash', 'sh', 'zsh', 'dash', 'ksh', 'fish', 'ash', 'mksh', 'csh', 'tcsh'}
 NOTED = []   # one parse line per hook run
+TOO_DEEP = []   # filled when a text nests deeper than commands() reads (see too_deep)
+MAX_DEPTH = 4
 WORD_END = ' \t\n;&|<>()'   # a heredoc's end word stops at a blank or one of these
 
 
@@ -524,7 +527,10 @@ def commands(cmd, note=None, depth=0, all_bodies=False):
     comment and backslash as plain text, split at every ; | & ( ) ` and new line (every part is read as a command).
     `all_bodies`: the text is run by `eval` or `bash -c` and may hold what a command writes: every heredoc body in it
     and the text of every echo or printf in it is read as commands."""
-    if not isinstance(cmd, str) or depth > 4:
+    if not isinstance(cmd, str):
+        return []
+    if depth > MAX_DEPTH:   # not read: too_deep() tells the guards, which deny the command
+        TOO_DEEP.append(1)
         return []
     cmd, bodies = heredocs_quoted(cmd) if '<<' in cmd else (cmd, [])
     n = len(cmd)
@@ -758,6 +764,16 @@ def wrapped(words, note, depth):
         if len(args) > 1 and args[0] != '-' and not args[0].startswith('-'):
             more += commands(args[0], note, depth + 1)
     return more
+
+
+def too_deep(cmd):
+    """True when `cmd` nests deeper than commands() reads (more than 4 levels of `$( )`, backticks, `bash -c`, `eval` or
+    heredoc bodies): the text at that depth is not read, so the guards deny the command (fail closed)."""
+    TOO_DEEP.clear()
+    noted = list(NOTED)   # this look is silent: the real parse still logs its open quote
+    commands(cmd)
+    NOTED[:] = noted
+    return bool(TOO_DEEP)
 
 
 REDIR_RE = re.compile(r'(?:\d*(?:<<<|<<-?|>>|>&|<&|>\||>|<)|&>>?)')   # a redirect operator, with its file number

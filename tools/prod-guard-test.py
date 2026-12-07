@@ -306,6 +306,17 @@ for c in ("git commit -m 'Fix `npm run build` flake'", "git commit -m 'docs: exp
     check('backticks in single quotes are text for the guard: ' + c, allowed(c))
 for c in ('git commit -m "docs: explain `fly deploy` step"', 'echo `fly deploy`', 'echo $(fly deploy)'):
     check('backticks in double quotes and unquoted text are commands for the guard: ' + c, blocked_or_unclear(c, 'deploy'))
+# A command nested deeper than 4 levels cannot be read: denied with a plain reason (no approve word); 4 levels are read
+def nest(n, inner):
+    return inner if n == 0 else 'echo "$(' + nest(n - 1, inner) + ')"'
+
+
+for inner, action in (('git push origin main', 'push-main'), ('fly deploy', 'deploy')):
+    out, rc = run(pre(nest(5, inner)))
+    check('nested 5 levels around %s: denied, cannot read this command, no approve word' % inner,
+          denied(out) and rc == 0 and 'cannot read this command' in reason(out) and 'approve' not in reason(out).lower())
+    check('nested 4 levels around %s: read and denied as the action' % inner, blocked(nest(4, inner), action))
+check('nested 5 levels around a harmless command: denied too (the guard cannot see what it does)', denied(run(pre(nest(5, 'ls')))[0]))
 check('denies a leading redirect before a push', blocked('>f 2>&1 git push origin main', 'push-main'))
 for c in ("git commit -F - <<'EOF'\nmsg\ngit push origin main\nnpm publish\nEOF", "cat <<EOF\ngit push origin main\nEOF",
           'npm run build', 'npm run test', 'npm run dev', 'make build', 'make test', 'just test', 'task build',

@@ -1,6 +1,6 @@
 """Test the shared command splitter (Resources/hooks/shell_commands.py). No files are touched.
 Run: /usr/bin/python3 tools/shell-commands-test.py"""
-import importlib.util, os, sys
+import importlib.util, os, shlex, sys
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 spec = importlib.util.spec_from_file_location('shell_commands', os.path.join(REPO, 'Resources', 'hooks', 'shell_commands.py'))
@@ -273,6 +273,26 @@ for c in ('git commit -m "Fix `npm run build` flake"', 'git commit -m "run $(npm
     check('backticks and $( ) in double quotes or unquoted stay commands: ' + c, any(x.startswith('npm run build') for x in sc.commands(c)))
 check('NESTED_RE still finds the nested text, and skips single quotes',
       [m.group(1) or m.group(2) for m in sc.NESTED_RE.finditer('echo `a` $(b) \'`c`\' "$(d)"')] == ['a', 'b', 'd'])
+# A command nested deeper than the reader goes (4 levels) is not read: too_deep() says so, and the guards deny it
+def nest(n, inner):
+    for _ in range(n):
+        inner = 'echo "$(' + inner + ')"'
+    return inner
+
+
+check('too_deep: 4 levels of "$( )" are read', not sc.too_deep(nest(4, 'git push x')) and 'git push x' in sc.commands(nest(4, 'git push x')))
+check('too_deep: 5 levels of "$( )" are not read', sc.too_deep(nest(5, 'git push x')) and sc.too_deep(nest(7, 'fly deploy')))
+def nest_c(n, inner):
+    for _ in range(n):
+        inner = 'bash -c ' + shlex.quote(inner)
+    return inner
+
+
+check('too_deep: 5 levels of bash -c are not read, 3 are', sc.too_deep(nest_c(5, 'git push x')) and not sc.too_deep(nest_c(3, 'git push x')))
+check('unquoted $( ) is split flat, not nested: 8 levels are read', not sc.too_deep('echo $(' * 8 + 'git push x' + ')' * 8) and 'git push x' in sc.commands('echo $(' * 8 + 'git push x' + ')' * 8))
+check('too_deep: a silent look leaves the open-quote note to the real parse', (sc.NOTED.clear() or True) and not sc.too_deep('echo "open') and not sc.NOTED)
+check('too_deep: a plain command and an ordinary nest are not too deep', not any(sc.too_deep(c) for c in ('git push x', 'echo $(date)', 'bash -c "echo $(date)"', 'echo "$(echo "$(echo a)")"')))
+check('too_deep: asked again, the answer is of that command alone', sc.too_deep(nest(5, 'x')) and not sc.too_deep('ls'))
 check('$\'..\' with an escaped quote is one word', sc.commands("echo $'a\\'b'; ls") == ["echo $'a\\'b'", 'ls'])
 print(f'\n{len(passed)} passed, {len(failed)} failed')
 sys.exit(1 if failed else 0)

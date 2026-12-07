@@ -931,6 +931,11 @@ def deny_head_flag(data, problems):
 
 def on_tool(data):
     sid, tool = data.get('session_id', ''), data.get('tool_name') or ''
+    cmd = (data.get('tool_input') or {}).get('command')
+    if tool == 'Bash' and isinstance(cmd, str) and SC.too_deep(cmd):   # fail closed: the text past the depth limit is not read
+        log(f'deny   {sid[:8]} Bash cannot read: nested too deep')
+        return print(json.dumps({'hookSpecificOutput': {'hookEventName': 'PreToolUse', 'permissionDecision': 'deny',
+            'permissionDecisionReason': 'Production guard: cannot read this command, it nests deeper than 4 levels. Split it into simple steps.'}}))
     agent, atype = data.get('agent_id'), data.get('agent_type') or ''
     why = (data.get('tool_input') or {}).get('command') if tool == 'Bash' else tool
     why = why if isinstance(why, str) else tool

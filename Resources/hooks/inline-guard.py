@@ -71,6 +71,7 @@ GLOB_FILES = 4       # a glob counts as this many files
 DENY_LOOKUP = 'Delegate this. Write a brief and start an agent.'
 DENY_EDIT = 'Delegate to implementer.'
 DENY_LONG = 'Delegate to implementer or ops.'
+DENY_DEEP = 'Inline guard: cannot read this command, it nests deeper than 4 levels. Split it into simple steps.'
 NOTE_BIG = 'That lookup was too big for inline. Delegate the next one.'
 
 
@@ -258,6 +259,9 @@ def on_tool(data):
             deny(DENY_EDIT)
         return
     if tool == 'Bash':
+        if isinstance(ti.get('command'), str) and SC.too_deep(ti['command']):
+            log(f'deny   {sid[:8]} Bash cannot read: nested too deep')
+            return deny(DENY_DEEP)
         if only_daylog(ti.get('command')):
             return
         run = long_run(ti.get('command'))
