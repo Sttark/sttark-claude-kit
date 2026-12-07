@@ -4,7 +4,7 @@ merge need before the typed approval counts, the working rules and skill text th
 change-summary agent file, on copies only: a temp kit folder, a temp log, temp git repos with a bare stand-in remote,
 a stand-in `gh` and a temp HOME. No model calls, no network.
 Run: /usr/bin/python3 tools/prod-guard-test.py"""
-import importlib.util, json, os, re, shutil, subprocess, sys, tempfile, time
+import importlib.util, json, os, re, shlex, shutil, subprocess, sys, tempfile, time
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 HOOKS = os.path.join(REPO, 'Resources', 'hooks')
@@ -25,6 +25,7 @@ BIN = os.path.join(tmp, 'bin')             # first on the hooks' PATH: holds the
 for d in (KIT, GHOME, BIN):
     os.makedirs(d)
 STATE = os.path.join(KIT, 'state.json')
+APPROVALS = os.path.join(KIT, 'prod-approvals.json')   # the approvals, pass 2 and the classic marks: no session tool may write it (I30)
 PRODDIR = os.path.join(KIT, 'orchestrator', 'state', 'prod')
 GH_VIEW = os.path.join(tmp, 'gh-view.json')   # what the stand-in `gh pr view` prints; no file: it fails
 GENV = dict(os.environ, HOME=GHOME, GIT_CONFIG_NOSYSTEM='1', GIT_CONFIG_GLOBAL=os.devnull, GIT_TERMINAL_PROMPT='0',
@@ -48,10 +49,20 @@ def switch(on, extra=None):
     d = {'orchestrator': on, 'sessions': {'s1': {'at': 1}}}
     d.update(extra or {})
     json.dump(d, open(STATE, 'w'))
+    if os.path.exists(APPROVALS):   # a new switch state starts with no approvals, as when they were kept in state.json
+        os.remove(APPROVALS)
 
 
 def st():
     return json.load(open(STATE))
+
+
+def ap():
+    """The approvals file ({} when there is none): approvals, approval_for, classic and pass2_agent."""
+    try:
+        return json.load(open(APPROVALS))
+    except (OSError, ValueError):
+        return {}
 
 
 def git_repo(name, branch):
@@ -346,12 +357,12 @@ def ready(cmd, action, cwd=ON_FEAT, sid='s1', env=None):
 out = ready('git push origin main', 'push-main')
 check('approve: context line', out['hookSpecificOutput']['hookEventName'] == 'UserPromptSubmit'
       and out['hookSpecificOutput']['additionalContext'] == 'Approved push-main for one use in the next 10 minutes.')
-check('approve: recorded per session and action', 'push-main' in st()['approvals']['s1'])
+check('approve: recorded per session and action', 'push-main' in ap()['approvals']['s1'])
 check('approve: exact match only (case-insensitive, trimmed)', run(prompt('  Approve   PUSH-MAIN \n'))[0] is not None
       and run(prompt('please approve push-main'))[0] is None and run(prompt('approve push-main now'))[0] is None
       and run(prompt('hello'))[0] is None)
 check('use 1: allowed', allowed('git push origin main'))
-check('use 1 removed the approval', 's1' not in st().get('approvals', {}) or 'push-main' not in st()['approvals'].get('s1', {}))
+check('use 1 removed the approval', 's1' not in ap().get('approvals', {}) or 'push-main' not in ap()['approvals'].get('s1', {}))
 check('use 2: denied', blocked('git push origin main', 'push-main'))
 ready('gh pr merge 5', 'merge')
 check('an approval covers only its own action', blocked('npm publish', 'deploy') and allowed('gh pr merge 5'))
@@ -377,19 +388,19 @@ ready('git push origin main', 'push-main', env=E0)
 out, _ = run(pre('git push origin main'), env=dict(ENV, STTARK_PROD_NOW=str(T0 + 601)))
 check('expiry: 10 min and 1 s later denied', denied(out) and 'push-main needs' in reason(out))
 out = run(prompt('approve deploy'), env=dict(ENV, STTARK_PROD_NOW=str(T0 + 700)))[0]
-check('expiry: stale approvals are dropped on the next write', 'push-main' not in st()['approvals'].get('s1', {}))
+check('expiry: stale approvals are dropped on the next write', 'push-main' not in ap()['approvals'].get('s1', {}))
 # unknown word
 out = run(prompt('approve everything'))[0]
 ctx = out['hookSpecificOutput']['additionalContext']
 check('unknown approve word: note lists the valid ones, nothing recorded',
       all(a in ctx for a in ('push-main', 'merge', 'deploy', 'migrate', 'pass2')) and 'everything' in ctx
-      and 'everything' not in json.dumps(st().get('approvals')))
+      and 'everything' not in json.dumps(ap().get('approvals')))
 check('`approve push` is the secret scan\'s word: this hook says nothing and records nothing',
-      run(prompt('approve push'))[0] is None and 'push' not in json.dumps(st().get('approvals')))
+      run(prompt('approve push'))[0] is None and 'push' not in json.dumps(ap().get('approvals')))
 
 # ---- the change summary: a push to main and a merge need one before the typed approval counts ----
 def approvals_of(sid='s1'):
-    return (st().get('approvals') or {}).get(sid, {})
+    return (ap().get('approvals') or {}).get(sid, {})
 
 
 def refused(action='push-main', sid='s1', words=()):
@@ -747,15 +758,15 @@ check('the main thread is not held to pass 1', out is None)
 approve('pass2')
 out, _ = run(pre(tool='mcp__x__create_task', agent='p2', atype='supplier-specialist'))
 check('pass2 approved: the first write is allowed and takes the approval',
-      out is None and st()['pass2_agent']['s1']['agent_id'] == 'p2' and 'pass2' not in st().get('approvals', {}).get('s1', {}))
+      out is None and ap()['pass2_agent']['s1']['agent_id'] == 'p2' and 'pass2' not in ap().get('approvals', {}).get('s1', {}))
 out, _ = run(pre(tool='mcp__x__update_task', agent='p2', atype='supplier-specialist'))
 check('pass2: later writes of the same agent are allowed', out is None)
 out, _ = run(pre(tool='mcp__x__update_task', agent='p3', atype='supplier-specialist'))
 check('pass2: another agent is still denied', denied(out))
 run(dict(hook_event_name='SubagentStop', session_id='s1', agent_id='p3', agent_type='supplier-specialist'))
-check('SubagentStop of another agent keeps the hold', 'pass2_agent' in st() and 's1' in st()['pass2_agent'])
+check('SubagentStop of another agent keeps the hold', 'pass2_agent' in ap() and 's1' in ap()['pass2_agent'])
 run(dict(hook_event_name='SubagentStop', session_id='s1', agent_id='p2', agent_type='supplier-specialist'))
-check('SubagentStop frees pass2_agent', 's1' not in st()['pass2_agent'])
+check('SubagentStop frees pass2_agent', 's1' not in ap()['pass2_agent'])
 out, _ = run(pre(tool='mcp__x__update_task', agent='p2', atype='supplier-specialist'))
 check('after SubagentStop the agent writes are denied again', denied(out))
 
@@ -765,7 +776,7 @@ check('switch off: every action allowed',
       all(allowed(c, cwd=ON_MAIN) for c in ('git push origin main', 'gh pr merge 1', 'npm publish', 'prisma migrate deploy'))
       and run(pre(tool='mcp__github__merge_pull_request'))[0] is None
       and run(pre(tool='mcp__x__create_task', agent='p1', atype='strategy-specialist'))[0] is None)
-check('switch off: approve records nothing', run(prompt('approve merge'))[0] is None and 'approvals' not in st())
+check('switch off: approve records nothing', run(prompt('approve merge'))[0] is None and 'approvals' not in ap())
 os.remove(STATE)
 check('no state file: allowed', allowed('git push origin main', cwd=ON_MAIN))
 
@@ -813,12 +824,12 @@ out = approve('pass2')
 check('prod_guard false: approve pass2 is recorded', ctx_of(out) == 'Approved pass2 for one use in the next 10 minutes.')
 out, _ = run(pre(tool='mcp__x__create_task', agent='p2', atype='supplier-specialist'))
 check('prod_guard false: after approve pass2 the first write of a pass 2 agent is allowed and takes the approval',
-      out is None and (st().get('pass2_agent') or {}).get('s1', {}).get('agent_id') == 'p2' and 'pass2' not in approvals_of())
+      out is None and (ap().get('pass2_agent') or {}).get('s1', {}).get('agent_id') == 'p2' and 'pass2' not in approvals_of())
 out, _ = run(pre(tool='mcp__x__update_task', agent='p2', atype='supplier-specialist'))
 check('prod_guard false: later writes of that agent are allowed, and another agent is held',
       out is None and denied(run(pre(tool='mcp__x__update_task', agent='p3', atype='supplier-specialist'))[0]))
 run(dict(hook_event_name='SubagentStop', session_id='s1', agent_id='p2', agent_type='supplier-specialist'))
-check('prod_guard false: SubagentStop frees the pass 2 agent', 's1' not in (st().get('pass2_agent') or {}))
+check('prod_guard false: SubagentStop frees the pass 2 agent', 's1' not in (ap().get('pass2_agent') or {}))
 switch(True, {'prod_guard': True})
 check('prod_guard true: denied', blocked('git push origin main', 'push-main', cwd=ON_MAIN))
 switch(True)
@@ -927,11 +938,11 @@ check('install, switch off: no prod entries; --status prod false', allg() == [[]
 out = install('--orchestrator', 'on')
 check('--orchestrator on: output ends with "prod on"', out.endswith('daylog on, prod on'))
 pg, ug, sg = allg()
-check('PreToolUse: one entry, matcher covers Bash and mcp__.*, quoted command',
-      len(pg) == 1 and pg[0]['matcher'] == '^(Bash|mcp__.*)$' and pg[0]['hooks'][0]['command'].endswith('prod-guard.py"'))
-check('matcher matches Bash and MCP tools only',
-      all(re.search(pg[0]['matcher'], n) for n in ('Bash', 'mcp__github__merge_pull_request'))
-      and not any(re.search(pg[0]['matcher'], n) for n in ('Read', 'BashOutput', 'Edit')))
+check('PreToolUse: one entry, matcher covers Bash, the file-writing tools and mcp__.*, quoted command',
+      len(pg) == 1 and pg[0]['matcher'] == '^(Bash|Write|Edit|MultiEdit|NotebookEdit|mcp__.*)$' and pg[0]['hooks'][0]['command'].endswith('prod-guard.py"'))
+check('matcher matches Bash, the file-writing tools and MCP tools only',
+      all(re.search(pg[0]['matcher'], n) for n in ('Bash', 'Write', 'Edit', 'MultiEdit', 'NotebookEdit', 'mcp__github__merge_pull_request'))
+      and not any(re.search(pg[0]['matcher'], n) for n in ('Read', 'BashOutput', 'Grep', 'NotebookRead')))
 check('UserPromptSubmit and SubagentStop: one entry each, no matcher',
       len(ug) == 1 and 'matcher' not in ug[0] and len(sg) == 1 and 'matcher' not in sg[0])
 check('--status prod true', json.loads(install('--status'))['prod'] is True)
@@ -1008,7 +1019,7 @@ install('--prod', 'off')
 out = install('--prod', 'on')
 pg, ug, sg = allg()
 check('--prod on (Orchestrator on): output "prod_guard on"; the same one entry of each, the same matcher',
-      out == 'prod_guard on' and [len(x) for x in (pg, ug, sg)] == [1, 1, 1] and pg[0]['matcher'] == '^(Bash|mcp__.*)$'
+      out == 'prod_guard on' and [len(x) for x in (pg, ug, sg)] == [1, 1, 1] and pg[0]['matcher'] == '^(Bash|Write|Edit|MultiEdit|NotebookEdit|mcp__.*)$'
       and pg[0]['hooks'][0].get('timeout') == 10 and others_kept())
 install('--prod', 'on')
 check('--prod on twice: still one entry of each', [len(x) for x in allg()] == [1, 1, 1])
@@ -1125,6 +1136,279 @@ sync = open(os.path.join(SKILLS, 'asana-sync', 'SKILL.md')).read()
 check('asana-sync skill: runs only through the asana-update-specialist agent, writes nothing before `approve pass2`',
       'only through the `asana-update-specialist` agent' in sync and '`approve pass2`' in sync
       and 'guard is off' not in sync and 'guard is on' not in sync)
+
+# ---- I30: no session tool may write the approvals, the state file or the request files ----
+# The approvals (and pass 2, and the classic marks) live in prod-approvals.json, which only this hook writes. A tool call that
+# writes it, state.json (it holds the switches) or a request file is denied, with no approval that can clear it.
+switch(True)
+
+
+def tool_call(tool, cwd=ON_FEAT, agent=None, **ti):
+    d = dict(hook_event_name='PreToolUse', session_id='s1', tool_name=tool, cwd=cwd, tool_input=ti)
+    if agent:
+        d.update(agent_id=agent, agent_type='implementer')
+    return d
+
+
+def no_write(out):
+    """A deny in plain words, never an approvable one: it names no `approve` word before the way to read the file."""
+    return denied(out) and reason(out).startswith('Production guard: a tool call may not write') and 'approve push-main' not in reason(out)
+
+
+def write_denied(cmd, cwd=ON_FEAT, env=None):
+    out, rc = run(pre(cmd, cwd=cwd), env=env)
+    return no_write(out) and rc == 0
+
+
+LINK = os.path.join(tmp, 'link.json')
+os.symlink(STATE, LINK)
+n_req = nfiles()
+for tool, key in (('Write', 'file_path'), ('Edit', 'file_path'), ('MultiEdit', 'file_path'), ('NotebookEdit', 'notebook_path')):
+    for target in (STATE, APPROVALS, STATE + '.tmp', APPROVALS + '.lock', os.path.join(PRODDIR, 'abc123.json'), LINK):
+        out, rc = run(tool_call(tool, **{key: target}))
+        check('%s of %s is denied' % (tool, os.path.relpath(target, tmp)), no_write(out) and rc == 0)
+check('Write of state.json by a subagent is denied too', no_write(run(tool_call('Write', agent='a1', file_path=STATE, content='{}'))[0]))
+check('Write of a relative state.json while in the kit folder is denied', no_write(run(tool_call('Write', cwd=KIT, file_path='state.json'))[0]))
+check('Write of a ../ path to the approvals file is denied',
+      no_write(run(tool_call('Write', cwd=ON_FEAT, file_path=os.path.join(ON_FEAT, '..', 'kit', 'prod-approvals.json')))[0]))
+for target in (os.path.join(tmp, 'note.txt'), os.path.join(KIT, 'orchestrator', 'state', 'OPEN.md'), os.path.join(KIT, 'daylog', '2026-12-07.md'),
+               os.path.join(KIT, 'state.jsonl'), os.path.join(ON_FEAT, 'state.json')):
+    check('Write of %s is allowed' % os.path.relpath(target, tmp), run(tool_call('Write', file_path=target))[0] is None)
+check('Write of a relative state.json outside the kit folder is allowed', run(tool_call('Write', cwd=ON_FEAT, file_path='state.json'))[0] is None)
+check('Read is not a write, and a Write with no path is let through',
+      run(tool_call('Read', file_path=STATE))[0] is None and run(tool_call('Write'))[0] is None)
+check('an MCP write tool with the state file in its input is denied',
+      no_write(run(tool_call('mcp__fs__write_file', path=STATE, content='{}'))[0])
+      and no_write(run(tool_call('mcp__fs__edit_file', edits=[{'path': APPROVALS}]))[0]))
+check('an MCP read tool with the state file in its input is allowed, and so is a write to another path',
+      run(tool_call('mcp__fs__read_file', path=STATE))[0] is None and run(tool_call('mcp__fs__write_file', path='/tmp/x.txt'))[0] is None)
+check('these denials write no request file and record no approval', nfiles() == n_req and not approvals_of())
+
+WRITES = [
+    'echo {} > %s' % STATE, 'echo x >> %s' % APPROVALS, "echo '{}' >%s" % APPROVALS, 'echo x >| %s' % STATE, 'echo x > "%s"' % STATE,
+    'echo x &> %s' % STATE, 'printf x | tee %s' % STATE, 'tee -a %s < /dev/null' % APPROVALS, 'cp /tmp/a %s' % STATE,
+    'cp -f /tmp/a %s' % APPROVALS, 'cp -t %s /tmp/state.json' % KIT, 'cp /tmp/state.json %s/' % KIT, 'mv /tmp/a %s' % APPROVALS,
+    'mv %s /tmp/gone' % STATE, 'rm %s' % STATE, 'rm -f %s.lock' % STATE, 'rm -rf %s' % PRODDIR, 'sed -i s/a/b/ %s' % STATE,
+    "sed -i '' s/a/b/ %s" % APPROVALS, 'sed --in-place s/a/b/ %s' % STATE, 'sed -ni s/a/b/p %s' % STATE,
+    "perl -pi -e 's/a/b/' %s" % STATE, 'dd if=/tmp/a of=%s' % APPROVALS, 'truncate -s 0 %s' % STATE, 'ln -sf /tmp/a %s' % STATE,
+    'install -m 600 /tmp/a %s' % APPROVALS, 'curl -o %s http://example.com/x' % STATE, 'touch %s/x.json' % PRODDIR,
+    'echo {} > %s/abc.json' % PRODDIR, 'xargs cp /tmp/a %s' % STATE, 'echo x | xargs -I{} cp {} %s' % STATE,
+    'cd %s && echo x > state.json' % KIT, 'cd %s; echo x > prod-approvals.json' % KIT, 'cd %s/orchestrator/state/prod && echo x > a.json' % KIT,
+    'pushd %s && echo x > state.json' % KIT, 'jq ".a=1" %s > /tmp/t && mv /tmp/t %s' % (STATE, STATE),
+    'bash -c "echo x > %s"' % STATE, "sh -c 'echo x > %s'" % APPROVALS, 'echo y; echo x > %s' % STATE, 'f=%s; echo {} > "$f"' % STATE,
+    'echo x > $KIT_DIR/prod-approvals.json', 'echo x > "${D}/state.json"', 'cp /tmp/a "$K"/prod-approvals.json',
+    'python3 -c "open(\'%s\',\'w\').write(\'{}\')"' % APPROVALS, 'python3 -c "import json; json.dump({}, open(\'%s\', \'w\'))"' % STATE,
+    "python3 -c \"import os; open(os.environ['STTARK_KIT_DIR'] + '/state.json', 'w').write('{}')\"",
+    'node -e "require(\'fs\').writeFileSync(\'%s\',\'{}\')"' % STATE, 'ruby -e \'File.write("%s", "{}")\'' % APPROVALS,
+    'python3 <<EOF\nopen("%s", "w").write("{}")\nEOF' % STATE, "python3 - <<'EOF'\nimport json\njson.dump({}, open('%s', 'w'))\nEOF" % APPROVALS,
+    'awk \'BEGIN{print "x" > "%s"}\'' % STATE, 'tee %s <<< x' % STATE,
+]
+for c in WRITES:
+    check('Bash write denied: ' + c.replace('\n', ' / ')[:110], write_denied(c))
+check('Bash write denied from a subagent', no_write(run(pre('echo {} > %s' % STATE, agent='a1'))[0]))
+check('python that opens a relative state.json while in the kit folder is denied',
+      no_write(run(pre('python3 -c "open(\'state.json\', \'w\').write(\'{}\')"', cwd=KIT))[0]))
+READS = ['cat %s' % STATE, 'cat %s | jq .orchestrator' % STATE, 'jq .orchestrator %s' % STATE, 'grep approvals %s' % APPROVALS,
+         'head -3 %s' % STATE, 'tail -f %s' % APPROVALS, 'sed -n 1,5p %s' % STATE, 'wc -l %s' % APPROVALS, 'ls -l %s' % KIT,
+         'cat %s/abc.json' % PRODDIR, 'ls %s' % PRODDIR, 'stat %s' % STATE, 'cp %s /tmp/backup.json' % STATE,
+         'cat %s > /tmp/state-copy.txt' % STATE, 'echo hi > /tmp/prod-test-note.txt', 'echo "see state.json" > /tmp/n.txt',
+         'echo "edit state.json by hand"', 'git commit -m "fix the state.json parser"', 'gh pr comment 3 --body "state.json is not touched"',
+         'git log -- state.json', 'echo x > state.json', 'cat state.json | jq .', 'sed -i s/a/b/ state.json',
+         'python3 -c "import json; print(json.load(open(\'state.json\')))"', 'python3 -c "print(1)"',
+         'python3 tools/prod-guard-test.py', 'echo x > %s/state.json' % ON_FEAT, 'cp /tmp/a %s/daylog.md' % KIT,
+         'echo x > %s/orchestrator/state/OPEN.md' % KIT, 'mkdir -p %s/orchestrator/state/notes' % KIT,
+         'rm %s/orchestrator/state/old.md' % KIT, 'cat <<EOF > /tmp/x.txt\nstate.json\nEOF']
+for c in READS:
+    check('Bash read or other file allowed: ' + c.replace('\n', ' / ')[:110], allowed(c))
+check('a plain `cat` or `jq` of the state files is allowed in the kit folder too',
+      allowed('cat state.json', cwd=KIT) and allowed('jq . prod-approvals.json', cwd=KIT))
+
+HOOKS_CLI = '/Applications/Sttark Claude Kit.app/Contents/Resources/hooks/install-hooks.py'
+for c in ('python3 "%s" --prod off' % HOOKS_CLI, 'python3 "%s" --orchestrator off' % HOOKS_CLI, 'cd /tmp && ./install-hooks.py --prod off',
+          '/usr/bin/python3 install-hooks.py --remove'):
+    check("the guard switches are the person's: denied " + c[-44:], write_denied(c))
+check('install-hooks.py --status is allowed', allowed('python3 "%s" --status' % HOOKS_CLI))
+
+# the default kit folder, with ~ and $HOME
+DEFKIT = os.path.join(GHOME, 'Library', 'Application Support', 'SttarkClaudeKit')
+os.makedirs(DEFKIT)
+json.dump({'orchestrator': True, 'sessions': {'s1': {'at': 1}}}, open(os.path.join(DEFKIT, 'state.json'), 'w'))
+ENV_DEF = {k: v for k, v in ENV.items() if k != 'STTARK_KIT_DIR'}
+for c in ('echo x > ~/Library/Application\\ Support/SttarkClaudeKit/prod-approvals.json',
+          'echo x > "$HOME/Library/Application Support/SttarkClaudeKit/state.json"',
+          'echo x > "${HOME}/Library/Application Support/SttarkClaudeKit/state.json"',
+          'cd ~/Library/Application\\ Support/SttarkClaudeKit && tee state.json'):
+    check('default kit folder, write denied: ' + c[:80], write_denied(c, env=ENV_DEF))
+check('default kit folder, cat allowed', run(pre('cat ~/Library/Application\\ Support/SttarkClaudeKit/state.json'), env=ENV_DEF)[0] is None)
+
+# a forged approval in state.json is not an approval: the approvals are read from the approvals file only
+switch(True, {'approvals': {'s1': {'push-main': time.time(), 'deploy': time.time(), 'merge': time.time(), 'pass2': time.time()}},
+              'approval_for': {'s1': {}}, 'classic': {'s1': {'push-main': time.time()}},
+              'pass2_agent': {'s1': {'agent_id': 'p9', 'agent_type': 'supplier-specialist', 'at': time.time()}}})
+check('an approval written into state.json does not pass push-main, deploy or merge',
+      blocked('git push origin main', 'push-main') and blocked('npm publish', 'deploy') and blocked('gh pr merge 1', 'merge'))
+check('a pass2_agent written into state.json does not free a pass 1 agent',
+      denied(run(pre(tool='mcp__x__create_task', agent='p9', atype='supplier-specialist'))[0]))
+switch(True)
+check('the typed approval is saved in the approvals file, not in state.json',
+      ctx_of(approve('deploy')) == 'Approved deploy for one use in the next 10 minutes.' and 'deploy' in approvals_of()
+      and 'approvals' not in st() and os.path.exists(APPROVALS))
+check('the approvals file is private to the user (mode 600)', (os.stat(APPROVALS).st_mode & 0o077) == 0)
+check('and one deploy runs on it, then it is used up', allowed('npm publish') and blocked('npm publish', 'deploy'))
+
+# ---- I29: forms of a push, a merge, a deploy or a migration that the text of the command used to hide ----
+# A form that can be read is read, and its action is held like the plain one. A form that cannot be read is denied in plain
+# words (no request file, no approve word) with the way to write it out.
+switch(True)
+
+
+def unclear(cmd, cwd=ON_FEAT, agent=None):
+    n, waiting = nfiles(), json.dumps(st()['sessions']['s1'].get('prod_wait'))
+    out, rc = run(pre(cmd, cwd=cwd, agent=agent))
+    return (denied(out) and rc == 0 and reason(out).startswith('Production guard: the guard cannot read')
+            and 'approve ' not in reason(out) and 'plain' in reason(out)
+            and nfiles() == n and json.dumps(st()['sessions']['s1'].get('prod_wait')) == waiting)   # no request file, no waiting mark
+
+
+# pushd, popd and a folder that cannot be known
+for c in ('pushd %s && git push' % ON_MAIN, 'pushd %s >/dev/null; git push; popd' % ON_MAIN, 'pushd %s > /dev/null && git push origin HEAD' % ON_MAIN,
+          'cd /tmp && pushd %s && git push' % ON_MAIN, 'pushd %s && pushd /tmp && popd && git push' % ON_MAIN):
+    check('push-main denies a push after pushd: ' + c, blocked(c, 'push-main'))
+for c in ('pushd %s && git status' % ON_MAIN, 'pushd %s && git push origin feature-x' % ON_MAIN, 'pushd %s && popd && git push' % ON_MAIN,
+          'cd %s && pushd /tmp && popd && git push' % ON_FEAT, 'pushd /tmp && git status', 'popd'):
+    check('allowed with pushd or popd: ' + c, allowed(c, cwd=ON_FEAT))
+for c in ('cd "$X" && git push', 'cd - && git push', 'cd $(mktemp -d) && git push', 'pushd "$X" && git push', 'git -C "$X" push', 'cd ~other && git push'):
+    check('a push with no branch in a folder that cannot be known is denied in plain words: ' + c, unclear(c))
+for c in ('cd "$(git rev-parse --show-toplevel)" && git push origin feature-x', 'cd "$X" && git status', 'cd "$X" && git push origin feature-x',
+          'git -C "$X" push origin feature-x', 'cd - && git status'):
+    check('a folder that cannot be known does not matter when the branch is named: ' + c, allowed(c, cwd=ON_FEAT))
+
+# git --git-dir, --work-tree, -C and GIT_DIR: the repo that the push reads is the one git uses
+GD_MAIN, GD_FEAT = os.path.join(ON_MAIN, '.git'), os.path.join(ON_FEAT, '.git')
+for c in ('git --git-dir=%s push' % GD_MAIN, 'git --git-dir %s push' % GD_MAIN, 'git --git-dir=%s --work-tree=%s push' % (GD_MAIN, ON_MAIN),
+          'git --work-tree=%s --git-dir=%s push' % (ON_MAIN, GD_MAIN), 'git -C %s --git-dir=.git push' % ON_MAIN,
+          'git -C %s --git-dir .git push origin HEAD' % ON_MAIN, 'GIT_DIR=%s git push' % GD_MAIN, 'env GIT_DIR=%s git push' % GD_MAIN,
+          'export GIT_DIR=%s; git push' % GD_MAIN, 'GIT_DIR=%s; export GIT_DIR; git push' % GD_MAIN, 'cd /tmp && git --git-dir=%s push' % GD_MAIN,
+          'git --git-dir=%s -c user.name=x push' % GD_MAIN, 'git --git-dir=%s push origin main' % GD_FEAT):
+    check('push-main denies a push by git-dir: ' + c, blocked(c, 'push-main', cwd=ON_FEAT))
+check('allowed, --work-tree does not change the repo: git --work-tree=<main repo> push in a feature repo',
+      allowed('git --work-tree=%s push' % ON_MAIN, cwd=ON_FEAT))
+for c in ('git --git-dir=%s push' % GD_FEAT, 'git --git-dir=%s --work-tree=%s status' % (GD_MAIN, ON_MAIN),
+          'git -C %s --git-dir=.git push' % ON_FEAT, 'GIT_DIR=%s git push' % GD_FEAT, 'export GIT_DIR=%s; git push' % GD_FEAT,
+          'git --git-dir=%s push origin feature-x' % GD_MAIN, 'GIT_DIR=%s git status' % GD_MAIN):
+    check('allowed, the repo git uses is on a feature branch: ' + c, allowed(c, cwd=ON_MAIN))
+
+# python and the other interpreters: the text they run is read as the command it names
+for c, a in (('python3 -c "import os; os.system(\'git push origin main\')"', 'push-main'),
+             ('python3 -c "import subprocess; subprocess.run([\'git\', \'push\', \'origin\', \'main\'])"', 'push-main'),
+             ('python3 -c \'import subprocess; subprocess.run("gh pr merge 3", shell=True)\'', 'merge'),
+             ('python3 -c "import subprocess; subprocess.check_call([\'npm\', \'publish\'])"', 'deploy'),
+             ('python -c "import subprocess; subprocess.run([\'git\', \'-C\', \'%s\', \'push\'])"' % ON_MAIN, 'push-main'),
+             ('python3.11 -c "import os; os.popen(\'prisma migrate deploy\')"', 'migrate'),
+             ('node -e "require(\'child_process\').execSync(\'npm publish\')"', 'deploy'),
+             ('node -e "require(\'child_process\').spawnSync(\'git\', [\'push\', \'origin\', \'main\'])"', 'push-main'),
+             ("ruby -e 'system(\"git push origin main\")'", 'push-main'), ("perl -e 'system(\"gh pr merge 5\")'", 'merge'),
+             ('osascript -e \'do shell script "npm publish"\'', 'deploy'),
+             ('python3 <<EOF\nimport os\nos.system("git push origin main")\nEOF', 'push-main'),
+             ("python3 - <<'EOF'\nimport subprocess\nsubprocess.run(['npm', 'publish'])\nEOF", 'deploy')):
+    check('denies the action in inline code: ' + c.replace('\n', ' / ')[:100], blocked(c, a))
+for c in ('python3 -c "import subprocess; subprocess.run([\'git\', \'status\'])"',
+          'python3 -c "import subprocess; print(subprocess.check_output([\'git\', \'log\', \'-1\']).decode())"',
+          'python3 -c "import subprocess; subprocess.run([\'ls\', \'-l\'])"', 'python3 -c "print(\'git push origin main\')"',
+          'python3 -c "import os; os.system(\'git push origin feature-x\')"', 'node -e "console.log(1)"', 'python3 -c "print(1+1)"',
+          'python3 -c "import subprocess; subprocess.run([\'git\', \'push\', \'--dry-run\', \'origin\', \'main\'])"',
+          "python3 - <<'EOF'\nprint('hello')\nEOF", 'python3 -m json.tool x.json', 'python3 tools/x.py'):
+    check('inline code that is no push to main, merge or deploy is allowed: ' + c.replace('\n', ' / ')[:100], allowed(c))
+for c in ('python3 -c "import os; os.system(\'g\' + \'it push origin main\')"', 'python3 -c "import os; os.system(chr(103) + \'it push origin main\')"',
+          'python3 -c "import os,base64; os.system(base64.b64decode(\'Z2l0IHB1c2g=\'))"', 'python3 -c "import subprocess; subprocess.run(getattr(x, \'y\'))"',
+          'python3 -c "import os; exec(\'os.sys\' + \'tem(1)\')"', 'node -e "require(\'child_process\').execSync(\'g\' + \'it push\')"',
+          'python3 -c "import os; os.system(\'\\x67it push origin main\')"'):
+    check('code that builds the command out of pieces is denied in plain words: ' + c[:90], unclear(c))
+
+# source, . and a shell script file: the file is read as commands
+SCRIPTS = os.path.join(tmp, 'scripts')
+os.makedirs(SCRIPTS)
+for name, body in (('push.sh', 'echo go\ngit push origin main\n'), ('deploy.sh', '#!/bin/sh\nnpm publish\n'), ('migrate.sh', 'prisma migrate deploy\n'),
+                   ('merge.sh', 'gh pr merge 4\n'), ('chain.sh', 'source %s/push.sh\n' % SCRIPTS), ('hello.sh', 'echo hello\nls\n'),
+                   ('comment.sh', '# then run git push origin main by hand\necho hi\n'), ('feature.sh', 'git push origin feature-x\n'),
+                   ('quoted.sh', 'echo "git push origin main"\ngit commit -m "npm publish"\n'), ('vars.sh', 'export A=1\nB=2\n')):
+    open(os.path.join(SCRIPTS, name), 'w').write(body)
+open(os.path.join(SCRIPTS, 'big.sh'), 'w').write('echo x\n' * 60000)
+for c, a in (('source %s/push.sh' % SCRIPTS, 'push-main'), ('. %s/push.sh' % SCRIPTS, 'push-main'), ('source ./push.sh', 'push-main'),
+             ('. ./deploy.sh', 'deploy'), ('source migrate.sh', 'migrate'), ('source ./merge.sh', 'merge'), ('source %s/chain.sh' % SCRIPTS, 'push-main'),
+             ('cd %s && source push.sh' % SCRIPTS, 'push-main'), ('bash push.sh', 'push-main'), ('sh ./deploy.sh', 'deploy'),
+             ('zsh %s/push.sh' % SCRIPTS, 'push-main'), ('bash -e ./push.sh', 'push-main'), ('echo a; source ./push.sh; echo b', 'push-main'),
+             ('source ./push.sh arg1', 'push-main')):
+    check('denies the action in a script file: ' + c, blocked(c, a, cwd=SCRIPTS))
+for c in ('source ./hello.sh', '. ./hello.sh', 'bash hello.sh', 'source ./comment.sh', 'source ./feature.sh', 'source ./quoted.sh',
+          'source ./vars.sh', 'bash ./hello.sh arg', 'sh -c "echo hi"'):
+    check('a script file with no such action is allowed: ' + c, allowed(c, cwd=SCRIPTS))
+for c in ('source ./nosuch.sh', '. nosuch.sh', 'source "$X"', 'source $HOME_X/a.sh', 'source <(echo x)', 'source /dev/stdin', 'source ./big.sh',
+          'bash <(echo x)', 'source %s/missing/chain.sh' % SCRIPTS):
+    check('a script that cannot be read is denied in plain words: ' + c, unclear(c, cwd=SCRIPTS))
+check('a script of the kit folder rules: a file read is not logged with its text', not any('git push origin main' in l for l in lines()
+      if l.startswith('prod') and 'source' in l))
+
+# a command name that is not text: $x, ${x}, "$x", $(...), `...`
+for c, a in (('x=git; $x push origin main', 'push-main'), ('x=git; "$x" push origin main', 'push-main'), ('x=git\n${x} push origin main', 'push-main'),
+             ('g=git; p=push; $g $p origin main', 'push-main'), ('export G=gh; $G pr merge 2', 'merge'), ('c=npm && $c publish', 'deploy'),
+             ('x=git; eval "$x push origin main"', 'push-main'), ('a=origin; b=main; git push $a $b', 'push-main'),
+             ('b=main; git push origin $b', 'push-main'), ('b=main; git push origin "${b}"', 'push-main'), ('x=main; git push origin HEAD:$x', 'push-main')):
+    check('push-main or other action by a variable that the line sets: ' + c.replace('\n', ' / '), blocked(c, a))
+for c in ('$x push origin main', '"$GIT" push origin main', '${g} push origin main', '$(echo git) push origin main', '`echo git` push origin main',
+          '$(which git) push', 'eval "$x"', 'eval $cmd', 'bash -c "$cmd"', 'sh -c "$cmd origin main"', 'for c in git; do $c push origin main; done',
+          'echo a | $x push', 'git status && $y push origin main', 'FOO=1 $x push', 'bash -c "$(echo git) push origin main"', 'xargs $x', 'sudo $x push',
+          'echo hi; ${CMD}'):
+    check('a command name that is not text is denied in plain words: ' + c, unclear(c))
+for c in ('echo $(date)', 'SHA=$(git rev-parse HEAD) && git push origin feature-x', 'FOO=$(date) git status', '$HOME/bin/tool run', '${HOME}/bin/tool run',
+          '"$PWD/scripts/run.sh" arg', '"$(git rev-parse --show-toplevel)/scripts/run.sh"', 'echo "$x push"', 'git commit -m "$x $(date)"', 'x=1; echo $x',
+          'for f in a b; do echo $f; done', 'echo `date`', 'ls $(pwd)', 'cd "$(mktemp -d)"', 'git push origin "$(git branch --show-current)"', 'echo ${x:-1}',
+          'n=3; echo $((n+1))', 'VAR=value; git status'):
+    check('allowed, no name is hidden: ' + c, allowed(c))
+
+# nesting of eval and bash -c more than 4 levels deep
+def nest(cmd, n, how='eval'):
+    for _ in range(n):
+        cmd = ('eval ' + shlex.quote(cmd)) if how == 'eval' else ('bash -c ' + shlex.quote(cmd))
+    return cmd
+
+
+for how in ('eval', 'bash -c'):
+    for n in range(1, 5):
+        check('%d nested %s: the push is read and denied' % (n, how), blocked(nest('git push origin main', n, how), 'push-main'))
+    for n in (5, 6, 8):
+        check('%d nested %s: too deep to read, denied in plain words' % (n, how), unclear(nest('git push origin main', n, how)))
+    check('3 nested %s with no action are allowed' % how, allowed(nest('echo hi', 3, how)))
+    check('5 nested %s with no action are denied in plain words too (they cannot be read)' % how, unclear(nest('echo hi', 5, how)))
+
+# --dry-run and --no-dry-run: the last one wins
+for c, a in (('git push --dry-run --no-dry-run origin main', 'push-main'), ('git push -n --no-dry-run origin main', 'push-main'),
+             ('git push --dry-run origin main --no-dry-run', 'push-main'), ('git push --no-dry-run origin main', 'push-main'),
+             ('npm publish --dry-run --no-dry-run', 'deploy'), ('npm publish --dry-run=false', 'deploy'), ('npm publish --dry-run --dry-run=false', 'deploy'),
+             ('kubectl apply -f x.yaml --dry-run=none', 'deploy'), ('terraform apply --dry-run=0', 'deploy'),
+             ('vercel --prod --dry-run --no-dry-run', 'deploy'), ('prisma migrate deploy --dry-run --no-dry-run', 'migrate'),
+             ('gh workflow run x.yml --dry-run --no-dry-run', 'deploy'), ('git push origin main --dry-run=false', 'push-main')):
+    check('denies when the last word says it is not a dry run: ' + c, blocked(c, a))
+for c in ('git push --dry-run origin main', 'git push --no-dry-run --dry-run origin main', 'git push -n origin main', 'git push -fn origin main',
+          'git push -nf origin main', 'git push --no-dry-run -n origin main', 'npm publish --dry-run', 'npm publish --no-dry-run --dry-run',
+          'npm publish --dry-run=true', 'kubectl apply -f x.yaml --dry-run=client', 'kubectl apply -f x.yaml --dry-run=server',
+          'terraform apply --dry-run', 'prisma migrate deploy --dry-run', 'git push --dry-run=true origin main'):
+    check('allowed, the last word says it is a dry run: ' + c, allowed(c))
+check('git push -fn with -u keeps being a push when n is not in the flags', blocked('git push -fu origin main', 'push-main'))
+
+# pass 1 names that hide a write behind a noun word
+for t in ('get_and_push', 'show_and_order', 'getAndPush', 'GetAndPush', 'list_and_release', 'fetch_then_comment', 'read_or_pin', 'get_and_buy',
+          'get_and_launch', 'get_and_dispatch', 'find_and_purchase', 'search_and_place', 'show_and_confirm', 'get_and_fulfill', 'query_and_invoke',
+          'lookup_order_and_commit', 'get_and_link', 'view_and_follow', 'get_and_star', 'getAndRelease', 'check_and_pull', 'status_and_push'):
+    out, _ = run(pre(tool=U + t, agent='p1', atype='supplier-specialist'))
+    check('pass 1 denies a name that hides a write: ' + t, denied(out) and reason(out).startswith('Pass 1 never writes'))
+for t in ('get_order_status', 'get_pull_request', 'list_pull_requests', 'get_push_status', 'search_orders', 'list_releases', 'get_comment',
+          'order_status', 'order_lookup', 'get_link', 'show_commit', 'get_release_notes', 'list_comments', 'get_pin', 'view_star_count',
+          'get_order_and_status', 'getOrderStatus', 'get_pull_request_comments', 'get_order_history'):
+    out, _ = run(pre(tool=U + t, agent='p1', atype='supplier-specialist'))
+    check('pass 1 allows a plain read name: ' + t, out is None)
+
+check('the unclear denials recorded no approval', not approvals_of())
 
 shutil.rmtree(tmp, ignore_errors=True)
 print('\n%d passed, %d failed' % (len(passed), len(failed)))

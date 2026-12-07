@@ -14,15 +14,39 @@ PreToolUse denies these actions (never "ask": the kit's Bypass hook approves ask
              MCP tool whose name ends in merge_pull_request, mergePullRequest, pull_request_merge or enable_auto_merge
   deploy     DEPLOY below (gh workflow run, a gh api workflow dispatches call, vercel --prod, fly deploy, npm publish, terraform apply, ...)
   migrate    MIGRATE below (prisma migrate deploy, rails db:migrate, alembic upgrade, ...)
-A command with --dry-run is let through. Commands are split with shell_commands.py (quote-aware, same prefixes),
+A command with --dry-run is let through when the last of --dry-run and --no-dry-run says so. Commands are split with shell_commands.py (quote-aware, same prefixes),
 so a commit message that names `git push origin main` is not a push. The body of a heredoc is data, except when a
 shell reads it (`bash <<EOF`); the commands on the line that opens it are checked. `eval` and shell keywords (if, then, do)
 are looked through. So are `npx`, `bundle exec`, `pnpm dlx` and the like, and `xargs [options] <command>`: the input of
 xargs can name any branch, so `xargs git push` is read as `git push --all`.
 A git alias for push is followed: `git -c alias.p=push p ...`, an alias in git's config (looked up with `git config
 --get alias.<name>` for a name that is no git command, in the folder of the command), an alias that the same command line
-sets (`git config alias.p push && git p ...`) and a shell alias that runs git (`!git push ...`). A script file that
-pushes is not read.
+sets (`git config alias.p push && git p ...`) and a shell alias that runs git (`!git push ...`).
+
+Forms that hide a command in its text (I29), and what the guard does with each:
+  cd, pushd, popd   followed (with a stack). A folder that the line does not tell (cd "$X", cd -) cannot be read: a push that
+                    takes its branch from it is denied in plain words (no request file, no approve word).
+  --git-dir, GIT_DIR  the repo the push is read in is the one git-dir names (--work-tree alone does not change it).
+  $x push, $(echo git) push, `echo git` push, eval "$x"   variables the line sets are put in (`x=git; $x push`); a command name
+                    that is still a variable or a substitution is denied in plain words.
+  eval and bash -c nested 5 or more levels   shell_commands.py reads 4; deeper is denied in plain words.
+  source f, . f, bash f, ./f.sh   the file (up to 200 KB, comment lines left out, 3 deep) is read as commands. A file that cannot
+                    be opened is denied in plain words (not ./f.sh, which fails by itself when it is missing). A name that
+                    the guard cannot read inside such a file is not held against the command (source nvm.sh works).
+  python -c, node -e, ruby -e, perl -e, php -r, osascript -e, lua -e, and the same by heredoc or `<<<`: when the code can run
+                    a command (os.system, subprocess, execSync, system, ...), each string in it, each list of strings joined
+                    and strings in a row are read as a command. Code that builds the command out of pieces ('g' + 'it', chr,
+                    base64, f-strings) cannot be read: it is denied in plain words.
+  --dry-run --no-dry-run   the last one wins.
+A script in another language (`python3 x.py`), code piped in with `|`, and a branch that is a variable it cannot resolve are
+not read: the guard stops mistakes and the usual ways round it, not an agent that hides a command in a language it cannot read.
+
+No tool call may write the approvals (I30). They are in prod-approvals.json (APPROVALS), not state.json, and only this hook writes
+that file. A Write, Edit, MultiEdit, NotebookEdit or MCP write tool call whose path is state.json, prod-approvals.json (and their
+.lock and .tmp files) or a request file, and a Bash command that writes one (a redirect, tee, cp, mv, rm, sed -i, dd, curl -o,
+python -c ... and the like; cat, jq, grep, git and the other readers are fine), is denied in plain words. So is
+`install-hooks.py --prod|--orchestrator|--remove`: the switches are the person's. A forged approval in state.json counts for
+nothing.
 
 UserPromptSubmit: a prompt that is exactly `approve <action>` (push-main, merge, deploy, migrate, pass2) records
 the approval for the session. It covers one denied action within 10 minutes (APPROVAL_SECONDS); using it removes
@@ -57,11 +81,12 @@ and the like), so it stays on whenever the Orchestrator is on, with the Producti
 
 A denial also saves `prod_wait` on the session in state.json; effort-hook.py --track shows it under "Waiting on
 you" as "Approval needed: <action>" while the session is not being watched. Approving clears it.
-Everything is kept per session in state.json under "approvals" and "pass2_agent", under the shared lock.
+Everything is kept per session in prod-approvals.json under "approvals", "approval_for", "classic" and "pass2_agent", under its
+own lock (the prod_wait mark for the Waiting on you list stays in state.json).
 Any error is logged (lines start `prod`) and the call is let through. STTARK_KIT_DIR and STTARK_KIT_LOG point it
 at a test folder; STTARK_PROD_NOW sets the clock (tests use it).
 """
-import fcntl, hashlib, importlib.util, json, os, re, shlex, subprocess, sys, time
+import collections, fcntl, hashlib, importlib.util, json, os, re, shlex, subprocess, sys, time
 from contextlib import contextmanager
 
 DIR = os.environ.get('STTARK_KIT_DIR') or os.path.expanduser('~/Library/Application Support/SttarkClaudeKit')
@@ -69,6 +94,7 @@ STATE = os.path.join(DIR, 'state.json')
 LOG = os.environ.get('STTARK_KIT_LOG') or os.path.expanduser('~/Library/Logs/sttark-claude-kit.log')
 
 PRODDIR = os.path.join(DIR, 'orchestrator', 'state', 'prod')   # the request files (and their summaries)
+APPROVALS = os.path.join(DIR, 'prod-approvals.json')   # the approvals, pass 2 and the classic marks: only this hook writes it
 
 APPROVAL_SECONDS = 600
 KEEP = 86400
@@ -125,11 +151,15 @@ STRONG = {'create', 'update', 'delete', 'remove', 'send', 'post', 'reply', 'forw
           'revoke', 'transfer', 'toggle', 'enable', 'disable', 'increment', 'decrement', 'adjust', 'restock',
           'append', 'upsert', 'copy', 'duplicate', 'modify', 'clear', 'fork', 'mark', 'label', 'unlabel', 'attach',
           'detach', 'lock', 'unlock', 'subscribe', 'unsubscribe', 'invite', 'share', 'accept', 'decline',
-          'resolve', 'schedule', 'book', 'reserve', 'propose', 'run', 'ship', 'checkin', 'checkout'}
-# Words that are often nouns (get_order_status, get_pull_request). They never deny a name that has a READS word; a
-# name with no READS word is denied anyway. Listed so the choice is visible.
+          'resolve', 'schedule', 'book', 'reserve', 'propose', 'run', 'ship', 'checkin', 'checkout', 'buy', 'purchase',
+          'place', 'confirm', 'finalize', 'fulfill', 'launch', 'dispatch', 'invoke'}
+# Words that are often nouns (get_order_status, get_pull_request). They never deny a name that has a READS word, unless
+# one follows and/then/or (JOIN_WORDS): get_and_push does. A name with no READS word is denied anyway. Listed so the
+# choice is visible.
 AMBIGUOUS = {'order', 'pull', 'push', 'comment', 'link', 'unlink', 'pin', 'unpin', 'star', 'follow', 'unfollow',
              'release', 'commit'}
+# A noun word after one of these is a verb: get_and_push, show_and_order, fetch_then_comment.
+JOIN_WORDS = {'and', 'then', 'or', 'plus', 'also'}
 READS = {'get', 'list', 'search', 'read', 'query', 'fetch', 'find', 'show', 'view', 'status', 'whoami', 'schema',
          'report', 'history', 'preview', 'estimate', 'count', 'check', 'describe', 'lookup', 'ask', 'browse', 'info',
          'diff', 'quote', 'download', 'validate', 'calculate', 'summarize', 'compare', 'analyze'}
@@ -198,6 +228,27 @@ def state():
         os.replace(tmp, STATE)
 
 
+@contextmanager
+def store():
+    """The approvals file (approvals, approval_for, classic and pass2_agent), under its own lock. It is not state.json: a
+    session's tools may not write it (tool_scan denies them), so an approval comes only from the person's typed message.
+    The file is private to the user."""
+    os.makedirs(DIR, exist_ok=True)
+    with open(APPROVALS + '.lock', 'w') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        try:
+            s = json.load(open(APPROVALS))
+        except (OSError, ValueError):
+            s = {}
+        if not isinstance(s, dict):
+            s = {}
+        yield s
+        tmp = APPROVALS + '.tmp'
+        with os.fdopen(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), 'w') as f:
+            json.dump(s, f, indent=1)
+        os.replace(tmp, APPROVALS)
+
+
 def switch_on():
     """The Orchestrator switch. The hook does nothing while it is off."""
     try:
@@ -223,6 +274,41 @@ def words_of(part):
         return shlex.split(SC.strip_prefix(part))
     except ValueError:
         return SC.strip_prefix(part).split()
+
+
+UNKNOWN = '<unknown folder>'   # a folder that the command line does not tell: cd "$X", cd -, git -C "$X"
+GLOB = '*?['
+
+
+def dir_unknown(p):
+    """True for a folder name that the command line does not tell: a variable or a substitution that the line did not set,
+    a glob, `-` (the last folder) or `~user`."""
+    return (p == UNKNOWN or p == '-' or any(c in p for c in '$`' + GLOB)
+            or (p.startswith('~') and p != '~' and not p.startswith('~/')))
+
+
+def join_dir(base, rel):
+    """The folder (or file) that `rel` names for a command that runs in `base`. UNKNOWN when either one cannot be told. A
+    base of None says `rel` is meant to be joined later, so a relative `rel` stays as it is."""
+    if dir_unknown(rel):
+        return UNKNOWN
+    rel = os.path.expanduser(rel)
+    if os.path.isabs(rel) or base is None:
+        return rel
+    return UNKNOWN if dir_unknown(base) else os.path.join(base, rel)
+
+
+VAR_RE = re.compile(r'\$\{(\w+)\}|\$(\w+)')
+
+
+def subst(word, env):
+    """The word with the variables that the command line set (`x=git; $x push`) and $HOME put in. A variable that is
+    not known stays as it is."""
+    def one(m):
+        name = m.group(1) or m.group(2)
+        value = env.get(name)
+        return m.group(0) if value is None else value
+    return VAR_RE.sub(one, word) if '$' in word else word
 
 
 def unwrap(words):
@@ -276,25 +362,39 @@ def current_branch(cwd):
         return ''
 
 
-def git_split(words, folder=None, aliases=None, depth=0):
+def branch_of(cwd):
+    """The branch checked out in cwd, '' when there is none, None when the folder is not known."""
+    return None if dir_unknown(cwd or '') else current_branch(cwd)
+
+
+def git_split(words, folder=None, aliases=None, depth=0, gitdir=None):
     """(folder given with -C or None, subcommand, the words after it) for a git command line. A subcommand that is an
     alias gives the command it stands for. The aliases come from `-c alias.x=...` in the line, from `aliases` (set earlier
     in the same Bash command line, see line_aliases) and, for a name that is no git command, from git's config in `folder`
-    (with no folder, git's config is not read). A shell alias that runs git (`!git push ...`) gives that git command."""
-    i, cwd, known = 1, None, dict(aliases or {})
+    (with no folder, git's config is not read). A shell alias that runs git (`!git push ...`) gives that git command. The
+    folder is the one git works in: `-C` folders added up, and when `--git-dir` (or GIT_DIR, the `gitdir` argument) names the
+    repo, that repo's folder. `--work-tree` does not change the repo, so it is skipped."""
+    i, cwd, known, gd = 1, None, dict(aliases or {}), gitdir
     while i < len(words):
         w = words[i]
         if w in GIT_VALUE and i + 1 < len(words):
             if w == '-C':
-                cwd = words[i + 1] if cwd is None else os.path.join(cwd, words[i + 1])
+                cwd = join_dir(cwd, words[i + 1])
+            elif w == '--git-dir':
+                gd = words[i + 1]
             elif w == '-c':
                 name, eq, value = words[i + 1].partition('=')
                 if eq and name.lower().startswith('alias.'):
                     known[name[6:].lower()] = value
             i += 2
+        elif w.startswith('--git-dir='):
+            gd, i = w[len('--git-dir='):], i + 1
         elif w.startswith('-'):
             i += 1
         else:
+            if gd:   # the repo is the one git-dir names: its work tree's folder, or the folder of a bare repo
+                base = join_dir(cwd, gd)
+                cwd = base if base == UNKNOWN else (os.path.dirname(base) or '.') if os.path.basename(base.rstrip('/')) == '.git' else base
             return follow_alias(cwd, w, words[i + 1:], known, folder, depth)
     return cwd, '', []
 
@@ -305,15 +405,15 @@ def follow_alias(cwd, sub, args, known, folder, depth):
         if not sub or sub.lower() in GIT_BUILTINS:
             break
         value = known.get(sub.lower())
-        if value is None and folder is not None:
-            value = git_out(os.path.join(folder, cwd) if cwd else folder, 'config', '--get', 'alias.' + sub)
+        if value is None and folder is not None and not dir_unknown(folder) and not dir_unknown(cwd or ''):
+            value = git_out(join_dir(folder, cwd) if cwd else folder, 'config', '--get', 'alias.' + sub)
         if not value:
             break
         if value.startswith('!'):   # a shell alias: its command, with the words after it
             nested = words_of(value[1:]) + args
             if depth < 3 and nested and os.path.basename(nested[0]) == 'git':
                 ncwd, sub, args = git_split(nested, folder, known, depth + 1)
-                return (os.path.join(cwd, ncwd) if cwd and ncwd else ncwd or cwd), sub, args
+                return (join_dir(cwd, ncwd) if cwd and ncwd else ncwd or cwd), sub, args
             return cwd, '', []
         try:
             words = shlex.split(value)
@@ -329,6 +429,31 @@ def fed_args(args):
     """The words after `git push` when xargs hands it more words from its input: they can name any branch, so the guard
     reads the push as `git push --all`."""
     return args + ['--all']
+
+
+def dry_run(words, short=False, values=()):
+    """True when the last of --dry-run and --no-dry-run in the words says a dry run (`--dry-run=false`, `=0`, `=no`, `=off`
+    and `=none` say it is not one). With short, `-n` is --dry-run too, alone or in a group such as `-fn` (a group stops at
+    `o`, which takes a value). The value of an option in `values` is not an option."""
+    dry, skip = False, False
+    for w in words:
+        if skip:
+            skip = False
+        elif w in values:
+            skip = True
+        elif w == '--dry-run':
+            dry = True
+        elif w == '--no-dry-run':
+            dry = False
+        elif w.startswith('--dry-run='):
+            dry = w.split('=', 1)[1].lower() not in ('false', '0', 'no', 'off', 'none')
+        elif short and re.match(r'^-[A-Za-z]+$', w):
+            for ch in w[1:]:
+                if ch == 'o':
+                    break
+                if ch == 'n':
+                    dry = True
+    return dry
 
 
 def push_args(args):
@@ -353,17 +478,25 @@ def push_args(args):
     return repo, pos
 
 
-def push_actions(args, cwd):
-    """The actions of one `git push`: {'push-main'} and/or {'deploy'}."""
-    if has_flag(args, ('--dry-run', '-n')):
+def push_actions(args, cwd, scan=None):
+    """The actions of one `git push`: {'push-main'} and/or {'deploy'}. A push that depends on the branch checked out in a
+    folder that the command line does not tell (`cd "$X" && git push`) cannot be read: scan, when given, is told."""
+    if dry_run(args, True, PUSH_VALUE):
         return set()
     if has_flag(args, ('--all', '--mirror')):
         return {'push-main'}
     repo, pos = push_args(args)
     if repo and repo.lower() == 'heroku':
         return {'deploy'}
+
+    def branch():
+        b = branch_of(cwd)
+        if b is None and scan is not None:
+            scan.cannot('a `git push` that takes its branch from a folder that the command does not tell',
+                        'name the folder and the branch: `git -C <path> push origin <branch>`, with the path written out')
+        return b or ''
     if not pos:
-        return {'push-main'} if current_branch(cwd) in PROTECTED else set()
+        return {'push-main'} if branch() in PROTECTED else set()
     for ref in pos:
         ref = ref.lstrip('+')
         dst = ref.split(':', 1)[1] if ':' in ref else ref
@@ -371,7 +504,7 @@ def push_actions(args, cwd):
             dst = ref.split(':', 1)[0]   # `main:` has no target of its own
         dst = dst[len('refs/heads/'):] if dst.startswith('refs/heads/') else dst
         if dst == 'HEAD' or (':' not in ref and ref == 'HEAD'):
-            dst = current_branch(cwd)
+            dst = branch()
         if dst in PROTECTED:
             return {'push-main'}
     return set()
@@ -402,7 +535,7 @@ def push_plan(args, cwd, protected=False):
     folder = cwd or os.getcwd()
     top = git_out(folder, 'rev-parse', '--show-toplevel')
     plan = {'repo': os.path.realpath(top) if top else folder, 'remote': '', 'refs': []}
-    if has_flag(args, ('--dry-run', '-n')):
+    if dry_run(args, True, PUSH_VALUE):
         return plan
     remote, pos = push_args(args)
     branch = current_branch(folder)
@@ -546,27 +679,275 @@ def gh_view(t):
     return v if isinstance(v, dict) else None
 
 
-def part_actions(part, cwd, aliases=None):
-    words, fed = unwrap(words_of(part))
-    if not words:
-        return set()
-    prog = os.path.basename(words[0])
-    if prog == 'git':
-        gcwd, sub, args = git_split(words, cwd, aliases)
-        if sub == 'push':
-            return push_actions(fed_args(args) if fed else args, os.path.join(cwd, gcwd) if gcwd else cwd)
-        return set()
-    if has_flag(words, ('--dry-run',)):
-        return set()
-    if prog == 'gh':
-        return gh_actions(words)
+class Scan:
+    """What the guard finds in a Bash command line: the actions it takes, the pushes and merges (for the request files and
+    the secret scan), the forms it cannot read (`unclear`) and the writes to a file that no session tool may write."""
+
+    def __init__(self):
+        self.actions, self.pushes, self.merges, self.unclear, self.writes = set(), [], [], [], []
+
+    def cannot(self, what, how):
+        if (what, how) not in self.unclear:
+            self.unclear.append((what, how))
+
+    def absorb(self, other):
+        """What a text inside this one (a script file, the code of python -c) adds. What that text does not make clear is
+        not held against the command: an unreadable name in a file such as nvm.sh is not a reason to deny `source nvm.sh`."""
+        self.actions |= other.actions
+        self.pushes += other.pushes
+        self.merges += other.merges
+        self.writes += other.writes
+
+
+Step = collections.namedtuple('Step', 'part words here gitdir env')
+ASSIGN_RE = re.compile(r'^([A-Za-z_]\w*)\+?=(.*)$', re.S)
+DECLARE = ('export', 'declare', 'local', 'readonly', 'typeset')
+CD_PROGS = ('cd', 'pushd', 'popd')
+
+
+def raw_words(part):
+    try:
+        return shlex.split(part)
+    except ValueError:
+        return part.split()
+
+
+def assignments(raw):
+    """[(name, value)] when the command is only assignments (`x=git`, `export A=1 B=2`), else None."""
+    toks = raw
+    if toks and toks[0] in DECLARE:
+        toks = [t for t in toks[1:] if not t.startswith('-')]
+    found = [ASSIGN_RE.match(t) for t in toks]
+    return [m.groups() for m in found] if toks and all(found) else None
+
+
+def prefix_env(raw):
+    """The NAME=value words in front of the command (`GIT_DIR=x git push`, `env GIT_DIR=x git push`) as a dict."""
+    out = {}
+    for t in raw:
+        m = ASSIGN_RE.match(t)
+        if m:
+            out[m.group(1)] = m.group(2)
+        elif t not in ('env', 'command', 'nohup', 'time', 'exec', 'sudo') and not t.startswith('-'):
+            break
+    return out
+
+
+def change_dir(prog, words, here, stack):
+    """The folder after `cd`, `pushd` or `popd`. pushd and popd keep a stack."""
+    args = [w for w in words[1:] if not re.match(r'^\d*[<>&]', w)]
+    if prog == 'popd':
+        return stack.pop() if stack else here
+    if prog == 'pushd':
+        if '-n' in args:
+            return here   # only the stack changes
+        arg = next((a for a in args if a == '-' or not a.startswith('-')), None)
+        if arg is None or re.match(r'^[+-]\d+$', arg):
+            return UNKNOWN   # a swap or a rotation of the stack
+        stack.append(here)
+        return join_dir(here, arg)
+    arg = next((a for a in args if a == '-' or not a.startswith('-')), None)
+    return os.path.expanduser('~') if arg is None else join_dir(here, arg)
+
+
+def walk(cmd, cwd, note=None):
+    """A Step (part, words, here, gitdir, env) for each command in a Bash command line. words are the words of the command
+    with its prefixes taken off and the variables that the line set put in; here is the folder the command runs in (a `cd`,
+    `pushd` or `popd` before it is followed; UNKNOWN when it does not tell the folder); gitdir is the GIT_DIR that the
+    command or the line sets; env is the variables the line set (None for one it set from something it cannot read)."""
+    here = cwd or os.getcwd()
+    stack, env = [], {'HOME': os.path.expanduser('~')}
+    for part in SC.commands(cmd, note or log):
+        raw = raw_words(part)
+        found = assignments(raw)
+        if found:
+            for name, value in found:
+                value = subst(value, env)
+                env[name] = None if any(c in value for c in '$`' + GLOB) else value
+            continue
+        own = prefix_env(raw)
+        words = [subst(w, env) for w in raw_words(SC.strip_prefix(part))]
+        if not words:
+            continue
+        prog = os.path.basename(words[0])
+        if prog in CD_PROGS:
+            here = change_dir(prog, words, here, stack)
+            continue
+        yield Step(part, words, here, subst(own['GIT_DIR'], env) if own.get('GIT_DIR') else env.get('GIT_DIR'), env)
+
+
+def inner_texts(seg):
+    """The texts that a command runs as commands of their own: `eval <text>`, `bash -c <text>`, `bash <<< <text>`, and $( ) or
+    backticks inside double quotes. The same ones shell_commands.py reads."""
+    out = [m.group(1) or m.group(2) for m in SC.NESTED_RE.finditer(seg)]
+    try:
+        words = shlex.split(SC.spaced(SC.strip_prefix(seg)))
+    except ValueError:
+        return out
+    if words and os.path.basename(words[0]) == 'eval' and len(words) > 1:
+        out.append(' '.join(words[1:]))
+    if words and os.path.basename(words[0]) in SC.SHELLS:
+        if '<<<' in words[1:-1]:
+            out.append(words[words.index('<<<') + 1])
+        for k, w in enumerate(words[1:-1], 1):
+            if re.match(r'^-\w*c$', w):
+                out.append(words[k + 1])
+                break
+    return out
+
+
+def nested_texts(text, depth=0):
+    """(text, depth) for the text and each text nested in it. shell_commands.py reads 4 levels down; a text at level 5 and
+    below is not read, so it is returned with its depth for the caller to hold."""
+    yield text, depth
+    if depth > 4:
+        return
+    for seg in SC.commands(text, None, 4):   # the segments of this text alone: from depth 4 on it reads no nested text
+        for inner in inner_texts(seg):
+            if inner.strip():
+                yield from nested_texts(inner, depth + 1)
+
+
+def backtick_name(text):
+    """True when a backtick substitution is the first word of a command: `` `echo git` push ``. shell_commands.py cuts the line
+    at the backticks, so what follows the substitution would be read as the command."""
+    quote, start, i = None, True, 0
+    while i < len(text):
+        c = text[i]
+        if quote:
+            if c == '\\' and quote == '"':
+                i += 1
+            elif c == quote:
+                quote = None
+        elif c == '\\':
+            i += 1
+        elif c in '\'"':
+            quote, start = c, False
+        elif c in ';|&\n(':
+            start = True
+        elif c == '`' and start:
+            return True
+        elif not c.isspace():
+            start = False
+        i += 1
+    return False
+
+
+INTERP_FLAGS = {'python': r'^-\w*c$', 'node': r'^(-\w*[ep]|--eval|--print)$', 'ruby': r'^-\w*e$', 'perl': r'^-\w*[eE]$',
+                'php': r'^-r$', 'osascript': r'^-e$', 'lua': r'^-e$'}
+OPAQUE = set(INTERP_FLAGS) | {'awk', 'gawk', 'mawk', 'nawk', 'deno', 'bun', 'sqlite3', 'psql', 'expect', 'tclsh', 'swift'}
+RUNNER_RE = re.compile(r'system|popen|spawn|subprocess|Popen|exec|check_output|check_call|shell_exec|passthru|proc_open|'
+                       r'child_process|Open3|do shell script|\bqx\b|%x|getoutput')
+PIECES_RE = re.compile(r'''['"]\s*\+|\+\s*['"]|\bchr\s*\(|fromCharCode|b64|base64|atob|btoa|Buffer\.from|unhexlify|codecs|'''
+                       r'''getattr|__import__|\beval\s*\(|\bexec\s*\(|\bcompile\s*\(|\\x[0-9a-fA-F]{2}|\\u[0-9a-fA-F]{4}|'''
+                       r'''\\[0-7]{3}|\bf['"]|\.format\s*\(|\$\{|['"]\s*%\s*[\w(\[]''')
+LITERAL_RE = re.compile(r"'((?:[^'\\]|\\.)*)'" + r'|"((?:[^"\\]|\\.)*)"')
+LIST_RE = re.compile(r'\[([^\[\]]*)\]')
+MAX_SCRIPT = 200000   # bytes of a script file that the guard reads
+SCRIPT_DEPTH = 3
+PLAIN_CODE = 'write the git, gh or deploy command out in the Bash command itself, not inside python, node or another language'
+
+
+def interp(prog):
+    base = re.sub(r'[\d.]+$', '', prog)
+    return base if base in INTERP_FLAGS else None
+
+
+def inline_codes(prog, words):
+    """The program texts that an interpreter is given on the command line (python -c, node -e, ruby -e, perl -e, ...)."""
+    kind, out = interp(prog), []
+    for k, w in enumerate(words[1:-1], 1):
+        if re.match(INTERP_FLAGS[kind], w):
+            out.append(words[k + 1])
+    if kind == 'python':   # `-c"code"` has no space
+        out += [w[2:] for w in words[1:] if w.startswith('-c') and len(w) > 2 and not w.startswith('--')]
+    return out
+
+
+def code_scan(code, kind, here, scan, depth, seen):
+    """The commands in the text of a program that an interpreter runs. When the code can run a command (os.system,
+    subprocess, execSync, system, ...), each string in it, each list of strings joined and all the strings in a row are read as
+    a command. Code that builds the command out of pieces (a + b, chr, base64, f-strings) cannot be read: it is denied. Code
+    that runs no command is not read."""
+    if not (RUNNER_RE.search(code) or (kind in ('ruby', 'perl') and '`' in code)):
+        return
+    if PIECES_RE.search(code):
+        scan.cannot('code that builds a command out of pieces and runs it', PLAIN_CODE)
+    lits = [(m.group(1) if m.group(1) is not None else m.group(2)) for m in LITERAL_RE.finditer(code)]
+    cands = list(lits)
+    for m in LIST_RE.finditer(code):
+        cands.append(' '.join((a if a is not None else b) for a, b in LITERAL_RE.findall(m.group(1))))
+    cands += [' '.join(lits[i:i + 12]) for i in range(min(len(lits), 30))]   # strings in a row: spawnSync('git', ['push', ...])
+    sub = Scan()
+    for c in cands[:80]:
+        if c.strip():
+            analyze(c, here, sub, None, depth + 1, seen)
+    scan.absorb(sub)
+
+
+def read_script(path):
+    """The text of a script file (comment lines taken out), or None when it cannot be read: not a file, too big, no access."""
+    try:
+        if not os.path.isfile(path):
+            return None
+        with open(path, 'rb') as f:
+            raw = f.read(MAX_SCRIPT + 1)
+    except OSError:
+        return None
+    if len(raw) > MAX_SCRIPT:
+        return None
+    return '\n'.join(l for l in raw.decode('utf-8', 'replace').splitlines() if not l.lstrip().startswith('#'))
+
+
+def script_arg(prog, words):
+    """The file that a shell is told to run: `source f`, `. f`, `bash [options] f`. None when there is none. '<' says that the
+    script comes from somewhere else (`bash <(...)`, `source <(...)`)."""
+    rest = words[1:]
+    if prog in ('source', '.'):
+        return next((w for w in rest if not w.startswith('-')), None)
+    if prog in SC.SHELLS:
+        i = 0
+        while i < len(rest):
+            w = rest[i]
+            if w in ('-o', '+o', '-O', '+O') or w == '--rcfile' or w == '--init-file':
+                i += 2
+            elif re.match(r'^[-+]\w*c\w*$', w) or w == '-s':
+                return None   # -c is read by shell_commands.py; -s reads the commands from the input
+            elif w.startswith(('-', '+')):
+                i += 1
+            elif w.startswith('<<'):
+                return None   # a heredoc or a here-string: shell_commands.py reads it
+            elif w == '<':
+                return rest[i + 1] if i + 1 < len(rest) else '<'   # bash < file; `bash <(...)` is cut at the (, and has no file
+            elif w.startswith('<'):
+                return '<'
+            else:
+                return w
+    return None
+
+
+def script_scan(prog, name, words, here, scan, depth, seen, strict):
+    path = join_dir(here, name) if name != '<' else UNKNOWN
+    text = None if path == UNKNOWN else read_script(path)
+    if text is None:
+        if strict:
+            scan.cannot('a script file that the guard cannot open (%s)' % name[:50],
+                        'run what the script does as commands in the Bash call, written out in plain form, one by one')
+        return
+    if depth >= SCRIPT_DEPTH or path in seen:
+        return
+    sub = Scan()
+    analyze(text, here, sub, None, depth + 1, seen + (path,))
+    scan.absorb(sub)
+
+
+def deploy_migrate(prog, words, scan):
     pos = positionals(words)
-    out = set()
     for p, subs, flags in DEPLOY:
         if prog == p and starts_with_subs(pos, subs) and (not flags or has_flag(words, flags)):
-            out.add('deploy')
+            scan.actions.add('deploy')
     if prog in DEPLOY_ANY and 'deploy' in pos:
-        out.add('deploy')
+        scan.actions.add('deploy')
     for progs, starts, needs_run in SCRIPTS:
         if prog in progs:
             if needs_run is None:
@@ -574,23 +955,241 @@ def part_actions(part, cwd, aliases=None):
             else:
                 names = pos[1:] if needs_run and pos[:1] == ['run'] else ([] if needs_run else pos)
             if any(n.lower().startswith(starts) for n in names):
-                out.add('deploy')
+                scan.actions.add('deploy')
     for p, subs in MIGRATE:
         if prog == p and starts_with_subs(pos, subs):
-            out.add('migrate')
-    return out
+            scan.actions.add('migrate')
 
 
-def iter_parts(cmd, cwd, note=None):
-    """(command part, the folder it runs in) for each command in a Bash command line; a `cd` before it is followed."""
-    here = cwd or os.getcwd()
-    for part in SC.commands(cmd, note or log):
-        words = words_of(part)
-        if words and words[0] == 'cd' and len(words) > 1:
-            here = os.path.join(here, os.path.expanduser(words[1]))
+def scan_step(step, aliases, scan, depth, seen):
+    """Adds what one command of a Bash command line does to scan."""
+    words, fed = unwrap(step.words)
+    if not words:
+        return
+    prog = os.path.basename(words[0])
+    if '$' in prog or '`' in prog:   # a variable the line did not set, or a substitution, is the name of the command
+        scan.cannot('a command whose name is a variable or a substitution (%s)' % words[0][:40],
+                    'write the command name out: `git push origin <branch>`, not `$x push origin <branch>`')
+        return
+    step_writes(step, words, scan)
+    if prog == 'git':
+        gcwd, sub, args = git_split(words, step.here, aliases, 0, step.gitdir)
+        folder = join_dir(step.here, gcwd) if gcwd else step.here
+        if sub == 'push':
+            args = fed_args(args) if fed else args
+            scan.pushes.append((folder, args))
+            scan.actions |= push_actions(args, folder, scan)
+        return
+    if prog in ('source', '.') or prog in SC.SHELLS:
+        name = script_arg(prog, words)
+        if name:
+            script_scan(prog, name, words, step.here, scan, depth, seen, True)
+    elif prog.endswith(('.sh', '.bash', '.zsh')) and '/' in words[0]:   # ./push.sh: read when it can be, no deny when it cannot
+        script_scan(prog, words[0], words, step.here, scan, depth, seen, False)
+    if interp(prog):
+        for code in inline_codes(prog, words):
+            code_scan(code, interp(prog), step.here, scan, depth, seen)
+    if dry_run(words):
+        return
+    if prog == 'gh':
+        acts = gh_actions(words)
+        if 'merge' in acts:
+            scan.merges.append((words, step.here))
+        scan.actions |= acts
+        return
+    deploy_migrate(prog, words, scan)
+
+
+def interpreter_inputs(cmd, cwd, scan, depth, seen):
+    """The text that a heredoc or a here-string gives to python, node and the like (`python3 <<EOF`, `node <<< "..."`)."""
+    if '<<' not in cmd:
+        return
+    _, bodies = SC.heredocs(cmd) if '<<' in cmd else (cmd, [])
+    for head, body in bodies:
+        for part in SC.commands(head, None, 4):
+            words = raw_words(SC.strip_prefix(part))
+            if words and interp(os.path.basename(words[0])):
+                code_scan(body, interp(os.path.basename(words[0])), cwd or os.getcwd(), scan, depth, seen)
+    for part in SC.commands(cmd, None, 4):
+        words = raw_words(SC.spaced(SC.strip_prefix(part)))
+        if words and interp(os.path.basename(words[0])) and '<<<' in words[1:-1]:
+            code_scan(words[words.index('<<<') + 1], interp(os.path.basename(words[0])), cwd or os.getcwd(), scan, depth, seen)
+
+
+def analyze(cmd, cwd, scan, note=None, depth=0, seen=()):
+    """Adds what a Bash command line (or a text read from inside it) does to scan. At the top (depth 0) it also holds the forms
+    that cannot be read: eval and shell -c nested 5 levels deep, a backtick substitution as the name of a command."""
+    if not isinstance(cmd, str) or not cmd.strip():
+        return
+    if depth == 0:
+        cmd = cmd.replace('>|', '>')   # shell_commands.py cuts the line at |, so `> file` and `>| file` must read the same
+        for text, d in nested_texts(cmd):
+            if d > 4:
+                scan.cannot('commands nested more than 4 levels deep (eval or bash -c inside eval or bash -c)',
+                            'write the command out in plain form, with no nesting')
+                break
+            if backtick_name(text):
+                scan.cannot('a backtick substitution as the name of a command', 'write the command name out, with no backticks')
+                break
+    aliases = line_aliases(cmd, cwd, note)
+    opaque, homes = False, set()
+    for step in walk(cmd, cwd, note):
+        scan_step(step, aliases, scan, depth, seen)
+        inner = unwrap(step.words)[0]
+        w0 = os.path.basename(inner[0]) if inner else ''
+        opaque = opaque or w0 in OPAQUE or bool(interp(w0))
+        homes.add(step.here)
+    interpreter_inputs(cmd, cwd, scan, depth, seen)
+    if opaque and mentions_protected(cmd, homes):
+        scan.writes.append('a program that can write a file (python, node, awk and the like) and names the state file or the approvals file')
+
+
+# ---- the files that no session tool may write ----
+
+PROTECTED_NAMES = {'state.json' + suf for suf in ('', '.lock', '.tmp')} | {'prod-approvals.json' + suf for suf in ('', '.lock', '.tmp')}
+MENTION = ('state.json', 'prod-approvals', 'state/prod')
+READONLY = {'cat', 'head', 'tail', 'less', 'more', 'grep', 'egrep', 'fgrep', 'rg', 'ls', 'wc', 'stat', 'file', 'jq', 'nl', 'diff',
+            'cmp', 'test', '[', 'echo', 'printf', 'git', 'gh', 'sort', 'uniq', 'cut', 'tr', 'basename', 'dirname', 'realpath',
+            'readlink', 'date', 'pwd', 'which', 'type', 'true', 'false', 'sleep', 'xxd', 'od', 'hexdump', 'shasum', 'md5',
+            'md5sum', 'tree', 'du', 'df', 'ps', 'export', 'unset', 'set', 'exit', 'return', 'wait', 'open', 'sed', 'find'}
+DEST_ONLY = {'cp', 'install', 'rsync', 'scp', 'ln'}
+SWITCH_FLAGS = ('--prod', '--orchestrator', '--remove')
+
+
+def is_protected(full):
+    """True for the kit's state.json (and its .lock and .tmp), the approvals file and the request files, after symlinks."""
+    try:
+        rp, kit = os.path.realpath(full), os.path.realpath(DIR)
+    except (OSError, ValueError):
+        return False
+    prod = os.path.realpath(PRODDIR)
+    return ((os.path.basename(rp) in PROTECTED_NAMES and os.path.dirname(rp) == kit) or rp == prod or rp.startswith(prod + os.sep))
+
+
+def path_hit(p, here):
+    """True when the path (a word of a command, a redirect target) is, or may be, a protected file. A name that is not known
+    (a variable that the line did not set, a glob) counts when its last part is a protected file name."""
+    p = p.strip()
+    if not p:
+        return False
+    last = p.rstrip('/').rsplit('/', 1)[-1]
+    full = join_dir(here, p)
+    if full == UNKNOWN:
+        return last in PROTECTED_NAMES or last.strip('"\'') in PROTECTED_NAMES
+    return is_protected(full)
+
+
+def punct_words(part):
+    try:
+        lex = shlex.shlex(part, posix=True, punctuation_chars='<>|&;()')
+        lex.whitespace_split = True
+        return list(lex)
+    except ValueError:
+        return part.split()
+
+
+def split_redirects(toks):
+    """(the words, the files that `>`, `>>`, `>|`, `&>` write) of a command's words from punct_words."""
+    args, targets, i = [], [], 0
+    while i < len(toks):
+        t = toks[i]
+        if t and set(t) <= set('<>|&;()'):
+            if '>' in t and i + 1 < len(toks):
+                targets.append(toks[i + 1])
+            i += 2 if i + 1 < len(toks) and not (set(toks[i + 1]) <= set('<>|&;()')) else 1
             continue
-        yield part, here
+        args.append(t)
+        i += 1
+    return args, targets
 
+
+def step_writes(step, words, scan):
+    """Notes in scan.writes when this command writes a protected file: a redirect to it, or a program that is given it to
+    change (not `cat`, `grep`, `jq`, `git` and the like). A program that reads code (python, node, awk) is checked as a line
+    in analyze()."""
+    toks = [subst(t, step.env) for t in punct_words(SC.strip_prefix(step.part))]
+    args, targets = split_redirects(toks)
+    args, _ = unwrap(args)
+    prog = os.path.basename(args[0]) if args else ''
+    if any(os.path.basename(a) == 'install-hooks.py' for a in args) and any(a in SWITCH_FLAGS for a in args):
+        scan.writes.append("the guard's switches (install-hooks.py --prod, --orchestrator or --remove)")
+    if any(path_hit(t, step.here) for t in targets):
+        return scan.writes.append('a file by a redirect (> or >>)')
+    rest = args[1:]
+    if prog in READONLY:
+        script = next((a for a in rest if not a.startswith('-')), '')   # the sed script (the first word that is no option)
+        if prog == 'sed' and (any(re.match(r'^-[A-Za-z]*i', a) or a.startswith('--in-place') for a in rest)
+                              or re.search(r'(?:^|[;{}/\s])[we]\s+\S', script)):
+            pass   # in-place or a write command: checked below as any program
+        elif prog == 'find' and any(a in ('-delete', '-exec', '-execdir', '-ok', '-okdir', '-fprint', '-fprintf', '-fls') for a in rest):
+            pass
+        else:
+            return
+    if prog in OPAQUE or interp(prog):
+        return
+    vals = []
+    for a in rest:
+        if a.startswith('--') and '=' in a:
+            vals.append(a.split('=', 1)[1])
+        elif a.startswith('of='):
+            vals.append(a[3:])
+        elif not a.startswith('-') and not (re.match(r'^\w+=', a) and not a.startswith('of=')):
+            vals.append(a)
+    if prog in DEST_ONLY:
+        dest = None
+        for k, a in enumerate(rest):
+            if a in ('-t', '--target-directory') and k + 1 < len(rest):
+                dest = rest[k + 1]
+            elif a.startswith('--target-directory='):
+                dest = a.split('=', 1)[1]
+        srcs = [v for v in vals if v != dest]
+        if dest is None and vals:
+            dest, srcs = vals[-1], vals[:-1]
+        if dest is None:
+            return
+        full = join_dir(step.here, dest)
+        if dest.endswith('/') or (full != UNKNOWN and os.path.isdir(full)):
+            vals = [dest.rstrip('/') + '/' + os.path.basename(x.rstrip('/')) for x in srcs]
+        else:
+            vals = [dest]
+    if any(path_hit(v, step.here) for v in vals):
+        scan.writes.append('a file by `%s`' % (prog[:20] or 'a command'))
+
+
+def mentions_protected(text, homes):
+    """For code the guard cannot read: True when the text names state.json, the approvals file or the request folder, and it
+    is the kit's (a command in the kit folder, or the text names the kit folder or the variable for it)."""
+    if not any(m in text for m in MENTION):
+        return False
+    kit = os.path.realpath(DIR)
+    if any(h != UNKNOWN and (os.path.realpath(h) + os.sep).startswith(kit + os.sep) for h in homes):
+        return True
+    return any(m in text for m in (DIR, kit, 'SttarkClaudeKit', 'STTARK_KIT_DIR', 'Application Support'))
+
+
+def tool_writes(data):
+    """The writes of a Write, Edit, MultiEdit or NotebookEdit call, or of an MCP tool that writes, to a protected file."""
+    tool, ti, cwd = data.get('tool_name') or '', data.get('tool_input') or {}, data.get('cwd') or os.getcwd()
+    if not isinstance(ti, dict):
+        return []
+    if tool in ('Write', 'Edit', 'MultiEdit', 'NotebookEdit'):
+        paths = [ti.get(k) for k in ('file_path', 'notebook_path', 'path')]
+        return ['a file by %s' % tool] if any(isinstance(p, str) and p and path_hit(p, cwd) for p in paths) else []
+    if tool.startswith('mcp__') and is_write(tool):
+        leaves, stack = [], [ti]
+        while stack and len(leaves) < 300:
+            x = stack.pop()
+            if isinstance(x, str):
+                leaves.append(x)
+            elif isinstance(x, dict):
+                stack += list(x.values())
+            elif isinstance(x, list):
+                stack += x
+        return ['a file by an MCP tool'] if any(path_hit(v, cwd) for v in leaves if len(v) < 400) else []
+    return []
+
+
+# ---- what each tool call does ----
 
 def line_aliases(cmd, cwd, note=None):
     """{name: value} for each `git config [options] alias.<name> <value>` in a Bash command line. The line runs it before
@@ -598,8 +1197,8 @@ def line_aliases(cmd, cwd, note=None):
     out = {}
     if not isinstance(cmd, str) or 'alias.' not in cmd.lower():
         return out
-    for part, _ in iter_parts(cmd, cwd, note):
-        words, _ = unwrap(words_of(part))
+    for step in walk(cmd, cwd, note):
+        words, _ = unwrap(step.words)
         if not words or os.path.basename(words[0]) != 'git':
             continue
         _, sub, args = git_split(words)
@@ -621,63 +1220,44 @@ def line_aliases(cmd, cwd, note=None):
     return out
 
 
-def command_actions(cmd, cwd):
-    """The set of actions a Bash command line takes."""
-    if not isinstance(cmd, str):
-        return set()
-    out, aliases = set(), line_aliases(cmd, cwd)
-    for part, here in iter_parts(cmd, cwd):
-        out |= part_actions(part, here, aliases)
-    return out
+def command_scan(cmd, cwd, note=None):
+    """The Scan of a Bash command line."""
+    scan = Scan()
+    if isinstance(cmd, str):
+        analyze(cmd, cwd, scan, note)
+    return scan
 
 
 def command_pushes(cmd, cwd, note=None):
     """(folder, the words after `push`) for each `git push` in a Bash command line, as the guard reads it (an alias for
     push is followed; a push that xargs hands words to is read as `--all`). secret-scan.py uses it."""
-    out = []
-    if not isinstance(cmd, str):
-        return out
-    aliases = line_aliases(cmd, cwd, note)
-    for part, here in iter_parts(cmd, cwd, note):
-        words, fed = unwrap(words_of(part))
-        if words and os.path.basename(words[0]) == 'git':
-            gcwd, sub, args = git_split(words, here, aliases)
-            if sub == 'push':
-                out.append((os.path.join(here, gcwd) if gcwd else here, fed_args(args) if fed else args))
-    return out
+    return [(cwd or os.getcwd() if folder == UNKNOWN else folder, args) for folder, args in command_scan(cmd, cwd, note).pushes]
 
 
 def command_items(cmd, cwd):
     """What the push-main and merge actions of a Bash command line are about:
     {'push-main': [push plan, ...], 'merge': [merge target, ...]}."""
     out = {'push-main': [], 'merge': []}
-    if not isinstance(cmd, str):
-        return out
-    aliases = line_aliases(cmd, cwd)
-    for part, here in iter_parts(cmd, cwd):
-        words, fed = unwrap(words_of(part))
-        if not words:
-            continue
-        prog = os.path.basename(words[0])
-        if prog == 'git':
-            gcwd, sub, args = git_split(words, here, aliases)
-            folder = os.path.join(here, gcwd) if gcwd else here
-            if sub == 'push':
-                args = fed_args(args) if fed else args
-                if 'push-main' in push_actions(args, folder):
-                    out['push-main'].append(push_plan(args, folder, protected=True))
-        elif prog == 'gh' and not has_flag(words, ('--dry-run',)) and 'merge' in gh_actions(words):
-            out['merge'].append(merge_target(words, here))
+    scan = command_scan(cmd, cwd)
+    for folder, args in scan.pushes:
+        if folder != UNKNOWN and 'push-main' in push_actions(args, folder):
+            out['push-main'].append(push_plan(args, folder, protected=True))
+    for words, here in scan.merges:
+        out['merge'].append(merge_target(words, here))
     return out
 
 
-def tool_actions(data):
+def tool_scan(data):
+    """The Scan of a tool call: a Bash command line, an MCP merge tool, or a write by a file tool or an MCP tool."""
     tool = data.get('tool_name') or ''
     if tool == 'Bash':
-        return command_actions((data.get('tool_input') or {}).get('command'), data.get('cwd'))
-    if tool.startswith('mcp__') and ''.join(name_words(tool)).endswith(('mergepullrequest', 'pullrequestmerge', 'enableautomerge')):
-        return {'merge'}
-    return set()
+        scan = command_scan((data.get('tool_input') or {}).get('command'), data.get('cwd'))
+    else:
+        scan = Scan()
+        if tool.startswith('mcp__') and ''.join(name_words(tool)).endswith(('mergepullrequest', 'pullrequestmerge', 'enableautomerge')):
+            scan.actions.add('merge')
+    scan.writes += tool_writes(data) if tool != 'Bash' else []
+    return scan
 
 
 def name_words(tool):
@@ -693,7 +1273,9 @@ def is_write(tool):
         return False
     # check+in and check+out (check_in, CheckIn) are writes; `checkout` alone is too (get_checkout_status is denied)
     pair = any(a == 'check' and b in ('in', 'out') for a, b in zip(words, words[1:]))
-    return pair or not (any(w in READS for w in words) and not any(w in STRONG for w in words))
+    # an ambiguous word right after and/then/or is a verb that hides behind a read word (get_and_push, show_and_order)
+    verb = any(a in JOIN_WORDS and b in AMBIGUOUS for a, b in zip(words, words[1:]))
+    return pair or verb or not (any(w in READS for w in words) and not any(w in STRONG for w in words))
 
 
 # ---- approvals ----
@@ -875,10 +1457,28 @@ def deny(data, action, why, req=None):
                   'in this session, then try again within 10 minutes.')
     with state() as s:
         wait_for(s, sid, action)
-        if action in NEEDS_SUMMARY and req is None:
-            s.setdefault('classic', {}).setdefault(sid, {})[action] = now()
+    if action in NEEDS_SUMMARY and req is None:
+        with store() as a:
+            a.setdefault('classic', {}).setdefault(sid, {})[action] = now()
     who = data.get('agent_type') or ('agent' if data.get('agent_id') else 'main')
     log(f'deny   {sid[:8]} {who} {action}{" " + req["id"] if req else ""}: {why[:80]}')
+    print(json.dumps({'hookSpecificOutput': {'hookEventName': 'PreToolUse', 'permissionDecision': 'deny',
+                                             'permissionDecisionReason': reason}}))
+
+
+WRITE_REASON = ("Production guard: a tool call may not write %s. The approvals, the guard's switches and the change summaries are "
+                "written by the guard's own hooks only, from what the person types (`approve <action>`). To read the file, use "
+                '`cat` or `jq`.')
+UNCLEAR_REASON = ('Production guard: the guard cannot read this command (%s), so it cannot tell whether it pushes to main, merges, '
+                  'deploys or migrates. Run it in plain form: %s.')
+
+
+def deny_plain(data, kind, reason, why):
+    """A deny that no typed approval clears: a write to a file that a session may not write, or a command that cannot be read.
+    It has no request file and does not mark the session as waiting."""
+    sid = data.get('session_id', '')
+    who = data.get('agent_type') or ('agent' if data.get('agent_id') else 'main')
+    log(f'deny   {sid[:8]} {who} {kind}: {why[:80]}')
     print(json.dumps({'hookSpecificOutput': {'hookEventName': 'PreToolUse', 'permissionDecision': 'deny',
                                              'permissionDecisionReason': reason}}))
 
@@ -934,7 +1534,13 @@ def on_tool(data):
     agent, atype = data.get('agent_id'), data.get('agent_type') or ''
     why = (data.get('tool_input') or {}).get('command') if tool == 'Bash' else tool
     why = why if isinstance(why, str) else tool
-    actions = tool_actions(data)
+    scan = tool_scan(data)
+    if scan.writes:   # the approvals and the switches are the person's: no tool call writes them, and no approval clears this
+        return deny_plain(data, 'write', WRITE_REASON % scan.writes[0], scan.writes[0] + ': ' + why)
+    if scan.unclear:
+        what, how = scan.unclear[0]
+        return deny_plain(data, 'unclear', UNCLEAR_REASON % (what, how), what + ': ' + why)
+    actions = scan.actions
     if not git_guard_on():
         actions -= set(GIT_ACTIONS)   # the Production guard is off: a push to main and a merge pass, and no request file is written
     if actions:
@@ -945,7 +1551,7 @@ def on_tool(data):
             except Exception as e:   # no request: the typed approval alone decides, as before
                 log(f'error  request {type(e).__name__}: {e}')
         problems = []
-        with state() as s:
+        with store() as s:
             prune(s)
             for a in list(fresh(s.get('approvals') or {}, sid)):
                 if a in reqs and not bound_to(s, sid, a, reqs[a]):
@@ -964,7 +1570,7 @@ def on_tool(data):
             return deny_head_flag(data, problems)
         return deny(data, missing[0], why, reqs.get(missing[0]))
     if atype in TWO_PASS and agent and is_write(tool):
-        with state() as s:
+        with store() as s:
             prune(s)
             cur = (s.get('pass2_agent') or {}).get(sid)
             if cur and cur.get('agent_id') == agent:
@@ -1014,7 +1620,7 @@ def pending_request(sid, action):
 def classic(sid, action):
     """True when a denial of this action in this session could not write a request file: the typed approval alone counts."""
     try:
-        at = ((json.load(open(STATE)).get('classic') or {}).get(sid) or {}).get(action)
+        at = ((json.load(open(APPROVALS)).get('classic') or {}).get(sid) or {}).get(action)
     except (OSError, ValueError, AttributeError):
         return False
     return isinstance(at, (int, float)) and 0 <= now() - at <= KEEP
@@ -1085,7 +1691,7 @@ def on_prompt(data):
             note = refusal
             log(f'note   {sid[:8]} approve {action} refused: {refusal[len("No approval recorded: "):][:70]}')
         else:
-            with state() as s:
+            with store() as s:
                 prune(s)
                 s.setdefault('approvals', {}).setdefault(sid, {})[action] = now()
                 if req:
@@ -1096,6 +1702,7 @@ def on_prompt(data):
                 else:
                     s.get('approval_for', {}).get(sid, {}).pop(action, None)
                 s.get('classic', {}).get(sid, {}).pop(action, None)
+            with state() as s:
                 x = (s.get('sessions') or {}).get(sid)
                 if isinstance(x, dict) and (x.get('prod_wait') or {}).get('action') == action:
                     del x['prod_wait']
@@ -1141,7 +1748,7 @@ def on_stop(data):
     sid, agent = data.get('session_id', ''), data.get('agent_id')
     if data.get('agent_type') == 'change-summary' and git_guard_on():
         record_summary(data)
-    with state() as s:
+    with store() as s:
         cur = (s.get('pass2_agent') or {}).get(sid)
         if isinstance(cur, dict) and cur.get('agent_id') == agent:
             del s['pass2_agent'][sid]

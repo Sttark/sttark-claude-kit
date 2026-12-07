@@ -30,7 +30,7 @@ Orchestrator switch is on, and come out when it is off and with --remove (--stat
 (ui-check-guard.py: SubagentStop, matcher implementer), which blocks an implementer once when it changed
 UI files and reports no page-check output. So does the day log (daylog.py --hook: SubagentStop, Stop, SessionStart, PostToolUse with matcher AskUserQuestion and UserPromptSubmit), which
 records the validator's verdict, blocks a turn until the day log has the entry, saves questions and agent findings, and at every start (startup, clear, compact, resume: one SessionStart entry) gives back the repo's state file, the day log's open items and the saved questions and findings. It also moves old day logs and findings to the Trash, once a day. An old entry of the retired rotation hook (rotation-hook.py), or of an old clear-only restore, is taken out or replaced on each run.
-So does the production guard (prod-guard.py: PreToolUse with a matcher for Bash and MCP tools, UserPromptSubmit and
+So does the production guard (prod-guard.py: PreToolUse with a matcher for Bash, Write, Edit, MultiEdit, NotebookEdit and MCP tools, UserPromptSubmit and
 SubagentStop), which denies pushes to main, merges, deploys and production migrations until the person types
 `approve <action>`. --prod on|off sets the "Production guard" switch ("prod_guard" in the app's state.json, on when the
 key is missing). The switch covers the push to main and the merge alone, and --prod only saves it: the hook reads it on
@@ -410,7 +410,7 @@ def drop_old_lock(hooks):
 
 
 PROD = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'prod-guard.py')
-PROD_MATCH = '^(Bash|mcp__.*)$'
+PROD_MATCH = '^(Bash|Write|Edit|MultiEdit|NotebookEdit|mcp__.*)$'   # the file tools too: no tool call may write the approvals
 
 
 def is_prod(cmd):
@@ -463,6 +463,7 @@ def set_prod_guard_state(on):
 
 
 SECRET = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'secret-scan.py')
+SECRET_MATCH = '^(Bash|mcp__.*)$'   # the secret scan reads pushes: Bash and MCP tools only
 
 
 def is_secret(cmd):
@@ -480,7 +481,7 @@ def set_secret_scan(hooks, on):
         if on:
             group = {'hooks': [{'type': 'command', 'command': f'"{SECRET}"', 'timeout': 10}]}
             if event == 'PreToolUse':
-                group = {'matcher': PROD_MATCH, **group}
+                group = {'matcher': SECRET_MATCH, **group}
             groups.append(group)
         if groups:
             hooks[event] = groups
