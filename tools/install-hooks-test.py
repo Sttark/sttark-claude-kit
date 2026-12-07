@@ -126,10 +126,10 @@ install('--remove')
 check('--remove: old lock entries removed', lock_gone())
 check('--remove: own hooks kept', own_kept())
 
-# The permission rules for the two commands of the Orchestrator, claude-daylog and claude-open: added with the switch
+# The permission rules for the three commands, claude-daylog, claude-open and claude-show: added with the switch
 # on, only when missing; taken out with the switch off and with --remove (uninstall.sh runs it), only if the kit added
 # them, so a rule the person had stays.
-DAYLOG_RULE, OPEN_RULE = 'Bash(claude-daylog:*)', 'Bash(claude-open:*)'
+DAYLOG_RULE, OPEN_RULE, SHOW_RULE = 'Bash(claude-daylog:*)', 'Bash(claude-open:*)', 'Bash(claude-show:*)'
 
 
 def raw():
@@ -151,19 +151,19 @@ put(s)
 install('--remove')
 check('allow rules: none before the switch is on', not rules())
 install('--orchestrator', 'on')
-check('--orchestrator on: the kit adds Bash(claude-open:*) next to the rule for claude-daylog', rules() == [DAYLOG_RULE, OPEN_RULE], rules())
+check('--orchestrator on: the kit adds Bash(claude-open:*) and Bash(claude-show:*) next to the rule for claude-daylog', rules() == [DAYLOG_RULE, OPEN_RULE, SHOW_RULE], rules())
 install()
 install('--orchestrator', 'on')
-check('...once: not again on a launch run or a second on', rules() == [DAYLOG_RULE, OPEN_RULE], rules())
-check('--status: open_allow is true', json.loads(install('--status')).get('open_allow') is True)
+check('...once: not again on a launch run or a second on', rules() == [DAYLOG_RULE, OPEN_RULE, SHOW_RULE], rules())
+check('--status: open_allow and show_allow are true', json.loads(install('--status')).get('open_allow') is True and json.loads(install('--status')).get('show_allow') is True)
 install('--orchestrator', 'off')
-check('--orchestrator off: both rules go, and the allow list the kit made goes too',
-      rules() is None and json.loads(install('--status')).get('open_allow') is False, rules())
+check('--orchestrator off: all the rules go, and the allow list the kit made goes too',
+      rules() is None and json.loads(install('--status')).get('open_allow') is False and json.loads(install('--status')).get('show_allow') is False, rules())
 s = raw()
 s['permissions'] = {'allow': ['Bash(git status:*)'], 'deny': ['Bash(rm:*)']}
 put(s)
 install('--orchestrator', 'on')
-check('own rules are kept, the two kit rules come after them', rules() == ['Bash(git status:*)', DAYLOG_RULE, OPEN_RULE], rules())
+check('own rules are kept, the three kit rules come after them', rules() == ['Bash(git status:*)', DAYLOG_RULE, OPEN_RULE, SHOW_RULE], rules())
 install('--orchestrator', 'off')
 check('off takes out only the kit rules', rules() == ['Bash(git status:*)'], rules())
 install('--orchestrator', 'on')
@@ -171,19 +171,19 @@ install('--remove')
 check('--remove takes out only the kit rules too (uninstall.sh runs it)', rules() == ['Bash(git status:*)'], rules())
 check('...and the person\'s deny rule is untouched', 'Bash(rm:*)' in raw()['permissions']['deny'])
 s = raw()
-s['permissions'] = {'allow': [OPEN_RULE, 'Bash(git status:*)']}
+s['permissions'] = {'allow': [OPEN_RULE, SHOW_RULE, 'Bash(git status:*)']}
 put(s)
 for args in (('--orchestrator', 'on'), (), ('--orchestrator', 'off'), (), ('--remove',), ()):
     install(*args)
-check('the person\'s own copy of the open rule stays through on, a launch, off and --remove', rules() == [OPEN_RULE, 'Bash(git status:*)'], rules())
+check('the person\'s own copy of the open and show rules stays through on, a launch, off and --remove', rules() == [OPEN_RULE, SHOW_RULE, 'Bash(git status:*)'], rules())
 s = raw()
 s['permissions'] = {'allow': [DAYLOG_RULE]}
 put(s)
 json.dump({'rule_added': True, 'permissions_created': True, 'allow_created': True}, open(os.path.join(ikit, 'daylog-allow-created.json'), 'w'))
 install('--orchestrator', 'on')
-check('a record made before the open rule: the next run adds the open rule', rules() == [DAYLOG_RULE, OPEN_RULE], rules())
+check('a record made before the open and show rules: the next run adds them', rules() == [DAYLOG_RULE, OPEN_RULE, SHOW_RULE], rules())
 install('--orchestrator', 'off')
-check('...and off takes out both rules, and the allow list the old record says the kit made', rules() is None, rules())
+check('...and off takes out all the rules, and the allow list the old record says the kit made', rules() is None, rules())
 
 # The What's new STE hook (ste-hook.py): in with the Kit's other hooks, always (no switch), as a PostToolUse entry for Write, Edit
 # and MultiEdit, in the foreground (its answer goes to the session). Only --remove takes it out.

@@ -1,7 +1,7 @@
 #!/usr/bin/python3
 """Tests the rule about files that the effort hook gives with each prompt (FILE_RULE in Resources/hooks/effort-hook.py):
-a file in the session's folders gets a Markdown link with a path from the working directory, any other file (or a
-reader on a phone) gets the SendUserFile tool, claude-link only comes in while the link server is on and only when
+a file in the session's folders gets a Markdown link with a path from the working directory, any other file gets
+claude-show <path> and its link (also a file an agent wrote in its own worktree), a reader on a phone gets the SendUserFile tool, claude-link only comes in while the link server is on and only when
 SendUserFile is not in the session, and never a network address of the Mac. On copies: a temp state folder, log and
 HOME; the hook runs as the app runs it, with the prompt on its input. No model is called. Prints each case; exits 1 if
 any fails.
@@ -57,9 +57,13 @@ try:
     check('a file in the working directory or an added folder: a Markdown link, a path from the working directory, with the example',
           'Markdown link' in off and 'working directory' in off and 'added folder' in off and '[README.md](README.md)' in off
           and ':39' not in off, off)
-    check('any other file, or a person on a phone: SendUserFile, a file card on the Mac and on the phone',
-          'SendUserFile' in off and 'any other place' in off and 'can read on a phone' in off and 'file card' in off
+    check('a person on a phone: SendUserFile, a file card on the Mac and on the phone',
+          'SendUserFile' in off and 'can read on a phone' in off and 'file card' in off
           and 'on the Mac and on the phone' in off, off)
+    check('any other place, an agent\'s own worktree too: run claude-show <path> and give the link it prints',
+          'any other place' in off and 'own worktree' in off and 'run claude-show <path> and give the link it prints' in off, off)
+    check('claude-show comes once, before the SendUserFile sentence',
+          off.count('claude-show') == 1 and off.index('claude-show') < off.index('SendUserFile'), off)
     check('never a file path alone', 'do not give a file path alone' in off.lower(), off)
     check('the link server off: no claude-link and no address of the Mac', 'claude-link' not in off and 'http' not in off and '8732' not in off
           and '.local' not in off, off)
@@ -82,8 +86,8 @@ try:
     check('the browser rule off: the answer is only the file rule', '\n\n' not in off and 'Browser rule' not in off, off)
 
     # ---- 3. the words: STE-sized sentences, no dash marks ----
-    long_ = [s for s in sentences(on) if len(s.split()) > 25]
-    check('no sentence is longer than 25 words', not long_, long_)
+    long_ = [s for s in sentences(on) if len(s.split()) > 20]
+    check('no sentence is longer than 20 words', not long_, long_)
     check('no em dash and no double hyphen in the rule', '—' not in on and '--' not in on, on)
 finally:
     shutil.rmtree(T, ignore_errors=True)

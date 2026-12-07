@@ -231,7 +231,7 @@ def find_git(start):
         d = parent
 
 
-def ask_git(cwd):
+def ask_git(cwd, who='claude-open'):
     """(top folder, common git folder) as git says, for a folder with no .git above it; None when git says the folder is not
     in a repo. A git that is slow, cannot run or fails in another way is Fail, so nothing is written: the answer is not
     known, and a guess would make a second data file for the repo."""
@@ -243,10 +243,10 @@ def ask_git(cwd):
         r = subprocess.run(['git', '-C', cwd, 'rev-parse', '--show-toplevel', '--git-common-dir'], capture_output=True,
                            text=True, errors='replace', timeout=wait, env=dict(os.environ, LC_ALL='C'))
     except subprocess.TimeoutExpired:
-        raise Fail('git did not answer in %g s, so claude-open cannot tell which repo %s is in. Nothing was changed. '
-                   'Run the command again.' % (wait, cwd))
+        raise Fail('git did not answer in %g s, so %s cannot tell which repo %s is in. Nothing was changed. '
+                   'Run the command again.' % (wait, who, cwd))
     except OSError as e:
-        raise Fail('git cannot run (%s), so claude-open cannot tell which repo %s is in. Nothing was changed.' % (e, cwd))
+        raise Fail('git cannot run (%s), so %s cannot tell which repo %s is in. Nothing was changed.' % (e, who, cwd))
     out = r.stdout.split('\n')
     if r.returncode == 0 and len(out) >= 2 and out[0].strip():
         return os.path.realpath(out[0].strip()), (os.path.realpath(os.path.join(cwd, out[1].strip())) if out[1].strip() else '')
