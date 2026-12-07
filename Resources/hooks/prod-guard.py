@@ -28,15 +28,17 @@ Forms that hide a command in its text (I29), and what the guard does with each:
                     takes its branch from it is denied in plain words (no request file, no approve word).
   --git-dir, GIT_DIR  the repo the push is read in is the one git-dir names (--work-tree alone does not change it).
   $x push, $(echo git) push, `echo git` push, eval "$x"   variables the line sets are put in (`x=git; $x push`); a command name
-                    that is still a variable or a substitution is denied in plain words.
+                    that is still a variable or a substitution is denied in plain words. `$(which python3)` and `$(command -v
+                    node)` name the program; `eval "$(pyenv init -)"` (rbenv, ssh-agent -s, brew shellenv, direnv hook) is let through.
   eval and bash -c nested 5 or more levels   shell_commands.py reads 4; deeper is denied in plain words.
-  source f, . f, bash f, ./f.sh   the file (up to 200 KB, comment lines left out, 3 deep) is read as commands. A file that cannot
+  source f, . f, bash f, ./f.sh   the file (up to 200 KB, comment lines left out, 3 deep; a chain deeper than that is denied) is read
+                    as commands. A file that cannot
                     be opened is denied in plain words (not ./f.sh, which fails by itself when it is missing). A name that
                     the guard cannot read inside such a file is not held against the command (source nvm.sh works).
   python -c, node -e, ruby -e, perl -e, php -r, osascript -e, lua -e, and the same by heredoc or `<<<`: when the code can run
                     a command (os.system, subprocess, execSync, system, ...), each string in it, each list of strings joined
                     and strings in a row are read as a command. Code that builds the command out of pieces ('g' + 'it', chr,
-                    base64, f-strings) cannot be read: it is denied in plain words.
+                    base64, f-strings) in the arguments of such a call cannot be read: it is denied in plain words.
   xargs ... sh -c "<cmd>", find ... -exec|-execdir|-ok|-okdir <cmd> {} \\;   the command is read (a push that takes the xargs input by
                     {} or $1 is read as --all).
   awk system("<cmd>"), "<cmd>" | getline, print | "<cmd>"   a literal string is read as a command (a string piped into a shell: all
@@ -45,12 +47,27 @@ Forms that hide a command in its text (I29), and what the guard does with each:
 A script in another language (`python3 x.py`), code piped in with `|`, and a branch that is a variable it cannot resolve are
 not read: the guard stops mistakes and the usual ways round it, not an agent that hides a command in a language it cannot read.
 
-No tool call may write the approvals (I30). They are in prod-approvals.json (APPROVALS), not state.json, and only this hook writes
-that file. A Write, Edit, MultiEdit, NotebookEdit or MCP write tool call whose path is state.json, prod-approvals.json (and their
-.lock and .tmp files) or a request file, and a Bash command that writes one (a redirect, tee, cp, mv, rm, sed -i, dd, curl -o,
-python -c ... and the like; cat, jq, grep, git and the other readers are fine), is denied in plain words. So is
-`install-hooks.py --prod|--orchestrator|--remove`: the switches are the person's. A forged approval in state.json counts for
-nothing.
+The approvals cannot be forged (I30). Three layers:
+  1. Signed approvals. When the person types `approve <action>`, this hook signs the approval with HMAC-SHA256 over the session,
+     the action, the time and what it was given for. The key is 32 random bytes in the login Keychain, service
+     `SttarkClaudeKit prod-guard` (made the first time a person approves). It is read only when an approval is recorded or checked,
+     so an ordinary command never waits for it. An approval with no signature, a wrong one (another key, another session, a
+     changed time) is dropped and logged (`has no valid signature`), so a file that got into prod-approvals.json by any route is no
+     approval. When the Keychain cannot be read (locked, no access), a call that needs an approval is denied in plain words and
+     an `approve` is not recorded: the guard fails closed. `security` is always run on one explicit keychain file (the login
+     Keychain, or STTARK_PROD_KEYCHAIN in tests), never the default or the search list, and not at all when that file is missing,
+     so it never opens a dialog to ask for one. A tool call that names the service, or that reads Keychain items with no `-s`
+     (find-generic-password, dump-keychain, ...), is denied in plain words.
+  2. The switch fails closed. A state.json that is missing, not JSON or not an object counts as the Orchestrator being on, and
+     the guard never writes a state.json back after a failed read (it used to turn a broken file into `{}`, which is off).
+  3. The Kit's folder is read-only to the tools of a session. A Bash or MCP command that names the Kit's folder (or
+     prod-approvals.json, in any form) passes only when its program is a reader that cannot write: cat, head, tail, less (no -o),
+     grep, jq, ls, wc, sed -n, stat, file (echo and printf too, with no redirect into the folder). Code that the guard cannot read
+     (python, node, awk and the like) is denied when its text names the folder, the approvals or the Keychain item, or when it
+     runs in the folder. Scripts of the Kit's own hooks folder may run. A redirect into the folder is denied. A Write, Edit,
+     MultiEdit, NotebookEdit or MCP write call on state.json, prod-approvals.json (and their .lock and .tmp files), a request file or
+     the Kit's hooks is denied. So is `install-hooks.py --prod|--orchestrator|--remove`: the switches are the person's.
+Deny texts of these say how to read the file; no `approve` word clears them.
 
 UserPromptSubmit: a prompt that is exactly `approve <action>` (push-main, merge, deploy, migrate, pass2) records
 the approval for the session. It covers one denied action within 10 minutes (APPROVAL_SECONDS); using it removes
@@ -85,13 +102,30 @@ and the like), so it stays on whenever the Orchestrator is on, with the Producti
 
 A denial also saves `prod_wait` on the session in state.json; effort-hook.py --track shows it under "Waiting on
 you" as "Approval needed: <action>" while the session is not being watched. Approving clears it.
-Everything is kept per session in prod-approvals.json under "approvals", "approval_for", "classic" and "pass2_agent", under its
-own lock (the prod_wait mark for the Waiting on you list stays in state.json).
+Everything is kept per session in prod-approvals.json under "approvals", "approval_for", "sigs", "classic" and "pass2_agent"
+(its record carries a signature too), under its own lock (the prod_wait mark for the Waiting on you list stays in state.json).
+The old keys of these in state.json are removed once.
 Any error is logged (lines start `prod`) and the call is let through. STTARK_KIT_DIR and STTARK_KIT_LOG point it
-at a test folder; STTARK_PROD_NOW sets the clock (tests use it).
+at a test folder; STTARK_PROD_NOW sets the clock, STTARK_PROD_KEYCHAIN a scratch keychain file and STTARK_PROD_SECURITY a
+stand-in for `security` (tests use them).
 """
-import collections, fcntl, hashlib, importlib.util, json, os, re, shlex, subprocess, sys, time
+import collections, fcntl, importlib.util, json, os, re, shlex, sys, time
 from contextlib import contextmanager
+
+
+class _Lazy:
+    """A module that is imported the first time it is used: most calls need none of these, and this hook runs before every
+    Bash command, so what it does not import is time saved."""
+
+    def __init__(self, name):
+        self._name = name
+
+    def __getattr__(self, attr):
+        import importlib
+        return getattr(importlib.import_module(self._name), attr)
+
+
+hashlib, hmac, subprocess = _Lazy('hashlib'), _Lazy('hmac'), _Lazy('subprocess')
 
 DIR = os.environ.get('STTARK_KIT_DIR') or os.path.expanduser('~/Library/Application Support/SttarkClaudeKit')
 STATE = os.path.join(DIR, 'state.json')
@@ -99,6 +133,11 @@ LOG = os.environ.get('STTARK_KIT_LOG') or os.path.expanduser('~/Library/Logs/stt
 
 PRODDIR = os.path.join(DIR, 'orchestrator', 'state', 'prod')   # the request files (and their summaries)
 APPROVALS = os.path.join(DIR, 'prod-approvals.json')   # the approvals, pass 2 and the classic marks: only this hook writes it
+HOOKSDIR = os.path.join(DIR, 'hooks')   # the Kit's hooks: a session may not change them
+SERVICE = 'SttarkClaudeKit prod-guard'   # the Keychain item that holds the key that signs the approvals
+KEYCHAIN = os.environ.get('STTARK_PROD_KEYCHAIN')   # tests: a scratch keychain file; unset means the login Keychain
+SECURITY = os.environ.get('STTARK_PROD_SECURITY') or '/usr/bin/security'   # tests: a stand-in that fails, as a locked Keychain does
+LEGACY_KEYS = ('approvals', 'approval_for', 'classic', 'pass2_agent')   # kept in state.json before approvals had their own file
 
 APPROVAL_SECONDS = 600
 KEEP = 86400
@@ -155,8 +194,10 @@ STRONG = {'create', 'update', 'delete', 'remove', 'send', 'post', 'reply', 'forw
           'revoke', 'transfer', 'toggle', 'enable', 'disable', 'increment', 'decrement', 'adjust', 'restock',
           'append', 'upsert', 'copy', 'duplicate', 'modify', 'clear', 'fork', 'mark', 'label', 'unlabel', 'attach',
           'detach', 'lock', 'unlock', 'subscribe', 'unsubscribe', 'invite', 'share', 'accept', 'decline',
-          'resolve', 'schedule', 'book', 'reserve', 'propose', 'run', 'ship', 'checkin', 'checkout', 'buy', 'purchase',
-          'place', 'confirm', 'finalize', 'fulfill', 'launch', 'dispatch', 'invoke'}
+          'resolve', 'schedule', 'book', 'reserve', 'propose', 'run', 'ship', 'checkin', 'checkout'}
+# Write words that are nouns too (purchase_orders, place_details, launch_status): they count only as the verb, that is the
+# first word of the name or a word right after and/then/or (get_and_buy, find_and_purchase).
+VERB_ONLY = {'buy', 'purchase', 'place', 'confirm', 'finalize', 'fulfill', 'launch', 'dispatch', 'invoke'}
 # Words that are often nouns (get_order_status, get_pull_request). They never deny a name that has a READS word, unless
 # one follows and/then/or (JOIN_WORDS): get_and_push does. A name with no READS word is denied anyway. Listed so the
 # choice is visible.
@@ -219,13 +260,16 @@ def state():
     os.makedirs(DIR, exist_ok=True)
     with open(STATE + '.lock', 'w') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
+        loaded = True
         try:
             s = json.load(open(STATE))
         except (OSError, ValueError):
-            s = {}
+            s, loaded = {}, False
         if not isinstance(s, dict):
-            s = {}
+            s, loaded = {}, False
         yield s
+        if not loaded:   # a missing or broken state file stays as it is: writing {} here would switch the guard off
+            return
         tmp = STATE + '.tmp'
         with open(tmp, 'w') as f:
             json.dump(s, f, indent=1)
@@ -253,12 +297,92 @@ def store():
         os.replace(tmp, APPROVALS)
 
 
-def switch_on():
-    """The Orchestrator switch. The hook does nothing while it is off."""
+class KeychainError(Exception):
+    pass
+
+
+def security(*args):
+    """Runs `security` on one explicit keychain file: the test file when STTARK_PROD_KEYCHAIN is set, else the login Keychain.
+    Never the default or search-list keychain, and never when the file is missing (security would open a dialog on the person's
+    screen to ask for one): that raises KeychainError, so the caller fails closed. Returns (exit code, output)."""
+    kc = KEYCHAIN or os.path.expanduser('~/Library/Keychains/login.keychain-db')
+    if not os.path.isfile(kc):
+        raise KeychainError('no keychain file')
+    cmd = [SECURITY] + list(args) + [kc]
     try:
-        return json.load(open(STATE)).get('orchestrator') is True
-    except (OSError, ValueError, AttributeError):
-        return False
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=8, stdin=subprocess.DEVNULL)
+    except (OSError, subprocess.SubprocessError) as e:
+        raise KeychainError(type(e).__name__)
+    return r.returncode, r.stdout.strip()
+
+
+KEY_CACHE = []
+
+
+def signing_key(create=False):
+    """The key that signs the approvals, 32 random bytes as hex, from the Keychain item SERVICE. None when there is no such
+    item and create is off. With create, a missing key is made. Raises KeychainError when the Keychain cannot be read: the
+    caller fails closed. A key is read only when an approval is checked or recorded, so ordinary commands never wait for it."""
+    if KEY_CACHE:
+        return KEY_CACHE[0]
+    code, out = security('find-generic-password', '-s', SERVICE, '-a', 'key', '-w')
+    if code == 0 and re.fullmatch(r'[0-9a-f]{64}', out):
+        KEY_CACHE.append(out)
+        return out
+    if code == 0:
+        raise KeychainError('the item is not a key')
+    if code != 44:   # 44: item not found; anything else is a Keychain that cannot be read (locked, no access, no such file)
+        raise KeychainError('security exit %d' % code)
+    if not create:
+        return None
+    key = os.urandom(32).hex()
+    code, _ = security('add-generic-password', '-s', SERVICE, '-a', 'key', '-w', key)
+    if code == 45:   # another hook made it first
+        return signing_key(False)
+    if code != 0:
+        raise KeychainError('security add exit %d' % code)
+    KEY_CACHE.append(key)
+    return key
+
+
+def sign(key, *parts):
+    """HMAC-SHA256 over the parts (session, action, time, what the approval was given for)."""
+    return hmac.new(bytes.fromhex(key), json.dumps(list(parts), sort_keys=True, default=str).encode(), 'sha256').hexdigest()
+
+
+def read_approvals():
+    """The approvals file without the lock (read only), {} when there is none."""
+    try:
+        s = json.load(open(APPROVALS))
+    except (OSError, ValueError):
+        return {}
+    return s if isinstance(s, dict) else {}
+
+
+def read_state():
+    """The state file as a dict, or None when it is missing, not JSON or not an object."""
+    try:
+        s = json.load(open(STATE))
+    except (OSError, ValueError):
+        return None
+    return s if isinstance(s, dict) else None
+
+
+def switch_on():
+    """The Orchestrator switch. The hook does nothing while it is off. A state file that is missing, broken or not an object
+    counts as on: deleting, moving or damaging the Kit's folder must never turn the guard off. Only a state file that reads
+    and says the Orchestrator is not on (the person's switch in Settings, or `install-hooks.py --orchestrator off`) does."""
+    s = read_state()
+    return True if s is None else s.get('orchestrator') is True
+
+
+def drop_legacy_keys():
+    """Approvals used to live in state.json. Those keys are dead (and could be forged), so they are removed once."""
+    s = read_state()
+    if s is not None and any(k in s for k in LEGACY_KEYS):
+        with state() as st:
+            for k in LEGACY_KEYS:
+                st.pop(k, None)
 
 
 def git_guard_on():
@@ -689,6 +813,8 @@ class Scan:
 
     def __init__(self):
         self.actions, self.pushes, self.merges, self.unclear, self.writes = set(), [], [], [], []
+        self.keys, self.cut = [], []   # the Keychain item named; script files deeper than the guard reads
+        self.hook_ok = []   # a script of the Kit's own hooks folder that a command runs (python3 <kit>/hooks/x.py): its path is no mark
 
     def cannot(self, what, how):
         if (what, how) not in self.unclear:
@@ -701,6 +827,9 @@ class Scan:
         self.pushes += other.pushes
         self.merges += other.merges
         self.writes += other.writes
+        self.keys += other.keys
+        self.cut += other.cut
+        self.hook_ok += other.hook_ok
 
 
 Step = collections.namedtuple('Step', 'part words here gitdir env')
@@ -840,8 +969,6 @@ def backtick_name(text):
 INTERP_FLAGS = {'python': r'^-\w*c$', 'node': r'^(-\w*[ep]|--eval|--print)$', 'ruby': r'^-\w*e$', 'perl': r'^-\w*[eE]$',
                 'php': r'^-r$', 'osascript': r'^-e$', 'lua': r'^-e$'}
 OPAQUE = set(INTERP_FLAGS) | {'awk', 'gawk', 'mawk', 'nawk', 'deno', 'bun', 'sqlite3', 'psql', 'expect', 'tclsh', 'swift'}
-RUNNER_RE = re.compile(r'system|popen|spawn|subprocess|Popen|exec|check_output|check_call|shell_exec|passthru|proc_open|'
-                       r'child_process|Open3|do shell script|\bqx\b|%x|getoutput')
 PIECES_RE = re.compile(r'''['"]\s*\+|\+\s*['"]|\bchr\s*\(|fromCharCode|b64|base64|atob|btoa|Buffer\.from|unhexlify|codecs|'''
                        r'''getattr|__import__|\beval\s*\(|\bexec\s*\(|\bcompile\s*\(|\\x[0-9a-fA-F]{2}|\\u[0-9a-fA-F]{4}|'''
                        r'''\\[0-7]{3}|\bf['"]|\.format\s*\(|\$\{|['"]\s*%\s*[\w(\[]''')
@@ -868,14 +995,54 @@ def inline_codes(prog, words):
     return out
 
 
+RUNNER_CALL_RE = re.compile(
+    r'(?<![\w.])(?:exec|system|shell_exec|passthru|proc_open|check_output|check_call|Popen)\s*\('
+    r'|\bos\.(?:system|popen|exec\w*|spawn\w*|posix_spawn\w*)\s*\(|\bsubprocess\.\w+\s*\(|\bchild_process\.\w+\s*\('
+    r'|\bOpen3\.\w+\s*\(|\bIO\.popen\s*\(|\bpty\.spawn\s*\(|\basyncio\.create_subprocess_\w+\s*\('
+    r'|\bDeno\.(?:Command|run)\s*\(|\bBun\.spawn\s*\(|\.?\b(?:execSync|spawnSync|execFileSync|execFile|spawn|popen)\s*\('
+    r'|\bgetoutput\s*\(')
+RUNNER_TEXT_RE = re.compile(r'do shell script|\bqx\b|%x[{(\[]')   # the rest of the line is the command
+
+
+def runner_args(code, kind):
+    """The text inside the parentheses of each call that runs a command (os.system(...), subprocess.run(...), execSync(...),
+    system(...)), and the text of backticks in ruby and perl. A call that is no runner (`con.execute(...)`, `platform.system()`
+    is a runner only by name but has no arguments) is not one of them."""
+    out = []
+    for m in RUNNER_CALL_RE.finditer(code):
+        depth_p, j, quote = 1, m.end(), None
+        while j < len(code) and depth_p and j - m.end() < 4000:
+            c = code[j]
+            if quote:
+                if c == '\\':
+                    j += 1
+                elif c == quote:
+                    quote = None
+            elif c in '\'"`':
+                quote = c
+            elif c == '(':
+                depth_p += 1
+            elif c == ')':
+                depth_p -= 1
+            j += 1
+        out.append(code[m.end():j - 1 if depth_p == 0 else j])
+    for m in RUNNER_TEXT_RE.finditer(code):
+        out.append(code[m.end():].split('\n', 1)[0])
+    if kind in ('ruby', 'perl'):
+        out += re.findall(r'`([^`]*)`', code)
+    return out
+
+
 def code_scan(code, kind, here, scan, depth, seen):
-    """The commands in the text of a program that an interpreter runs. When the code can run a command (os.system,
-    subprocess, execSync, system, ...), each string in it, each list of strings joined and all the strings in a row are read as
-    a command. Code that builds the command out of pieces (a + b, chr, base64, f-strings) cannot be read: it is denied. Code
-    that runs no command is not read."""
-    if not (RUNNER_RE.search(code) or (kind in ('ruby', 'perl') and '`' in code)):
+    """The commands in the text of a program that an interpreter runs. When the code has a call that runs a command (os.system,
+    subprocess.run, execSync, system, ...), each string in the code, each list of strings joined and the strings in a row are
+    read as a command. A call whose arguments build the command out of pieces (a + b, chr, base64, f-strings, .format) cannot
+    be read: it is denied. Only the arguments of such a call are looked at for pieces, so `print(f'{n} commits')` after a
+    `subprocess.check_output(['git', 'log'])` is fine. Code that runs no command is not read."""
+    calls = runner_args(code, kind)
+    if not calls:
         return
-    if PIECES_RE.search(code):
+    if PIECES_RE.search(' '.join(calls)):
         scan.cannot('code that builds a command out of pieces and runs it', PLAIN_CODE)
     lits = [(m.group(1) if m.group(1) is not None else m.group(2)) for m in LITERAL_RE.finditer(code)]
     cands = list(lits)
@@ -938,13 +1105,22 @@ def script_scan(prog, name, words, here, scan, depth, seen, strict):
             scan.cannot('a script file that the guard cannot open (%s)' % name[:50],
                         'run what the script does as commands in the Bash call, written out in plain form, one by one')
         return
-    if depth >= SCRIPT_DEPTH or path in seen:
+    if path in seen:
+        return
+    if depth >= SCRIPT_DEPTH:   # a chain of script files deeper than the guard reads is not allowed: fail closed
+        scan.cut.append(path)
         return
     sub = Scan()
     analyze(text, here, sub, None, depth + 1, seen + (path,))
     scan.absorb(sub)
 
 
+# Setup lines that put a tool's shell functions in place: eval "$(pyenv init -)". The command inside is known, so they are
+# let through; any other eval of a substitution cannot be read.
+SETUP_EVAL_RE = re.compile(r'''\beval\s+"?\$\(\s*(?:(?:pyenv|rbenv|nodenv|goenv|jenv)\s+(?:init|virtualenv-init)\b[^()`$"';|&]*|'''
+                           r'''ssh-agent(?:\s+-s)?|brew\s+shellenv|direnv\s+(?:hook|export)\s+\w+|fnm\s+env[^()`$"';|&]*|'''
+                           r'''zoxide\s+init\s+\w+|starship\s+init\s+\w+|mise\s+activate\s+\w+)\s*\)"?''')
+WHICH_RE = re.compile(r'"?\$\(\s*(?:which|command\s+-v|type\s+-p)\s+([\w.+-]+)\s*\)"?')   # $(which python3) names the program
 AWKS = ('awk', 'gawk', 'mawk', 'nawk')
 FIND_EXEC = ('-exec', '-execdir', '-ok', '-okdir')
 STRING_RE = re.compile(r'"((?:[^"\\]|\\.)*)"')
@@ -1106,10 +1282,12 @@ def scan_step(step, aliases, scan, depth, seen, deep=False):
         prog = os.path.basename(words[0])
     deep = deep or words != step.words   # a command that a wrapper (xargs, find -exec) runs: shell_commands.py did not read inside it
     if '$' in prog or '`' in prog:   # a variable the line did not set, or a substitution, is the name of the command
-        scan.cannot('a command whose name is a variable or a substitution (%s)' % words[0][:40],
-                    'write the command name out: `git push origin <branch>`, not `$x push origin <branch>`')
+        what = ('a $( ) or backtick substitution where the name of the command should be' if words[0] in ('$', '`')
+                or words[0].startswith(('$(', '`')) else 'a command name that is a variable (%s)' % words[0][:30])
+        scan.cannot(what, 'write the program name out (for example `python3 -m pytest`), or set the variable to its value in the same '
+                          'command line (`PYTHON=python3; $PYTHON -m pytest`)')
         return
-    step_writes(step, words, scan)
+    step_kit(step, scan)
     if prog == 'git':
         gcwd, sub, args = git_split(words, step.here, aliases, 0, step.gitdir)
         folder = join_dir(step.here, gcwd) if gcwd else step.here
@@ -1169,6 +1347,7 @@ def analyze(cmd, cwd, scan, note=None, depth=0, seen=()):
         return
     if depth == 0:
         cmd = cmd.replace('>|', '>')   # shell_commands.py cuts the line at |, so `> file` and `>| file` must read the same
+        cmd = SETUP_EVAL_RE.sub('true', WHICH_RE.sub(r'\1', cmd))   # eval "$(pyenv init -)", $(which python3) x.py
         for text, d in nested_texts(cmd):
             if d > 4:
                 scan.cannot('commands nested more than 4 levels deep (eval or bash -c inside eval or bash -c)',
@@ -1186,43 +1365,81 @@ def analyze(cmd, cwd, scan, note=None, depth=0, seen=()):
         opaque = opaque or w0 in OPAQUE or bool(interp(w0))
         homes.add(step.here)
     interpreter_inputs(cmd, cwd, scan, depth, seen)
-    if opaque and mentions_protected(cmd, homes):
-        scan.writes.append('a program that can write a file (python, node, awk and the like) and names the state file or the approvals file')
+    if SERVICE in cmd:
+        scan.keys.append("the Kit's Keychain item")
+    text = cmd
+    for ok in scan.hook_ok:
+        text = text.replace(ok, ' ')
+    if opaque and code_names_kit(text):
+        scan.writes.append("the Kit's folder by a program that can write a file (python, node, awk and the like)")
 
 
-# ---- the files that no session tool may write ----
+# ---- the Kit's folder, its Keychain item and its hooks: no session tool may touch them ----
+# A list of the commands that write a file is never complete (mv into a folder, tar -C, rsync, a hard link, sort -o,
+# git --output, ...). So the rule is the other way round: a command that names the Kit's folder passes only when its program
+# is on a short list of readers that cannot write (STRICT_READ). Behind it, the approvals are signed with a key that is in the
+# Keychain (see signing_key), so a file that got there some other way is no approval.
 
-PROTECTED_NAMES = {'state.json' + suf for suf in ('', '.lock', '.tmp')} | {'prod-approvals.json' + suf for suf in ('', '.lock', '.tmp')}
-MENTION = ('state.json', 'prod-approvals', 'state/prod')
-READONLY = {'cat', 'head', 'tail', 'less', 'more', 'grep', 'egrep', 'fgrep', 'rg', 'ls', 'wc', 'stat', 'file', 'jq', 'nl', 'diff',
-            'cmp', 'test', '[', 'echo', 'printf', 'git', 'gh', 'sort', 'uniq', 'cut', 'tr', 'basename', 'dirname', 'realpath',
-            'readlink', 'date', 'pwd', 'which', 'type', 'true', 'false', 'sleep', 'xxd', 'od', 'hexdump', 'shasum', 'md5',
-            'md5sum', 'tree', 'du', 'df', 'ps', 'export', 'unset', 'set', 'exit', 'return', 'wait', 'open', 'sed', 'find'}
-DEST_ONLY = {'cp', 'install', 'rsync', 'scp', 'ln'}
+APPROVAL_NAMES = {'prod-approvals.json' + suf for suf in ('', '.lock', '.tmp')}
+STATE_NAMES = {'state.json' + suf for suf in ('', '.lock', '.tmp')}
+STRICT_READ = {'cat', 'head', 'tail', 'less', 'grep', 'jq', 'ls', 'wc', 'stat', 'file', 'sed', 'echo', 'printf'}
 SWITCH_FLAGS = ('--prod', '--orchestrator', '--remove')
+KEYCHAIN_SUBS = ('find-generic-password', 'find-internet-password', 'delete-generic-password', 'add-generic-password',
+                 'set-generic-password-partition-list')
+KIT_TEXT_RE = re.compile(r'^[~/$.][^\n]*(?:^|/)SttarkClaudeKit(?:/|$)')
+
+
+def kit_real():
+    return os.path.realpath(DIR)
+
+
+def in_kit(full):
+    """True when the path is the Kit's folder or in it (after symlinks)."""
+    try:
+        rp, kit = os.path.realpath(full), kit_real()
+    except (OSError, ValueError):
+        return False
+    return rp == kit or rp.startswith(kit + os.sep)
 
 
 def is_protected(full):
-    """True for the kit's state.json (and its .lock and .tmp), the approvals file and the request files, after symlinks."""
+    """For the file tools: the Kit's state.json, the approvals file (and their .lock and .tmp), the request files and the
+    Kit's hooks. The rest of the Kit's folder (the day log, the orchestrator's notes) stays open to Write and Edit."""
     try:
-        rp, kit = os.path.realpath(full), os.path.realpath(DIR)
+        rp, kit = os.path.realpath(full), kit_real()
     except (OSError, ValueError):
         return False
-    prod = os.path.realpath(PRODDIR)
-    return ((os.path.basename(rp) in PROTECTED_NAMES and os.path.dirname(rp) == kit) or rp == prod or rp.startswith(prod + os.sep))
+    prod, hooks = os.path.realpath(PRODDIR), os.path.realpath(HOOKSDIR)
+    return ((os.path.dirname(rp) == kit and os.path.basename(rp) in STATE_NAMES | APPROVAL_NAMES)
+            or any(rp == d or rp.startswith(d + os.sep) for d in (prod, hooks)))
 
 
-def path_hit(p, here):
-    """True when the path (a word of a command, a redirect target) is, or may be, a protected file. A name that is not known
-    (a variable that the line did not set, a glob) counts when its last part is a protected file name."""
-    p = p.strip()
-    if not p:
+def names_kit(tok, here):
+    """True when a word of a command (a path, a redirect target, `--output=path`, `of=path`) is, or may be, in the Kit's
+    folder. A name that is not known (a variable that the line did not set, a glob) counts only when its last part is the
+    approvals file. A word with spaces that does not start like a path (a commit message) is text, not a path."""
+    tok = tok.strip()
+    if tok.startswith('-') and '=' in tok:
+        tok = tok.split('=', 1)[1]
+    elif tok.startswith('of='):
+        tok = tok[3:]
+    if not tok or tok.startswith('-'):
         return False
-    last = p.rstrip('/').rsplit('/', 1)[-1]
-    full = join_dir(here, p)
+    if tok.rstrip('/').rsplit('/', 1)[-1] in APPROVAL_NAMES:
+        return True
+    full = join_dir(here, tok)
     if full == UNKNOWN:
-        return last in PROTECTED_NAMES or last.strip('"\'') in PROTECTED_NAMES
-    return is_protected(full)
+        return False
+    return in_kit(full) or bool(KIT_TEXT_RE.match(tok))
+
+
+def code_names_kit(text):
+    """For code the guard cannot read (python, node, awk and the like): True when its text names the Kit's folder, the
+    approvals file, the Keychain item, or reads Keychain items. Code that only SETS STTARK_KIT_DIR=<scratch folder> (every
+    test of the Kit does) is no mark; code that reads it is."""
+    marks = (DIR, kit_real(), 'prod-approvals', 'Application Support/SttarkClaudeKit', '/SttarkClaudeKit/',
+             SERVICE, 'find-generic-password', 'dump-keychain')
+    return any(m in text for m in marks) or bool(re.search(r'''STTARK_KIT_DIR(?!=|['"]?\]?\s*=[^=])''', text))
 
 
 def punct_words(part):
@@ -1249,78 +1466,74 @@ def split_redirects(toks):
     return args, targets
 
 
-def step_writes(step, words, scan):
-    """Notes in scan.writes when this command writes a protected file: a redirect to it, or a program that is given it to
-    change (not `cat`, `grep`, `jq`, `git` and the like). A program that reads code (python, node, awk) is checked as a line
-    in analyze()."""
+def strict_ok(prog, rest):
+    """True when this reader, with these options, cannot write a file: sed without -i or a w/e command, less without -o/-O."""
+    if prog == 'sed':
+        script = next((a for a in rest if not a.startswith('-')), '')
+        return not (any(re.match(r'^-[A-Za-z]*i', a) or a.startswith('--in-place') for a in rest)
+                    or re.search(r'(?:^|[;{}/\s])[we]\s+\S', script))
+    if prog == 'less':
+        return not any(re.match(r'^-[A-Za-z]*[oO]', a) or a.startswith(('--log-file', '--LOG-FILE')) for a in rest)
+    return True
+
+
+def keychain_read(args):
+    """True for a `security` call that reads or changes Keychain items without a service filter of its own."""
+    sub = args[0] if args else ''
+    if sub in ('dump-keychain', 'export'):
+        return True
+    return sub in KEYCHAIN_SUBS and not any(a == '-s' for a in args[1:])
+
+
+def step_kit(step, scan):
+    """Notes in scan.writes when this command names the Kit's folder and its program is not a plain reader, or redirects into
+    it; in scan.keys when it names the Kit's Keychain item or reads Keychain items. The program that reads code (python, node,
+    awk) is checked by its text in analyze()."""
     toks = [subst(t, step.env) for t in punct_words(SC.strip_prefix(step.part))]
     args, targets = split_redirects(toks)
     args, _ = unwrap(args)
     prog = os.path.basename(args[0]) if args else ''
+    if SERVICE in step.part or SERVICE in ' '.join(args + targets) or (prog == 'security' and keychain_read(args[1:])):
+        scan.keys.append("the Kit's Keychain item")
     if any(os.path.basename(a) == 'install-hooks.py' for a in args) and any(a in SWITCH_FLAGS for a in args):
         scan.writes.append("the guard's switches (install-hooks.py --prod, --orchestrator or --remove)")
-    if any(path_hit(t, step.here) for t in targets):
-        return scan.writes.append('a file by a redirect (> or >>)')
-    rest = args[1:]
-    if prog in READONLY:
-        script = next((a for a in rest if not a.startswith('-')), '')   # the sed script (the first word that is no option)
-        if prog == 'sed' and (any(re.match(r'^-[A-Za-z]*i', a) or a.startswith('--in-place') for a in rest)
-                              or re.search(r'(?:^|[;{}/\s])[we]\s+\S', script)):
-            pass   # in-place or a write command: checked below as any program
-        elif prog == 'find' and any(a in ('-delete', '-exec', '-execdir', '-ok', '-okdir', '-fprint', '-fprintf', '-fls') for a in rest):
-            pass
-        else:
-            return
-    if prog in OPAQUE or interp(prog):
+    if any(names_kit(t, step.here) for t in targets):
+        return scan.writes.append('a file in the Kit\'s folder by a redirect (> or >>)')
+    if not args:
         return
-    vals = []
-    for a in rest:
-        if a.startswith('--') and '=' in a:
-            vals.append(a.split('=', 1)[1])
-        elif a.startswith('of='):
-            vals.append(a[3:])
-        elif not a.startswith('-') and not (re.match(r'^\w+=', a) and not a.startswith('of=')):
-            vals.append(a)
-    if prog in DEST_ONLY:
-        dest = None
-        for k, a in enumerate(rest):
-            if a in ('-t', '--target-directory') and k + 1 < len(rest):
-                dest = rest[k + 1]
-            elif a.startswith('--target-directory='):
-                dest = a.split('=', 1)[1]
-        srcs = [v for v in vals if v != dest]
-        if dest is None and vals:
-            dest, srcs = vals[-1], vals[:-1]
-        if dest is None:
+    rest = args[1:]
+    here_in_kit = step.here != UNKNOWN and in_kit(step.here)
+    naming = [a for a in rest if names_kit(a, step.here)]
+    first = next((a for a in rest if not a.startswith('-')), '')   # a script of the Kit's own hooks: python3 <kit>/hooks/x.py
+    if (prog in SC.SHELLS or interp(prog)) and naming == [first] and first and not any(a in ('-c', '-e') for a in rest):
+        full = join_dir(step.here, first)
+        if full != UNKNOWN and os.path.realpath(full).startswith(os.path.realpath(HOOKSDIR) + os.sep):
+            scan.hook_ok.append(first)
             return
-        full = join_dir(step.here, dest)
-        if dest.endswith('/') or (full != UNKNOWN and os.path.isdir(full)):
-            vals = [dest.rstrip('/') + '/' + os.path.basename(x.rstrip('/')) for x in srcs]
-        else:
-            vals = [dest]
-    if any(path_hit(v, step.here) for v in vals):
-        scan.writes.append('a file by `%s`' % (prog[:20] or 'a command'))
-
-
-def mentions_protected(text, homes):
-    """For code the guard cannot read: True when the text names state.json, the approvals file or the request folder, and it
-    is the kit's (a command in the kit folder, or the text names the kit folder or the variable for it)."""
-    if not any(m in text for m in MENTION):
-        return False
-    kit = os.path.realpath(DIR)
-    if any(h != UNKNOWN and (os.path.realpath(h) + os.sep).startswith(kit + os.sep) for h in homes):
-        return True
-    return any(m in text for m in (DIR, kit, 'SttarkClaudeKit', 'STTARK_KIT_DIR', 'Application Support'))
+    if prog in OPAQUE or interp(prog):   # code: analyze() reads its text; run in the Kit's folder it can reach any file there
+        if here_in_kit or naming:
+            scan.writes.append("the Kit's folder by `%s`" % prog[:20])
+        return
+    if not naming and not here_in_kit:
+        return
+    if prog in STRICT_READ and strict_ok(prog, rest):
+        return
+    scan.writes.append("the Kit's folder by `%s`" % (prog[:20] or 'a command'))
 
 
 def tool_writes(data):
-    """The writes of a Write, Edit, MultiEdit or NotebookEdit call, or of an MCP tool that writes, to a protected file."""
+    """The writes of a Write, Edit, MultiEdit or NotebookEdit call to a protected file, and of an MCP tool that writes with a
+    path in the Kit's folder in its input."""
     tool, ti, cwd = data.get('tool_name') or '', data.get('tool_input') or {}, data.get('cwd') or os.getcwd()
     if not isinstance(ti, dict):
         return []
     if tool in ('Write', 'Edit', 'MultiEdit', 'NotebookEdit'):
-        paths = [ti.get(k) for k in ('file_path', 'notebook_path', 'path')]
-        return ['a file by %s' % tool] if any(isinstance(p, str) and p and path_hit(p, cwd) for p in paths) else []
+        for k in ('file_path', 'notebook_path', 'path'):
+            p = ti.get(k)
+            if isinstance(p, str) and p and (is_protected(os.path.join(cwd, os.path.expanduser(p)))
+                                              or os.path.basename(p) in APPROVAL_NAMES):
+                return ['a file by %s' % tool]
+        return []
     if tool.startswith('mcp__') and is_write(tool):
         leaves, stack = [], [ti]
         while stack and len(leaves) < 300:
@@ -1331,7 +1544,9 @@ def tool_writes(data):
                 stack += list(x.values())
             elif isinstance(x, list):
                 stack += x
-        return ['a file by an MCP tool'] if any(path_hit(v, cwd) for v in leaves if len(v) < 400) else []
+        if any(SERVICE in v for v in leaves):
+            return ['the Kit\'s Keychain item by an MCP tool']
+        return ["a file in the Kit's folder by an MCP tool"] if any(len(v) < 400 and '\n' not in v and names_kit(v, cwd) for v in leaves) else []
     return []
 
 
@@ -1403,6 +1618,9 @@ def tool_scan(data):
         if tool.startswith('mcp__') and ''.join(name_words(tool)).endswith(('mergepullrequest', 'pullrequestmerge', 'enableautomerge')):
             scan.actions.add('merge')
     scan.writes += tool_writes(data) if tool != 'Bash' else []
+    if scan.cut:
+        scan.cannot('a chain of script files deeper than the guard reads (%d levels)' % SCRIPT_DEPTH,
+                    'run the commands of the last script in the Bash call, written out in plain form')
     return scan
 
 
@@ -1420,7 +1638,7 @@ def is_write(tool):
     # check+in and check+out (check_in, CheckIn) are writes; `checkout` alone is too (get_checkout_status is denied)
     pair = any(a == 'check' and b in ('in', 'out') for a, b in zip(words, words[1:]))
     # an ambiguous word right after and/then/or is a verb that hides behind a read word (get_and_push, show_and_order)
-    verb = any(a in JOIN_WORDS and b in AMBIGUOUS for a, b in zip(words, words[1:]))
+    verb = any(a in JOIN_WORDS and (b in AMBIGUOUS or b in VERB_ONLY) for a, b in zip(words, words[1:])) or (bool(words) and words[0] in VERB_ONLY)
     return pair or verb or not (any(w in READS for w in words) and not any(w in STRONG for w in words))
 
 
@@ -1441,6 +1659,12 @@ def prune(s):
         if not ap[sid]:
             del ap[sid]
     s['approvals'] = ap
+    sg = s.get('sigs') if isinstance(s.get('sigs'), dict) else {}
+    for sid in list(sg):   # a signature lives as long as its approval
+        sg[sid] = {a: v for a, v in (sg[sid] or {}).items() if a in ap.get(sid, {})}
+        if not sg[sid]:
+            del sg[sid]
+    s['sigs'] = sg
     for key in ('approval_for', 'classic'):   # what an approval was given for; a push or merge denied with no request file
         m = s.get(key)
         if not isinstance(m, dict):
@@ -1612,9 +1836,17 @@ def deny(data, action, why, req=None):
                                              'permissionDecisionReason': reason}}))
 
 
-WRITE_REASON = ("Production guard: a tool call may not write %s. The approvals, the guard's switches and the change summaries are "
-                "written by the guard's own hooks only, from what the person types (`approve <action>`). To read the file, use "
-                '`cat` or `jq`.')
+WRITE_REASON = ("Production guard: a tool call may not write %s. It is the Kit's own: the approvals, the guard's switches, the "
+                "change summaries and the hooks are written by the Kit itself, never by a session. To read a file in the Kit's "
+                'folder, use `cat`, `head`, `tail`, `grep`, `jq`, `ls`, `wc`, `stat`, `file` or `sed -n`.')
+KEY_REASON = ("Production guard: a tool call may not read or write the guard's signing key in the Keychain. The key signs the "
+              "person's typed approvals, so only the person's own message can make one.")
+KEYCHAIN_REASON = ("Production guard: the guard cannot read its signing key in the macOS Keychain (%s), so it cannot check the "
+                   "person's approval, and it denies this call. Ask the person to unlock the login Keychain (in Terminal: "
+                   "`security unlock-keychain ~/Library/Keychains/login.keychain-db`), then to type `approve <action>` again in this "
+                   "session, and try again.")
+KEYCHAIN_NOTE = ('No approval recorded: the guard cannot read or make its signing key in the macOS Keychain (%s). Unlock the login '
+                 'Keychain (in Terminal: `security unlock-keychain ~/Library/Keychains/login.keychain-db`) and type the approval again.')
 UNCLEAR_REASON = ('Production guard: the guard cannot read this command (%s), so it cannot tell whether it pushes to main, merges, '
                   'deploys or migrates. Run it in plain form: %s.')
 
@@ -1635,9 +1867,24 @@ def bound_to(s, sid, action, req):
     return not rec or req is None or rec.get('key') == req.get('key')
 
 
+def verified(s, sid, action, key):
+    """True when the approval of this action has the signature that only the hook (with the key in the Keychain) could make,
+    over the session, the action, the time and what it was given for. A file that was copied or written by hand has none."""
+    at = ((s.get('approvals') or {}).get(sid) or {}).get(action)
+    sig = ((s.get('sigs') or {}).get(sid) or {}).get(action)
+    rec = ((s.get('approval_for') or {}).get(sid) or {}).get(action)
+    return bool(key) and isinstance(sig, str) and isinstance(at, (int, float)) and hmac.compare_digest(sig, sign(key, sid, action, at, rec))
+
+
+def needs_key(sid, actions):
+    """True when the approvals file holds a fresh approval for one of these actions: only then is the key read to check it."""
+    return any(a in fresh(read_approvals().get('approvals') or {}, sid) for a in actions)
+
+
 def drop_approval(s, sid, action):
     s.get('approvals', {}).get(sid, {}).pop(action, None)
     s.get('approval_for', {}).get(sid, {}).pop(action, None)
+    s.get('sigs', {}).get(sid, {}).pop(action, None)
     if not s.get('approvals', {}).get(sid):
         s.get('approvals', {}).pop(sid, None)
 
@@ -1681,6 +1928,8 @@ def on_tool(data):
     why = (data.get('tool_input') or {}).get('command') if tool == 'Bash' else tool
     why = why if isinstance(why, str) else tool
     scan = tool_scan(data)
+    if scan.keys:   # the Keychain item that signs the approvals: a tool call may not read it, and no approval clears this
+        return deny_plain(data, 'key', KEY_REASON, scan.keys[0] + ': ' + why)
     if scan.writes:   # the approvals and the switches are the person's: no tool call writes them, and no approval clears this
         return deny_plain(data, 'write', WRITE_REASON % scan.writes[0], scan.writes[0] + ': ' + why)
     if scan.unclear:
@@ -1696,11 +1945,19 @@ def on_tool(data):
                 reqs = build_requests(data, actions)
             except Exception as e:   # no request: the typed approval alone decides, as before
                 log(f'error  request {type(e).__name__}: {e}')
-        problems = []
+        problems, key = [], None
+        if needs_key(sid, actions):   # an approval is there: check its signature (fail closed when the Keychain cannot be read)
+            try:
+                key = signing_key(False)
+            except KeychainError as e:
+                return deny_plain(data, 'keychain', KEYCHAIN_REASON % e, 'the key cannot be read: ' + why)
         with store() as s:
             prune(s)
             for a in list(fresh(s.get('approvals') or {}, sid)):
-                if a in reqs and not bound_to(s, sid, a, reqs[a]):
+                if a in actions and not verified(s, sid, a, key):
+                    drop_approval(s, sid, a)
+                    log(f'drop   {sid[:8]} {a} approval has no valid signature')
+                elif a in reqs and not bound_to(s, sid, a, reqs[a]):
                     drop_approval(s, sid, a)
                     log(f'drop   {sid[:8]} {a} approval was given for another request: the head changed')
             have = fresh(s.get('approvals') or {}, sid)
@@ -1716,16 +1973,25 @@ def on_tool(data):
             return deny_head_flag(data, problems)
         return deny(data, missing[0], why, reqs.get(missing[0]))
     if atype in TWO_PASS and agent and is_write(tool):
+        key, peek = None, read_approvals()
+        if 'pass2' in fresh(peek.get('approvals') or {}, sid) or (peek.get('pass2_agent') or {}).get(sid):
+            try:
+                key = signing_key(False)
+            except KeychainError as e:
+                return deny_plain(data, 'keychain', KEYCHAIN_REASON % e, 'the key cannot be read: ' + why)
         with store() as s:
             prune(s)
             cur = (s.get('pass2_agent') or {}).get(sid)
-            if cur and cur.get('agent_id') == agent:
+            if (isinstance(cur, dict) and cur.get('agent_id') == agent and key and isinstance(cur.get('sig'), str)
+                    and hmac.compare_digest(cur['sig'], sign(key, sid, 'pass2_agent', cur.get('agent_id'), cur.get('agent_type'), cur.get('at')))):
                 return
-            if 'pass2' in fresh(s.get('approvals') or {}, sid):
-                del s['approvals'][sid]['pass2']
+            if 'pass2' in fresh(s.get('approvals') or {}, sid) and verified(s, sid, 'pass2', key):
+                drop_approval(s, sid, 'pass2')
                 if not s['approvals'].get(sid):
                     s['approvals'].pop(sid, None)
-                s['pass2_agent'][sid] = {'agent_id': agent, 'agent_type': atype, 'at': now()}
+                at = now()
+                s['pass2_agent'][sid] = {'agent_id': agent, 'agent_type': atype, 'at': at,
+                                         'sig': sign(key, sid, 'pass2_agent', agent, atype, at)}
                 log(f'use    {sid[:8]} pass2 for {atype} {agent[:8]}')
                 return
         return deny(data, 'pass2', why)
@@ -1837,25 +2103,34 @@ def on_prompt(data):
             note = refusal
             log(f'note   {sid[:8]} approve {action} refused: {refusal[len("No approval recorded: "):][:70]}')
         else:
-            with store() as s:
-                prune(s)
-                s.setdefault('approvals', {}).setdefault(sid, {})[action] = now()
+            try:
+                key = signing_key(True)   # the key is made here, the first time a person approves
+            except KeychainError as e:
+                key, note = None, KEYCHAIN_NOTE % e
+                log(f'note   {sid[:8]} approve {action} refused: the Keychain cannot be read ({e})')
+            if key:
+                at = now()
+                with store() as s:
+                    prune(s)
+                    s.setdefault('approvals', {}).setdefault(sid, {})[action] = at
+                    rec = None
+                    if req:
+                        rec = {'id': req['id'], 'key': req['key']}
+                        if action == 'merge':   # the heads the summary covers: the merge must carry them (flag_problems)
+                            rec['heads'] = [str(i.get('head') or '') for i in req.get('items') or []]
+                        s.setdefault('approval_for', {}).setdefault(sid, {})[action] = rec
+                    else:
+                        s.get('approval_for', {}).get(sid, {}).pop(action, None)
+                    s.setdefault('sigs', {}).setdefault(sid, {})[action] = sign(key, sid, action, at, rec)
+                    s.get('classic', {}).get(sid, {}).pop(action, None)
+                with state() as s:
+                    x = (s.get('sessions') or {}).get(sid)
+                    if isinstance(x, dict) and (x.get('prod_wait') or {}).get('action') == action:
+                        del x['prod_wait']
                 if req:
-                    rec = {'id': req['id'], 'key': req['key']}
-                    if action == 'merge':   # the heads the summary covers: the merge must carry them (flag_problems)
-                        rec['heads'] = [str(i.get('head') or '') for i in req.get('items') or []]
-                    s.setdefault('approval_for', {}).setdefault(sid, {})[action] = rec
-                else:
-                    s.get('approval_for', {}).get(sid, {}).pop(action, None)
-                s.get('classic', {}).get(sid, {}).pop(action, None)
-            with state() as s:
-                x = (s.get('sessions') or {}).get(sid)
-                if isinstance(x, dict) and (x.get('prod_wait') or {}).get('action') == action:
-                    del x['prod_wait']
-            if req:
-                update_request(req, approved_at=now())
-            note = f'Approved {action} for one use in the next 10 minutes.'
-            log(f'approve {sid[:8]} {action}')
+                    update_request(req, approved_at=now())
+                note = f'Approved {action} for one use in the next 10 minutes.'
+                log(f'approve {sid[:8]} {action}')
     print(json.dumps({'hookSpecificOutput': {'hookEventName': 'UserPromptSubmit', 'additionalContext': note}}))
 
 
@@ -1913,6 +2188,7 @@ def main():
     if SC is None:
         return log(f'error  shell_commands.py not loaded: {SC_ERR}')
     try:
+        drop_legacy_keys()
         event = data.get('hook_event_name')
         if event == 'PreToolUse':
             on_tool(data)
