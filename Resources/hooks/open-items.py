@@ -69,8 +69,8 @@ Commands (exit 0; an error goes to stderr with exit 1):
       is old, makes the main OPEN.md first, and adds /OPEN.md to the common info/exclude once. A worktree that tracks its
       own OPEN.md keeps it (no copy, logged "skip ... tracked") and the link then names the main file. Outside a repo, or
       when the git folder is somewhere else (foo.git), it is the OPEN.md in the working folder's top folder. It prints only
-      this link, never a web address of the Mac: the "Links to files" switch does not change the line. In a Remote Control
-      session (remote_control_session()) it also writes a line on stderr that says to send OPEN.md as a file card.
+      this link, never a web address of the Mac: the "Links to files" switch does not change the line. It is the same line
+      in every session, Remote Control or not, and it writes nothing on stderr.
 
 Hooks (functions daylog.py calls with the hook input; each logs its own error and returns, never raises out):
   hook_prompt    UserPromptSubmit: a line of the prompt that starts with the ID of an open Q or A item (after a list
@@ -127,10 +127,6 @@ LEAD_RE = re.compile(r'^(?:\d{1,3}[.)]\s*|[-*•]\s+)?')
 ANSWER_RE = re.compile(r'^([QqAa]\d+)(?![A-Za-z0-9_])(?::|\)|\.(?!\d)|\s+-)\s*(.*)$', re.S)
 FENCE_RE = re.compile(r'^\s{0,3}(`{3,}|~{3,})')
 LINK_END_RE = re.compile(r'\]\([^)\s]*OPEN\.md\)\s*$')
-# The command line of a Claude Code process that Remote Control hosts: the child of a `claude rc` server (--session-id cse_...,
-# or --sdk-url .../v1/code/sessions/... for an older server), or a copy started with `claude --remote-control`. A flag that only
-# starts like --remote-control (--remote-control-session-name-prefix) is not it.
-RC_ARGS_RE = re.compile(r'(?:^|\s)--(?:session-id[= ]cse_\w|sdk-url[= ]\S*/v1/code/sessions/|remote-control(?=\s|=|$))')
 ABBREV_RE = re.compile(r'(?:^|\s)(?:e\.g|i\.e|etc|vs|mr|mrs|ms|dr|approx|cf|[A-Za-z])\.$', re.I)
 
 
@@ -730,48 +726,6 @@ def main_top(where):
     return where.top
 
 
-def is_claude(args):
-    """Whether a command line is Claude Code's own: its program is named claude, or is one of its version files."""
-    prog = (args.split() or [''])[0]
-    return os.path.basename(prog) == 'claude' or '/claude/versions/' in prog
-
-
-def process_line(pid):
-    """(parent pid, command line) of a process, from ps; ('', '') when ps cannot say. ps shows the bytes of a command line as
-    they are, so one that is not UTF-8 (a file name in Latin-1) is read with its bad bytes replaced: the flags that matter are ASCII."""
-    try:
-        out = subprocess.run(['ps', '-ww', '-o', 'ppid=,args=', '-p', str(pid)], capture_output=True, encoding='utf-8',
-                             errors='replace', timeout=5).stdout
-    except (OSError, subprocess.SubprocessError):
-        return '', ''
-    parts = out.strip().split(None, 1)
-    return (parts[0], parts[1] if len(parts) > 1 else '') if parts else ('', '')
-
-
-def remote_control_session():
-    """True when this command runs in a session that Remote Control hosts: the child of a `claude rc` server, or a copy
-    started with `claude --remote-control`. A session in the desktop app on
-    This computer is not one: it connects to Remote Control too, but the app runs it and opens its files.
-    Claude Code gives the child of a server CLAUDE_CODE_ENVIRONMENT_KIND=bridge. Else the command line of the session's
-    Claude Code process says it (RC_ARGS_RE): CLAUDE_PID is that process; without it, the nearest Claude Code process above
-    this command (notify.cse_id() looks it up the same way). Anything unclear is False."""
-    if os.environ.get('CLAUDE_CODE_ENVIRONMENT_KIND') == 'bridge':
-        return True
-    pid = os.environ.get('CLAUDE_PID', '')
-    if pid:
-        return pid not in ('0', '1') and bool(RC_ARGS_RE.search(process_line(pid)[1]))
-    pid = str(os.getppid())
-    for _ in range(6):
-        if not pid or pid in ('0', '1'):
-            break
-        parent, args = process_line(pid)
-        if is_claude(args):   # only Claude Code's own command line: a shell's holds the text of the command
-            return bool(RC_ARGS_RE.search(args))
-        pid = parent
-    return False
-
-
-
 def link_line(d, top):
     """The line that ends a message: the counts, and the full path of the OPEN.md in `top` (never a relative one: a session's
     folder can move, and a relative link would then open another file or none)."""
@@ -956,13 +910,6 @@ def cmd_link(a):
         named = tx.top if copy and own_file(tx.top) else top   # no copy (a tracked OPEN.md): the main file
         line = link_line(tx.d, named)
     print(line)
-    try:
-        rc = remote_control_session()
-    except Exception:
-        rc = False   # the hint is only a help
-    if rc:   # on stderr: what stdout holds is only the line to end the message with
-        print('claude-open: this is a Remote Control session. After your answer, send OPEN.md as a file card: SendUserFile %s'
-              % os.path.join(named, MD), file=sys.stderr)
 
 
 class Parser(argparse.ArgumentParser):

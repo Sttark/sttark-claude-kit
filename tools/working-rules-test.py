@@ -105,11 +105,9 @@ check('Orchestrator on: the rule writes a command in single quotes, --steps \'$ 
 check('Orchestrator on: the rule says the link of claude-open link is the full path of OPEN.md and is not changed',
       len(open_rule) == 1 and 'full path of OPEN.md' in open_rule[0] and 'Do not change the line' in open_rule[0], open_rule)
 open_flat = ' '.join(open_rule[0].split()) if open_rule else ''
-FILE_CARD = ('Never send OPEN.md as a file card in a normal session. In a Remote Control session, claude-open link also says so, '
-             'and gives the file to send: then, at the end of every reply, changed or not, send OPEN.md as a file card, '
-             'with the SendUserFile tool.')
-check('Orchestrator on: the rule says never a file card of OPEN.md in a normal session, and in a Remote Control session one at the end of every reply, changed or not',
-      len(open_rule) == 1 and FILE_CARD in open_flat, open_flat)
+FILE_CARD = 'Never send OPEN.md as a file card: the link line is the only way to show it.'
+check('Orchestrator on: the rule says never a file card of OPEN.md, the link line is the only way, and names no Remote Control file card or SendUserFile',
+      len(open_rule) == 1 and FILE_CARD in open_flat and 'Remote Control' not in open_flat and 'SendUserFile' not in open_flat, open_flat)
 check('Orchestrator on: the rule has no web link and no "only in a turn that changes OPEN.md"',
       'web link' not in open_flat and 'only in a turn' not in open_flat and 'In other turns' not in open_flat, open_flat)
 check('Orchestrator off: the rules do not mention the OPEN.md file card (OPEN.md is an Orchestrator file)',
@@ -153,8 +151,8 @@ check('orchestrate skill: the main session never uses cd in Bash', CD_RULE in fl
 check('orchestrate skill: a command is written in single quotes, --steps \'$ <command>\'',
       "--steps '$ <command>'" in flat and 'in single quotes' in flat and '"$ <command>"' not in flat and '--steps "$' not in flat)
 check('orchestrate skill: the link line is the full path of OPEN.md and is not changed', 'full path of OPEN.md' in flat and 'Do not change the line' in flat)
-check('orchestrate skill: never a file card of OPEN.md in a normal session; in a Remote Control session one at the end of every reply, changed or not, and no web link',
-      FILE_CARD in flat and 'web link' not in flat and 'only in a turn that changes' not in flat)
+check('orchestrate skill: never a file card of OPEN.md, the link line is the only way; no Remote Control file card, no SendUserFile, no web link',
+      FILE_CARD in flat and 'Remote Control' not in flat and 'SendUserFile' not in flat and 'web link' not in flat and 'only in a turn that changes' not in flat)
 
 # No text that tells a session how to write a command step uses double quotes: the shell would expand $VAR, $(...) and
 # backticks in it before claude-open sees it
