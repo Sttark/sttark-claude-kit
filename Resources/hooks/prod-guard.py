@@ -37,6 +37,10 @@ Forms that hide a command in its text (I29), and what the guard does with each:
                     a command (os.system, subprocess, execSync, system, ...), each string in it, each list of strings joined
                     and strings in a row are read as a command. Code that builds the command out of pieces ('g' + 'it', chr,
                     base64, f-strings) cannot be read: it is denied in plain words.
+  xargs ... sh -c "<cmd>", find ... -exec|-execdir|-ok|-okdir <cmd> {} \\;   the command is read (a push that takes the xargs input by
+                    {} or $1 is read as --all).
+  awk system("<cmd>"), "<cmd>" | getline, print | "<cmd>"   a literal string is read as a command (a string piped into a shell: all
+                    the strings of the program); a command built from pieces is denied in plain words.
   --dry-run --no-dry-run   the last one wins.
 A script in another language (`python3 x.py`), code piped in with `|`, and a branch that is a variable it cannot resolve are
 not read: the guard stops mistakes and the usual ways round it, not an agent that hides a command in a language it cannot read.
@@ -941,6 +945,136 @@ def script_scan(prog, name, words, here, scan, depth, seen, strict):
     scan.absorb(sub)
 
 
+AWKS = ('awk', 'gawk', 'mawk', 'nawk')
+FIND_EXEC = ('-exec', '-execdir', '-ok', '-okdir')
+STRING_RE = re.compile(r'"((?:[^"\\]|\\.)*)"')
+AWK_REGEX_RE = re.compile(r'(^|[~!(,{;&|=]\s*|\n\s*)/(?:[^/\\\n]|\\.)*/')
+AWK_PLAIN = 'write the git, gh or deploy command out in the Bash command itself, or give awk the whole command as one string'
+
+
+def absorb_all(scan, sub):
+    """What a command that a wrapper runs adds to scan, including what the guard cannot read in it."""
+    scan.absorb(sub)
+    for what, how in sub.unclear:
+        scan.cannot(what, how)
+
+
+def nested_command(text, here, scan, depth, seen, fed=False):
+    """Reads text as a Bash command line that a wrapper runs (`xargs sh -c <text>`, `find -exec sh -c <text>`). With fed, and
+    when the text takes the input of xargs (`{}`, `$1`, `$@`), a push in it is read as `--all`, as `xargs git push` is."""
+    sub = Scan()
+    analyze(text, here, sub, None, depth + 1, seen)
+    if fed and re.search(r'\{\}|\$[@*0-9]|\$\{', text):   # the input of xargs reaches the text only by {} or $1, $@
+        sub.pushes = [(f, fed_args(a)) for f, a in sub.pushes]
+        for f, a in sub.pushes:
+            sub.actions |= push_actions(a, f)
+    absorb_all(scan, sub)
+
+
+def shell_c_text(words):
+    for k, w in enumerate(words[1:-1], 1):
+        if re.match(r'^-\w*c$', w):
+            return words[k + 1]
+    return None
+
+
+def find_commands(words):
+    """The commands that `find` runs: the words after -exec, -execdir, -ok or -okdir up to `;` or `+` (or the end)."""
+    out, i = [], 0
+    while i < len(words):
+        if words[i] in FIND_EXEC:
+            j = i + 1
+            while j < len(words) and words[j] not in (';', '+'):
+                j += 1
+            if j > i + 1:
+                out.append(words[i + 1:j])
+            i = j
+        i += 1
+    return out
+
+
+def awk_programs(words):
+    """The awk program texts on the command line: the first word that is no option, or the files of -f, or the value of -e."""
+    progs, i, rest = [], 1, words
+    skip_value = ('-F', '-v', '-f', '-e', '--field-separator', '--assign', '--file', '--source', '-i', '-l', '-W')
+    got = False
+    while i < len(rest):
+        w = rest[i]
+        if w == '--':
+            i += 1
+            break
+        if w in ('-f', '--file') and i + 1 < len(rest):
+            text = read_script(rest[i + 1])
+            progs.append(text or '')
+            got = True
+            i += 2
+        elif w in ('-e', '--source') and i + 1 < len(rest):
+            progs.append(rest[i + 1])
+            got = True
+            i += 2
+        elif w in skip_value:
+            i += 2
+        elif w.startswith('-') and w != '-':
+            i += 1
+        else:
+            break
+    if not got and i < len(rest):
+        progs.append(rest[i])
+    return progs
+
+
+def awk_scan(code, here, scan, depth, seen):
+    """The commands in an awk program: system("<cmd>"), `"<cmd>" | getline` and `print | "<cmd>"` when the command is one
+    string. When it is built from pieces (`system("git push " $1)`, `cmd | getline`), the guard cannot read it and denies it.
+    A string piped into `sh`, `bash` or `zsh` is read as commands together with all the strings of the program."""
+    masked = STRING_RE.sub(lambda m: '"' + '_' * len(m.group(1)) + '"', code)
+    masked = AWK_REGEX_RE.sub(lambda m: m.group(1) + '/' + '_' * (len(m.group(0)) - len(m.group(1)) - 2) + '/', masked)
+    cands, bad, shell = [], False, False
+
+    def literal(a, b):
+        """The text of masked[a:b] when it is exactly one string, else None."""
+        seg = masked[a:b]
+        return code[a:b].strip()[1:-1] if re.fullmatch(r'\s*"_*"\s*', seg) else None
+    for m in re.finditer(r'\bsystem\s*\(', masked):   # system(<one string>)
+        depth_p, j = 1, m.end()
+        while j < len(masked) and depth_p:
+            depth_p += {'(': 1, ')': -1}.get(masked[j], 0)
+            j += 1
+        text = literal(m.end(), j - 1) if not depth_p else None
+        if text is None:
+            bad = True
+        else:
+            cands.append(text.strip().replace('\\"', '"'))
+    for m in re.finditer(r'(?<!\|)\|&?(?!\|)', masked):
+        g = re.match(r'\s*getline\b', masked[m.end():])
+        if g:   # "<cmd>" | getline
+            before = masked[:m.start()].rstrip()
+            lit = re.search(r'"_*"$', before)
+            lead = before[:lit.start()].rstrip() if lit else ''
+            if lit and (not lead or lead[-1] in '{;(}'):
+                cands.append(code[lit.start() + 1:lit.end() - 1].replace('\\"', '"'))
+            else:
+                bad = True
+        else:   # print | "<cmd>"
+            t = re.match(r'\s*("_*")\s*(?=[;}\n)]|$)', masked[m.end():])
+            if t:
+                start = m.end() + t.start(1)
+                text = code[start + 1:start + len(t.group(1)) - 1].replace('\\"', '"')
+                cands.append(text)
+                shell = shell or (bool(text.split()) and os.path.basename(text.split()[0]) in SC.SHELLS)
+            else:
+                bad = True
+    if shell:   # the shell reads what awk prints: every string of the program may be a command
+        cands += [mm.group(1).replace('\\"', '"') for mm in STRING_RE.finditer(code)]
+    if bad:
+        scan.cannot('awk code that builds a command out of pieces and runs it', AWK_PLAIN)
+    sub = Scan()
+    for c in cands[:80]:
+        if c.strip():
+            analyze(c, here, sub, None, depth + 1, seen)
+    absorb_all(scan, sub)
+
+
 def deploy_migrate(prog, words, scan):
     pos = positionals(words)
     for p, subs, flags in DEPLOY:
@@ -961,12 +1095,16 @@ def deploy_migrate(prog, words, scan):
             scan.actions.add('migrate')
 
 
-def scan_step(step, aliases, scan, depth, seen):
+def scan_step(step, aliases, scan, depth, seen, deep=False):
     """Adds what one command of a Bash command line does to scan."""
     words, fed = unwrap(step.words)
     if not words:
         return
     prog = os.path.basename(words[0])
+    if words != step.words:   # a wrapper was looked through: its command may start with a prefix again (xargs sudo bash -c)
+        words = raw_words(SC.strip_prefix(shlex.join(words))) or words
+        prog = os.path.basename(words[0])
+    deep = deep or words != step.words   # a command that a wrapper (xargs, find -exec) runs: shell_commands.py did not read inside it
     if '$' in prog or '`' in prog:   # a variable the line did not set, or a substitution, is the name of the command
         scan.cannot('a command whose name is a variable or a substitution (%s)' % words[0][:40],
                     'write the command name out: `git push origin <branch>`, not `$x push origin <branch>`')
@@ -980,6 +1118,14 @@ def scan_step(step, aliases, scan, depth, seen):
             scan.pushes.append((folder, args))
             scan.actions |= push_actions(args, folder, scan)
         return
+    if deep and prog in SC.SHELLS and shell_c_text(words):   # xargs sh -c "<cmd>", find -exec sh -c "<cmd>"
+        nested_command(shell_c_text(words), step.here, scan, depth, seen, fed)
+    if prog == 'find':   # find ... -exec <cmd> {} \;
+        for cmd in find_commands(words):
+            scan_step(Step(' '.join(cmd), cmd, step.here, step.gitdir, step.env), aliases, scan, depth, seen, True)
+    if prog in AWKS:
+        for code in awk_programs(words):
+            awk_scan(code, step.here, scan, depth, seen)
     if prog in ('source', '.') or prog in SC.SHELLS:
         name = script_arg(prog, words)
         if name:

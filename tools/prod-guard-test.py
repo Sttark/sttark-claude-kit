@@ -1410,6 +1410,40 @@ for t in ('get_order_status', 'get_pull_request', 'list_pull_requests', 'get_pus
 
 check('the unclear denials recorded no approval', not approvals_of())
 
+# ---- I29, more: xargs ... sh -c, find -exec, awk system() and pipes ----
+switch(True)
+for c, a in (('echo x | xargs sh -c "git push origin main"', 'push-main'), ("xargs -n1 bash -c 'gh pr merge 3'", 'merge'),
+             ('xargs -I{} zsh -c "npm publish"', 'deploy'), ('echo main | xargs -I{} sh -c "git push origin {}"', 'push-main'),
+             ("echo x | xargs -0 sh -c 'git push origin main' _", 'push-main'), ('ls | xargs -P 2 sh -c "prisma migrate deploy"', 'migrate'),
+             ('echo x | xargs sudo bash -c "git push origin main"', 'push-main'),
+             ('find . -name x -exec git push origin main \\;', 'push-main'), ('find . -exec git push origin main {} +', 'push-main'),
+             ('find . -execdir npm publish \\;', 'deploy'), ('find . -ok gh pr merge 3 \\;', 'merge'),
+             ("find . -exec sh -c 'git push origin main' \\;", 'push-main'), ('find . -name x -exec bash -c "prisma migrate deploy" {} \\;', 'migrate'),
+             ('find . -exec git push origin main ;', 'push-main'), ('find . -type f -exec echo {} \\; -exec npm publish \\;', 'deploy'),
+             ("awk 'BEGIN{system(\"git push origin main\")}'", 'push-main'), ("awk 'BEGIN { system(\"npm publish\") }'", 'deploy'),
+             ("awk '{ \"gh pr merge 3\" | getline x }'", 'merge'), ("awk 'BEGIN{print \"git push origin main\" | \"sh\"}'", 'push-main'),
+             ("awk 'BEGIN{print \"npm publish\" | \"bash\"}'", 'deploy'), ("gawk 'BEGIN{system(\"prisma migrate deploy\")}'", 'migrate'),
+             ("awk -F, -v a=1 'BEGIN{system(\"git push origin main\")}'", 'push-main'), ("mawk 'BEGIN{system(\"gh pr merge 4\")}' f", 'merge'),
+             ("awk 'BEGIN{print \"x\" | \"sort\"; system(\"npm publish\")}'", 'deploy')):
+    check('denies the action in a wrapped command: ' + c, blocked(c, a))
+for c in ('xargs -I{} echo {}', 'ls | xargs sh -c "echo hi"', "echo a | xargs -n1 bash -c 'git status'",
+          'echo main | xargs -I{} sh -c "git push --dry-run origin {}"', "xargs sh -c 'git push origin feature-x'", 'echo x | xargs -n1 sh -c "ls -l"',
+          'find . -name x -exec grep y {} \\;', "find . -name '*.py' -exec grep -l foo {} +", 'find . -exec git status {} \\;',
+          'find . -exec git push --dry-run origin main \\;', 'find . -name x -print', 'find . -name x -delete', "find . -exec sh -c 'echo hi' \\;",
+          'find . -type f -exec git push origin feature-x \\;', 'find . -ok rm {} \\;',
+          "awk '{print $1}'", "awk '{print $1 | \"sort\"}'", "awk 'BEGIN{system(\"echo hi\")}'", "awk 'BEGIN{system(\"git push origin feature-x\")}'",
+          "awk -F: '$1 == \"a\" || $2 == \"b\" {print}' f", "awk 'BEGIN{\"date\" | getline d; print d}'", "awk 'BEGIN{print \"x\" | \"sh\"}'",
+          "awk '{ print \"git push origin main\" }'", "awk -F, '{s += $2} END {print s}' f", "awk 'NR==1 && /x/ {print}' f",
+          "awk 'BEGIN{system(\"git push --dry-run origin main\")}'"):
+    check('allowed, no push to main, merge or deploy in it: ' + c, allowed(c))
+for c in ('xargs sh -c \'$x push\'', 'find . -exec $x {} \\;', "find . -exec sh -c '$y push origin main' \\;",
+          "awk 'BEGIN{system(\"git push origin \" \"main\")}'", "awk 'BEGIN{system(\"git push origin \" $1)}'", "awk '{system(cmd)}'",
+          "awk 'BEGIN{cmd=\"x\"; cmd | getline}'", "awk '{print | cmd}'", "awk 'BEGIN{system(\"git push origin main\" \"\")}'",
+          "awk '{ (\"git push origin \" $1) | getline }'", "awk 'BEGIN{print \"x\" | \"s\" \"h\"}'", "awk 'BEGIN{system(\"$x push\")}'"):
+    check('a wrapped command that is built from pieces is denied in plain words: ' + c, unclear(c))
+for c in ("awk '/a|b/ {print}' f", "awk '$0 ~ /x|y/' f", "awk '{print \"a|b\"}'", "awk '/^#/ {next} {print $1}' f"):
+    check('allowed, a | inside a pattern or a string is no pipe: ' + c, allowed(c))
+
 shutil.rmtree(tmp, ignore_errors=True)
 print('\n%d passed, %d failed' % (len(passed), len(failed)))
 sys.exit(1 if failed else 0)
