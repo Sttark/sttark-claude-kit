@@ -58,30 +58,56 @@ def open_items():
 
 
 def top_of(cwd):
-    """(top folder, common git folder or '') of the session's working folder."""
+    """(top folder, common git folder or '', git folder or '') of the session's working folder. The repo is the one that
+    open-items.py finds for the link: the nearest folder above with a .git (found without git, so the GIT_ variables of
+    the environment do not count), else what git says, with the environment as it is (GIT_DIR and GIT_WORK_TREE count). The
+    third item is the git folder only in the second case ('' in the first: the .git of the top folder is the repo). The
+    tracked check (tracked()) asks that same repo, so the link and the check always agree."""
     oi = open_items()
     cwd = os.path.realpath(cwd)
     try:
-        found = oi.find_git(cwd) or oi.ask_git(cwd, 'claude-show')
+        found = oi.find_git(cwd)
+        if found:
+            return found[0], found[1], ''
+        found = oi.ask_git(cwd, 'claude-show')
+        if not found:
+            return cwd, '', ''
+        return found[0], found[1], git_dir_asked(cwd, oi)
     except oi.Fail as e:
         raise Fail(str(e))
-    return found if found else (cwd, '')
+
+
+def git_dir_asked(cwd, oi):
+    """The absolute git folder that git gives for `cwd`, with the same environment ask_git used."""
+    try:
+        r = subprocess.run(['git', '-C', cwd, 'rev-parse', '--absolute-git-dir'], capture_output=True, text=True, errors='replace',
+                           timeout=10, env=dict(os.environ, LC_ALL='C'))
+    except (OSError, subprocess.SubprocessError) as e:
+        raise oi.Fail('git could not tell the git folder of %s (%s). Nothing was changed.' % (cwd, e))
+    out = r.stdout.strip()
+    if r.returncode != 0 or not out:
+        raise oi.Fail('git could not tell the git folder of %s. Nothing was changed.' % cwd)
+    return os.path.realpath(out)
 
 
 def inside(top, path):
     return path == top or path.startswith(top.rstrip('/') + '/')
 
 
-def tracked(top, rel):
-    """True when the repo tracks `rel` (a path from `top`). False when the answer is no or is not known."""
+def tracked(top, rel, gitdir=''):
+    """True when the repo tracks `rel` (a path from `top`) in any letter case. False when the answer is no or is not known.
+    The repo is the one top_of found: `gitdir` when top_of got it from git (--git-dir and --work-tree say so), else the .git
+    of `top`."""
     try:
-        # ':(literal)' so a name with * ? [ in it is a name, never a pattern. Every GIT_ variable is taken out of the
+        # ':(literal,icase)' so a name with * ? [ in it is a name, never a pattern, and Plan.md and plan.md are one name.
+        # Every GIT_ variable is taken out of the
         # environment: GIT_LITERAL_PATHSPECS=1 makes git read the ':(literal)' prefix as part of the name, and GIT_DIR,
         # GIT_WORK_TREE and the like make it ask another repo.
         env = {k: v for k, v in os.environ.items() if not k.startswith('GIT_')}
         env['LC_ALL'] = 'C'
-        r = subprocess.run(['git', '-C', top, 'ls-files', '--', ':(literal)' + rel], capture_output=True, text=True, errors='replace',
-                           timeout=TRACKED_WAIT, env=env, cwd=top)
+        where = ['--git-dir=' + gitdir, '--work-tree=' + top] if gitdir else ['-C', top]
+        r = subprocess.run(['git'] + where + ['ls-files', '--', ':(literal,icase)' + rel], capture_output=True, text=True,
+                           errors='replace', timeout=TRACKED_WAIT, env=env, cwd=top)
         return r.returncode == 0 and bool(r.stdout.strip())
     except (OSError, subprocess.SubprocessError):
         return False
@@ -161,12 +187,12 @@ def write_origin(folder, name, src):
             os.remove(tmp)
 
 
-def state_of(top, folder, candidate, src, origins):
+def state_of(top, folder, candidate, src, origins, gitdir=''):
     """What a name in <top>/.claude-show allows: 'same' (the file is there with the same bytes), 'free' (nothing there),
     'own' (a real file git does not track, with other bytes, that this file's earlier run made: replace it), 'mine' (a file
     that the record gives to another file, or that has other bytes and no record: leave it) or 'taken' (git tracks it, or it is a link or a folder)."""
     p = os.path.join(folder, candidate)
-    if candidate.casefold() == ORIGINS or tracked(top, os.path.join(DIR, candidate)):
+    if candidate.casefold() == ORIGINS or tracked(top, os.path.join(DIR, candidate), gitdir):
         return 'taken'   # the record's own name is never a copy
     if not os.path.lexists(p):
         return 'free'
@@ -180,7 +206,7 @@ def state_of(top, folder, candidate, src, origins):
     return 'own' if recorded == src else 'mine'
 
 
-def copy_of(top, src):
+def copy_of(top, src, gitdir=''):
     """The path of the copy of `src` in <top>/.claude-show, made when it is not there yet. The name of the file; on a clash
     (the name holds another file, or git tracks it) the name with a suffix from the file's own path, so the same file
     always gets the same name. When the file changed, its own earlier copy at that name is replaced (the record in .origins
@@ -193,7 +219,7 @@ def copy_of(top, src):
     digest = hashlib.sha1(src.encode('utf-8', 'replace')).hexdigest()
     origins = read_origins(folder)
     chosen = None
-    st = state_of(top, folder, name, src, origins)
+    st = state_of(top, folder, name, src, origins, gitdir)
     if st in ('same', 'free', 'own'):
         chosen = name
     else:
@@ -201,7 +227,7 @@ def copy_of(top, src):
         candidates = ['%s-%s%s' % (base, digest[:n], ext) for n in (6, 12, 24, 40)]
         candidates += ['%s-%s-%d%s' % (base, digest[:6], i, ext) for i in range(2, 100)]
         for candidate in candidates:
-            st = state_of(top, folder, candidate, src, origins)
+            st = state_of(top, folder, candidate, src, origins, gitdir)
             if st in ('same', 'free', 'own'):
                 chosen = candidate
                 break
@@ -244,11 +270,11 @@ def show(path, cwd):
     size = os.path.getsize(src)
     if size > MAX_MB * 1024 * 1024:
         raise Fail('%s is %.1f MB, over the %d MB limit. Give a smaller file.' % (path, size / 1048576.0, MAX_MB))
-    top, common = top_of(cwd)
+    top, common, gitdir = top_of(cwd)
     if inside(top, src):   # in the session's folders: the app opens it as it is
         shown = given if inside(top, given) else src
         return link(os.path.basename(shown), shown)
-    copy = copy_of(top, src)
+    copy = copy_of(top, src, gitdir)
     if common:
         ensure_exclude(common)
     return link(os.path.basename(copy), copy)

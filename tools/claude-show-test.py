@@ -237,6 +237,36 @@ for n, var in enumerate(('GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_COMM
           rc == 0 and open(os.path.join(mainx, '.claude-show', 'plan.md')).read() == 'the project own file\n'
           and re.match(r'^\[plan-[0-9a-f]{6}\.md\]', out) and open(target(out)).read() == 'my plan\n', (rc, out, err))
 
+# ---- 4f. git finds the repo only through GIT_DIR and GIT_WORK_TREE (a bare repo, a work tree with no .git): the same repo for the link and for the tracked check ----
+dot_home = os.path.join(tmp, 'dot-home')
+dot_git = os.path.join(tmp, 'dot.git')
+os.makedirs(os.path.join(dot_home, '.claude-show'))
+GE = dict(GIT_DIR=dot_git, GIT_WORK_TREE=dot_home)
+subprocess.run(['git', 'init', '-q', '--bare', dot_git], check=True, capture_output=True)
+write(os.path.join(dot_home, '.claude-show', 'plan.md'), 'the project own file\n')
+subprocess.run(['git', 'add', '.claude-show/plan.md'], cwd=dot_home, check=True, capture_output=True, env=dict(os.environ, **G, **GE))
+subprocess.run(['git', 'commit', '-q', '-m', 'x'], cwd=dot_home, check=True, capture_output=True, env=dict(os.environ, **G, **GE))
+src_dot = write(os.path.join(tmp, 'elsewhere-dot', 'plan.md'), 'my plan\n')
+write(os.path.join(dot_home, '.claude-show', '.origins'), json.dumps({'plan.md': src_dot}))
+rc, out, err = show(src_dot, cwd=dot_home, env=GE)
+check('a bare repo found only through GIT_DIR and GIT_WORK_TREE: the tracked file stays, the copy gets a suffix',
+      rc == 0 and open(os.path.join(dot_home, '.claude-show', 'plan.md')).read() == 'the project own file\n'
+      and re.match(r'^\[plan-[0-9a-f]{6}\.md\]', out) and open(target(out)).read() == 'my plan\n', (rc, out, err))
+
+# ---- 4g. a tracked file in another letter case is never written over ----
+main7 = os.path.join(tmp, 'tracker-case')
+os.makedirs(main7)
+git('init', '-q', cwd=main7)
+write(os.path.join(main7, '.claude-show', 'Plan.md'), 'the project own file\n')
+git('add', '-A', cwd=main7)
+git('commit', '-q', '-m', 'x', cwd=main7)
+src7 = write(os.path.join(tmp, 'elsewhere-case', 'plan.md'), 'my plan\n')
+write(os.path.join(main7, '.claude-show', '.origins'), json.dumps({'plan.md': src7}))
+rc, out, err = show(src7, cwd=main7)
+check('tracked Plan.md and a source plan.md: the tracked file stays, the copy gets another name',
+      rc == 0 and open(os.path.join(main7, '.claude-show', 'Plan.md')).read() == 'the project own file\n'
+      and os.path.basename(target(out)).casefold() != 'plan.md' and open(target(out)).read() == 'my plan\n', (rc, out, err))
+
 # ---- 5. refused: a folder, a missing file, a file over 20 MB ----
 rc, out, err = show(os.path.join(wt_b, 'docs'), cwd=wt_a)
 check('a folder: refused with a message, exit 1, nothing on stdout', rc == 1 and out == '' and 'is a folder' in err, (rc, out, err))
