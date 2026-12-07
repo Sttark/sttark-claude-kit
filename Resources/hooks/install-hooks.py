@@ -165,9 +165,11 @@ WAIT = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'wait.py')
 MIGRATE = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'migrate.py')
 MAIL = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'mail.py')
 OPEN = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'open-items.py')
+SHOW = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'show-file.py')
 # commands in ~/.local/bin, next to claude, and the script each points at
 LINKS = {'claude-limit-wait': LIMIT, 'claude-limit-mode': LIMIT, 'claude-notify': NOTIFY, 'claude-wait': WAIT,
-         'claude-migrate': MIGRATE, 'claude-mail': MAIL, 'claude-open': OPEN}
+         'claude-migrate': MIGRATE, 'claude-mail': MAIL, 'claude-open': OPEN,
+         'claude-show': SHOW}
 
 
 def is_limit(cmd):
@@ -720,7 +722,7 @@ def set_ste(hooks, on):
 
 def set_links(on):
     """claude-limit-wait and claude-limit-mode (links to limit-hook.py), claude-notify (notify.py), claude-wait (wait.py),
-    claude-migrate (migrate.py), claude-mail (mail.py) and claude-open (open-items.py) in ~/.local/bin, next to claude.
+    claude-migrate (migrate.py), claude-mail (mail.py), claude-open (open-items.py) and claude-show (show-file.py) in ~/.local/bin, next to claude.
     Removed on --remove, only when they point at this kit's copy."""
     home_bin = os.path.expanduser('~/.local/bin')
     for name, script in LINKS.items():

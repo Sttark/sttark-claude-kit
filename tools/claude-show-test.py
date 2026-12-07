@@ -1,0 +1,178 @@
+#!/usr/bin/python3
+"""Tests claude-show (Resources/hooks/show-file.py): a Markdown link to a file the Claude app can open, on copies only: temp
+git repos and worktrees, a temp log, a temp HOME. No model calls, nothing real is read or written, no app is brought to
+the front.
+- a file inside the session's top folder: the link names it as it is, and nothing is copied;
+- a file outside it (an agent's own worktree): a real copy in <top>/.claude-show/<name>, a link to the copy;
+- the line /.claude-show/ is added once to the common info/exclude, and git status stays clean;
+- a tracked file in .claude-show is never overwritten; a name clash gets a short suffix; the same file is copied once;
+- a folder, a missing file and a file over 20 MB are refused; --help says the copy is a snapshot;
+- it works from a worktree and from a plain folder (no git), and from a folder below the top;
+- the install links it, and the rule for files names it.
+Run: /usr/bin/python3 tools/claude-show-test.py"""
+import atexit, os, re, shutil, subprocess, sys, tempfile, urllib.parse
+
+REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+HOOKS = os.path.join(REPO, 'Resources', 'hooks')
+SHOW = os.path.join(HOOKS, 'show-file.py')
+passed, failed = [], []
+
+
+def check(name, ok, detail=''):
+    (passed if ok else failed).append(name)
+    print(('PASS  ' if ok else 'FAIL  ') + name + ('' if ok or detail == '' else '\n        ' + str(detail)[:700]))
+
+
+tmp = os.path.realpath(tempfile.mkdtemp(prefix='claude-show-test-'))
+atexit.register(shutil.rmtree, tmp, True)
+LOG = os.path.join(tmp, 'kit.log')
+HOME = os.path.join(tmp, 'home')
+os.makedirs(HOME)
+ENV = {k: v for k, v in os.environ.items() if not k.startswith(('CLAUDE_CODE_', 'CLAUDECODE', 'CLAUDE_PID', 'STTARK_'))}
+ENV.update(STTARK_KIT_DIR=os.path.join(tmp, 'kit'), STTARK_KIT_LOG=LOG, HOME=HOME, CLAUDE_PID='1')
+G = dict(GIT_AUTHOR_NAME='t', GIT_AUTHOR_EMAIL='t@t', GIT_COMMITTER_NAME='t', GIT_COMMITTER_EMAIL='t@t')
+
+
+def git(*a, cwd):
+    return subprocess.run(['git', '-C', cwd] + list(a), check=True, capture_output=True, text=True, env=dict(os.environ, **G)).stdout
+
+
+def write(path, text='hello\n'):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, 'w') as f:
+        f.write(text)
+    return path
+
+
+def show(*args, cwd):
+    r = subprocess.run([sys.executable, SHOW] + list(args), cwd=cwd, env=ENV, capture_output=True, text=True)
+    return r.returncode, r.stdout.strip(), r.stderr.strip()
+
+
+def target(line):
+    """The path in the link of a line [name](path)."""
+    m = re.match(r'^\[(.*)\]\((.*)\)$', line)
+    return urllib.parse.unquote(m.group(2)) if m else None
+
+
+def status(cwd):
+    return git('status', '--porcelain', '-uall', cwd=cwd)
+
+
+main = os.path.join(tmp, 'plant')
+os.makedirs(main)
+git('init', '-q', cwd=main)
+write(os.path.join(main, 'README.md'), 'plant\n')
+git('add', '-A', cwd=main)
+git('commit', '-q', '-m', 'x', cwd=main)
+wt_a = os.path.join(tmp, 'plant-wt', 'hole-all-locs')
+wt_b = os.path.join(tmp, 'plant-wt', 'open-batch-2')
+git('worktree', 'add', '-q', '-b', 'a', wt_a, cwd=main)
+git('worktree', 'add', '-q', '-b', 'b', wt_b, cwd=main)
+common = os.path.join(main, '.git')
+exclude = os.path.join(common, 'info', 'exclude')
+
+# ---- 1. a file inside the session's top folder: as it is ----
+inner = write(os.path.join(wt_a, 'docs', 'ai', 'note.md'), 'inner\n')
+rc, out, err = show('docs/ai/note.md', cwd=wt_a)
+check('a file inside the top folder: the link names it as it is (full path), exit 0',
+      rc == 0 and out == '[note.md](%s)' % inner and err == '', (rc, out, err))
+check('a file inside: nothing is copied, no .claude-show, no exclude line',
+      not os.path.exists(os.path.join(wt_a, '.claude-show')) and not (os.path.exists(exclude) and '.claude-show' in open(exclude).read()))
+rc, out, err = show(inner, cwd=os.path.join(wt_a, 'docs'))
+check('a file inside, run from a folder below the top: the same link', rc == 0 and out == '[note.md](%s)' % inner, (rc, out, err))
+
+# ---- 2. a file outside, in another worktree: a real copy, a link to the copy ----
+other = write(os.path.join(wt_b, 'docs', 'ai', 'open-batch-2.md'), 'from the other worktree\n')
+rc, out, err = show(other, cwd=wt_a)
+copy = os.path.join(wt_a, '.claude-show', 'open-batch-2.md')
+check('a file in another worktree: the link names the copy in <top>/.claude-show/<name>',
+      rc == 0 and out == '[open-batch-2.md](%s)' % copy and err == '', (rc, out, err))
+check('the copy is a real file (not a link) with the same text', os.path.isfile(copy) and not os.path.islink(copy)
+      and open(copy).read() == 'from the other worktree\n')
+check('the file in the other worktree is untouched', open(other).read() == 'from the other worktree\n')
+lines = open(exclude).read().splitlines()
+check('/.claude-show/ is in the common info/exclude, once', lines.count('/.claude-show/') == 1, lines)
+check('git status shows no .claude-show in the worktree and the main folder (only the test file made above)',
+      status(wt_a) == '?? docs/ai/note.md\n' and status(main) == '', (status(wt_a), status(main)))
+
+# the file changes: the snapshot is not changed by itself, the next run makes a new one
+write(other, 'changed\n')
+check('the copy is a snapshot: it did not follow the change', open(copy).read() == 'from the other worktree\n')
+rc, out2, err = show(other, cwd=wt_a)
+check('run again after a change: a copy with the new text, named with a suffix, the old copy is kept',
+      rc == 0 and open(target(out2)).read() == 'changed\n' and re.search(r'open-batch-2-[0-9a-f]{6}\.md\]', out2)
+      and open(copy).read() == 'from the other worktree\n', (rc, out2, err))
+rc, out3, err = show(other, cwd=wt_a)
+check('run again with no change: the same link, no new copy', rc == 0 and out3 == out2
+      and sorted(os.listdir(os.path.join(wt_a, '.claude-show'))) == sorted([os.path.basename(copy), os.path.basename(target(out2))]),
+      (out3, os.listdir(os.path.join(wt_a, '.claude-show'))))
+rc, out4, err = show(copy.replace(wt_a, wt_a + '/./docs/..'), cwd=wt_a)
+check('a file that is already in .claude-show is inside: linked as it is', rc == 0 and target(out4) == copy, (rc, out4, err))
+check('the exclude line is still once after more runs', open(exclude).read().splitlines().count('/.claude-show/') == 1)
+
+# ---- 3. a name clash: another file with the same name ----
+a1 = write(os.path.join(tmp, 'x', 'one', 'report.md'), 'one\n')
+a2 = write(os.path.join(tmp, 'x', 'two', 'report.md'), 'two\n')
+rc1, o1, _ = show(a1, cwd=wt_a)
+rc2, o2, _ = show(a2, cwd=wt_a)
+check('a name clash: the second file gets a short suffix before the extension, the first keeps its name',
+      rc1 == 0 and rc2 == 0 and target(o1) == os.path.join(wt_a, '.claude-show', 'report.md')
+      and re.match(r'^\[report-[0-9a-f]{6}\.md\]', o2) and open(target(o1)).read() == 'one\n' and open(target(o2)).read() == 'two\n', (o1, o2))
+write(a1, 'one changed\n')
+rc1b, o1b, _ = show(a1, cwd=wt_a)
+check('the first file again after a change never overwrites the second file',
+      rc1b == 0 and open(target(o2)).read() == 'two\n' and open(target(o1b)).read() == 'one changed\n' and target(o1b) != target(o2), (o1b, o2))
+
+# ---- 4. a tracked file in .claude-show is never overwritten ----
+main2 = os.path.join(tmp, 'tracker')
+os.makedirs(main2)
+git('init', '-q', cwd=main2)
+write(os.path.join(main2, '.claude-show', 'plan.md'), 'the project own file\n')
+git('add', '-A', cwd=main2)
+git('commit', '-q', '-m', 'x', cwd=main2)
+src = write(os.path.join(tmp, 'elsewhere', 'plan.md'), 'my plan\n')
+rc, out, err = show(src, cwd=main2)
+check('a tracked file of that name: kept as it is, the copy gets a suffix',
+      rc == 0 and open(os.path.join(main2, '.claude-show', 'plan.md')).read() == 'the project own file\n'
+      and re.match(r'^\[plan-[0-9a-f]{6}\.md\]', out) and open(target(out)).read() == 'my plan\n', (rc, out, err))
+check('the tracked file shows no change in git', 'M ' not in status(main2) and ' M' not in status(main2), status(main2))
+
+# ---- 5. refused: a folder, a missing file, a file over 20 MB ----
+rc, out, err = show(os.path.join(wt_b, 'docs'), cwd=wt_a)
+check('a folder: refused with a message, exit 1, nothing on stdout', rc == 1 and out == '' and 'is a folder' in err, (rc, out, err))
+rc, out, err = show(os.path.join(wt_b, 'no-such.md'), cwd=wt_a)
+check('a missing file: refused with a message, exit 1', rc == 1 and out == '' and 'no such file' in err, (rc, out, err))
+big = os.path.join(tmp, 'big.bin')
+with open(big, 'wb') as f:
+    f.truncate(21 * 1024 * 1024)
+rc, out, err = show(big, cwd=wt_a)
+check('a file over 20 MB: refused with a message, exit 1, no copy', rc == 1 and out == '' and 'over the 20 MB limit' in err
+      and not os.path.exists(os.path.join(wt_a, '.claude-show', 'big.bin')), (rc, out, err))
+rc, out, err = show(cwd=wt_a)
+check('no path: a message, exit 1', rc == 1 and out == '' and err.startswith('claude-show:'), (rc, out, err))
+
+# ---- 6. from the main checkout, and from a plain folder (no git) ----
+rc, out, err = show(other, cwd=main)
+check('from the main checkout: the copy is in its own top folder, git status clean',
+      rc == 0 and target(out) == os.path.join(main, '.claude-show', 'open-batch-2.md') and status(main) == '', (rc, out, err, status(main)))
+plain = os.path.join(tmp, 'plain', 'sub')
+os.makedirs(plain)
+rc, out, err = show(other, cwd=plain)
+check('a plain folder: the copy is in the working folder, no git needed',
+      rc == 0 and target(out) == os.path.join(plain, '.claude-show', 'open-batch-2.md') and open(target(out)).read() == 'changed\n', (rc, out, err))
+inside_plain = write(os.path.join(plain, 'a b (1).md'), 'spaces\n')
+rc, out, err = show(inside_plain, cwd=plain)
+check('a plain folder, a file inside with spaces and brackets: linked as it is, the path is percent-encoded',
+      rc == 0 and out == '[a b (1).md](%s)' % urllib.parse.quote(inside_plain, safe='/.') and target(out) == inside_plain, (rc, out, err))
+
+# ---- 7. --help, install, the log ----
+r = subprocess.run([sys.executable, SHOW, '--help'], capture_output=True, text=True, env=ENV)
+check('--help says the copy is a snapshot', r.returncode == 0 and 'snapshot' in r.stdout and 'claude-show' in r.stdout, r.stdout[:300])
+ih = open(os.path.join(HOOKS, 'install-hooks.py')).read()
+check("install-hooks.py links claude-show to show-file.py", "'claude-show': SHOW" in ih and "'show-file.py'" in ih)
+check('the log has the copies and the exclude line, in lines that start with `show`',
+      'show copied ' in open(LOG).read() and 'show exclude line added' in open(LOG).read())
+
+print('\n%d passed, %d failed' % (len(passed), len(failed)))
+sys.exit(1 if failed else 0)

@@ -20,6 +20,7 @@
 //   whats-new/open-items-file.png     a still: the link at the end of a message, the OPEN.md it opens, the answer in the chat
 //   whats-new/file-cards-and-links.png a still: a file in the session's folders as a link, any other file as a file card
 //   whats-new/open-items-steps.png    a still: an action for the person in OPEN.md: why it is needed, the command, the step
+//   whats-new/show-files-from-other-folders.png a still: a file an agent wrote in its own worktree, claude-show, the link that opens
 // Each also as <slug>-dark.gif, in the dark tokens, which the app shows in dark mode.
 // Run from the repo root:
 //   swiftc -o /tmp/pictures tools/whats-new-pictures.swift && /tmp/pictures [slug ...]   (slugs draw only those)
@@ -827,6 +828,37 @@ func openItemsStepsPicture() -> NSBitmapImageRep {
     }
 }
 
+/// A still: a file an agent wrote in its own worktree is outside the session's folders, so the Claude app cannot open it.
+/// The session runs claude-show on its path; it copies the file into the session's folder, and the message gets a link
+/// that opens. Made-up plant work.
+func showFilesPicture() -> NSBitmapImageRep {
+    let cx: CGFloat = 16, cw = W - 32
+    return frame(262) {
+        // 1. the file an agent wrote, in its own worktree
+        text("An agent wrote a file in its own worktree", cx, 12, size: 12, color: C.steel)
+        let a = NSRect(x: cx, y: 32, width: cw, height: 34)
+        card(a, radius: 8)
+        command(".../worktrees/press-chart/docs/quote-summary.md", a.minX + 14, a.minY + 9, size: 12)
+        // 2. the command that makes it open
+        text("The session runs claude-show with its path", cx, 78, size: 12, color: C.steel)
+        let b = NSRect(x: cx, y: 98, width: cw, height: 34)
+        card(b, fill: C.infoSoft, border: C.infoBorder, radius: 8)
+        command("claude-show .../press-chart/docs/quote-summary.md", b.minX + 14, b.minY + 9, size: 12)
+        text("It copies the file to .claude-show in the session's folder", cx, 138, size: 12, color: C.steel)
+        // 3. the message with a link the app opens
+        text("The message gets a link that the Claude app opens", cx, 176, size: 12, color: C.steel)
+        let m = NSRect(x: cx, y: 196, width: cw, height: 44)
+        card(m, radius: 8)
+        let lead = "The supplier quote is ready: "
+        text(lead, m.minX + 14, m.minY + 13, size: 13.5)
+        let name = "quote-summary.md"
+        let nx = m.minX + 14 + width(lead, size: 13.5)
+        text(name, nx, m.minY + 13, size: 13.5, bold: true, color: C.infoText)
+        C.infoText.setFill()
+        NSRect(x: nx, y: m.minY + 13 + 18, width: width(name, size: 13.5, bold: true), height: 1).fill()
+    }
+}
+
 func png(_ rep: NSBitmapImageRep, to path: String) {
     try! rep.representation(using: .png, properties: [:])!.write(to: URL(fileURLWithPath: path))
     print("wrote \(path)")
@@ -857,5 +889,6 @@ for dark in [false, true] {
     if wanted("production-guard-switch") { png(prodGuardPicture(), to: "whats-new/production-guard-switch" + (dark ? "-dark.png" : ".png")) }
     if wanted("open-items-file") { png(openItemsPicture(), to: "whats-new/open-items-file" + (dark ? "-dark.png" : ".png")) }
     if wanted("file-cards-and-links") { png(fileCardsPicture(), to: "whats-new/file-cards-and-links" + (dark ? "-dark.png" : ".png")) }
+    if wanted("show-files-from-other-folders") { png(showFilesPicture(), to: "whats-new/show-files-from-other-folders" + (dark ? "-dark.png" : ".png")) }
     if wanted("open-items-steps") { png(openItemsStepsPicture(), to: "whats-new/open-items-steps" + (dark ? "-dark.png" : ".png")) }
 }
