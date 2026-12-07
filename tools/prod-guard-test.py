@@ -259,6 +259,14 @@ for c, a in (('if git push origin main; then echo ok; fi', 'push-main'), ('for i
              ('make release', 'deploy'), ('make publish-docs', 'deploy'), ('just deploy', 'deploy'),
              ('just release patch', 'deploy'), ('task deploy', 'deploy'), ('task release', 'deploy')):
     check('denies: ' + c.replace('\n', ' / '), blocked(c, a))
+# I25 gaps: a heredoc body or a comment is text only when the shell surely reads it as text; else it is commands.
+for c in ("cat <<EOF\n  EOF\necho x <<'X'\nEOF\nCMD\nX", "cat <<-EOF\n  EOF\necho x <<'X'\nEOF\nCMD\nX", 'echo "a\nx <<EOF\n"\nCMD\nEOF',
+          "echo 'a\nx <<EOF\n'\nCMD\nEOF", "echo a\\\n#x; CMD", "echo $(( 1 << 2 ))\nCMD\n2", 'cat <<$"EOF"\nx\nEOF\nCMD\n$EOF',
+          "cat <<$'E\\x4fF'\nEOF\nCMD\nE\\x4fF", "echo ${x//<<Z/}\nCMD\nZ/}", "x=$(cat <<EOF\na\nEOF)\nCMD\nEOF",
+          "source /dev/stdin <<EOF\nCMD\nEOF", ". /dev/stdin <<EOF\nCMD\nEOF", "cat <<EOF | xargs -I{} sh -c '{}'\nCMD\nEOF",
+          'eval "$(cat <<EOF\nCMD\nEOF\n)"', 'bash -c "$(cat <<EOF\nCMD\nEOF\n)"',
+          "true; \\\nCMD", "fly \\\ndeploy"):
+    check('denies a deploy the shell runs: ' + c.replace('\n', ' / '), blocked(c.replace('CMD', 'fly deploy'), 'deploy'))
 for c in ("git commit -F - <<'EOF'\nmsg\ngit push origin main\nnpm publish\nEOF", "cat <<EOF\ngit push origin main\nEOF",
           'npm run build', 'npm run test', 'npm run dev', 'make build', 'make test', 'just test', 'task build',
           'npm test', 'echo make deploy', 'if true; then echo hi; fi', 'eval "echo hi"', 'bash <<EOF\necho hi\nEOF'):

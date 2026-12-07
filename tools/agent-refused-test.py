@@ -201,7 +201,7 @@ check("the hook: a step of the session takes the refused call's entry out", r.re
 # error result is in the record, so X takes Y's agent id by type. The next pass gives the id to Y (Claude Code's
 # meta.json names Y's call), so X loses it, and X must still go when its error result is read: it is read again from the
 # start, not from a `pos` that moved past the error result while X held the id.
-def race(error_first):
+def race(error_first, meta_late=False):
     shutil.rmtree(os.path.dirname(TP))
     os.makedirs(os.path.dirname(TP))
     write(call(X, BASE, 'Check the press 4 ink order'), call(Y, BASE, 'Check the press 4 ink order'))
@@ -216,11 +216,17 @@ def race(error_first):
           r.returncode == 0 and rows()[X]['agent_id'] == AY and rows()[Y]['agent_id'] is None, (r, rows()))
     sub = os.path.join(TP[:-len('.jsonl')], 'subagents')
     os.makedirs(sub, exist_ok=True)
-    with open(os.path.join(sub, f'agent-{AY}.meta.json'), 'w') as f:
-        json.dump({'toolUseId': Y, 'agentType': 'general-purpose'}, f)
+
+    def meta():
+        with open(os.path.join(sub, f'agent-{AY}.meta.json'), 'w') as f:
+            json.dump({'toolUseId': Y, 'agentType': 'general-purpose'}, f)
+    if not meta_late:
+        meta()
     if error_first:
         write(result(Y, BASE + 2, False), result(X, BASE + 3, True))
     eh.close_ended_agents(SID, TP)
+    if meta_late:   # one pass ran before Claude Code wrote the agent's meta.json
+        meta()
     if not error_first:
         write(result(Y, BASE + 2, False), result(X, BASE + 3, True))
     eh.close_ended_agents(SID, TP)
@@ -233,6 +239,9 @@ check('race: the error result is already in the record: the refused entry goes, 
       list(r) == [Y] and r[Y]['agent_id'] == AY and r[Y]['done_at'] is None, r)
 r = race(False)
 check('race: the error result comes after the id moved: the refused entry goes, the running one has the id',
+      list(r) == [Y] and r[Y]['agent_id'] == AY and r[Y]['done_at'] is None, r)
+r = race(True, True)
+check("race: the error result is read in a pass before the agent's meta.json exists: the refused entry still goes",
       list(r) == [Y] and r[Y]['agent_id'] == AY and r[Y]['done_at'] is None, r)
 
 shutil.rmtree(T)

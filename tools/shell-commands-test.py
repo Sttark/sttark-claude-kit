@@ -77,5 +77,41 @@ check('# is not a comment in $#, ${#x} or a#b', cmds('echo $#; make') == ['echo 
       and cmds('echo ${#x}; make') == ['echo ${#x}', 'make'])
 check('a quoted or escaped # is not a comment', cmds('echo "#"; make') == ['echo "#"', 'make'] and cmds('echo \\#; make') == ['echo \\#', 'make'])
 check('a # in a comment hides a quote and `<<` on that line', cmds("echo hi # <<EOF\nmake") == ['echo hi', 'make'])
+
+# I25 gaps: a heredoc body or a comment is text only when the shell surely reads it as text. When in doubt it is read as
+# commands (the guard may see too much, never too little). Each case runs `git push x` in the shell.
+RUNS = [
+    ('a line with spaces before the end word does not end the heredoc', "cat <<EOF\n  EOF\necho x <<'X'\nEOF\nCMD\nX"),
+    ('<<- strips tabs only, not spaces', "cat <<-EOF\n  EOF\necho x <<'X'\nEOF\nCMD\nX"),
+    ('a << inside a double-quoted string over lines is no heredoc', 'echo "a\nx <<EOF\n"\nCMD\nEOF'),
+    ('a << inside a single-quoted string over lines is no heredoc', "echo 'a\nx <<EOF\n'\nCMD\nEOF"),
+    ('a backslash-newline before a command joins the lines', "true; \\\nCMD"),
+    ('a backslash-newline inside a command joins the words', "git \\\npush x"),
+    ('a # after a backslash-newline is no comment', "echo a\\\n#x; CMD"),
+    ('a # after a backslash-newline on a later line is no comment', "true\necho a\\\n#x; CMD"),
+    ('<< in $(( )) is a shift', "echo $(( 1 << 2 ))\nCMD\n2"),
+    ('<< in (( )) is a shift', "(( x = 1 << 2 ))\nCMD\n2"),
+    ('<< in $[ ] is a shift', "echo $[ 1 << 2 ]\nCMD\n2"),
+    ('<<$"EOF" is not read as a heredoc', 'cat <<$"EOF"\nx\nEOF\nCMD\n$EOF'),
+    ("<<$'E\\x4fF' is not read as a heredoc", "cat <<$'E\\x4fF'\nEOF\nCMD\nE\\x4fF"),
+    ('<< in ${...} is no heredoc', "echo ${x//<<Z/}\nCMD\nZ/}"),
+    ('the end word followed by ) ends a heredoc in $( )', "x=$(cat <<EOF\na\nEOF)\nCMD\nEOF"),
+    ('the end word followed by ) ends a <<- heredoc in $( )', "x=$(cat <<-EOF\na\n\tEOF) && CMD\nEOF"),
+    ('a command on the line of an end word with )', "x=$(cat <<EOF\na\nEOF) && CMD"),
+    ('source /dev/stdin reads the body as commands', "source /dev/stdin <<EOF\nCMD\nEOF"),
+    ('. /dev/stdin reads the body as commands', ". /dev/stdin <<EOF\nCMD\nEOF"),
+    ('a pipe into xargs sh -c reads the body as commands', "cat <<EOF | xargs -I{} sh -c '{}'\nCMD\nEOF"),
+    ('a pipe into xargs bash -c reads the body as commands', "cat <<EOF | xargs -n1 bash -c\nCMD\nEOF"),
+    ('eval of a $( ) with a heredoc reads the body as commands', 'eval "$(cat <<EOF\nCMD\nEOF\n)"'),
+    ('bash -c of a $( ) with a heredoc reads the body as commands', 'bash -c "$(cat <<EOF\nCMD\nEOF\n)"'),
+    ('eval of backticks with a heredoc reads the body as commands', 'eval "`cat <<EOF\nCMD\nEOF\n`"'),
+    ('a heredoc end word that ends in CR', "cat <<EOF\r\nx\r\nEOF\r\nCMD\r\n"),
+]
+for name, c in RUNS:
+    check('shell runs it, so the parser sees it: ' + name, 'git push x' in cmds(c.replace('CMD', 'git push x')))
+for c in ("cat <<-EOF\n\tx\n\tEOF\nCMD", "cat <<EOF\nx\nEOF\nCMD", "cat <<$'EOF'\nx\nEOF\nCMD", "x=$(cat <<EOF\ngit push x\nEOF\n)",
+          "cat <<EOF\r\ngit push x\r\nEOF\r\n", "echo $(( 1 << 2 ))\nCMD", "cat <<EOF\nit's\ngit push x\nEOF"):
+    check('still data: ' + repr(c), cmds(c.replace('CMD', 'ls')) is not None and 'git push x' not in cmds(c.replace('CMD', 'ls')))
+check('a data heredoc inside eval text with no $( ) stays data', 'git push x' not in cmds("bash -c 'cat <<EOF\ngit push x\nEOF'"))
 print(f'\n{len(passed)} passed, {len(failed)} failed')
 sys.exit(1 if failed else 0)
