@@ -16,7 +16,8 @@ replaced by the new text, so there is one copy for each file, and the link is th
 which path each copy came from (.origins, a JSON file); a copy is replaced only by the file it came from. On a name clash
 (another file already has the name there) the copy gets a short suffix, -<6 hex digits>, before the extension, and is replaced
 the same way; the same bytes in the same name are not copied again, and a copy is never changed by a file with another path. When the
-suffixed name is also another file's (or git's), a longer hash or a counter makes the name.
+suffixed name is also another file's (or git's), a longer hash or a counter makes the name; when no name is free it fails with
+"no free name". Names are compared without regard to letter case, as a Mac disk does.
 A file the repo tracks is never overwritten. In a git repo the line /.claude-show/ is added once to info/exclude of the common
 git folder, so git does not list the copies. A folder, a file that is not a regular file and a file over MAX_MB megabytes are
 refused with a message (exit 1). Prints nothing else on stdout. No model calls. Python 3.9, no third-party imports.
@@ -33,7 +34,6 @@ DIR = '.claude-show'
 EXCLUDE_LINE = '/.claude-show/'
 MAX_MB = 20
 ORIGINS = '.origins'   # in DIR: which source path each copy came from, so a changed file replaces only its own copy
-PATHSPEC_ENV = ('GIT_LITERAL_PATHSPECS', 'GIT_GLOB_PATHSPECS', 'GIT_NOGLOB_PATHSPECS', 'GIT_ICASE_PATHSPECS')
 TRACKED_WAIT = 2   # seconds git may take to say whether it tracks a file; no answer means not tracked
 
 
@@ -75,12 +75,13 @@ def inside(top, path):
 def tracked(top, rel):
     """True when the repo tracks `rel` (a path from `top`). False when the answer is no or is not known."""
     try:
-        # ':(literal)' so a name with * ? [ in it is a name, never a pattern. The pathspec switches are taken out of the
-        # environment: with GIT_LITERAL_PATHSPECS=1 git reads the ':(literal)' prefix as part of the name.
-        env = {k: v for k, v in os.environ.items() if k not in PATHSPEC_ENV}
+        # ':(literal)' so a name with * ? [ in it is a name, never a pattern. Every GIT_ variable is taken out of the
+        # environment: GIT_LITERAL_PATHSPECS=1 makes git read the ':(literal)' prefix as part of the name, and GIT_DIR,
+        # GIT_WORK_TREE and the like make it ask another repo.
+        env = {k: v for k, v in os.environ.items() if not k.startswith('GIT_')}
         env['LC_ALL'] = 'C'
         r = subprocess.run(['git', '-C', top, 'ls-files', '--', ':(literal)' + rel], capture_output=True, text=True, errors='replace',
-                           timeout=TRACKED_WAIT, env=env)
+                           timeout=TRACKED_WAIT, env=env, cwd=top)
         return r.returncode == 0 and bool(r.stdout.strip())
     except (OSError, subprocess.SubprocessError):
         return False
@@ -130,10 +131,23 @@ def read_origins(folder):
         return {}
 
 
+def origin_of(origins, name):
+    """The source recorded for a copy name, in any letter case (a case-insensitive disk has one file for Report.md and
+    report.md), or None. The same spelling counts first."""
+    if name in origins:
+        return origins[name]
+    key = name.casefold()
+    for k, v in origins.items():
+        if k.casefold() == key:
+            return v
+    return None
+
+
 def write_origin(folder, name, src):
     d = read_origins(folder)
-    if d.get(name) == src:
+    if d.get(name) == src and sum(1 for k in d if k.casefold() == name.casefold()) == 1:
         return
+    d = {k: v for k, v in d.items() if k.casefold() != name.casefold()}   # one record for a name, whatever its letter case
     d[name] = src
     tmp = os.path.join(folder, '.%s.tmp%d' % (ORIGINS, os.getpid()))
     try:
@@ -152,17 +166,18 @@ def state_of(top, folder, candidate, src, origins):
     'own' (a real file git does not track, with other bytes, that this file's earlier run made: replace it), 'mine' (a file
     that the record gives to another file, or that has other bytes and no record: leave it) or 'taken' (git tracks it, or it is a link or a folder)."""
     p = os.path.join(folder, candidate)
-    if candidate == ORIGINS or tracked(top, os.path.join(DIR, candidate)):
+    if candidate.casefold() == ORIGINS or tracked(top, os.path.join(DIR, candidate)):
         return 'taken'   # the record's own name is never a copy
     if not os.path.lexists(p):
         return 'free'
     if os.path.islink(p) or not os.path.isfile(p):
         return 'taken'
-    if origins.get(candidate) not in (None, src):
-        return 'mine'   # the record gives this name to another file, even when the bytes match today
+    recorded = origin_of(origins, candidate)
+    if recorded not in (None, src):
+        return 'mine'   # the record gives this name to another file (in any letter case), even when the bytes match today
     if same_bytes(src, p):
         return 'same'
-    return 'own' if origins.get(candidate) == src else 'mine'
+    return 'own' if recorded == src else 'mine'
 
 
 def copy_of(top, src):
@@ -195,7 +210,7 @@ def copy_of(top, src):
                        % (name, folder))
     p = os.path.join(folder, chosen)
     if st == 'same':
-        if chosen not in origins:
+        if origin_of(origins, chosen) is None:
             write_origin(folder, chosen, src)
         return p   # the same bytes are there already
     os.makedirs(folder, exist_ok=True)
@@ -250,7 +265,7 @@ def parser():
         'top folder or worktree, else the working folder) gets a link to it as it is. Any other file, such as one an '
         'agent wrote in its own worktree, is copied to <top folder>/.claude-show/<name> and the link names the copy. '
         'The copy is a snapshot: it does not follow later changes of the file, so run the command again after a '
-        'change: it replaces its own earlier copy. A name clash gets a short suffix. A file that git tracks is never overwritten, and git does not '
+        'change: it replaces its own earlier copy. A name clash gets a short suffix (a longer hash or a counter when that name is also taken; with no free name it fails with "no free name"). A file that git tracks is never overwritten, and git does not '
         'list the copies. A folder, and a file over %d MB, are refused.' % MAX_MB))
 
 

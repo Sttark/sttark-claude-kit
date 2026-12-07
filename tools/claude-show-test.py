@@ -192,6 +192,51 @@ check('...A again after a change: replaces its own copy at that other name, Y an
 rc4, oy2, _ = show(sy, cwd=main4)
 check('...and Y again keeps its own name', rc4 == 0 and oy2 == oy and open(target(oy2)).read() == 'Y text\n', (oy, oy2))
 
+# ---- 4d. letter case: Report.md and report.md are one name on a case-insensitive disk, and never two sources' copies ----
+main5 = os.path.join(tmp, 'caser')
+os.makedirs(main5)
+su = write(os.path.join(tmp, 'cu', 'Report.md'), 'SAME\n')
+sl = write(os.path.join(tmp, 'cl', 'report.md'), 'SAME\n')
+rc, ou, err = show(su, cwd=main5)
+rc2, ol, err2 = show(sl, cwd=main5)
+write(su, 'U changed\n')
+rc3, ou2, err3 = show(su, cwd=main5)
+check('the same bytes under a name in another letter case: L does not take the copy of U, and U changing does not change L',
+      rc == 0 and rc2 == 0 and rc3 == 0 and target(ol).casefold() != target(ou).casefold() and open(target(ol)).read() == 'SAME\n'
+      and open(target(ou2)).read() == 'U changed\n', (ou, ol, ou2, err2, err3))
+su7 = write(os.path.join(tmp, 'cu7', 'Report.md'), 'U\n')
+sl7 = write(os.path.join(tmp, 'cl7', 'report.md'), 'L\n')
+main6 = os.path.join(tmp, 'caser2')
+os.makedirs(main6)
+_, ou, _ = show(su7, cwd=main6)
+_, ol, _ = show(sl7, cwd=main6)
+write(su7, 'U2\n')
+show(su7, cwd=main6)
+write(sl7, 'L2\n')
+rc, ol2, err = show(sl7, cwd=main6)
+check('other bytes under a name in another letter case: two copies, each replaced by its own file',
+      rc == 0 and ol2 == ol and open(target(ol2)).read() == 'L2\n' and open(target(ou)).read() == 'U2\n', (ou, ol, ol2, err))
+
+# ---- 4e. GIT_DIR and the other GIT_ variables point git at another repo: the tracked file is still found ----
+decoy = os.path.join(tmp, 'decoy')
+os.makedirs(decoy)
+git('init', '-q', cwd=decoy)
+for n, var in enumerate(('GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_COMMON_DIR')):
+    mainx = os.path.join(tmp, 'tracker-g%d' % n)
+    os.makedirs(mainx)
+    git('init', '-q', cwd=mainx)
+    write(os.path.join(mainx, '.claude-show', 'plan.md'), 'the project own file\n')
+    git('add', '-A', cwd=mainx)
+    git('commit', '-q', '-m', 'x', cwd=mainx)
+    srcx = write(os.path.join(tmp, 'elsewhere-g%d' % n, 'plan.md'), 'my plan\n')
+    write(os.path.join(mainx, '.claude-show', '.origins'), json.dumps({'plan.md': srcx}))
+    value = {'GIT_DIR': os.path.join(decoy, '.git'), 'GIT_WORK_TREE': decoy, 'GIT_INDEX_FILE': os.path.join(decoy, '.git', 'index'),
+             'GIT_COMMON_DIR': os.path.join(decoy, '.git')}[var]
+    rc, out, err = show(srcx, cwd=mainx, env={var: value})
+    check('%s set to another repo: the tracked file stays, the copy gets a suffix' % var,
+          rc == 0 and open(os.path.join(mainx, '.claude-show', 'plan.md')).read() == 'the project own file\n'
+          and re.match(r'^\[plan-[0-9a-f]{6}\.md\]', out) and open(target(out)).read() == 'my plan\n', (rc, out, err))
+
 # ---- 5. refused: a folder, a missing file, a file over 20 MB ----
 rc, out, err = show(os.path.join(wt_b, 'docs'), cwd=wt_a)
 check('a folder: refused with a message, exit 1, nothing on stdout', rc == 1 and out == '' and 'is a folder' in err, (rc, out, err))
