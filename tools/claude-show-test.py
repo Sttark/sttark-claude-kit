@@ -5,12 +5,13 @@ the front.
 - a file inside the session's top folder: the link names it as it is, and nothing is copied;
 - a file outside it (an agent's own worktree): a real copy in <top>/.claude-show/<name>, a link to the copy;
 - the line /.claude-show/ is added once to the common info/exclude, and git status stays clean;
-- a tracked file in .claude-show is never overwritten; a name clash gets a short suffix; the same file is copied once;
+- a tracked file in .claude-show is never overwritten (a name with * in it is matched literally); a name clash gets a short
+  suffix; the same file is copied once; a file that changed replaces its own earlier copy at the same name, never another file's;
 - a folder, a missing file and a file over 20 MB are refused; --help says the copy is a snapshot;
 - it works from a worktree and from a plain folder (no git), and from a folder below the top;
 - the install links it, and the rule for files names it.
 Run: /usr/bin/python3 tools/claude-show-test.py"""
-import atexit, os, re, shutil, subprocess, sys, tempfile, urllib.parse
+import atexit, hashlib, json, os, re, shutil, subprocess, sys, tempfile, urllib.parse
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 HOOKS = os.path.join(REPO, 'Resources', 'hooks')
@@ -44,8 +45,8 @@ def write(path, text='hello\n'):
     return path
 
 
-def show(*args, cwd):
-    r = subprocess.run([sys.executable, SHOW] + list(args), cwd=cwd, env=ENV, capture_output=True, text=True)
+def show(*args, cwd, env=None):
+    r = subprocess.run([sys.executable, SHOW] + list(args), cwd=cwd, env=dict(ENV, **(env or {})), capture_output=True, text=True)
     return r.returncode, r.stdout.strip(), r.stderr.strip()
 
 
@@ -100,12 +101,12 @@ check('git status shows no .claude-show in the worktree and the main folder (onl
 write(other, 'changed\n')
 check('the copy is a snapshot: it did not follow the change', open(copy).read() == 'from the other worktree\n')
 rc, out2, err = show(other, cwd=wt_a)
-check('run again after a change: a copy with the new text, named with a suffix, the old copy is kept',
-      rc == 0 and open(target(out2)).read() == 'changed\n' and re.search(r'open-batch-2-[0-9a-f]{6}\.md\]', out2)
-      and open(copy).read() == 'from the other worktree\n', (rc, out2, err))
+check('run again after a change: the same link and name, the copy has the new text, no second copy',
+      rc == 0 and out2 == out and open(copy).read() == 'changed\n'
+      and [n for n in os.listdir(os.path.join(wt_a, '.claude-show')) if not n.startswith('.')] == [os.path.basename(copy)],
+      (rc, out2, err, os.listdir(os.path.join(wt_a, '.claude-show'))))
 rc, out3, err = show(other, cwd=wt_a)
-check('run again with no change: the same link, no new copy', rc == 0 and out3 == out2
-      and sorted(os.listdir(os.path.join(wt_a, '.claude-show'))) == sorted([os.path.basename(copy), os.path.basename(target(out2))]),
+check('run again with no change: the same link, no new copy', rc == 0 and out3 == out2 and open(copy).read() == 'changed\n',
       (out3, os.listdir(os.path.join(wt_a, '.claude-show'))))
 rc, out4, err = show(copy.replace(wt_a, wt_a + '/./docs/..'), cwd=wt_a)
 check('a file that is already in .claude-show is inside: linked as it is', rc == 0 and target(out4) == copy, (rc, out4, err))
@@ -121,8 +122,12 @@ check('a name clash: the second file gets a short suffix before the extension, t
       and re.match(r'^\[report-[0-9a-f]{6}\.md\]', o2) and open(target(o1)).read() == 'one\n' and open(target(o2)).read() == 'two\n', (o1, o2))
 write(a1, 'one changed\n')
 rc1b, o1b, _ = show(a1, cwd=wt_a)
-check('the first file again after a change never overwrites the second file',
-      rc1b == 0 and open(target(o2)).read() == 'two\n' and open(target(o1b)).read() == 'one changed\n' and target(o1b) != target(o2), (o1b, o2))
+check('the first file again after a change replaces its own copy at its own name and never touches the second file',
+      rc1b == 0 and o1b == o1 and open(target(o2)).read() == 'two\n' and open(target(o1b)).read() == 'one changed\n', (o1b, o1, o2))
+write(a2, 'two changed\n')
+rc2b, o2b, _ = show(a2, cwd=wt_a)
+check('the second file again after a change replaces its own suffixed copy; the first copy is not touched',
+      rc2b == 0 and o2b == o2 and open(target(o2b)).read() == 'two changed\n' and open(target(o1b)).read() == 'one changed\n', (o2b, o2))
 
 # ---- 4. a tracked file in .claude-show is never overwritten ----
 main2 = os.path.join(tmp, 'tracker')
@@ -137,6 +142,130 @@ check('a tracked file of that name: kept as it is, the copy gets a suffix',
       rc == 0 and open(os.path.join(main2, '.claude-show', 'plan.md')).read() == 'the project own file\n'
       and re.match(r'^\[plan-[0-9a-f]{6}\.md\]', out) and open(target(out)).read() == 'my plan\n', (rc, out, err))
 check('the tracked file shows no change in git', 'M ' not in status(main2) and ' M' not in status(main2), status(main2))
+star = write(os.path.join(tmp, 'elsewhere', 'p*.md'), 'a star name\n')
+rc, out, err = show(star, cwd=main2)
+check('a name with * is not a pattern: it matches no tracked file, so the copy keeps its own name',
+      rc == 0 and os.path.basename(target(out) or '') == 'p*.md' and open(target(out)).read() == 'a star name\n', (rc, out, err))
+check('...and the tracked plan.md is still as it was', open(os.path.join(main2, '.claude-show', 'plan.md')).read() == 'the project own file\n')
+rec = write(os.path.join(tmp, 'elsewhere', '.origins'), 'not a record\n')
+rc, out, err = show(rec, cwd=main2)
+check('a source file named .origins never takes the place of the record of the copies',
+      rc == 0 and os.path.basename(target(out)) != '.origins' and open(target(out)).read() == 'not a record\n'
+      and open(os.path.join(main2, '.claude-show', '.origins')).read().startswith('{'), (rc, out, err))
+
+# ---- 4b. GIT_LITERAL_PATHSPECS in the environment: a tracked copy is still known as tracked ----
+main3 = os.path.join(tmp, 'tracker2')
+os.makedirs(main3)
+git('init', '-q', cwd=main3)
+write(os.path.join(main3, '.claude-show', 'plan.md'), 'the project own file\n')
+git('add', '-A', cwd=main3)
+git('commit', '-q', '-m', 'x', cwd=main3)
+src3 = write(os.path.join(tmp, 'elsewhere3', 'plan.md'), 'my plan\n')
+write(os.path.join(main3, '.claude-show', '.origins'), json.dumps({'plan.md': src3}))
+rc, out, err = show(src3, cwd=main3, env=dict(GIT_LITERAL_PATHSPECS='1'))
+check('GIT_LITERAL_PATHSPECS=1 and an .origins entry for a tracked copy: the tracked file stays, the copy gets a suffix',
+      rc == 0 and open(os.path.join(main3, '.claude-show', 'plan.md')).read() == 'the project own file\n'
+      and re.match(r'^\[plan-[0-9a-f]{6}\.md\]', out) and open(target(out)).read() == 'my plan\n', (rc, out, err))
+for k in ('GIT_GLOB_PATHSPECS', 'GIT_NOGLOB_PATHSPECS', 'GIT_ICASE_PATHSPECS'):
+    rc, out, err = show(src3, cwd=main3, env={k: '1'})
+    check('%s=1: the tracked file stays as it is' % k,
+          rc == 0 and open(os.path.join(main3, '.claude-show', 'plan.md')).read() == 'the project own file\n', (rc, out, err))
+
+# ---- 4c. a suffixed name that .origins gives to another source is never overwritten ----
+main4 = os.path.join(tmp, 'clasher')
+os.makedirs(main4)
+sa = write(os.path.join(tmp, 'ca', 'report.md'), 'A text\n')
+sb = write(os.path.join(tmp, 'cb', 'report.md'), 'B text\n')
+hash_a = hashlib.sha1(os.path.realpath(sa).encode()).hexdigest()[:6]
+sy = write(os.path.join(tmp, 'cy', 'report-%s.md' % hash_a), 'Y text\n')
+rc, ob, err = show(sb, cwd=main4)
+rc2, oy, err2 = show(sy, cwd=main4)
+rc3, oa, err3 = show(sa, cwd=main4)
+check('a suffixed name held by another source: the copy of Y is not overwritten, A gets another name',
+      rc == 0 and rc2 == 0 and rc3 == 0 and open(target(oy)).read() == 'Y text\n' and target(oa) not in (target(ob), target(oy))
+      and open(target(oa)).read() == 'A text\n' and open(target(ob)).read() == 'B text\n', (ob, oy, oa, err3))
+write(sa, 'A changed\n')
+rc3b, oa2, err3 = show(sa, cwd=main4)
+check('...A again after a change: replaces its own copy at that other name, Y and B untouched',
+      rc3b == 0 and oa2 == oa and open(target(oa2)).read() == 'A changed\n' and open(target(oy)).read() == 'Y text\n'
+      and open(target(ob)).read() == 'B text\n', (oa, oa2, err3))
+rc4, oy2, _ = show(sy, cwd=main4)
+check('...and Y again keeps its own name', rc4 == 0 and oy2 == oy and open(target(oy2)).read() == 'Y text\n', (oy, oy2))
+
+# ---- 4d. letter case: Report.md and report.md are one name on a case-insensitive disk, and never two sources' copies ----
+main5 = os.path.join(tmp, 'caser')
+os.makedirs(main5)
+su = write(os.path.join(tmp, 'cu', 'Report.md'), 'SAME\n')
+sl = write(os.path.join(tmp, 'cl', 'report.md'), 'SAME\n')
+rc, ou, err = show(su, cwd=main5)
+rc2, ol, err2 = show(sl, cwd=main5)
+write(su, 'U changed\n')
+rc3, ou2, err3 = show(su, cwd=main5)
+check('the same bytes under a name in another letter case: L does not take the copy of U, and U changing does not change L',
+      rc == 0 and rc2 == 0 and rc3 == 0 and target(ol).casefold() != target(ou).casefold() and open(target(ol)).read() == 'SAME\n'
+      and open(target(ou2)).read() == 'U changed\n', (ou, ol, ou2, err2, err3))
+su7 = write(os.path.join(tmp, 'cu7', 'Report.md'), 'U\n')
+sl7 = write(os.path.join(tmp, 'cl7', 'report.md'), 'L\n')
+main6 = os.path.join(tmp, 'caser2')
+os.makedirs(main6)
+_, ou, _ = show(su7, cwd=main6)
+_, ol, _ = show(sl7, cwd=main6)
+write(su7, 'U2\n')
+show(su7, cwd=main6)
+write(sl7, 'L2\n')
+rc, ol2, err = show(sl7, cwd=main6)
+check('other bytes under a name in another letter case: two copies, each replaced by its own file',
+      rc == 0 and ol2 == ol and open(target(ol2)).read() == 'L2\n' and open(target(ou)).read() == 'U2\n', (ou, ol, ol2, err))
+
+# ---- 4e. GIT_DIR and the other GIT_ variables point git at another repo: the tracked file is still found ----
+decoy = os.path.join(tmp, 'decoy')
+os.makedirs(decoy)
+git('init', '-q', cwd=decoy)
+for n, var in enumerate(('GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_COMMON_DIR')):
+    mainx = os.path.join(tmp, 'tracker-g%d' % n)
+    os.makedirs(mainx)
+    git('init', '-q', cwd=mainx)
+    write(os.path.join(mainx, '.claude-show', 'plan.md'), 'the project own file\n')
+    git('add', '-A', cwd=mainx)
+    git('commit', '-q', '-m', 'x', cwd=mainx)
+    srcx = write(os.path.join(tmp, 'elsewhere-g%d' % n, 'plan.md'), 'my plan\n')
+    write(os.path.join(mainx, '.claude-show', '.origins'), json.dumps({'plan.md': srcx}))
+    value = {'GIT_DIR': os.path.join(decoy, '.git'), 'GIT_WORK_TREE': decoy, 'GIT_INDEX_FILE': os.path.join(decoy, '.git', 'index'),
+             'GIT_COMMON_DIR': os.path.join(decoy, '.git')}[var]
+    rc, out, err = show(srcx, cwd=mainx, env={var: value})
+    check('%s set to another repo: the tracked file stays, the copy gets a suffix' % var,
+          rc == 0 and open(os.path.join(mainx, '.claude-show', 'plan.md')).read() == 'the project own file\n'
+          and re.match(r'^\[plan-[0-9a-f]{6}\.md\]', out) and open(target(out)).read() == 'my plan\n', (rc, out, err))
+
+# ---- 4f. git finds the repo only through GIT_DIR and GIT_WORK_TREE (a bare repo, a work tree with no .git): the same repo for the link and for the tracked check ----
+dot_home = os.path.join(tmp, 'dot-home')
+dot_git = os.path.join(tmp, 'dot.git')
+os.makedirs(os.path.join(dot_home, '.claude-show'))
+GE = dict(GIT_DIR=dot_git, GIT_WORK_TREE=dot_home)
+subprocess.run(['git', 'init', '-q', '--bare', dot_git], check=True, capture_output=True)
+write(os.path.join(dot_home, '.claude-show', 'plan.md'), 'the project own file\n')
+subprocess.run(['git', 'add', '.claude-show/plan.md'], cwd=dot_home, check=True, capture_output=True, env=dict(os.environ, **G, **GE))
+subprocess.run(['git', 'commit', '-q', '-m', 'x'], cwd=dot_home, check=True, capture_output=True, env=dict(os.environ, **G, **GE))
+src_dot = write(os.path.join(tmp, 'elsewhere-dot', 'plan.md'), 'my plan\n')
+write(os.path.join(dot_home, '.claude-show', '.origins'), json.dumps({'plan.md': src_dot}))
+rc, out, err = show(src_dot, cwd=dot_home, env=GE)
+check('a bare repo found only through GIT_DIR and GIT_WORK_TREE: the tracked file stays, the copy gets a suffix',
+      rc == 0 and open(os.path.join(dot_home, '.claude-show', 'plan.md')).read() == 'the project own file\n'
+      and re.match(r'^\[plan-[0-9a-f]{6}\.md\]', out) and open(target(out)).read() == 'my plan\n', (rc, out, err))
+
+# ---- 4g. a tracked file in another letter case is never written over ----
+main7 = os.path.join(tmp, 'tracker-case')
+os.makedirs(main7)
+git('init', '-q', cwd=main7)
+write(os.path.join(main7, '.claude-show', 'Plan.md'), 'the project own file\n')
+git('add', '-A', cwd=main7)
+git('commit', '-q', '-m', 'x', cwd=main7)
+src7 = write(os.path.join(tmp, 'elsewhere-case', 'plan.md'), 'my plan\n')
+write(os.path.join(main7, '.claude-show', '.origins'), json.dumps({'plan.md': src7}))
+rc, out, err = show(src7, cwd=main7)
+check('tracked Plan.md and a source plan.md: the tracked file stays, the copy gets another name',
+      rc == 0 and open(os.path.join(main7, '.claude-show', 'Plan.md')).read() == 'the project own file\n'
+      and os.path.basename(target(out)).casefold() != 'plan.md' and open(target(out)).read() == 'my plan\n', (rc, out, err))
 
 # ---- 5. refused: a folder, a missing file, a file over 20 MB ----
 rc, out, err = show(os.path.join(wt_b, 'docs'), cwd=wt_a)
