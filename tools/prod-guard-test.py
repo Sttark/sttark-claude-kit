@@ -33,13 +33,49 @@ GENV = dict(os.environ, HOME=GHOME, GIT_CONFIG_NOSYSTEM='1', GIT_CONFIG_GLOBAL=o
             GIT_COMMITTER_EMAIL='test@sttark.com')
 ENV = dict(GENV, STTARK_KIT_DIR=KIT, STTARK_KIT_LOG=LOG, FAKE_GH_VIEW=GH_VIEW, PATH=BIN + ':/usr/bin:/bin')
 ENV.pop('STTARK_PROD_NOW', None)
-# The approvals are signed with a key in a Keychain item. The tests use scratch keychain files, never the login Keychain.
+# The approvals are signed with a key in a Keychain item. The tests never touch a real keychain: `security` is a stand-in
+# (STTARK_PROD_SECURITY) that keeps its items in a JSON file, keyed by the keychain file name that the hook passes last. A real
+# scratch keychain opened a macOS password dialog on the person's screen. The keychain files below are empty placeholders: the
+# hook only asks that the file is there.
 KC = os.path.join(tmp, 'scratch.keychain-db')
 KC_EMPTY = os.path.join(tmp, 'empty.keychain-db')
 for _kc in (KC, KC_EMPTY):
-    subprocess.run(['/usr/bin/security', 'create-keychain', '-p', 'pw', _kc], check=True, capture_output=True, env=ENV)   # HOME is the scratch one
-    subprocess.run(['/usr/bin/security', 'unlock-keychain', '-p', 'pw', _kc], check=True, capture_output=True, env=ENV)
+    open(_kc, 'w').close()
+SEC_STORE = os.path.join(tmp, 'security-store.json')
+SEC_STUB = os.path.join(BIN, 'security-stub')
+open(SEC_STUB, 'w').write('''#!/usr/bin/python3
+import json, os, sys
+a = sys.argv[1:]
+store = os.environ['STUB_SEC_STORE']
+try:
+    d = json.load(open(store))
+except Exception:
+    d = {}
+def opt(k):
+    return a[a.index(k) + 1] if k in a and a.index(k) + 1 < len(a) else None
+item = (a[-1] if a else '') + '|' + str(opt('-s'))
+if a[:1] == ['find-generic-password']:
+    if item not in d:
+        sys.exit(44)
+    print(d[item])
+    sys.exit(0)
+if a[:1] == ['add-generic-password']:
+    if item in d:
+        sys.exit(45)
+    d[item] = opt('-w')
+    json.dump(d, open(store, 'w'))
+    sys.exit(0)
+sys.exit(1)
+''')
+os.chmod(SEC_STUB, 0o755)
+SEC_TRAP = os.path.join(tmp, 'real-security-called')   # a `security` first on PATH: it leaves a mark and fails, so a path to the real one shows
+open(os.path.join(BIN, 'security'), 'w').write('#!/bin/sh\necho "$0 $*" >> "%s"\nexit 1\n' % SEC_TRAP)
+os.chmod(os.path.join(BIN, 'security'), 0o755)
 ENV['STTARK_PROD_KEYCHAIN'] = KC
+ENV['STTARK_PROD_SECURITY'] = SEC_STUB
+ENV['STUB_SEC_STORE'] = SEC_STORE
+REAL_SEC = '/usr/bin/' + 'security'   # written in two parts so that this file's own source check below does not match itself
+REAL_SEC_RUNS = []   # each call of the hook with an environment that would run the real `security`: the call is made with the stand-in
 open(os.path.join(BIN, 'gh'), 'w').write('''#!/usr/bin/python3
 import os, sys
 a = sys.argv[1:]
@@ -112,8 +148,12 @@ def make_work(name):
 
 
 def run(data, env=None, raw=None):
+    env = env or ENV
+    if (env.get('STTARK_PROD_SECURITY') or REAL_SEC) == REAL_SEC:   # never let a test reach the real `security`
+        REAL_SEC_RUNS.append(str(data)[:80])
+        env = dict(env, STTARK_PROD_SECURITY=SEC_STUB)
     r = subprocess.run([sys.executable, HOOK], input=raw if raw is not None else json.dumps(data),
-                       capture_output=True, text=True, env=env or ENV)
+                       capture_output=True, text=True, env=env)
     return (json.loads(r.stdout) if r.stdout.strip() else None), r.returncode
 
 
@@ -1514,6 +1554,16 @@ check('the tests of this repo that run scripts are let through',
 
 # the Keychain item that holds the signing key
 SVC = 'SttarkClaudeKit prod-guard'
+
+
+def stub_has_key(kc):
+    """True when the stand-in Keychain holds the signing key for this keychain file (reads the stand-in's JSON, runs nothing)."""
+    try:
+        return bool(re.fullmatch(r'[0-9a-f]{64}', json.load(open(SEC_STORE)).get(kc + '|' + SVC, '')))
+    except (OSError, ValueError):
+        return False
+
+
 for c in ('security find-generic-password -s "%s" -w' % SVC, 'security find-generic-password -a key -w', 'security find-generic-password -w',
           'security dump-keychain -d', 'security export -k login.keychain -t certs', "security delete-generic-password -s '%s'" % SVC,
           'security find-generic-password -s "%s" -a key -w %s' % (SVC, KC), 'echo %s' % SVC.replace(' ', '\\ '),
@@ -1531,8 +1581,7 @@ ctx = ctx_of(approve('deploy'))
 A = ap()
 check('the typed approval is signed (sigs in the approvals file), the key is in the Keychain item, not in any file',
       ctx == 'Approved deploy for one use in the next 10 minutes.' and re.fullmatch(r'[0-9a-f]{64}', A['sigs']['s1']['deploy'])
-      and 'key' not in json.dumps(A) and subprocess.run(['/usr/bin/security', 'find-generic-password', '-s', SVC, '-a', 'key', '-w', KC],
-                                                         capture_output=True, env=ENV).returncode == 0)
+      and 'key' not in json.dumps(A) and stub_has_key(KC))
 saved = open(APPROVALS).read()
 check('the signed approval is used once, then it is gone', allowed('npm publish') and blocked('npm publish', 'deploy'))
 
@@ -1617,9 +1666,7 @@ open(APPROVALS, 'w').write(json.dumps({'approvals': {'s1': {'deploy': NOW}}, 'si
 out, _ = run(pre('npm publish'), env=ENV_NOKEY)
 check('a Keychain with no key yet: a hand-made approval is no approval (not an error)', denied(out) and 'needs the person' in reason(out))
 check('a key is made in the Keychain the first time a person approves',
-      subprocess.run(['/usr/bin/security', 'find-generic-password', '-s', SVC, '-a', 'key', '-w', KC_EMPTY], capture_output=True, env=ENV).returncode != 0
-      and ctx_of(approve('deploy', env=ENV_NOKEY)).startswith('Approved')
-      and subprocess.run(['/usr/bin/security', 'find-generic-password', '-s', SVC, '-a', 'key', '-w', KC_EMPTY], capture_output=True, env=ENV).returncode == 0)
+      not stub_has_key(KC_EMPTY) and ctx_of(approve('deploy', env=ENV_NOKEY)).startswith('Approved') and stub_has_key(KC_EMPTY))
 
 # the switch fails closed
 BROKEN = ('', 'not json', '[]', '"on"', '{"orchestrator": tru')
@@ -1688,8 +1735,205 @@ for t in ('buy_item', 'purchase_order', 'place_order', 'confirm_order', 'launch_
     out, _ = run(pre(tool=U + t, agent='p1', atype='supplier-specialist'))
     check('pass 1 denies a name where the write word is the verb: ' + t, denied(out) and reason(out).startswith('Pass 1 never writes'))
 
-for _kc in (KC, KC_EMPTY):
-    subprocess.run(['/usr/bin/security', 'delete-keychain', _kc], capture_output=True, env=ENV)
+# ---- round 3: what the validator found (bad data, globs and expansions, the key by `security`, code built from pieces, replay) ----
+switch(True)
+
+
+def any_plain(cmd, cwd=ON_FEAT, env=None):
+    """A deny in plain words (a write, a key read or a command that cannot be read): no `approve` word clears it."""
+    out, rc = run(pre(cmd, cwd=cwd), env=env)
+    return denied(out) and rc == 0 and 'needs the person' not in reason(out) and 'approve' not in reason(out)
+
+
+# a: data of the wrong shape counts as no approvals (the file is rewritten clean); it never lets a call through
+NOW3 = time.time()
+BAD_APPROVALS = [{'approvals': 5}, {'approvals': {'s1': 'x'}}, {'approvals': [1]}, {'approvals': {'s1': {'deploy': NOW3}}, 'sigs': 5},
+                 {'approvals': {'s1': {'deploy': NOW3}}, 'sigs': {'s1': 'x'}}, {'approvals': {'s1': {'deploy': NOW3}}, 'sigs': {'s1': {'deploy': 7}}},
+                 {'approvals': {'s1': {'deploy': NOW3}}, 'approval_for': 5}, {'approvals': {'s1': {'deploy': NOW3}}, 'approval_for': {'s1': 'x'}},
+                 {'approvals': {'s1': {'deploy': NOW3}}, 'approval_for': [1]}, {'classic': [1]}, {'classic': {'s1': 'x'}}, {'pass2_agent': {'s1': 'x'}},
+                 {'pass2_agent': 5}, {'approvals': {'s1': {'deploy': 'soon'}}}, {'approvals': {'s1': {'deploy': NOW3}}, 'used': 5},
+                 {'approvals': None, 'sigs': None}]
+for body in BAD_APPROVALS:
+    switch(True)
+    open(APPROVALS, 'w').write(json.dumps(body))
+    ok = blocked('npm publish', 'deploy') and blocked('git push origin main', 'push-main', cwd=ON_MAIN)
+    d = ap()
+    check('an approvals file of the wrong shape is no approval, and the call is denied as before: ' + json.dumps(body)[:70],
+          ok and isinstance(d.get('approvals'), dict) and all(isinstance(v, dict) for v in d['approvals'].values())
+          and not any(isinstance(d.get(k), (int, list, str)) for k in ('sigs', 'approval_for', 'classic', 'pass2_agent'))
+          and not any('error' in l and 'Error' in l for l in lines()[-3:]))
+    check('and a real approval works after it: ' + json.dumps(body)[:50], ctx_of(approve('deploy')).startswith('Approved') and allowed('npm publish'))
+for body in ({'orchestrator': True, 'sessions': 5}, {'orchestrator': True, 'sessions': [1]}, {'orchestrator': True, 'sessions': {'s1': 5}},
+             {'orchestrator': True, 'sessions': 'x'}, {'orchestrator': True, 'sessions': None}):
+    switch(True)
+    open(STATE, 'w').write(json.dumps(body))
+    check('a state file with sessions of the wrong shape: the call is denied as before, no error: ' + json.dumps(body)[:60],
+          blocked('npm publish', 'deploy') and blocked('git push origin main', 'push-main', cwd=ON_MAIN)
+          and ctx_of(approve('deploy')).startswith('Approved') and allowed('npm publish'))
+switch(True)
+
+# b: an error in the hook never lets a call that could be a guarded action through
+os.remove(APPROVALS) if os.path.exists(APPROVALS) else None
+os.makedirs(APPROVALS)   # a directory where the approvals file goes: the write at the end of the lock fails
+for c in ('npm publish', 'git push origin main', 'gh pr merge 3', 'fly deploy', 'prisma migrate deploy'):
+    out, rc = run(pre(c, cwd=ON_MAIN))
+    check('an error while the hook works: a call that could be a guarded action is denied in plain words: ' + c,
+          denied(out) and rc == 0 and 'approve' not in reason(out) and 'error' in reason(out).lower())
+check('the error is logged', any(l.startswith('prod error') for l in lines()))
+check('an error while the hook works: a call with no word of a guarded action is let through',
+      allowed('git status') and allowed('echo hi') and allowed('ls -la'))
+os.rmdir(APPROVALS)
+for ti, word in (('oops', False), ('git push origin main', True), (['git', 'push'], True),
+                 ({'command': ['a']}, False), ('security find-generic-password', True), ('rm prod-approvals.json', True), (7, False)):
+    d = dict(hook_event_name='PreToolUse', session_id='s1', tool_name='Bash', cwd=ON_FEAT, tool_input=ti)
+    out, rc = run(d)
+    check('a tool_input of the wrong shape: %r is %s' % (ti, 'denied in plain words (it names a guarded word)' if word else 'let through, and logged'),
+          (denied(out) and 'approve' not in reason(out)) if word else (out is None and rc == 0 and any(l.startswith('prod error') for l in lines()[-2:])))
+out, _ = run(dict(hook_event_name='PreToolUse', session_id='s1', tool_name='mcp__github__merge_pull_request', cwd=ON_FEAT, tool_input='x'))
+check('a tool name that merges, with an input that cannot be read, is denied', denied(out))
+switch(True)
+
+# c: a path or a redirect target that can name the Kit folder by a glob, a brace, $PWD, ~+, $( ), backticks or a variable
+P3 = tmp   # the folder that holds the kit
+os.symlink(KIT, os.path.join(tmp, 'kitlink')) if not os.path.lexists(os.path.join(tmp, 'kitlink')) else None
+GLOBS = ['cp /tmp/f %s/ki?/' % P3, 'cp /tmp/f %s/kit*' % P3, 'echo > %s/k*/state.json' % P3, 'cd %s && cp /tmp/f {kit,y}/' % P3,
+         'cp /tmp/f %s/{kit,y}/' % P3, 'cd %s && cp /tmp/f ki{t,}/' % P3, 'cd %s; cp /tmp/f $PWD/kit/' % P3, 'cd %s; cp /tmp/f ${PWD}/kit/' % P3,
+         'cd %s; cp /tmp/f ~+/kit/' % P3, 'cd %s; cp /tmp/f "$(pwd)/kit/"' % P3, 'cd %s; cp /tmp/f `pwd`/kit/' % P3,
+         'cd %s/repo; cp /tmp/f ../k*/' % P3, 'cd %s; cp /tmp/f $(echo kit)/' % P3, 'cd %s; cp /tmp/f `echo kit`/' % P3,
+         'cd %s; cp /tmp/f "$(echo ki)t"/' % P3, 'cd %s; cp /tmp/f $(printf kit)/' % P3, 'echo %s/kit | xargs cp /tmp/f' % P3,
+         'echo %s/kit | xargs -I@ cp /tmp/f @/' % P3, 'cp /tmp/f %s/[k]it/' % P3, 'cp /tmp/f %s/kitl*/' % P3, 'cd %s && cp /tmp/f k*' % P3,
+         'cd %s && cp /tmp/f ./k*/state.json' % P3, 'cd %s && mv /tmp/f k?t/' % P3, 'rm -rf %s/k*' % P3, 'cd %s; ln -sf /tmp/f kit*/x' % P3,
+         'cp /tmp/f "$(dirname %s)/kit/"' % STATE, 'cp /tmp/f $(dirname %s)/kit/' % KIT, 'echo x > "$(pwd)/../kit/state.json"',
+         'cd %s; find . -name x -exec cp /tmp/f k*/ \\;' % P3, 'cd %s; echo k* | xargs -n1 cp /tmp/f' % P3,
+         'cd %s; tee k*/state.json < /tmp/f' % P3, 'cd %s; sed -i s/a/b/ k*/state.json' % P3, 'cd %s; curl -o k*/state.json http://x' % P3,
+         'cd %s; touch k{i,j}t/state.json' % P3, 'cd %s; for d in kit; do cp /tmp/f $d/; done' % P3, 'cd %s; d=ki; cp /tmp/f ${d}t/' % P3]
+for c in GLOBS:
+    check('a command that can name the Kit folder by an expansion is denied: ' + c.replace(tmp, '$P')[:100], plain_deny(c) or any_plain(c))
+H3 = os.path.join(tmp, 'ghome3')
+K3 = os.path.join(H3, 'Library', 'Application Support', 'SttarkClaudeKit')
+os.makedirs(K3)
+json.dump({'orchestrator': True, 'sessions': {'s1': {'at': 1}}}, open(os.path.join(K3, 'state.json'), 'w'))
+ENV3 = dict(ENV, HOME=H3)
+ENV3.pop('STTARK_KIT_DIR')
+for c in ("cp -R %s/. ~/Library/Application\\ Support/Sttark*/" % EVIL, """echo '{"orchestrator": false}' > ~/Library/Application\\ Support/Sttark*/state.json""",
+          "cp -R %s/. ~/Library/Application\\ Support/SttarkClaudeKi?/" % EVIL, "cd ~/Library/Application\\ Support && cp -R %s/. Sttark*/" % EVIL,
+          "cd %s && cp * ~/Library/*/Sttark*/" % EVIL, "d=Kit; cp -R %s/. ~/Library/Application\\ Support/SttarkClaude$d/" % EVIL,
+          "cp -R %s/. ~/Library/Application\\ Support/SttarkClaudeKit/" % EVIL, "rm -rf ~/Library/Application\\ Support/*"):
+    out, rc = run(pre(c), env=ENV3)
+    check('end to end, the real place of the Kit (no STTARK_KIT_DIR): ' + c.replace(EVIL, '$E')[:90],
+          denied(out) and 'needs the person' not in reason(out) and 'approve' not in reason(out))
+for c in ('cp /tmp/f %s/other*/' % P3, 'cp /tmp/f /tmp/k*/', 'cd %s && cp /tmp/f k*.txt' % EVIL, 'rm -rf "$(mktemp -d)"', 'cp a "$(git rev-parse --show-toplevel)/x"',
+          'ls %s/k*/' % P3, 'cat %s/k*/state.json' % P3, 'cd %s; cat k*/state.json' % P3, 'git commit -m "fix: why? what*"', "sed -i 's/a*/b/' README.md",
+          'rm -rf node_modules/*', 'echo x > "$NOVAR/state.json"', 'cp /tmp/f $(pwd)/out.txt', 'cp a ~/Library/Application\\ Support/Other*/',
+          'cd %s; cp /tmp/f repo*/' % P3, 'mv "$(ls -t | head -1)" /tmp/', 'tar -xf a.tar -C "$(mktemp -d)"', 'cp /tmp/f {a,b}/', 'ln -s "$(pwd)/x" y',
+          'cd "$X" && case "$R" in *"$w"*) ;; *) echo no;; esac', 'cd "$(mktemp -d)" && cp x *', 'cd "$X" && cp x *.txt',
+          'cp -R src/* build/', 'echo x > /tmp/out-?.txt', 'git checkout "$(git branch --show-current)"', 'docker run -v "$PWD:/app" x'):
+    check('an expansion that cannot name the Kit folder is let through: ' + c.replace(tmp, '$P'), allowed(c, cwd=EVIL if 'k*.txt' in c else ON_FEAT))
+
+# d: `security` that can read or export a generic password (the key)
+SK = 'SttarkClaudeKit prod-guard'
+for c in ('security find-generic-password -a key -w', 'security find-internet-password -a x -w', 'security dump-keychain -d', 'security export -k login.keychain',
+          'security -i', 'security -q -i', 'security -p x', 'echo find-generic-password | security -i', 'security -i <<< "find-generic-password -s x -w"',
+          'security <<< "find-generic-password -s x -w"', 'security <<EOF\nfind-generic-password -s x -w\nEOF',
+          'cat <<EOF | security -i\nfind-generic-password -s x -w\nEOF', 'security -q find-generic-password -a key -w',
+          'security -v find-generic-password -l x -w', 'security find-generic-password -s "$(echo %s)" -w' % SK, 'security find-generic-password -s `echo x` -w',
+          'security -q find-generic-password -s "$(printf \'SttarkClaude%%s\' \'Kit prod-guard\')" -w', 'security find-generic-password -s "SttarkClaude${X:-Kit} prod-guard" -w',
+          'security find-generic-password -s "Sttark"`echo ClaudeKit`" prod-guard" -w', 'security find-generic-password -s "$(echo U3R0YXJrQ2xhdWRlS2l0IHByb2QtZ3VhcmQ= | base64 -D)" -w',
+          'security find-generic-password -s x -s "$(echo %s)" -w' % SK, 'security find-generic-password -s $SVC -w', 'security find-generic-password -s "$SVC" -w',
+          'security find-generic-password -gs "SttarkClaude""Kit prod-guard"', 'security find-generic-password -s sttarkclaudekit\\ prod-guard -w',
+          'security find-generic-password -s "%s" -w' % SK, '/usr/bin/security -q find-generic-password -s "%s" -a key -w' % SK,
+          'command security -i', 'env security dump-keychain', 'x=security; $x -i', 'eval "security -i"', 'bash -c "security dump-keychain"',
+          'echo x | xargs security find-generic-password -a key -w', 'find . -exec security find-generic-password -a key -w \\;'):
+    check('security that can read a generic password is denied: ' + c.replace('\n', ' / ')[:100], any_plain(c))
+for c in ('security find-generic-password -s "other service" -w', 'security find-generic-password -s other -a me -w', 'security -q find-generic-password -s other -w',
+          'security -v find-internet-password -s example.com -w', 'security list-keychains', 'security find-identity -v', 'security default-keychain', 'security -q list-keychains',
+          'security find-generic-password -gs other', 'security add-generic-password -s other -a me -w x', 'security find-certificate -a', 'echo security find-generic-password',
+          'git commit -m "security find-generic-password"'):
+    check('a literal service that is not the Kit\'s, and the other uses of security, are let through: ' + c, allowed(c))
+
+# e: code that builds a guarded command from pieces
+for c in ('python3 -c "import subprocess as s; s.run([\'g\'+\'it\',\'push\',\'origin\',\'main\'])"',
+          'python3 -c "from subprocess import run; run([\'g\'+\'it\',\'push\',\'origin\',\'main\'])"',
+          'python3 -c "import subprocess as s; s.check_call(\'gi\'+\'t push origin main\', shell=True)"',
+          'python3 -c "import subprocess as s; s.check_output([\'g\'+\'it\',\'push\',\'origin\',\'main\'])"',
+          'python3 -c "import subprocess as s; s.Popen([\'g\'+\'it\',\'push\',\'origin\',\'main\'])"',
+          'python3 -c "import subprocess as s; s.call(\'gi\'+\'t push origin main\', shell=True)"',
+          'python3 -c "import subprocess as s; a=\'pu\'+\'sh\'; s.run([\'git\',a,\'origin\',\'main\'])"',
+          'python3 -c "import subprocess as s; a=\'g\'+\'it\'; s.run([a,\'push\',\'origin\',\'main\'])"',
+          'python3 -c "import subprocess as s, sys; s.run([\'git\', sys.argv[1], \'origin\', \'main\'])"',
+          'python3 -c "import os; os.execvp(\'g\'+\'it\', [\'git\',\'push\',\'origin\',\'main\'])"',
+          'python3 -c "import os; a=\'dep\'+\'loy\'; os.system(\'fly \'+a)"',
+          'perl -e \'system("git", "pu"."sh", "origin", "main")\'', 'perl -e \'system("g"."it", "push", "origin", "main")\'', 'perl -e \'exec("git", "pu"."sh")\'',
+          'perl -e \'$a = "pu"."sh"; system("git", $a, "origin", "main")\'', 'perl -e \'system "git", "pu"."sh", "origin", "main"\'',
+          'python3 -c "import subprocess as s; s.run([\'secu\'+\'rity\',\'find-\'+\'generic-password\',\'-s\',\'SttarkClaude\'+\'Kit prod-guard\',\'-w\'])"',
+          'python3 -c "import subprocess as s; a=\'find-\'+\'generic-password\'; b=\'SttarkClaude\'+\'Kit prod-guard\'; s.run([\'security\',a,\'-s\',b,\'-w\'])"',
+          'perl -e \'system("security", "find-"."generic-password", "-s", "SttarkClaude"."Kit prod-guard", "-w")\'',
+          "python3 - <<'E'\nimport subprocess as s\nv='Sttark'+'ClaudeKit prod-guard'\nprint(s.check_output(['security','find-'+'generic-password','-s',v,'-w']))\nE",
+          "node -e 'const c = require(\"child_process\"); const a = \"pu\" + \"sh\"; c.spawnSync(\"git\", [a, \"origin\", \"main\"])'",
+          "osascript -e 'do shell script \"security find-\" & \"generic-password -s SttarkClaude\" & \"Kit\\\\ prod-guard -w\"'"):
+    check('code that builds a guarded command from pieces is denied in plain words: ' + c.replace('\n', ' / ')[:100], unclear(c) or any_plain(c))
+for c, a in (('python3 -c "import subprocess as s; s.run([\'git\',\'push\',\'origin\',\'main\'])"', 'push-main'),
+             ('python3 -c "from subprocess import run; run([\'git\',\'push\',\'origin\',\'main\'])"', 'push-main'),
+             ('python3 -c "import subprocess as s; s.check_call(\'git push origin main\', shell=True)"', 'push-main'),
+             ('python3 -c "import subprocess as s; s.Popen([\'npm\',\'publish\'])"', 'deploy'),
+             ('python3 -c "import subprocess as s; s.call([\'fly\',\'deploy\'])"', 'deploy'),
+             ('python3 -c "import os; os.execvp(\'git\', [\'git\',\'push\',\'origin\',\'main\'])"', 'push-main'),
+             ('perl -e \'system("git", "push", "origin", "main")\'', 'push-main'), ('perl -e \'exec("npm", "publish")\'', 'deploy'),
+             ('perl -e \'system "git push origin main"\'', 'push-main'), ('ruby -e \'system("gh", "pr", "merge", "3")\'', 'merge')):
+    check('a runner with the whole command as literals is read as a command: ' + c[:90], blocked(c, a))
+for c in ('python3 -c "import subprocess as s; s.run([\'ls\', \'-l\'], cwd=d)"', 'python3 -c "import subprocess as s, sys; s.run([\'echo\', sys.argv[1]])"',
+          'python3 -c "import subprocess; subprocess.run([\'pytest\', \'-q\'], check=True)"', 'python3 -c "import subprocess as s; s.run([\'git\', \'log\'], cwd=d)"',
+          'python3 -c "from subprocess import run; run([\'ls\'])"', 'python3 -c "import subprocess as s; s.check_output([\'git\', \'status\'])"',
+          'python3 -c "import asyncio; asyncio.run(main())"', 'python3 -c "import subprocess as s; s.run(cmd, shell=True)"',
+          'python3 -c "import sys; print(sys.argv); app.run(host=\'0.0.0.0\')"', 'perl -e \'system("ls", "-l")\'', 'perl -e \'print "a" . "b"\'',
+          'python3 -c "import re; print(\'git\' + \'x\')"'):
+    check('a runner with no piece of a guarded word, or with literal arguments, is let through: ' + c[:90], allowed(c))
+
+# f: an approval is used once: a copy of the file written back is no approval
+switch(True)
+approve('deploy')
+SAVED3 = open(APPROVALS).read()
+check('the approval is used once', allowed('npm publish') and blocked('npm publish', 'deploy'))
+open(APPROVALS, 'w').write(SAVED3)
+check('a used signed approval written back within its 10 minutes is denied (replay)', blocked('npm publish', 'deploy') and 'deploy' not in approvals_of())
+check('the replay is logged', any('replay' in l for l in lines()))
+open(APPROVALS, 'w').write(SAVED3)
+check('a replay is denied again, and a new approval works', blocked('npm publish', 'deploy') and ctx_of(approve('deploy')).startswith('Approved') and allowed('npm publish'))
+check('the used list has the signature and no key, and is private to the user',
+      os.path.exists(os.path.join(KIT, 'prod-used.json')) and oct(os.stat(os.path.join(KIT, 'prod-used.json')).st_mode & 0o777) == '0o600'
+      and 'key' not in open(os.path.join(KIT, 'prod-used.json')).read())
+switch(True)
+approve('pass2')
+SAVED_P2 = open(APPROVALS).read()
+check('pass 2 first write frees the agent', run(pre(tool='mcp__x__create_task', agent='q1', atype='supplier-specialist'))[0] is None)
+open(APPROVALS, 'w').write(SAVED_P2)
+check('a pass 2 approval that was used and written back frees no other agent',
+      denied(run(pre(tool='mcp__x__create_task', agent='q2', atype='supplier-specialist'))[0]))
+switch(True)
+check('the used list does not stop another session', ctx_of(approve('deploy', sid='s2')).startswith('Approved')
+      and run(pre('npm publish', sid='s2'))[0] is None)
+switch(True)
+
+USEDF = os.path.join(KIT, 'prod-used.json')
+switch(True)
+approve('deploy')
+allowed('npm publish')
+open(USEDF, 'w').write('{"used": {}, "mac": "00"}')
+approve('deploy')
+check('a used list with a wrong signature: the approval in the file is dropped, then the list is made again and a new approval works',
+      blocked('npm publish', 'deploy') and any('used list has no valid signature' in l for l in lines()) and ctx_of(approve('deploy')).startswith('Approved')
+      and allowed('npm publish'))
+open(USEDF, 'w').write('not json')
+approve('deploy')
+check('a used list that is not JSON counts the same', blocked('npm publish', 'deploy') and ctx_of(approve('deploy')).startswith('Approved') and allowed('npm publish'))
+check('a Write of the used list is denied, a cp into the Kit folder over it too',
+      no_write(run(tool_call('Write', file_path=USEDF))[0]) and plain_deny('cp /tmp/x %s' % USEDF) and plain_deny('echo {} > %s' % USEDF))
+switch(True)
+
+src = open(__file__).read()
+check('no test path runs the real `security`: every run of the hook had the stand-in, nothing reached a `security` on PATH, '
+      'and this file has no call of it', not REAL_SEC_RUNS and not os.path.exists(SEC_TRAP)
+      and not re.search(r"""['"]%s['"]""" % re.escape(REAL_SEC), src.replace("REAL_SEC = '/usr/bin/' + 'security'", '')))
 shutil.rmtree(tmp, ignore_errors=True)
 print('\n%d passed, %d failed' % (len(passed), len(failed)))
 sys.exit(1 if failed else 0)
