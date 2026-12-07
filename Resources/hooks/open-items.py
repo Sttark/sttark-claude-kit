@@ -26,8 +26,8 @@ and exits 1, a hook logs `open error ...` and goes on. (A guess would start a se
 Each item holds: id, kind (ask, todo, work), text, why (background of a question; why only the person can do an action),
 rec (the recommendation), steps (of an action for the person: the exact commands and steps, a list), status (of work), session (the claude.ai id cse_..., found as claude-wait finds it, else the Claude Code id, else blank),
 session_name, added, closed, closed_by (you or agent) and answer. The data also holds the counters, `tops` (the top
-folders OPEN.md was written in) and `urls` (the link server's link to the OPEN.md of each top folder, for the link line of a
-Remote Control session). The last KEEP_CLOSED closed items are kept.
+folders OPEN.md was written in) and `urls` (kept from older versions, no longer used). The last KEEP_CLOSED closed
+items are kept.
 
 OPEN.md is written again from the data after every change, in the top folder of the repo (the folder with the `.git`;
 the working folder outside a repo), and in every top folder the data lists that still exists (the worktrees of the
@@ -62,22 +62,15 @@ Commands (exit 0; an error goes to stderr with exit 1):
   claude-open show                                           the open items as plain text
   claude-open link                                           the line to end a message with, for example
         [Open items: 2 questions, 1 for you, 3 in progress](/Users/ann/Desktop/GitHub/plant/OPEN.md)
-      The link is the full path of the OPEN.md of the repo's main checkout (the parent of the common git folder, found
-      without git), from any folder of any worktree, so a session whose folder moved (a cd into an agent's worktree)
-      still links the right file. Outside a repo, or when the git folder is somewhere else (foo.git, so there is no
-      main checkout to find), it is the OPEN.md in the working folder's top folder. The file is made first when it is
-      not there. The Claude app opens this file link from its path, with one exception: in a Remote Control session
-      (the child of a `claude rc` server, or a copy started with `claude --remote-control`) its file pane opens no file
-      link at all (Anthropic issues 77203, 82127 and 86360). There, while the "Links to files" switch is on, the line holds
-      the link server's link to the same file, the link `claude-link` prints (file-links.py make_link):
-        [Open items: 2 questions](http://Your-Mac.local:8732/k3J9xQ2mV7pL1aTz/OPEN.md)
-      One link for each OPEN.md, kept in the data (`urls`) and touched at each use, so the 30-day clean-up keeps it; made
-      again when its token folder is gone, holds another file, or the Mac's name changed. With the switch off, or when the
-      link or the check of the session fails (logged as `open error link server ...`), the line is the file link: it never
-      prints nothing, and a command line that is not UTF-8 does not stop it. CLAUDE_CODE_ENVIRONMENT_KIND=bridge
-      (Claude Code sets it for the child of a server) or the command line of the session's Claude Code process (CLAUDE_PID, else
-      the nearest Claude Code process above the command) says it is a Remote Control session. A desktop app session on
-      This computer is not one, though it connects to Remote Control too.
+      The link is the full path of the OPEN.md in the session's own top folder, because the Claude app's side panel and
+      file cards open only a file inside the session's folders. In the main checkout it is the main file. In a worktree
+      it is a real copy (not a symbolic link) that every write of OPEN.md keeps up to date; the data stays the one source,
+      so an item changes in the data and the copy is output only. `link` makes the copy again when it is gone or its text
+      is old, makes the main OPEN.md first, and adds /OPEN.md to the common info/exclude once. A worktree that tracks its
+      own OPEN.md keeps it (no copy, logged "skip ... tracked") and the link then names the main file. Outside a repo, or
+      when the git folder is somewhere else (foo.git), it is the OPEN.md in the working folder's top folder. It prints only
+      this link, never a web address of the Mac: the "Links to files" switch does not change the line. In a Remote Control
+      session (remote_control_session()) it also writes a line on stderr that says to send OPEN.md as a file card.
 
 Hooks (functions daylog.py calls with the hook input; each logs its own error and returns, never raises out):
   hook_prompt    UserPromptSubmit: a line of the prompt that starts with the ID of an open Q or A item (after a list
@@ -121,6 +114,7 @@ STEP_NUM_RE = re.compile(r'^\d{1,3}[.)]\s+')   # a number an agent wrote in fron
 COMMAND_MARK = '$ '        # a step that starts with this is a command, the others are things to do
 ANSWER_MAX = 300           # characters of an answer found in a prompt
 CLOSED_ANSWER_MAX = 160    # characters of an answer in the Closed list of OPEN.md
+TRACKED_WAIT = 2           # seconds git may take to say whether it tracks an OPEN.md (tracked()); no answer means not tracked
 GIT_WAIT = 5               # seconds git may take to say which repo a folder is in (only when no .git is found above it)
 CUT_TEXT, CUT_WHY, CUT_REC = 300, 400, 200   # characters of an item in the restore at session start
 ASK_REASON = ('Put each question in OPEN.md with claude-open ask (question, --why, --rec), then end the message '
@@ -133,7 +127,6 @@ LEAD_RE = re.compile(r'^(?:\d{1,3}[.)]\s*|[-*•]\s+)?')
 ANSWER_RE = re.compile(r'^([QqAa]\d+)(?![A-Za-z0-9_])(?::|\)|\.(?!\d)|\s+-)\s*(.*)$', re.S)
 FENCE_RE = re.compile(r'^\s{0,3}(`{3,}|~{3,})')
 LINK_END_RE = re.compile(r'\]\([^)\s]*OPEN\.md\)\s*$')
-TOKEN_RE = re.compile(r'^[A-Za-z0-9_-]+\Z')   # the token folder of a claude-link URL (file-links.py make_link)
 # The command line of a Claude Code process that Remote Control hosts: the child of a `claude rc` server (--session-id cse_...,
 # or --sdk-url .../v1/code/sessions/... for an older server), or a copy started with `claude --remote-control`. A flag that only
 # starts like --remote-control (--remote-control-session-name-prefix) is not it.
@@ -385,6 +378,36 @@ def foreign(top):
         return True
 
 
+def tracked(top):
+    """True when the repo tracks an OPEN.md in `top`: it is the project's own file, and is never overwritten. False when the
+    answer is no or is not known (not a repo, slow, cannot run): such an OPEN.md is judged by foreign() only. Git is not asked
+    when the folder has no OPEN.md yet (the first write), and waits at most TRACKED_WAIT seconds."""
+    if not os.path.lexists(os.path.join(top, MD)):
+        return False
+    try:
+        r = subprocess.run(['git', '-C', top, 'ls-files', '--', MD], capture_output=True, text=True, errors='replace',
+                           timeout=TRACKED_WAIT, env=dict(os.environ, LC_ALL='C'))
+        return r.returncode == 0 and r.stdout.strip() == MD
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
+def own_file(top):
+    """True when `top` holds an OPEN.md that this command made (a real file, not a link) and the repo does not track it."""
+    p = os.path.join(top, MD)
+    return os.path.isfile(p) and not os.path.islink(p) and not foreign(top) and not tracked(top)
+
+
+def same_text(top, text):
+    """True when the OPEN.md in `top` is a real file that holds exactly `text`."""
+    p = os.path.join(top, MD)
+    try:
+        with open(p, encoding='utf-8', errors='replace') as f:
+            return not os.path.islink(p) and f.read() == text
+    except OSError:
+        return False
+
+
 class Tx:
     """One change of a repo's data, under its lock. Set `dirty` to save the data and write OPEN.md again."""
     def __init__(self, cwd, make_md=True):
@@ -442,6 +465,8 @@ def finish(tx):
 def write_md(top, text):
     if foreign(top):
         return log('skip %s: it holds an %s that claude-open did not make' % (top, MD))
+    if tracked(top):
+        return log('skip %s: its %s is tracked, so it is not overwritten' % (top, MD))
     path = os.path.join(top, MD)
     tmp = os.path.join(top, '.%s.tmp%d' % (MD, os.getpid()))
     try:
@@ -725,11 +750,11 @@ def process_line(pid):
 
 def remote_control_session():
     """True when this command runs in a session that Remote Control hosts: the child of a `claude rc` server, or a copy
-    started with `claude --remote-control`. The Claude app's file pane opens no file link in such a session. A session in the
-    desktop app on This computer is not one: it connects to Remote Control too, but the app runs it and opens its files.
+    started with `claude --remote-control`. A session in the desktop app on
+    This computer is not one: it connects to Remote Control too, but the app runs it and opens its files.
     Claude Code gives the child of a server CLAUDE_CODE_ENVIRONMENT_KIND=bridge. Else the command line of the session's
     Claude Code process says it (RC_ARGS_RE): CLAUDE_PID is that process; without it, the nearest Claude Code process above
-    this command (notify.cse_id() looks it up the same way). Anything unclear is False: the file link, as before."""
+    this command (notify.cse_id() looks it up the same way). Anything unclear is False."""
     if os.environ.get('CLAUDE_CODE_ENVIRONMENT_KIND') == 'bridge':
         return True
     pid = os.environ.get('CLAUDE_PID', '')
@@ -746,71 +771,14 @@ def remote_control_session():
     return False
 
 
-def drop_link(fl, url):
-    """Removes the token folder that make_link just made for `url`; it holds only the link. For a link that the data cannot keep:
-    the next message would make another folder, and nothing would ever use this one."""
-    try:
-        token = urllib.parse.urlsplit(url).path.split('/')[1]
-        if TOKEN_RE.match(token):
-            folder = os.path.join(fl.ROOT, token)
-            if os.path.islink(os.path.join(folder, MD)):
-                os.remove(os.path.join(folder, MD))
-            os.rmdir(folder)
-    except (OSError, IndexError, ValueError):
-        pass
 
-
-def session_link(tx, top):
-    """The link server's link to the OPEN.md in `top`, for a session where the Claude app opens no file link: a Remote
-    Control session (remote_control_session()) while "Links to files" is on. It is the link that `claude-link` prints, made
-    by make_link of file-links.py. '' for any other session, and when the check of the session or the link fails, whatever
-    the error: the caller then gives the file link, never nothing. One link for each OPEN.md, kept in the data (`urls`, under
-    its top folder), so a message does not make a new token folder. A link that is used again is touched: the server's
-    30-day clean-up goes by the age of its folder, and must not remove a link in use. It is made again when its token folder
-    is gone, when that folder holds another file, and when the Mac's name has changed since. A link that the data cannot
-    keep is removed at once."""
-    try:
-        if not kit_state().get('file_links') or not remote_control_session():
-            return ''
-        fl = load_module('file-links')
-        path = os.path.join(top, MD)
-        prefix = 'http://%s:%d/' % (fl.host(), fl.PORT)
-        url = tx.d['urls'].get(top, '')
-        if isinstance(url, str) and url.startswith(prefix):
-            token, _, name = url[len(prefix):].partition('/')
-            folder = os.path.join(fl.ROOT, token)
-            held = os.path.join(folder, MD)
-            if TOKEN_RE.match(token) and name == MD and os.path.islink(held) and os.path.realpath(held) == os.path.realpath(path):
-                try:
-                    os.utime(folder, None)
-                except OSError:
-                    pass   # the link is good: only its clean-up date stays
-                return url
-        url = fl.make_link(path)
-        if not url:
-            return ''
-        tx.d['urls'][top] = url
-        try:
-            save(tx.where, tx.d)
-        except Exception:
-            tx.d['urls'].pop(top, None)
-            drop_link(fl, url)
-            raise
-        log('link server link made for %s' % top)
-        return url
-    except Exception as e:   # the link is only a help: whatever fails, the session still gets the file link
-        log('error link server: %s %s' % (type(e).__name__, str(e)[:160]))
-        return ''
-
-
-def link_line(d, top, url=''):
-    """The line that ends a message: the counts, and the link to the OPEN.md in `top`: its full path (never a relative one: a
-    session's folder can move, and a relative link would then open another file or none), or `url`, the link server's link,
-    when one is given (session_link())."""
+def link_line(d, top):
+    """The line that ends a message: the counts, and the full path of the OPEN.md in `top` (never a relative one: a session's
+    folder can move, and a relative link would then open another file or none)."""
     q, a, w = counts(d)
     parts = (['%d question%s' % (q, '' if q == 1 else 's')] if q else []) + (['%d for you' % a] if a else []) \
         + (['%d in progress' % w] if w else [])
-    return '[Open items: %s](%s)' % (', '.join(parts) or 'none', url or urllib.parse.quote(os.path.join(top, MD), safe='/.'))
+    return '[Open items: %s](%s)' % (', '.join(parts) or 'none', urllib.parse.quote(os.path.join(top, MD), safe='/.'))
 
 
 # ---- the commands ----
@@ -971,18 +939,30 @@ def cmd_show(a):
 
 def cmd_link(a):
     with transaction(os.getcwd()) as tx:
-        top = main_top(tx.where)   # the OPEN.md of the main checkout, from any worktree
+        top = main_top(tx.where)   # the repo's main checkout, from any worktree
         if top != tx.top and foreign(top):
             raise Fail('%s in %s was not made by claude-open, so it is not overwritten. Move or rename it, then run the '
                        'command again.' % (MD, top))
         known = [os.path.realpath(t) for t in tx.d['tops'] if isinstance(t, str)]
-        if not os.path.exists(tx.where.path) or not os.path.exists(os.path.join(top, MD)) or top not in known:
+        copy = tx.top != top   # a worktree: the Claude app opens only a file in the session's folders, so the link names the copy there
+        if not os.path.exists(tx.where.path) or not os.path.exists(os.path.join(top, MD)) or top not in known \
+                or (copy and not same_text(tx.top, render(tx.d))):
             if top not in known:
                 tx.d['tops'].append(top)   # kept up to date from now on, like every top folder
             tx.touch = False   # making the file is not a change of the items
-            finish(tx)         # a link must open something: the file is made first
-        line = link_line(tx.d, top, session_link(tx, top))
+            finish(tx)         # a link must open something: the files are made first
+        if copy and tx.common:
+            ensure_exclude(tx.common, tx.name)
+        named = tx.top if copy and own_file(tx.top) else top   # no copy (a tracked OPEN.md): the main file
+        line = link_line(tx.d, named)
     print(line)
+    try:
+        rc = remote_control_session()
+    except Exception:
+        rc = False   # the hint is only a help
+    if rc:   # on stderr: what stdout holds is only the line to end the message with
+        print('claude-open: this is a Remote Control session. After your answer, send OPEN.md as a file card: SendUserFile %s'
+              % os.path.join(named, MD), file=sys.stderr)
 
 
 class Parser(argparse.ArgumentParser):
