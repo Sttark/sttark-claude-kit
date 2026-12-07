@@ -150,5 +150,57 @@ for c in ('echo "git push x"', "echo 'git push x' | grep x", "printf '%s' 'git p
 check('leading redirects come off, the command stays', sc.strip_prefix('>/dev/null 2>&1 fly deploy') == 'fly deploy'
       and sc.strip_prefix('>"a b" <in FOO=1 sudo make') == 'make' and sc.strip_prefix('2>&1') == '2>&1'
       and sc.strip_prefix('fly deploy >/dev/null') == 'fly deploy >/dev/null')
+
+# I25 round 3: a # in backticks ends at the backtick; a heredoc in "$( )" is a heredoc; an unquoted heredoc body is
+# expanded by the shell; $'..' with an escaped quote; wrappers; function bodies; more shells; groups and process
+# substitution that feed a shell.
+RUNS3 = [
+    ('a # in backticks ends at the backtick', "echo `echo a #x` ; CMD"), ('a # in backticks, assigned', "x=`date #now`; CMD"),
+    ('a # with a space in backticks', "v=`git rev-parse HEAD # sha`; CMD"), ("a # in backticks with a quote", "echo `echo a # it's` && CMD"),
+    ('a # in backticks, then a new line', "echo `ls #c`\nCMD"),
+    ('$( ) in an unquoted heredoc body', 'cat <<EOF\n$(CMD)\nEOF'), ('backticks in an unquoted heredoc body', 'cat <<EOF\n`CMD`\nEOF'),
+    ('$( ) in a ${ } in an unquoted heredoc body', 'cat <<EOF\n${x:-$(CMD)}\nEOF'),
+    ('backticks in an unquoted heredoc body in "$( )"', 'git commit -m "$(cat <<EOF\nfix `CMD` (see [a](b))\nEOF\n)"'),
+    ('$( ) in an unquoted <<- body', 'cat <<-EOF\n\t$(CMD)\n\tEOF'),
+    ('a shell heredoc in "$( )"', 'x="$(bash <<EOF\nCMD\nEOF\n)"'), ('a shell heredoc in "$( )" with a ( in it', 'x="$(bash <<EOF\n(CMD)\nEOF\n)"'),
+    ("$'a\\'b' in the splitter", "echo $'a\\'b'; CMD"), ("$'\\'' in the splitter", "echo $'\\''; CMD"),
+    ("a here-string $'..' into bash", "bash <<< $'CMD'"), ("a here-string $'..' with \\n into bash", "bash <<< $'true\\nCMD'"),
+    ("echo $'..' into bash", "echo $'CMD' | bash"), ("bash -c $'..'", "bash -c $'CMD'"), ("eval $'..'", "eval $'CMD'"),
+    ('a here-string $"..." into bash', 'bash <<< $"CMD"'), ('a here-string of $( echo ) into bash', 'bash <<<"$(echo CMD)"'),
+    ('echo of $( echo ) into bash', 'echo "$(echo CMD)" | bash'),
+    ('time -p', 'time -p CMD'), ('caffeinate -i', 'caffeinate -i CMD'), ('arch -arm64', 'arch -arm64 CMD'), ('env -u X', 'env -u X CMD'),
+    ('env -i', 'env -i CMD'), ('/usr/bin/env', '/usr/bin/env CMD'), ('exec -a x', 'exec -a x CMD'), ('exec --', 'exec -- CMD'),
+    ('nohup', 'nohup CMD'), ('timeout 5', 'timeout 5 CMD'), ('command', 'command CMD'), ('noglob', 'noglob CMD'),
+    ('nocorrect', 'nocorrect CMD'), ('eval --', "eval -- 'CMD'"), ('env -u X bash -c', "env -u FOO bash -c 'CMD'"),
+    ('/usr/bin/env bash -c', "/usr/bin/env bash -c 'CMD'"), ('exec -a x bash -c', "exec -a x bash -c 'CMD'"),
+    ('a pipe into /usr/bin/env bash', 'echo CMD | /usr/bin/env bash'), ('a pipe into stdbuf bash', 'echo CMD | stdbuf -oL bash'),
+    ('function f { }', 'function f { CMD; }; f'), ('f() { }', 'f() { CMD; }; f'),
+    ('dash heredoc', 'dash <<EOF\nCMD\nEOF'), ('a pipe into ksh', 'echo CMD | ksh'), ('a pipe into fish', 'echo CMD | fish'),
+    ('ksh -c', "ksh -c 'CMD'"), ('fish -c', "fish -c 'CMD'"), ('dash -c', "dash -c 'CMD'"),
+    ('find -exec sh -c', "find . -exec sh -c 'CMD' \;"), ('xargs bash -c', "echo x | xargs -I{} bash -c 'CMD'"),
+    ('a { } group into bash', "{ echo 'CMD'; } | bash"), ('a ( ) group into bash', "(echo 'CMD') | bash"),
+    ('a ( ) group of two into bash', "(echo true; echo 'CMD') | bash"), ('bash <( )', 'bash <(echo CMD)'),
+    ('bash < <( )', 'bash < <(echo CMD)'), ('source <( )', 'source <(echo CMD)'), ('. <( )', '. <(echo CMD)'),
+    ('tee >(bash)', 'echo CMD | tee >(bash) >/dev/null'),
+    ('a # after an escaped ; is no comment', 'echo \\;#c| CMD'),
+    ('a comment hides nothing in an unterminated heredoc body', 'cat <<EOF\n#c & `CMD`'), ('$( ) in an unterminated heredoc body', 'cat <<EOF\n$(CMD)'),
+    ('an end word with ) inside a line ends the body in $( )', '$( <<EOF\n<<X\n&&;EOF) \nCMD\ntrue\nEOF)\n'),
+    ('an echo in backticks as the command', '`echo CMD` x'), ('an echo in $( ) as the command', '$(echo CMD) x'),
+]
+for name, c in RUNS3:
+    check('shell runs it, so the parser sees it: ' + name, any(x.startswith('git push x') for x in cmds(c.replace('CMD', 'git push x'))))
+PR_BODY = 'Fix the queue\n\n## Test plan\n- run {t}\n- then {m} after review\n\n[Claude Code](https://claude.com/claude-code)'
+for tool in ('gh pr create --title t --body', 'git commit -m'):
+    for q in ("'EOF'", '"EOF"', '\\EOF'):
+        for bt in (0, 1):
+            m, t = ('`git push x`', '`npm test`') if bt else ('git push x', 'npm test')
+            c = f'{tool} "$(cat <<{q}\n{PR_BODY.format(m=m, t=t)}\nEOF\n)"'
+            check(f'a quoted heredoc in "$( )" is data, backticks and ( ) too: {tool.split()[0]} {q} bt={bt}',
+                  not any('git push x' in x or 'npm test' in x for x in cmds(c)))
+for c in ("cat <<'EOF'\n$(git push x)\nEOF", 'cat <<"EOF"\n`git push x`\nEOF', "cat <<\\EOF\n$(git push x)\nEOF", "{ echo x; } | cat",
+          "(echo 'git push x') | cat", "echo 'git push x' | tee >(cat)", "diff <(echo 'git push x') f", "echo `date` # git push x",
+          "cat <<EOF\n\\$(git push x)\nEOF", "echo $'a\\'b' | cat", "cat <<EOF\n$((1 + 2))\nEOF", "x=$(echo git push x)", "x=`echo git push x`", "echo $(echo git push x)"):
+    check('still data: ' + repr(c), not any(x.startswith('git push x') for x in cmds(c)))
+check('$\'..\' with an escaped quote is one word', sc.commands("echo $'a\\'b'; ls") == ["echo $'a\\'b'", 'ls'])
 print(f'\n{len(passed)} passed, {len(failed)} failed')
 sys.exit(1 if failed else 0)

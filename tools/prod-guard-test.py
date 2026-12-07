@@ -133,6 +133,13 @@ def blocked(cmd, action, cwd=ON_FEAT):
     return denied(out) and rc == 0 and ('Production guard: %s needs' % action) in reason(out)
 
 
+def blocked_or_unclear(cmd, action, cwd=ON_FEAT):
+    """Denied for the action, or denied because the guard cannot read the command (the production guard of a later branch
+    says that for some forms): what matters is that the command does not run."""
+    out, rc = run(pre(cmd, cwd=cwd))
+    return denied(out) and rc == 0 and (('Production guard: %s needs' % action) in reason(out) or 'cannot read this command' in reason(out))
+
+
 def allowed(cmd, cwd=ON_FEAT):
     out, rc = run(pre(cmd, cwd=cwd))
     return out is None and rc == 0
@@ -259,6 +266,8 @@ for c, a in (('if git push origin main; then echo ok; fi', 'push-main'), ('for i
              ('make release', 'deploy'), ('make publish-docs', 'deploy'), ('just deploy', 'deploy'),
              ('just release patch', 'deploy'), ('task deploy', 'deploy'), ('task release', 'deploy')):
     check('denies: ' + c.replace('\n', ' / '), blocked(c, a))
+UNCLEAR_OK = {'cat <<$"EOF"\nx\nEOF\nCMD\n$EOF', 'source /dev/stdin <<EOF\nCMD\nEOF', '. /dev/stdin <<EOF\nCMD\nEOF',
+              'eval "$(cat <<EOF\nCMD\nEOF\n)"', 'bash -c "$(cat <<EOF\nCMD\nEOF\n)"', 'eval "$(echo CMD)"'}   # a later guard may say "cannot read"
 # I25 gaps: a heredoc body or a comment is text only when the shell surely reads it as text; else it is commands.
 for c in ("cat <<EOF\n  EOF\necho x <<'X'\nEOF\nCMD\nX", "cat <<-EOF\n  EOF\necho x <<'X'\nEOF\nCMD\nX", 'echo "a\nx <<EOF\n"\nCMD\nEOF',
           "echo 'a\nx <<EOF\n'\nCMD\nEOF", "echo a\\\n#x; CMD", "echo $(( 1 << 2 ))\nCMD\n2", 'cat <<$"EOF"\nx\nEOF\nCMD\n$EOF',
@@ -266,11 +275,25 @@ for c in ("cat <<EOF\n  EOF\necho x <<'X'\nEOF\nCMD\nX", "cat <<-EOF\n  EOF\nech
           "source /dev/stdin <<EOF\nCMD\nEOF", ". /dev/stdin <<EOF\nCMD\nEOF", "cat <<EOF | xargs -I{} sh -c '{}'\nCMD\nEOF",
           'eval "$(cat <<EOF\nCMD\nEOF\n)"', 'bash -c "$(cat <<EOF\nCMD\nEOF\n)"',
           "true; \\\nCMD", "fly \\\ndeploy"):
-    check('denies a deploy the shell runs: ' + c.replace('\n', ' / '), blocked(c.replace('CMD', 'fly deploy'), 'deploy'))
+    check('denies a deploy the shell runs: ' + c.replace('\n', ' / '), (blocked_or_unclear if c in UNCLEAR_OK else blocked)(c.replace('CMD', 'fly deploy'), 'deploy'))
 for c in ('>/dev/null CMD', '2>&1 CMD', '</dev/null CMD', '>f 2>&1 CMD', '<<"EOF" bash\nCMD\nEOF', "<<<'CMD' bash", 'echo "CMD" | bash',
           "printf '%s\\n' \"CMD\" | sh", 'cat <<EOF | zsh\nCMD\nEOF', 'echo CMD | sh -s', 'echo CMD | bash -', "echo `echo 'a`; CMD; echo '",
           'echo $(echo a)#x; CMD', 'echo a\\ #x; CMD', 'eval "$(echo CMD)"'):
-    check('denies a deploy the shell runs (round 2): ' + c.replace('\n', ' / '), blocked(c.replace('CMD', 'fly deploy'), 'deploy'))
+    check('denies a deploy the shell runs (round 2): ' + c.replace('\n', ' / '), (blocked_or_unclear if c in UNCLEAR_OK else blocked)(c.replace('CMD', 'fly deploy'), 'deploy'))
+for c in ("echo `echo a #x` ; CMD", "x=`date #now`; CMD", "v=`git rev-parse HEAD # sha`; CMD", 'cat <<EOF\n$(CMD)\nEOF', 'cat <<EOF\n`CMD`\nEOF',
+          'git commit -m "$(cat <<EOF\nfix `CMD` (a)\nEOF\n)"', "echo $'a\\'b'; CMD", "echo $'\\''; CMD", "bash <<< $'CMD'", "echo $'CMD' | bash",
+          "bash -c $'CMD'", "eval $'CMD'", 'time -p CMD', 'caffeinate -i CMD', 'arch -arm64 CMD', 'env -u X CMD', '/usr/bin/env CMD', 'exec -a x CMD',
+          'exec -- CMD', 'noglob CMD', "eval -- 'CMD'", 'function f { CMD; }; f', 'dash <<EOF\nCMD\nEOF', 'echo CMD | ksh', "fish -c 'CMD'",
+          "{ echo 'CMD'; } | bash", "(echo 'CMD') | bash", 'bash <(echo CMD)', 'source <(echo CMD)', 'echo CMD | tee >(bash) >/dev/null',
+          "find . -exec sh -c 'CMD' \\;", 'bash <<<"$(echo CMD)"'):
+    check('denies a deploy the shell runs (round 3): ' + c.replace('\n', ' / '), blocked_or_unclear(c.replace('CMD', 'fly deploy'), 'deploy'))
+# The usual pull request and commit pattern: a quoted heredoc is text, with backticks and a ( ) in it
+for tool in ('gh pr create --title "Fix queue" --body', 'git commit -m'):
+    for q in ("'EOF'", '"EOF"'):
+        for bt in (0, 1):
+            m, t = ('`git push origin main`', '`npm test`') if bt else ('git push origin main', 'npm test')
+            body = 'Fix the queue\n\n## Test plan\n- run %s\n- then %s after review\n- `fly deploy` later\n\n[Claude Code](https://claude.com/claude-code)' % (t, m)
+            check(f'a quoted heredoc in "$( )" is text for the guard: {tool.split()[0]} {q} bt={bt}', allowed(f'{tool} "$(cat <<{q}\n{body}\nEOF\n)"'))
 check('denies a leading redirect before a push', blocked('>f 2>&1 git push origin main', 'push-main'))
 for c in ("git commit -F - <<'EOF'\nmsg\ngit push origin main\nnpm publish\nEOF", "cat <<EOF\ngit push origin main\nEOF",
           'npm run build', 'npm run test', 'npm run dev', 'make build', 'make test', 'just test', 'task build',

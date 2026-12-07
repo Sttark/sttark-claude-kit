@@ -24,7 +24,7 @@ Counts are kept per session in state.json under "guard", under the lock the app 
 Every deny and every note is logged to ~/Library/Logs/sttark-claude-kit.log, with lines starting `guard`.
 STTARK_KIT_DIR and STTARK_KIT_LOG point it at a test folder and a test log.
 """
-import difflib, fcntl, json, os, re, shlex, sys, time
+import fcntl, json, os, re, shlex, sys, time
 from contextlib import contextmanager
 
 DIR = os.environ.get('STTARK_KIT_DIR') or os.path.expanduser('~/Library/Application Support/SttarkClaudeKit')
@@ -190,6 +190,7 @@ def lines(text):
 
 def changed(old, new):
     """The lines a fix changes: the larger of the lines taken out and the lines put in."""
+    import difflib   # here only: it costs about 20 ms to load, and most calls do not need it
     a, b = (old or '').splitlines(), (new or '').splitlines()
     out = put = 0
     for tag, i1, i2, j1, j2 in difflib.SequenceMatcher(None, a, b, autojunk=False).get_opcodes():

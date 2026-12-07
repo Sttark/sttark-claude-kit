@@ -188,9 +188,10 @@ HEREDOC_TEXT = [
     'cat <<- EOF\n\tmake\n\tEOF', 'cat <<\\EOF\nmake\nEOF', 'cat <<E\\OF\nmake\nEOF', "cat <<$'EOF'\nmake\nEOF",
     'cat > notes.txt <<EOF\nmake build\nnpm install\nEOF', 'cat <<EOF >out.txt\nmake\nEOF', "cat <<'EOF' | tee f\nmake\nEOF",
     'cat <<EOF && echo ok\nmake\nEOF', 'cat <<EOF\r\nmake\r\nEOF\r\n', "cat <<EOF\nit's\nmake\nEOF",
-    'cat <<EOF\nsay "hi\nmake\nEOF', 'cat <<EOF\n$(make)\n`make`\nEOF', 'cat <<A; cat <<B\nmake\nA\nnpm test\nB',
+    'cat <<EOF\nsay "hi\nmake\nEOF', 'cat <<\'EOF\'\n$(make)\n`make`\nEOF', 'cat <<A; cat <<B\nmake\nA\nnpm test\nB',
     "git commit -F - <<'EOF'\nFix the build\n\nmake works again\nEOF", 'git commit -m "$(cat <<\'EOF\'\nmsg\nmake\nEOF\n)"',
-    "python3 - <<'PY'\nprint('x')\nnpm test\nPY", 'tee f <<EOF >/dev/null\nmake\nEOF', 'cat <<EOF\nmake\nEOF\n',
+    "python3 - <<'PY'\nprint('x')\nnpm test\nPY", 'gh pr create --body "$(cat <<\'EOF\'\nRun `npm test` and make (see [a](b))\nEOF\n)"',
+    'git commit -m "$(cat <<\'EOF\'\nfix `make` [Claude Code](https://claude.com/claude-code)\nnpm test\nEOF\n)"', 'tee f <<EOF >/dev/null\nmake\nEOF', 'cat <<EOF\nmake\nEOF\n',
     'echo "line one\nmake\nline three"', "echo 'a\nnpm test\nb'", 'git commit -m "fix\nnpm install\nmore"',
     "echo hi # it's done\nls", '# note: make sure\nls', 'ls # npm test\nls', 'echo $#\nls', 'echo ${#PATH}\nls']
 for cmd in HEREDOC_TEXT:
@@ -201,7 +202,9 @@ for cmd in ['cat <<EOF\nnpm test\nEOF\nmake', 'cat <<EOF\nnpm test\nEOF\n\nnpm r
             'cat <<EOF | bash\nmake\nEOF', 'echo "a\nb" && make', "echo hi # it's\nnpm test", "echo 'it''s'\nnpm test",
             'echo x # c\nmake', 'cat <<EOF\ntext\nEOF\n# note\nnpm test', 'echo $#; make',
             '>/dev/null make', '2>&1 npm test', '<<"EOF" bash\nmake\nEOF', 'echo "make" | bash', 'echo $(echo a)#x; make',
-            "echo `echo 'a`; make; echo '"]:
+            "echo `echo 'a`; make; echo '", 'echo `echo a #x` ; make', 'x=`date #now`; npm test', 'cat <<EOF\n$(make)\nEOF',
+            'cat <<EOF\n`npm test`\nEOF', "echo $'a\\'b'; make", 'time -p make', 'caffeinate -i make', 'function f { make; }; f',
+            "{ echo 'make'; } | bash", 'bash <(echo make)']:
     run('UserPromptSubmit')
     check(f'long run beside text or in a shell body is denied: {cmd!r}', denied(tool('Bash', command=cmd), OPS))
 run('UserPromptSubmit')
