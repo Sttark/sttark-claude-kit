@@ -11,7 +11,7 @@ the front.
 - it works from a worktree and from a plain folder (no git), and from a folder below the top;
 - the install links it, and the rule for files names it.
 Run: /usr/bin/python3 tools/claude-show-test.py"""
-import atexit, os, re, shutil, subprocess, sys, tempfile, urllib.parse
+import atexit, hashlib, json, os, re, shutil, subprocess, sys, tempfile, urllib.parse
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 HOOKS = os.path.join(REPO, 'Resources', 'hooks')
@@ -45,8 +45,8 @@ def write(path, text='hello\n'):
     return path
 
 
-def show(*args, cwd):
-    r = subprocess.run([sys.executable, SHOW] + list(args), cwd=cwd, env=ENV, capture_output=True, text=True)
+def show(*args, cwd, env=None):
+    r = subprocess.run([sys.executable, SHOW] + list(args), cwd=cwd, env=dict(ENV, **(env or {})), capture_output=True, text=True)
     return r.returncode, r.stdout.strip(), r.stderr.strip()
 
 
@@ -152,6 +152,45 @@ rc, out, err = show(rec, cwd=main2)
 check('a source file named .origins never takes the place of the record of the copies',
       rc == 0 and os.path.basename(target(out)) != '.origins' and open(target(out)).read() == 'not a record\n'
       and open(os.path.join(main2, '.claude-show', '.origins')).read().startswith('{'), (rc, out, err))
+
+# ---- 4b. GIT_LITERAL_PATHSPECS in the environment: a tracked copy is still known as tracked ----
+main3 = os.path.join(tmp, 'tracker2')
+os.makedirs(main3)
+git('init', '-q', cwd=main3)
+write(os.path.join(main3, '.claude-show', 'plan.md'), 'the project own file\n')
+git('add', '-A', cwd=main3)
+git('commit', '-q', '-m', 'x', cwd=main3)
+src3 = write(os.path.join(tmp, 'elsewhere3', 'plan.md'), 'my plan\n')
+write(os.path.join(main3, '.claude-show', '.origins'), json.dumps({'plan.md': src3}))
+rc, out, err = show(src3, cwd=main3, env=dict(GIT_LITERAL_PATHSPECS='1'))
+check('GIT_LITERAL_PATHSPECS=1 and an .origins entry for a tracked copy: the tracked file stays, the copy gets a suffix',
+      rc == 0 and open(os.path.join(main3, '.claude-show', 'plan.md')).read() == 'the project own file\n'
+      and re.match(r'^\[plan-[0-9a-f]{6}\.md\]', out) and open(target(out)).read() == 'my plan\n', (rc, out, err))
+for k in ('GIT_GLOB_PATHSPECS', 'GIT_NOGLOB_PATHSPECS', 'GIT_ICASE_PATHSPECS'):
+    rc, out, err = show(src3, cwd=main3, env={k: '1'})
+    check('%s=1: the tracked file stays as it is' % k,
+          rc == 0 and open(os.path.join(main3, '.claude-show', 'plan.md')).read() == 'the project own file\n', (rc, out, err))
+
+# ---- 4c. a suffixed name that .origins gives to another source is never overwritten ----
+main4 = os.path.join(tmp, 'clasher')
+os.makedirs(main4)
+sa = write(os.path.join(tmp, 'ca', 'report.md'), 'A text\n')
+sb = write(os.path.join(tmp, 'cb', 'report.md'), 'B text\n')
+hash_a = hashlib.sha1(os.path.realpath(sa).encode()).hexdigest()[:6]
+sy = write(os.path.join(tmp, 'cy', 'report-%s.md' % hash_a), 'Y text\n')
+rc, ob, err = show(sb, cwd=main4)
+rc2, oy, err2 = show(sy, cwd=main4)
+rc3, oa, err3 = show(sa, cwd=main4)
+check('a suffixed name held by another source: the copy of Y is not overwritten, A gets another name',
+      rc == 0 and rc2 == 0 and rc3 == 0 and open(target(oy)).read() == 'Y text\n' and target(oa) not in (target(ob), target(oy))
+      and open(target(oa)).read() == 'A text\n' and open(target(ob)).read() == 'B text\n', (ob, oy, oa, err3))
+write(sa, 'A changed\n')
+rc3b, oa2, err3 = show(sa, cwd=main4)
+check('...A again after a change: replaces its own copy at that other name, Y and B untouched',
+      rc3b == 0 and oa2 == oa and open(target(oa2)).read() == 'A changed\n' and open(target(oy)).read() == 'Y text\n'
+      and open(target(ob)).read() == 'B text\n', (oa, oa2, err3))
+rc4, oy2, _ = show(sy, cwd=main4)
+check('...and Y again keeps its own name', rc4 == 0 and oy2 == oy and open(target(oy2)).read() == 'Y text\n', (oy, oy2))
 
 # ---- 5. refused: a folder, a missing file, a file over 20 MB ----
 rc, out, err = show(os.path.join(wt_b, 'docs'), cwd=wt_a)

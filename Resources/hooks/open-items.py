@@ -62,8 +62,8 @@ Commands (exit 0; an error goes to stderr with exit 1):
   claude-open show                                           the open items as plain text
   claude-open link                                           the line to end a message with, for example
         [Open items: 2 questions, 1 for you, 3 in progress](/Users/ann/Desktop/GitHub/plant/OPEN.md)
-      The link is the full path of the OPEN.md in the session's own top folder, because the Claude app's side panel and
-      file cards open only a file inside the session's folders. In the main checkout it is the main file. In a worktree
+      The link is the full path of the OPEN.md in the session's own top folder, because the Claude app's side panel opens
+      only a file inside the session's folders, and this line is the only way to show OPEN.md (the copy sits at the top of the worktree). In the main checkout it is the main file. In a worktree
       it is a real copy (not a symbolic link) that every write of OPEN.md keeps up to date; the data stays the one source,
       so an item changes in the data and the copy is output only. `link` makes the copy again when it is gone or its text
       is old, makes the main OPEN.md first, and adds /OPEN.md to the common info/exclude once. A worktree that tracks its

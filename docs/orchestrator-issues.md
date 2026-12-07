@@ -26,7 +26,7 @@ Not blocking. Cole put these on the backlog on 2026-12-07; they come up again wh
 | # | Found in | Issue | Status |
 |---|---|---|---|
 | I34 | asana-sync | Decisions of the orchestrator for Cole to review: (a) a new subtask with no parent: the skill asks which task it goes under, and offers a top-level task only as the second option; (b) a Done entry in a repo takes only that repo out of the day log's `asana-synced:` line, so work done after a sync is listed again and the other repos are not commented twice. The rules stay as they are until Cole decides. | backlog (Cole, 2026-12-07) |
-| B1 | Phase 9 part 2 | The nightly run (branch `phase9-nightly`) is not done: round 6 was not finished and nothing of it is merged into `orchestrator`. | backlog (Cole, 2026-12-07) |
+| B1 | Phase 9 part 2 | The nightly run (branch `phase9-nightly`, parked by Cole on 2026-12-02) is not done: round 6 was not finished and nothing of it is merged into `orchestrator`. | backlog (Cole, 2026-12-07) |
 
 ## Decided or fixed
 

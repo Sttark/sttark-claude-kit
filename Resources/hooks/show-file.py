@@ -15,7 +15,8 @@ The copy is a snapshot of the file at that time. Run the command again after the
 replaced by the new text, so there is one copy for each file, and the link is the same. The folder keeps a small record of
 which path each copy came from (.origins, a JSON file); a copy is replaced only by the file it came from. On a name clash
 (another file already has the name there) the copy gets a short suffix, -<6 hex digits>, before the extension, and is replaced
-the same way; the same bytes in the same name are not copied again, and a copy is never changed by a file with another path.
+the same way; the same bytes in the same name are not copied again, and a copy is never changed by a file with another path. When the
+suffixed name is also another file's (or git's), a longer hash or a counter makes the name.
 A file the repo tracks is never overwritten. In a git repo the line /.claude-show/ is added once to info/exclude of the common
 git folder, so git does not list the copies. A folder, a file that is not a regular file and a file over MAX_MB megabytes are
 refused with a message (exit 1). Prints nothing else on stdout. No model calls. Python 3.9, no third-party imports.
@@ -32,6 +33,7 @@ DIR = '.claude-show'
 EXCLUDE_LINE = '/.claude-show/'
 MAX_MB = 20
 ORIGINS = '.origins'   # in DIR: which source path each copy came from, so a changed file replaces only its own copy
+PATHSPEC_ENV = ('GIT_LITERAL_PATHSPECS', 'GIT_GLOB_PATHSPECS', 'GIT_NOGLOB_PATHSPECS', 'GIT_ICASE_PATHSPECS')
 TRACKED_WAIT = 2   # seconds git may take to say whether it tracks a file; no answer means not tracked
 
 
@@ -73,9 +75,12 @@ def inside(top, path):
 def tracked(top, rel):
     """True when the repo tracks `rel` (a path from `top`). False when the answer is no or is not known."""
     try:
-        # ':(literal)' so a name with * ? [ in it is a name, never a pattern
+        # ':(literal)' so a name with * ? [ in it is a name, never a pattern. The pathspec switches are taken out of the
+        # environment: with GIT_LITERAL_PATHSPECS=1 git reads the ':(literal)' prefix as part of the name.
+        env = {k: v for k, v in os.environ.items() if k not in PATHSPEC_ENV}
+        env['LC_ALL'] = 'C'
         r = subprocess.run(['git', '-C', top, 'ls-files', '--', ':(literal)' + rel], capture_output=True, text=True, errors='replace',
-                           timeout=TRACKED_WAIT, env=dict(os.environ, LC_ALL='C'))
+                           timeout=TRACKED_WAIT, env=env)
         return r.returncode == 0 and bool(r.stdout.strip())
     except (OSError, subprocess.SubprocessError):
         return False
@@ -144,8 +149,8 @@ def write_origin(folder, name, src):
 
 def state_of(top, folder, candidate, src, origins):
     """What a name in <top>/.claude-show allows: 'same' (the file is there with the same bytes), 'free' (nothing there),
-    'own' (a real file git does not track, with other bytes, that this file's earlier run made: replace it), 'mine' (the same,
-    but from another file or from no record: leave it) or 'taken' (git tracks it, or it is a link or a folder)."""
+    'own' (a real file git does not track, with other bytes, that this file's earlier run made: replace it), 'mine' (a file
+    that the record gives to another file, or that has other bytes and no record: leave it) or 'taken' (git tracks it, or it is a link or a folder)."""
     p = os.path.join(folder, candidate)
     if candidate == ORIGINS or tracked(top, os.path.join(DIR, candidate)):
         return 'taken'   # the record's own name is never a copy
@@ -153,6 +158,8 @@ def state_of(top, folder, candidate, src, origins):
         return 'free'
     if os.path.islink(p) or not os.path.isfile(p):
         return 'taken'
+    if origins.get(candidate) not in (None, src):
+        return 'mine'   # the record gives this name to another file, even when the bytes match today
     if same_bytes(src, p):
         return 'same'
     return 'own' if origins.get(candidate) == src else 'mine'
@@ -168,18 +175,24 @@ def copy_of(top, src):
         raise Fail('%s is in the way: it is not a folder. Move it, then run the command again.' % folder)
     name = os.path.basename(src)
     base, ext = os.path.splitext(name)
-    suffixed = '%s-%s%s' % (base, hashlib.sha1(src.encode('utf-8', 'replace')).hexdigest()[:6], ext)
+    digest = hashlib.sha1(src.encode('utf-8', 'replace')).hexdigest()
     origins = read_origins(folder)
     chosen = None
     st = state_of(top, folder, name, src, origins)
     if st in ('same', 'free', 'own'):
         chosen = name
     else:
-        st = state_of(top, folder, suffixed, src, origins)
-        if st == 'taken':
-            raise Fail('%s is in the way: git tracks it, or it is not a file. Move it, then run the command again.'
-                       % os.path.join(folder, suffixed))
-        chosen = suffixed
+        # the short suffix first; when that name is another file's or git's, a longer hash, then a counter
+        candidates = ['%s-%s%s' % (base, digest[:n], ext) for n in (6, 12, 24, 40)]
+        candidates += ['%s-%s-%d%s' % (base, digest[:6], i, ext) for i in range(2, 100)]
+        for candidate in candidates:
+            st = state_of(top, folder, candidate, src, origins)
+            if st in ('same', 'free', 'own'):
+                chosen = candidate
+                break
+        if chosen is None:
+            raise Fail('no free name for %s in %s: git tracks the names, or other files have them. Move them, then run the command again.'
+                       % (name, folder))
     p = os.path.join(folder, chosen)
     if st == 'same':
         if chosen not in origins:
