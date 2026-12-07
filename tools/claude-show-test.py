@@ -5,7 +5,8 @@ the front.
 - a file inside the session's top folder: the link names it as it is, and nothing is copied;
 - a file outside it (an agent's own worktree): a real copy in <top>/.claude-show/<name>, a link to the copy;
 - the line /.claude-show/ is added once to the common info/exclude, and git status stays clean;
-- a tracked file in .claude-show is never overwritten; a name clash gets a short suffix; the same file is copied once;
+- a tracked file in .claude-show is never overwritten (a name with * in it is matched literally); a name clash gets a short
+  suffix; the same file is copied once; a file that changed replaces its own earlier copy at the same name, never another file's;
 - a folder, a missing file and a file over 20 MB are refused; --help says the copy is a snapshot;
 - it works from a worktree and from a plain folder (no git), and from a folder below the top;
 - the install links it, and the rule for files names it.
@@ -100,12 +101,12 @@ check('git status shows no .claude-show in the worktree and the main folder (onl
 write(other, 'changed\n')
 check('the copy is a snapshot: it did not follow the change', open(copy).read() == 'from the other worktree\n')
 rc, out2, err = show(other, cwd=wt_a)
-check('run again after a change: a copy with the new text, named with a suffix, the old copy is kept',
-      rc == 0 and open(target(out2)).read() == 'changed\n' and re.search(r'open-batch-2-[0-9a-f]{6}\.md\]', out2)
-      and open(copy).read() == 'from the other worktree\n', (rc, out2, err))
+check('run again after a change: the same link and name, the copy has the new text, no second copy',
+      rc == 0 and out2 == out and open(copy).read() == 'changed\n'
+      and [n for n in os.listdir(os.path.join(wt_a, '.claude-show')) if not n.startswith('.')] == [os.path.basename(copy)],
+      (rc, out2, err, os.listdir(os.path.join(wt_a, '.claude-show'))))
 rc, out3, err = show(other, cwd=wt_a)
-check('run again with no change: the same link, no new copy', rc == 0 and out3 == out2
-      and sorted(os.listdir(os.path.join(wt_a, '.claude-show'))) == sorted([os.path.basename(copy), os.path.basename(target(out2))]),
+check('run again with no change: the same link, no new copy', rc == 0 and out3 == out2 and open(copy).read() == 'changed\n',
       (out3, os.listdir(os.path.join(wt_a, '.claude-show'))))
 rc, out4, err = show(copy.replace(wt_a, wt_a + '/./docs/..'), cwd=wt_a)
 check('a file that is already in .claude-show is inside: linked as it is', rc == 0 and target(out4) == copy, (rc, out4, err))
@@ -121,8 +122,12 @@ check('a name clash: the second file gets a short suffix before the extension, t
       and re.match(r'^\[report-[0-9a-f]{6}\.md\]', o2) and open(target(o1)).read() == 'one\n' and open(target(o2)).read() == 'two\n', (o1, o2))
 write(a1, 'one changed\n')
 rc1b, o1b, _ = show(a1, cwd=wt_a)
-check('the first file again after a change never overwrites the second file',
-      rc1b == 0 and open(target(o2)).read() == 'two\n' and open(target(o1b)).read() == 'one changed\n' and target(o1b) != target(o2), (o1b, o2))
+check('the first file again after a change replaces its own copy at its own name and never touches the second file',
+      rc1b == 0 and o1b == o1 and open(target(o2)).read() == 'two\n' and open(target(o1b)).read() == 'one changed\n', (o1b, o1, o2))
+write(a2, 'two changed\n')
+rc2b, o2b, _ = show(a2, cwd=wt_a)
+check('the second file again after a change replaces its own suffixed copy; the first copy is not touched',
+      rc2b == 0 and o2b == o2 and open(target(o2b)).read() == 'two changed\n' and open(target(o1b)).read() == 'one changed\n', (o2b, o2))
 
 # ---- 4. a tracked file in .claude-show is never overwritten ----
 main2 = os.path.join(tmp, 'tracker')
@@ -137,6 +142,16 @@ check('a tracked file of that name: kept as it is, the copy gets a suffix',
       rc == 0 and open(os.path.join(main2, '.claude-show', 'plan.md')).read() == 'the project own file\n'
       and re.match(r'^\[plan-[0-9a-f]{6}\.md\]', out) and open(target(out)).read() == 'my plan\n', (rc, out, err))
 check('the tracked file shows no change in git', 'M ' not in status(main2) and ' M' not in status(main2), status(main2))
+star = write(os.path.join(tmp, 'elsewhere', 'p*.md'), 'a star name\n')
+rc, out, err = show(star, cwd=main2)
+check('a name with * is not a pattern: it matches no tracked file, so the copy keeps its own name',
+      rc == 0 and os.path.basename(target(out) or '') == 'p*.md' and open(target(out)).read() == 'a star name\n', (rc, out, err))
+check('...and the tracked plan.md is still as it was', open(os.path.join(main2, '.claude-show', 'plan.md')).read() == 'the project own file\n')
+rec = write(os.path.join(tmp, 'elsewhere', '.origins'), 'not a record\n')
+rc, out, err = show(rec, cwd=main2)
+check('a source file named .origins never takes the place of the record of the copies',
+      rc == 0 and os.path.basename(target(out)) != '.origins' and open(target(out)).read() == 'not a record\n'
+      and open(os.path.join(main2, '.claude-show', '.origins')).read().startswith('{'), (rc, out, err))
 
 # ---- 5. refused: a folder, a missing file, a file over 20 MB ----
 rc, out, err = show(os.path.join(wt_b, 'docs'), cwd=wt_a)

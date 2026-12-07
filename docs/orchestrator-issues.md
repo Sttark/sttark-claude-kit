@@ -1,7 +1,7 @@
 # Orchestrator plan: issues log
 
 Issues, conflicts and gaps found while the orchestrator plan was built, with the recommended fix and the
-point where each one must come up. Status: open, decided or fixed. Last update: 2026-11-16, after the browser lock was removed.
+point where each one must come up. Status: open, backlog, decided or fixed. Last update: 2026-12-07, after the adj-cleanups branch.
 
 **Rule:** at the start of each phase, and before the merge to `main`, read this file and raise every open item
 whose "Raise at" matches. Give the recommended fix and ask for a decision only where one is needed. Update the
@@ -18,13 +18,21 @@ status here when it is decided or fixed.
 | I25 | Phase 5 | The inline guard treats a heredoc body line that starts with a long-run command as a command. (The browser lock did the same for `claude-window`; it is removed, see D-i.) The agent is only told to delegate; nothing gets through. | Skip heredoc bodies in the splitter if it becomes a nuisance. | Before the org rollout |
 | I29 | Phase 8 | The production guard reads command text, so some forms still pass: `pushd`, `git --git-dir=`, `python -c os.system`, `source push.sh`, `$x` or `$(echo git)` in the command name, 5 or more nested `eval`/`bash -c`, `--dry-run --no-dry-run`, and pass-1 names that hide a write behind a noun word (`get_and_push`, `show_and_order`; `lookup_order_and_ship` is fixed by `ship`). | Accept for now; the guard stops mistakes, not a determined agent. Review the deny log after real use. `xargs [options] git push` and a git alias for push (`-c alias.x=push`, an alias in git's config, an alias set earlier on the same line, a `!git push` shell alias) are read since the adj-prod-guard branch. | Before the org rollout |
 | I30 | Phase 8 | An agent could write an approval into the kit's state.json itself, because approvals live there. | Keep approvals in a file only the UserPromptSubmit hook writes, and deny Bash/Edit/Write on it in prod-guard. | Before the org rollout |
-| I33 | Capture fix | The AskUserQuestion tool_response shape is not documented and was inferred from transcripts. The open items still read it (answers_of in daylog.py, README item 41). If it is read wrong, an answered question stays open as a Q item in OPEN.md. A pasted prompt that holds a notification marker still closes nothing (safe). The other notes were about the old capture and are replaced by OPEN.md (item 44). | Watch in real use: after an answered AskUserQuestion, the kit log line "capture <repo>: N questions, N answered" counts the answers and the Q item is closed in OPEN.md. | Before the org rollout |
-| I34 | asana-sync | Decisions of the orchestrator for Cole to review: (a) a new subtask with no parent: the skill asks which task it goes under, and offers a top-level task only as the second option; (b) a Done entry in a repo takes only that repo out of the day log's `asana-synced:` line, so work done after a sync is listed again and the other repos are not commented twice. | Ask Cole to confirm both rules; keep them if he agrees. | Before the org rollout |
+
+## Backlog
+
+Not blocking. Cole put these on the backlog on 2026-12-07; they come up again when the work is planned.
+
+| # | Found in | Issue | Status |
+|---|---|---|---|
+| I34 | asana-sync | Decisions of the orchestrator for Cole to review: (a) a new subtask with no parent: the skill asks which task it goes under, and offers a top-level task only as the second option; (b) a Done entry in a repo takes only that repo out of the day log's `asana-synced:` line, so work done after a sync is listed again and the other repos are not commented twice. The rules stay as they are until Cole decides. | backlog (Cole, 2026-12-07) |
+| B1 | Phase 9 part 2 | The nightly run (branch `phase9-nightly`) is not done: round 6 was not finished and nothing of it is merged into `orchestrator`. | backlog (Cole, 2026-12-07) |
 
 ## Decided or fixed
 
 | # | Found in | Issue | Result |
 |---|---|---|---|
+| I33 | Capture fix | The AskUserQuestion tool_response shape is not documented and was inferred from transcripts. The open items still read it (`answers_of` in `daylog.py`, README item 41). If it is read wrong, an answered question stays open as a Q item in OPEN.md. | Closed: Cole confirmed in real use on 2026-12-07 that AskUserQuestion answers close their Q items in OPEN.md. A pasted prompt that holds a notification marker still closes nothing (safe). |
 | D-a | Phase 0 | The headless CLI was not signed in, so the hook checks could not run. | Fixed: Cole signed in. `tools/hook-event-test.sh` passes 5 of 5. |
 | D-b | Phase 1 | With Orchestrator on before Phase 2, the kit rules and the skill rules disagreed. | Fixed in Phase 2: the working rules hook swaps the conflicting rules. |
 | D-c | Phase 2 | The test "read any 3 files" passed with one Bash call, so it did not test the guard. | Decided: the guard counts calls by design. The test now forces one Read call per file. See I9 for the file count. |

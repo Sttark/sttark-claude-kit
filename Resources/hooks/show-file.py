@@ -11,16 +11,18 @@ The session's top folder is the top folder of the git repo or worktree that hold
                        Any other file: copies it to <top folder>/.claude-show/<name> (a real copy, not a symbolic link, with
                        the same name) and prints a link to the copy, [name](<full path of the copy>).
 
-The copy is a snapshot of the file at that time. Run the command again after the file changes, and give the new link. On a
-name clash (another file with the name there) the copy gets a short suffix, -<6 hex digits>, before the extension; the same
-bytes in the same name are not copied again, and a file this command copied is never changed by a file with another path.
+The copy is a snapshot of the file at that time. Run the command again after the file changes: the copy at the same name is
+replaced by the new text, so there is one copy for each file, and the link is the same. The folder keeps a small record of
+which path each copy came from (.origins, a JSON file); a copy is replaced only by the file it came from. On a name clash
+(another file already has the name there) the copy gets a short suffix, -<6 hex digits>, before the extension, and is replaced
+the same way; the same bytes in the same name are not copied again, and a copy is never changed by a file with another path.
 A file the repo tracks is never overwritten. In a git repo the line /.claude-show/ is added once to info/exclude of the common
 git folder, so git does not list the copies. A folder, a file that is not a regular file and a file over MAX_MB megabytes are
 refused with a message (exit 1). Prints nothing else on stdout. No model calls. Python 3.9, no third-party imports.
 
 STTARK_KIT_LOG points the log (lines that start with `show`) at a test log.
 """
-import argparse, hashlib, importlib.util, os, shutil, subprocess, sys, time, urllib.parse
+import argparse, hashlib, importlib.util, json, os, shutil, subprocess, sys, time, urllib.parse
 
 HERE = os.path.dirname(os.path.realpath(__file__))
 LOG = os.environ.get('STTARK_KIT_LOG') or os.path.expanduser('~/Library/Logs/sttark-claude-kit.log')
@@ -29,6 +31,7 @@ LOG = os.environ.get('STTARK_KIT_LOG') or os.path.expanduser('~/Library/Logs/stt
 DIR = '.claude-show'
 EXCLUDE_LINE = '/.claude-show/'
 MAX_MB = 20
+ORIGINS = '.origins'   # in DIR: which source path each copy came from, so a changed file replaces only its own copy
 TRACKED_WAIT = 2   # seconds git may take to say whether it tracks a file; no answer means not tracked
 
 
@@ -70,7 +73,8 @@ def inside(top, path):
 def tracked(top, rel):
     """True when the repo tracks `rel` (a path from `top`). False when the answer is no or is not known."""
     try:
-        r = subprocess.run(['git', '-C', top, 'ls-files', '--', rel], capture_output=True, text=True, errors='replace',
+        # ':(literal)' so a name with * ? [ in it is a name, never a pattern
+        r = subprocess.run(['git', '-C', top, 'ls-files', '--', ':(literal)' + rel], capture_output=True, text=True, errors='replace',
                            timeout=TRACKED_WAIT, env=dict(os.environ, LC_ALL='C'))
         return r.returncode == 0 and bool(r.stdout.strip())
     except (OSError, subprocess.SubprocessError):
@@ -111,41 +115,75 @@ def same_bytes(a, b):
         return False
 
 
-def state_of(top, folder, candidate, src):
+def read_origins(folder):
+    """{copy name: source path} from <folder>/.origins. Empty when it is missing or not readable."""
+    try:
+        with open(os.path.join(folder, ORIGINS), encoding='utf-8') as f:
+            d = json.load(f)
+        return d if isinstance(d, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def write_origin(folder, name, src):
+    d = read_origins(folder)
+    if d.get(name) == src:
+        return
+    d[name] = src
+    tmp = os.path.join(folder, '.%s.tmp%d' % (ORIGINS, os.getpid()))
+    try:
+        with open(tmp, 'w', encoding='utf-8') as f:
+            json.dump(d, f)
+        os.replace(tmp, os.path.join(folder, ORIGINS))
+    except OSError as e:
+        log('error origins record: %s' % e)
+    finally:
+        if os.path.lexists(tmp):
+            os.remove(tmp)
+
+
+def state_of(top, folder, candidate, src, origins):
     """What a name in <top>/.claude-show allows: 'same' (the file is there with the same bytes), 'free' (nothing there),
-    'mine' (a real file git does not track, with other bytes) or 'taken' (git tracks it, or it is a link or a folder)."""
+    'own' (a real file git does not track, with other bytes, that this file's earlier run made: replace it), 'mine' (the same,
+    but from another file or from no record: leave it) or 'taken' (git tracks it, or it is a link or a folder)."""
     p = os.path.join(folder, candidate)
-    if tracked(top, os.path.join(DIR, candidate)):
-        return 'taken'
+    if candidate == ORIGINS or tracked(top, os.path.join(DIR, candidate)):
+        return 'taken'   # the record's own name is never a copy
     if not os.path.lexists(p):
         return 'free'
     if os.path.islink(p) or not os.path.isfile(p):
         return 'taken'
-    return 'same' if same_bytes(src, p) else 'mine'
+    if same_bytes(src, p):
+        return 'same'
+    return 'own' if origins.get(candidate) == src else 'mine'
 
 
 def copy_of(top, src):
     """The path of the copy of `src` in <top>/.claude-show, made when it is not there yet. The name of the file; on a clash
     (the name holds another file, or git tracks it) the name with a suffix from the file's own path, so the same file
-    always gets the same name: it is copied again there when it changed, and never over another file."""
+    always gets the same name. When the file changed, its own earlier copy at that name is replaced (the record in .origins
+    says whose it is); a copy of another file, and a file git tracks, are never changed."""
     folder = os.path.join(top, DIR)
     if os.path.islink(folder) or (os.path.lexists(folder) and not os.path.isdir(folder)):
         raise Fail('%s is in the way: it is not a folder. Move it, then run the command again.' % folder)
     name = os.path.basename(src)
     base, ext = os.path.splitext(name)
     suffixed = '%s-%s%s' % (base, hashlib.sha1(src.encode('utf-8', 'replace')).hexdigest()[:6], ext)
+    origins = read_origins(folder)
     chosen = None
-    st = state_of(top, folder, name, src)
-    if st in ('same', 'free'):
+    st = state_of(top, folder, name, src, origins)
+    if st in ('same', 'free', 'own'):
         chosen = name
     else:
-        st = state_of(top, folder, suffixed, src)
+        st = state_of(top, folder, suffixed, src, origins)
         if st == 'taken':
             raise Fail('%s is in the way: git tracks it, or it is not a file. Move it, then run the command again.'
                        % os.path.join(folder, suffixed))
         chosen = suffixed
     p = os.path.join(folder, chosen)
     if st == 'same':
+        if chosen not in origins:
+            write_origin(folder, chosen, src)
         return p   # the same bytes are there already
     os.makedirs(folder, exist_ok=True)
     tmp = os.path.join(folder, '.%s.tmp%d' % (chosen, os.getpid()))
@@ -155,6 +193,7 @@ def copy_of(top, src):
     finally:
         if os.path.lexists(tmp):
             os.remove(tmp)
+    write_origin(folder, chosen, src)
     log('copied %s to %s' % (src, p))
     return p
 
@@ -198,7 +237,7 @@ def parser():
         'top folder or worktree, else the working folder) gets a link to it as it is. Any other file, such as one an '
         'agent wrote in its own worktree, is copied to <top folder>/.claude-show/<name> and the link names the copy. '
         'The copy is a snapshot: it does not follow later changes of the file, so run the command again after a '
-        'change. A name clash gets a short suffix. A file that git tracks is never overwritten, and git does not '
+        'change: it replaces its own earlier copy. A name clash gets a short suffix. A file that git tracks is never overwritten, and git does not '
         'list the copies. A folder, and a file over %d MB, are refused.' % MAX_MB))
 
 
