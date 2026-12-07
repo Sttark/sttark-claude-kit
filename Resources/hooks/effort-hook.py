@@ -682,6 +682,7 @@ def ended_tasks(path, tail=ENDS_TAIL, data=None):
 
 END_STATUS = (b'completed', b'failed', b'killed', b'stopped')  # a <task-notification>'s <status> when its task ended
 TOOL_ID = re.compile(rb'<tool-use-id>(\w+)</tool-use-id>')
+ERROR_RESULT = re.compile(rb'"is_error":\s*true')  # a tool_result that is an error
 
 
 def whole_lines(path, start, end):
@@ -729,6 +730,29 @@ def agent_ends(data):
             for i in ids:
                 k = i.decode()
                 out[k] = min(out.get(k) or times[s], times[s])
+    return out
+
+
+def refused_calls(data, wanted):
+    """The Agent calls in `wanted` (tool_use_ids) that ended with an error and no agent, from whole lines `data` of a
+    session's record: a tool_result with `is_error` for that tool_use_id. Claude Code answers so when its auto mode
+    refuses a call after a hook changed its input (the Kit's `effort`): the agent never starts, so no SubagentStart or
+    SubagentStop comes and no notice. {the tool_use_ids}. Only lines that name a wanted id are read as JSON."""
+    out = set()
+    for m in ERROR_RESULT.finditer(data):
+        s = data.rfind(b'\n', 0, m.start()) + 1
+        e = data.find(b'\n', s)
+        ln = data[s:e if e >= 0 else len(data)]
+        if not any(w.encode() in ln for w in wanted):
+            continue
+        try:
+            blocks = json.loads(ln)['message']['content']
+        except (ValueError, KeyError, TypeError):
+            continue
+        for b in blocks if isinstance(blocks, list) else []:
+            if isinstance(b, dict) and b.get('type') == 'tool_result' and b.get('is_error') is True \
+                    and b.get('tool_use_id') in wanted:
+                out.add(b['tool_use_id'])
     return out
 
 
@@ -2672,7 +2696,7 @@ def agent_rows(x, now=None):
 
 def agent_entry(sid, data, typ, desc, level, set_by, reason):
     """A new entry in the session's list of its agents (`agents` in its record in the state file):
-    {tool_use_id, agent_id, type, desc, level, set_by, reason, started_at, done_at, pos}. on_agent() writes it just
+    {tool_use_id, agent_id, type, desc, level, set_by, reason, started_at, done_at, pos, scanned}. on_agent() writes it just
     before the Agent tool starts the agent; SubagentStart (or the Agent tool's answer) gives it the agent's id, and
     SubagentStop, or the answer of an agent in the foreground, the time the agent ended (on_subagent(),
     on_agent_answer()). An agent with no SubagentStop gets its end from Claude Code's records (close_ended_agents()):
@@ -2692,7 +2716,7 @@ def agent_entry(sid, data, typ, desc, level, set_by, reason):
         rows = agent_rows(x, now)
         rows.append({'tool_use_id': data.get('tool_use_id') or '', 'agent_id': None, 'type': typ, 'desc': desc,
                      'level': level, 'set_by': set_by, 'reason': reason, 'started_at': now, 'done_at': None,
-                     'pos': pos})
+                     'pos': pos, 'scanned': True})
         x['agents'] = rows[-AGENTS_KEEP:]
         for other in s['sessions'].values():  # old entries also leave the lists of sessions that start no agent now
             if isinstance(other, dict) and other is not x and other.get('agents'):
@@ -2811,6 +2835,9 @@ def close_ended_agents(sid, tp):
     - Claude Code's record of the agent marks it `finished` when it ends its work, for each type of agent, in the
       foreground or the background (agent_finished()). An entry with no agent id gets it from the same records, by its
       Agent call (agent_by_call()).
+    - A call that Claude Code's auto mode refused (the Kit's `effort` changed its input after the review) never starts an
+      agent, so its entry would have no id and no end for good. The record has a tool_result with `is_error` for the call
+      (refused_calls()), and the entry goes from the list. So do the old entries of such calls, read from the start once.
     - The session's record (`tp`) says when an agent was stopped or failed (agent_ends()). Each entry with no end is
       read for from its `pos`: where the last read stopped, or the record's size when the entry was made. An entry from
       before `pos` was kept reads from the start of the record, once. So a call reads only what the record gained, and
@@ -2843,6 +2870,7 @@ def read_agent_ends(sid, tp):
             ends[aid] = t
     rest = [a for a in open_ if not ends.get(a.get('agent_id') or ids.get(a.get('tool_use_id')) or '')]
     end = size = None
+    refused = set()  # Agent calls that were refused: no agent started, so the entry goes
     if rest:
         try:
             size = os.path.getsize(tp)
@@ -2850,14 +2878,20 @@ def read_agent_ends(sid, tp):
             size = None
     if size is not None:
         # a `pos` past the end is not this record's (it was written again, or the session has a new one): read it all
-        start = min(p if p <= size else 0 for p in (a.get('pos') or 0 for a in rest))
+        # an entry with no agent id from before `scanned` was kept is read from the start, once, for a refused call
+        start = min(0 if not a.get('scanned') and not a.get('agent_id') and not ids.get(a.get('tool_use_id'))
+                    else p if p <= size else 0 for a, p in ((a, a.get('pos') or 0) for a in rest))
         if start < size:
             data, e = whole_lines(tp, start, size)
             if e > start:
                 end = e
                 for k, t in agent_ends(data).items():
                     ends.setdefault(k, t)
-    if not ids and not ends and end is None:
+                refused = refused_calls(data, {a.get('tool_use_id') for a in rest
+                                               if a.get('tool_use_id') and not a.get('agent_id')
+                                               and not ids.get(a.get('tool_use_id'))
+                                               and not ends.get(a.get('tool_use_id'))})
+    if not ids and not ends and not refused and end is None:
         return
     with state() as s:
         x = s['sessions'].get(sid)
@@ -2874,7 +2908,8 @@ def read_agent_ends(sid, tp):
                 a['done_at'] = t
             elif end is not None and ((a.get('pos') or 0) <= end or (a.get('pos') or 0) > size):
                 a['pos'] = end  # read up to here
-        x['agents'] = rows
+                a['scanned'] = True
+        x['agents'] = [a for a in rows if a.get('done_at') or a.get('agent_id') or a.get('tool_use_id') not in refused]
 
 
 def close_agents():
@@ -3066,6 +3101,8 @@ def main():
         return
     if event in ('SubagentStart', 'SubagentStop'):  # an agent started or ended: its entry in the session's list
         if sid:
+            if event == 'SubagentStart':  # a refused call's entry goes first, so the retry's agent never takes it by type
+                close_ended_agents(sid, data.get('transcript_path'))
             on_subagent(data, sid, event)
             close_ended_agents(sid, data.get('transcript_path'))
         return
