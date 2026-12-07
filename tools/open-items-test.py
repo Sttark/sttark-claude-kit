@@ -673,10 +673,9 @@ rc, out, err = oi('link', cwd=WTX)
 check('Links to files on, from a worktree: the same path of the copy in the worktree, never a web link',
       (rc, out) == (0, '[Open items: 2 questions, 1 for you](%s)' % lk(WTX)) and 'http' not in out and '8732' not in out, (rc, out, err))
 check('...and from the main folder the main file', oi('link', cwd=WTM)[1] == '[Open items: 2 questions, 1 for you](%s)' % lk(WTM))
-# A Remote Control session gets the same file link on stdout, never a web link. It also gets a hint on stderr: send OPEN.md as a
-# file card (SendUserFile) at the end of every reply. A session is a Remote Control session when Claude Code gives its commands
-# CLAUDE_CODE_ENVIRONMENT_KIND=bridge (the child of a `claude rc` server), or its Claude Code process runs with --session-id
-# cse_..., --sdk-url .../v1/code/sessions/... or --remote-control. A session in the desktop app on This computer is not one.
+# A Remote Control session gets the same file link on stdout as any session, never a web link, and nothing on stderr. A session is
+# a Remote Control session when Claude Code gives its commands CLAUDE_CODE_ENVIRONMENT_KIND=bridge (the child of a `claude rc`
+# server), or its Claude Code process runs with --session-id cse_..., --sdk-url .../v1/code/sessions/... or --remote-control.
 STANDINS = []
 atexit.register(lambda: [p_.kill() for p_ in STANDINS])
 
@@ -708,9 +707,8 @@ RC_CASES = (('CLAUDE_CODE_ENVIRONMENT_KIND=bridge', dict(ENV, CLAUDE_CODE_ENVIRO
 for label, env_ in RC_CASES:
     for top_, cwd_ in ((RCR, RCR), (RCX, RCX)):
         rc, out, err = oi('link', cwd=cwd_, env=env_)
-        hint = 'SendUserFile %s' % urllib.parse.unquote(lk(top_))
-        check('Remote Control session (%s), %s: stdout is the file link only, and stderr says to send OPEN.md as a file card' % (label, 'main folder' if top_ == RCR else 'worktree'),
-              (rc, out) == (0, '[Open items: 1 question](%s)' % lk(top_)) and 'Remote Control session' in err and hint in err and 'http' not in out, (rc, out, err))
+        check('Remote Control session (%s), %s: stdout is the file link only, and nothing on stderr' % (label, 'main folder' if top_ == RCR else 'worktree'),
+              (rc, out, err) == (0, '[Open items: 1 question](%s)' % lk(top_), '') and 'http' not in out, (rc, out, err))
 for label, env_ in (('a normal session', ENV),
                     ('a desktop app session on This computer', stand_in('--output-format', 'stream-json', '--verbose', '--resume', UUID, '--permission-mode', 'auto',
                                                                           CLAUDE_CODE_ENTRYPOINT='claude-desktop')),

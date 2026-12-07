@@ -150,9 +150,7 @@ for example the status of work. Use claude-open close <ID> when it is done or dr
 and give the evidence in it (tests, page-check, PR, validator verdict). Put the ID with each question in your \
 message. The person answers with a line that starts with the ID, for example "Q14: 30 days". Never print a table \
 of asks. End each message with the line that claude-open link prints. Do not change the line: its link is the full \
-path of OPEN.md. Never send OPEN.md as a file card in a normal session. In a Remote Control session, claude-open \
-link also says so, and gives the file to send: then, at the end of every reply, changed or not, send OPEN.md as a \
-file card, with the SendUserFile tool.""",
+path of OPEN.md. Never send OPEN.md as a file card: the link line is the only way to show it.""",
     '- End of turn:': """\
 - End of turn: give the answer, then the line that claude-open link prints. What is left, and what you need from \
 the person, goes in OPEN.md, not in the message. If nothing is left and nothing is needed, the answer is one line.""",
