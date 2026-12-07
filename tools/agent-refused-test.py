@@ -7,7 +7,8 @@ folder, log and HOME, and a made-up record in Claude Code's own line shapes. Cas
 (its agent has an id) stays at work until its SubagentStop, also with an error result on a call of its own; a refused call
 and its retry leave only the retry, also when SubagentStart comes first (the retry never takes the refused entry by type);
 entries from before `scanned` was kept (their `pos` is past the error) go on the next pass, once; a call with no result
-yet stays; another session's entry is not touched; and the hook itself on SubagentStart and on a step of the session. No
+yet stays; the race (the refused entry takes the running call's agent id by type, then loses it to the right entry, and
+must still go; case 6); another session's entry is not touched; and the hook itself on SubagentStart and on a step of the session. No
 model call. Prints each case; exits 1 if any fails.
 Run: /usr/bin/python3 tools/agent-refused-test.py"""
 import importlib.util, json, os, shutil, subprocess, sys, tempfile, time
@@ -195,6 +196,44 @@ with eh.state() as s:
 r = hook({'hook_event_name': 'PostToolUse', 'tool_name': 'Read', 'tool_input': {'file_path': os.path.join(T, 'notes.txt')},
           'tool_response': {}})
 check("the hook: a step of the session takes the refused call's entry out", r.returncode == 0 and X not in rows(), (r, rows()))
+
+# 6. The race: two Agent calls in one message, X refused by auto mode and Y running. SubagentStart for Y comes before X's
+# error result is in the record, so X takes Y's agent id by type. The next pass gives the id to Y (Claude Code's
+# meta.json names Y's call), so X loses it, and X must still go when its error result is read: it is read again from the
+# start, not from a `pos` that moved past the error result while X held the id.
+def race(error_first):
+    shutil.rmtree(os.path.dirname(TP))
+    os.makedirs(os.path.dirname(TP))
+    write(call(X, BASE, 'Check the press 4 ink order'), call(Y, BASE, 'Check the press 4 ink order'))
+    set_state([])
+    make(X, 'Check the press 4 ink order')
+    make(Y, 'Check the press 4 ink order')
+    with eh.state() as s:   # X is the older entry, so SubagentStart gives X the agent's id by type
+        s['sessions'][SID]['agents'][0]['started_at'] -= 5
+    r = hook({'hook_event_name': 'SubagentStart', 'agent_id': AY, 'agent_type': 'general-purpose',
+              'agent_transcript_path': os.path.join(T, 'none.jsonl')})
+    check('race: SubagentStart before the error result gives the refused entry the id (the cause)',
+          r.returncode == 0 and rows()[X]['agent_id'] == AY and rows()[Y]['agent_id'] is None, (r, rows()))
+    sub = os.path.join(TP[:-len('.jsonl')], 'subagents')
+    os.makedirs(sub, exist_ok=True)
+    with open(os.path.join(sub, f'agent-{AY}.meta.json'), 'w') as f:
+        json.dump({'toolUseId': Y, 'agentType': 'general-purpose'}, f)
+    if error_first:
+        write(result(Y, BASE + 2, False), result(X, BASE + 3, True))
+    eh.close_ended_agents(SID, TP)
+    if not error_first:
+        write(result(Y, BASE + 2, False), result(X, BASE + 3, True))
+    eh.close_ended_agents(SID, TP)
+    eh.close_ended_agents(SID, TP)
+    return rows()
+
+
+r = race(True)
+check('race: the error result is already in the record: the refused entry goes, the running one has the id',
+      list(r) == [Y] and r[Y]['agent_id'] == AY and r[Y]['done_at'] is None, r)
+r = race(False)
+check('race: the error result comes after the id moved: the refused entry goes, the running one has the id',
+      list(r) == [Y] and r[Y]['agent_id'] == AY and r[Y]['done_at'] is None, r)
 
 shutil.rmtree(T)
 print('all passed' if not failed else f'{len(failed)} failed')

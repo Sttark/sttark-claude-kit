@@ -69,5 +69,13 @@ for c in ("bash <<<'git push x'", 'bash <<<"git push x"', "bash<<<'git push x'",
     check('shell input without spaces: ' + c.replace('\n', ' / '), 'git push x' in cmds(c))
 for c in ("grep y<<<'git push x'", "cat<<<'git push x'", "cat<<EOF\ngit push x\nEOF", "git commit -F -<<EOF\ngit push x\nEOF"):
     check('no-space form to a non-shell is data: ' + c.replace('\n', ' / '), 'git push x' not in cmds(c))
+for c in ('cat <<E\\OF\nmake\nEOF', "cat <<$'EOF'\nmake\nEOF", 'cat <<\\EOF\nmake\nEOF', 'cat <<- EOF\n\tmake\n\tEOF', 'cat <<EOF\r\nmake\r\nEOF\r\n'):
+    check('heredoc end word read as the shell reads it: ' + repr(c), 'make' not in cmds(c))
+check('a comment with a quote does not hide the next line', cmds("echo hi # it's\nmake") == ['echo hi', 'make'])
+check('a comment with a command word is not a command', cmds('ls # make\nls') == ['ls', 'ls'] and cmds('# make\nls') == ['ls'])
+check('# is not a comment in $#, ${#x} or a#b', cmds('echo $#; make') == ['echo $#', 'make'] and cmds('echo a#b; make') == ['echo a#b', 'make']
+      and cmds('echo ${#x}; make') == ['echo ${#x}', 'make'])
+check('a quoted or escaped # is not a comment', cmds('echo "#"; make') == ['echo "#"', 'make'] and cmds('echo \\#; make') == ['echo \\#', 'make'])
+check('a # in a comment hides a quote and `<<` on that line', cmds("echo hi # <<EOF\nmake") == ['echo hi', 'make'])
 print(f'\n{len(passed)} passed, {len(failed)} failed')
 sys.exit(1 if failed else 0)

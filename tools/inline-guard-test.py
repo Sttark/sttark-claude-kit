@@ -181,6 +181,29 @@ run('UserPromptSubmit')
 check('unbalanced quote: allowed', tool('Bash', command='echo "open; make') is None)
 check('unbalanced quote: logged once', sum('guard  parse' in l for l in open(LOG).read().splitlines()) == 1)
 
+# I25: a heredoc body, a quoted string and a comment are text, not commands. A long-run word at the start of a line in
+# them is not a long run. The command around them, and a body that a shell reads, still are.
+HEREDOC_TEXT = [
+    'cat <<EOF\nnpm test\nEOF', "cat <<'EOF'\nnpm test\nEOF", 'cat <<"EOF"\nmake\nEOF', 'cat <<-EOF\n\tnpm test\n\tEOF',
+    'cat <<- EOF\n\tmake\n\tEOF', 'cat <<\\EOF\nmake\nEOF', 'cat <<E\\OF\nmake\nEOF', "cat <<$'EOF'\nmake\nEOF",
+    'cat > notes.txt <<EOF\nmake build\nnpm install\nEOF', 'cat <<EOF >out.txt\nmake\nEOF', "cat <<'EOF' | tee f\nmake\nEOF",
+    'cat <<EOF && echo ok\nmake\nEOF', 'cat <<EOF\r\nmake\r\nEOF\r\n', "cat <<EOF\nit's\nmake\nEOF",
+    'cat <<EOF\nsay "hi\nmake\nEOF', 'cat <<EOF\n$(make)\n`make`\nEOF', 'cat <<A; cat <<B\nmake\nA\nnpm test\nB',
+    "git commit -F - <<'EOF'\nFix the build\n\nmake works again\nEOF", 'git commit -m "$(cat <<\'EOF\'\nmsg\nmake\nEOF\n)"',
+    "python3 - <<'PY'\nprint('x')\nnpm test\nPY", 'tee f <<EOF >/dev/null\nmake\nEOF', 'cat <<EOF\nmake\nEOF\n',
+    'echo "line one\nmake\nline three"', "echo 'a\nnpm test\nb'", 'git commit -m "fix\nnpm install\nmore"',
+    "echo hi # it's done\nls", '# note: make sure\nls', 'ls # npm test\nls', 'echo $#\nls', 'echo ${#PATH}\nls']
+for cmd in HEREDOC_TEXT:
+    run('UserPromptSubmit')
+    check(f'heredoc, quote or comment text is not a long run: {cmd!r}', tool('Bash', command=cmd) is None)
+for cmd in ['cat <<EOF\nnpm test\nEOF\nmake', 'cat <<EOF\nnpm test\nEOF\n\nnpm run build', 'cat <<EOF && make\ntext\nEOF',
+            "git commit -F - <<'EOF' && npm test\nmsg\nEOF", 'bash <<EOF\nmake\nEOF', "sh <<'EOF'\nnpm test\nEOF",
+            'cat <<EOF | bash\nmake\nEOF', 'echo "a\nb" && make', "echo hi # it's\nnpm test", "echo 'it''s'\nnpm test",
+            'echo x # c\nmake', 'cat <<EOF\ntext\nEOF\n# note\nnpm test', 'echo $#; make']:
+    run('UserPromptSubmit')
+    check(f'long run beside text or in a shell body is denied: {cmd!r}', denied(tool('Bash', command=cmd), OPS))
+run('UserPromptSubmit')
+
 # File count: read-type Bash commands count more than one lookup for many files
 def fresh():
     run('UserPromptSubmit')
@@ -206,6 +229,15 @@ check('4 files then a 2nd call: denied', denied(tool('Read', file_path='/a'), LO
 fresh()
 tool('Bash', command='head -1 a b c')
 check('3 files then a 2nd call: allowed', tool('Read', file_path='/a') is None)
+fresh()
+# I22 (decided: keep): a 1st call of cost 2 (4 to 6 files) is the whole budget, the same total as two calls of 3 files.
+# Splitting the files gives no more, and the 7th file is denied either way.
+check('1st call of 6 files (cost 2): allowed, and it is the whole budget', tool('Bash', command='head -1 a b c d e f') is None
+      and count() == 2 and denied(tool('Bash', command='head -1 g'), LOOK))
+fresh()
+check('6 files in two calls of 3: allowed, same total', tool('Bash', command='head -1 a b c') is None
+      and tool('Bash', command='head -1 d e f') is None and count() == 2)
+check('the 7th file after them: denied', denied(tool('Bash', command='head -1 g'), LOOK))
 fresh()
 check('first call of 7 files (cost 3): denied', denied(tool('Bash', command='head -1 a b c d e f g'), LOOK))
 check('denied call not counted: a Read then passes', tool('Read', file_path='/a') is None)

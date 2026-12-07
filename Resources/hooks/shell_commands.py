@@ -7,7 +7,9 @@ VAR=x, timeout <n> and gtimeout <n> (with options like -k 5), time, env (with op
 sudo (with options like -E or -u user), command (with -p) and builtin, nice (with -n N), and the shell keywords if, then, else, elif, do,
 while, until, { } and ! at the start of a command.
 Nested commands: $( ), backticks, `bash -c "..."`, `eval <command>`, `bash <<< 'cmd'`, and the body of a heredoc fed to a shell
-(`bash <<EOF`, `cat <<EOF | sh`). The body of a heredoc fed to any other command is data, not commands.
+(`bash <<EOF`, `cat <<EOF | sh`). The body of a heredoc fed to any other command is data, not commands. The end word
+of a heredoc is read as the shell reads it (`<<EOF`, `<<-EOF`, `<<'EOF'`, `<<"EOF"`, `<<\\EOF`, `<<$'EOF'`). A comment
+(a `#` that starts a word, to the end of the line) is text: a quote in it does not open a string.
 """
 import os, re, shlex
 
@@ -15,7 +17,7 @@ PREFIX_RE = re.compile(r'^(?:(?:\w+=\S*|sudo(?:\s+-[ugCDhpRrT]\s+\S+|\s+-\S+)*|t
 
 SHELLS = {'bash', 'sh', 'zsh'}
 NOTED = []   # one parse line per hook run
-HEREDOC_RE = re.compile(r'''<<(-?)\s*(?:'([^']*)'|"([^"]*)"|\\?(\w+))''')
+WORD_END = ' \t\r;&|<>()'   # a heredoc's end word stops at a blank or one of these
 NESTED_RE = re.compile(r'\$\(([^()]*)\)|`([^`]*)`')
 
 
@@ -49,6 +51,40 @@ def spaced(s):
     return ''.join(out)
 
 
+def heredoc_word(line, k):
+    """(the end word of the heredoc that `<<` opens at line[k], the index after it), or None. The word is read like the
+    shell reads it: quotes ('..', "..", $'..') and backslashes are taken off, so <<EOF, <<-EOF, <<'EOF', <<"EOF",
+    <<\\EOF, <<E\\OF and <<$'EOF' all end at a line that is just EOF."""
+    i, n, word, found = k + 2, len(line), [], False
+    if line[i:i + 1] == '-':
+        i += 1
+    while i < n and line[i] in ' \t':
+        i += 1
+    while i < n and line[i] not in WORD_END:
+        c = line[i]
+        found = True
+        if c == '\\' and i + 1 < n:
+            word.append(line[i + 1])
+            i += 2
+        elif c in '\'"' or (c == '$' and line[i + 1:i + 2] == "'"):
+            i += 1 if c != '$' else 2
+            q = line[i - 1]
+            j = line.find(q, i)
+            if j < 0:
+                return None
+            word.append(line[i:j])
+            i = j + 1
+        else:
+            word.append(c)
+            i += 1
+    return (''.join(word), i) if found else None
+
+
+def comment_at(s, i):
+    """True when s[i] is a `#` that starts a comment: at the start of a word, not in `$#`, `${#x}` or `a#b`."""
+    return s[i] == '#' and (i == 0 or s[i - 1] in ' \t\n;|&(`)')
+
+
 def heredocs(cmd):
     """(the command without heredoc bodies, [(the line that opens it, its body)]). A `<<` inside quotes, a `<<<`, and
     a heredoc with no end line are left alone."""
@@ -69,11 +105,13 @@ def heredocs(cmd):
                 k += 1
             elif c in '\'"':
                 quote = c
+            elif comment_at(line, k):   # the rest of the line is a comment: its quotes and `<<` are text
+                break
             elif line.startswith('<<', k) and line[k + 2:k + 3] != '<' and line[k - 1:k] != '<':
-                m = HEREDOC_RE.match(line, k)
+                m = heredoc_word(line, k)
                 if m:
-                    delims.append(m.group(2) if m.group(2) is not None else m.group(3) if m.group(3) is not None else m.group(4))
-                    k = m.end() - 1
+                    delims.append(m[0])
+                    k = m[1] - 1
             k += 1
         for d in delims:
             end = next((j for j in range(i, len(lines)) if lines[j].strip() == d), None)
@@ -118,6 +156,9 @@ def commands(cmd, note=None, depth=0):
             quote = "'"
             buf.append("$'")
             i += 1
+        elif comment_at(cmd, i):   # a comment runs to the end of the line; its quotes and words are text
+            while i + 1 < n and cmd[i + 1] != '\n':
+                i += 1
         elif c in ';|\n(`)' or (c == '&' and cmd[i - 1:i] not in ('>', '<') and cmd[i + 1:i + 2] != '>'):
             end()
         else:
