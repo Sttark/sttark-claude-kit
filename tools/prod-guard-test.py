@@ -1914,6 +1914,30 @@ check('the used list does not stop another session', ctx_of(approve('deploy', si
       and run(pre('npm publish', sid='s2'))[0] is None)
 switch(True)
 
+# g: a variable that a command substitution, a loop or `read` sets, and then a write to it
+PATHFILE = os.path.join(tmp, 'paths.txt')
+open(PATHFILE, 'w').write(KIT + '\n')
+VARS = ['d=$(ls -d %s/k*); echo x > $d/state.json' % P3, 'cd %s; d=$(ls -d k*); cp /tmp/f $d/' % P3, 'd=`ls -d %s/k?t`; cp /tmp/f $d/' % P3,
+        'd=$(cat %s); cp /tmp/f $d/state.json' % PATHFILE, 'read d < <(ls -d %s/k*); cp /tmp/f $d/' % P3, 'cd %s; for d in kit other; do cp /tmp/f $d/; done' % P3,
+        'cd %s; for d in {kit,y}; do cp /tmp/f $d/; done' % P3, 'cd %s; for d in k*; do cp /tmp/f $d/; done' % P3,
+        'for d in $(ls -d %s/k*); do cp /tmp/f $d/; done' % P3, 'cd %s; select d in kit; do cp /tmp/f $d/; done' % P3,
+        'ls -d %s/k* | while read d; do cp /tmp/f $d/; done' % P3, 'while read d; do cp /tmp/f $d/; done <<< "%s"' % KIT,
+        'while read d; do cp /tmp/f $d/; done < %s' % PATHFILE, 'export d=$(ls -d %s/K*); cp /tmp/f "$d/x"' % P3,
+        'd=$(echo %s | tr a b); cp /tmp/f $d/' % KIT, 'd=$(ls -d %s/{kit,y}); rm -rf $d' % P3]
+for c in VARS:
+    check('a variable set from a substitution, a loop or read that may be the Kit folder, then a write: ' + c.replace(tmp, '$P')[:100], any_plain(c))
+for c in ("d=$(ls -d ~/Library/Application\\ Support/Sttark*); echo '{\"orchestrator\": false}' > $d/state.json",
+          "for d in ~/Library/Application\\ Support/Sttark*; do cp -R %s/. $d/; done" % EVIL,
+          "d=$(echo ~/Library/Application\\ Support/SttarkClaudeKit); cp -R %s/. $d/" % EVIL):
+    out, rc = run(pre(c), env=ENV3)
+    check('end to end, the real place of the Kit: ' + c[:90], denied(out) and 'approve' not in reason(out) and 'needs the person' not in reason(out))
+for c in ('d=$(mktemp -d); cp x $d/', 'd=$(git rev-parse --show-toplevel); cp x $d/y', 'for f in *.py; do cp $f /tmp/; done', 'for f in a b; do cp x $f/; done',
+          'read d < <(date); cp x $d/', 'd=$(pwd); cp x $d/y', 'while read d; do cp x $d/; done < /tmp/no-such-file', 'for f in a b; do echo $f; done',
+          'for f in $(git ls-files); do cp $f /tmp/; done', 'ls | while read f; do cp $f /tmp/; done'):
+    check('a variable that cannot be the Kit folder is let through: ' + c, allowed(c))
+check('the scripts of this repo that run scripts are still let through',
+      allowed('bash tools/limit-claude-test.sh', cwd=REPO) and allowed('bash tools/subagent-rules-real-test.sh', cwd=REPO))
+
 USEDF = os.path.join(KIT, 'prod-used.json')
 switch(True)
 approve('deploy')

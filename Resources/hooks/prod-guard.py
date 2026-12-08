@@ -77,7 +77,9 @@ The approvals cannot be forged (I30). Three layers:
      runs in the folder. Scripts of the Kit's own hooks folder may run. A redirect into the folder is denied. A path or redirect target
      that has a glob, a brace, $PWD, ~+, $(pwd), $(echo ..), a backtick or a variable counts when it can match the Kit's folder (each
      part is fnmatch-ed against the Kit's real path and the glob is expanded in the folder), after the cd of the line is applied; so do
-     xargs and find -exec with a writer. A Write, Edit,
+     xargs and find -exec with a writer. A variable set from a command substitution, a for or select list, or `read` (here-string, file,
+     pipe, `< <(...)`) counts as the Kit's folder when its source has a glob, a brace or a piece of the Kit's path (kit_taint); a for
+     list of plain words is expanded like a path. A Write, Edit,
      MultiEdit, NotebookEdit or MCP write call on state.json, prod-approvals.json (and their .lock and .tmp files), a request file or
      the Kit's hooks is denied. So is `install-hooks.py --prod|--orchestrator|--remove`: the switches are the person's.
 Deny texts of these say how to read the file; no `approve` word clears them.
@@ -969,11 +971,13 @@ def change_dir(prog, words, here, stack):
     return os.path.expanduser('~') if arg is None else join_dir(here, arg)
 
 
-def walk(cmd, cwd, note=None):
+def walk(cmd, cwd, note=None, taint=None):
     """A Step (part, words, here, gitdir, env) for each command in a Bash command line. words are the words of the command
     with its prefixes taken off and the variables that the line set put in; here is the folder the command runs in (a `cd`,
     `pushd` or `popd` before it is followed; UNKNOWN when it does not tell the folder); gitdir is the GIT_DIR that the
-    command or the line sets; env is the variables the line set (None for one it set from something it cannot read)."""
+    command or the line sets; env is the variables the line set (None for one it set from something it cannot read). With
+    taint (a set of variable names, see kit_taint), those variables, and a for or select variable whose word list names the
+    Kit's folder, are set to the Kit's folder: a write to `$d/...` is then a write into the Kit."""
     here = cwd or os.getcwd()
     stack, env = [], {'HOME': os.path.expanduser('~')}
     for part in SC.commands(cmd, note or log):
@@ -982,11 +986,23 @@ def walk(cmd, cwd, note=None):
         else:
             env['PWD'] = here
         raw = raw_words(part)
+        if taint is not None and raw[:1] in (['for'], ['select']) and len(raw) >= 3 and raw[2] == 'in':
+            vals = [subst(w, env) for w in raw[3:]]
+            kit = raw[1] in taint or any(SUBST not in v and names_kit(v, here) for v in vals)
+            env[raw[1]] = kit_real() if kit else None
+            continue
+        rw = raw_words(SC.strip_prefix(part)) if taint is not None and 'read' in raw[:2] else raw
+        if taint is not None and rw[:1] == ['read']:
+            for name in read_names(rw[1:]):
+                env[name] = kit_real() if name in taint else None
+            continue
         found = assignments(raw)
         if found:
             for name, value in found:
                 value = subst(value, env)
                 env[name] = None if any(c in value for c in '$`' + GLOB) or SUBST in value else value
+                if taint is not None and name in taint:
+                    env[name] = kit_real()
             continue
         own = prefix_env(raw)
         words = [subst(w, env) for w in raw_words(SC.strip_prefix(part))]
@@ -997,6 +1013,121 @@ def walk(cmd, cwd, note=None):
             here = change_dir(prog, words, here, stack)
             continue
         yield Step(part, words, here, subst(own['GIT_DIR'], env) if own.get('GIT_DIR') else env.get('GIT_DIR'), env)
+
+
+KIT_MARKS = ('sttark', 'claudekit', 'application support', 'prod-approvals', 'prod-used', 'state.json')
+
+
+def read_names(words):
+    """The variable names that `read` sets: its words that are no option (and no value of -p, -d, -n, -N, -t, -u, -i, -a)."""
+    out, skip = [], False
+    for w in words:
+        if skip:
+            skip = False
+        elif w in ('-p', '-d', '-n', '-N', '-t', '-u', '-i', '-a'):
+            skip = True
+        elif not w.startswith('-') and re.fullmatch(r'\w+', w):
+            out.append(w)
+    return out or ['REPLY']
+
+
+def kitish(text, cwd, globs=True):
+    """True when the text of a substitution (or a here-string, or a file that a loop reads) may give the Kit's folder: it has a
+    glob or a brace (with globs on), or a piece of the Kit's path (Sttark, ClaudeKit, Application Support, the folder's name,
+    prod-approvals, state.json) in any letter case; or it is `cat <file>` of a file that has such a piece."""
+    plain = re.sub(r"[\\'\"]", '', text)
+    low = plain.lower()
+    kit = os.path.basename(kit_real().rstrip('/')).lower()
+    if globs and any(c in plain for c in '*?[{'):
+        return True
+    if any(m in low for m in KIT_MARKS) or (len(kit) >= 3 and kit in low) or kit_real().lower() in low:
+        return True
+    m = re.match(r'^\s*cat\s+(.*)$', plain, re.S)
+    if m:
+        for w in m.group(1).split()[:4]:
+            if not w.startswith('-') and file_kitish(w, cwd):
+                return True
+    return False
+
+
+def file_kitish(path, cwd):
+    """True when the file (up to 64 KB) has a piece of the Kit's path in it."""
+    try:
+        full = os.path.join(cwd or os.getcwd(), os.path.expanduser(path))
+        if not os.path.isfile(full):
+            return False
+        with open(full, 'rb') as f:
+            return kitish(f.read(65536).decode('utf-8', 'replace'), cwd, globs=False)
+    except (OSError, ValueError):
+        return False
+
+
+def subst_inner(text, i):
+    """(the text inside the substitution that starts at text[i] (`$(` or a backtick), where it ends)."""
+    if text[i] == '`':
+        j = text.find('`', i + 1)
+        return (text[i + 1:j], j + 1) if j > i else (text[i + 1:], len(text))
+    depth, j, q = 1, i + 2, None
+    while j < len(text) and depth:
+        c = text[j]
+        if q:
+            q = None if c == q else q
+        elif c in '\'"':
+            q = c
+        elif c == '(':
+            depth += 1
+        elif c == ')':
+            depth -= 1
+        j += 1
+    return (text[i + 2:j - 1], j) if depth == 0 else (text[i + 2:], len(text))
+
+
+def substs_in(text):
+    """The texts of the $( ) and backtick substitutions in text."""
+    out, i = [], 0
+    while i < len(text):
+        if text.startswith('$(', i) or text[i] == '`':
+            inner, i = subst_inner(text, i)
+            out.append(inner)
+        else:
+            i += 1
+    return out
+
+
+def kit_taint(cmd, cwd):
+    """The names of the variables that a command line sets from a command substitution (`d=$(ls -d k*)`, or with backticks), from a for or
+    select list with one, or with `read` (a here-string, `< <(...)`, a file, a pipe, `done < file`), when the source may give the
+    Kit's folder (see kitish). A substitution with no such mark (`d=$(mktemp -d)`, `d=$(git rev-parse --show-toplevel)`) is not one."""
+    out = set()
+    for m in re.finditer(r'(?<![\w$])([A-Za-z_]\w*)\+?=("?)(?=\$\(|`)', cmd):
+        inner, _ = subst_inner(cmd, m.end())
+        if kitish(inner, cwd):
+            out.add(m.group(1))
+    for m in re.finditer(r'\b(?:for|select)\s+(\w+)\s+in\s+([^;\n]*)', cmd):
+        if any(kitish(t, cwd) for t in substs_in(m.group(2))):
+            out.add(m.group(1))
+    for m in re.finditer(r'\bread\b([^;&|<\n]*)', cmd):
+        names = read_names(m.group(1).split())
+        rest, before = cmd[m.end():], cmd[:m.start()]
+        srcs = []
+        for src in re.finditer(r'(<<<\s*("[^"]*"|\'[^\']*\'|\S+)|<\s*<\(|<\s*([^\s;&|<]+))', rest[:300]):
+            if src.group(2):
+                srcs.append(src.group(2))
+            elif src.group(3):
+                srcs.append(src.group(3))
+            else:
+                srcs.append(substs_in('$(' + rest[src.end():] + ')')[0] if rest[src.end():] else '')
+            break
+        done = re.search(r'\bdone\b\s*(<<<\s*("[^"]*"|\'[^\']*\'|\S+)|<\s*<\(([^\n]*)|<\s*([^\s;&|<]+))', rest)
+        if done:
+            srcs.append(next(g for g in done.groups()[1:] if g))
+        seg = re.split(r'[;\n]|&&|\|\|', before)[-1] if re.search(r'\|\s*(?:while|until)?\s*$', before) else ''
+        if seg:
+            srcs.append(seg)
+        for src in srcs:
+            if kitish(src, cwd) or file_kitish(src.strip('"\''), cwd):
+                out.update(names)
+    return out
 
 
 def inner_texts(seg):
@@ -1539,6 +1670,9 @@ def analyze(cmd, cwd, scan, note=None, depth=0, seen=()):
     flat = flatten_subst(cmd) if '$(' in cmd or '`' in cmd or '${' in cmd or "$'" in cmd else cmd
     if flat != cmd:   # a path with a substitution in it: read again with the substitution put out (see flatten_subst)
         for step in walk(flat, cwd, note):
+            step_kit(step, scan)
+    if re.search(r'\b(?:for|select|read)\b|=\s*"?(?:\$\(|`)', cmd):   # a variable that a loop, read or substitution sets: see kit_taint
+        for step in walk(flat, cwd, note, kit_taint(cmd, cwd)):
             step_kit(step, scan)
     if SERVICE in cmd:
         scan.keys.append("the Kit's Keychain item")
