@@ -55,8 +55,9 @@ Commands (exit 0; an error goes to stderr with exit 1):
         in double quotes the shell would change $VAR, $(...) and backticks before this command sees them. Any other step
         is a thing to do. A number in front of a step is dropped (OPEN.md numbers the steps that are not commands).
   claude-open work "<text>" --status "<status>"              a piece of work; prints W7
-        A status that has "backlog" or "parked" in it (any letter case) is refused (also for edit --status): parked work
-        goes in the plan's backlog section, not in OPEN.md.
+        A status that says the work is parked is refused (also for edit --status): the whole word backlog (or one that
+        starts with it, like backlogged) or parked, in any letter case, unless a word before it denies it (not parked,
+        out of the backlog). Parked work goes in the plan's backlog section, not in OPEN.md.
   claude-open edit <ID> [--text ...] [--why ...] [--rec ...] [--status ...] [--steps ... [--steps ...]]
         --why is for a question or an action, --rec for a question, --status for work, --steps (all the steps again)
         for an action. An action made before --why and --steps had them has none and stays valid.
@@ -101,7 +102,7 @@ Hooks (functions daylog.py calls with the hook input; each logs its own error an
                  (STTARK_STALE_AGENT_MIN changes it), not finished, with no notice that it ended and no background
                  task of its own that runs. The block names each one (its description, the ID for TaskStop, the
                  minutes) and says: stop it with TaskStop, write in a line what it did, then start the work again or
-                 close its W item. Each agent is named once (stale-agents.json in the Kit's folder), and only the
+                 close its W item. Each agent is named once (stale-named.json in the Kit's folder), and only the
                  agents of the session's own transcript count. All reasons come in one block, the stale agents
                  before the stale work.
   hook_ask       AskUserQuestion (PostToolUse, PostToolUseFailure): each question is a Q item; one that was answered
@@ -174,14 +175,15 @@ STALE_REASON = ('Work items of this session did not change this turn, and no age
 STALE_AGENTS = os.path.join(KIT, 'stale-named.json')   # {session id: {agent id, or 'item W3': when the Stop hook named it}}: named once
 CLAUDE_DIR = os.environ.get('STTARK_CLAUDE_DIR') or os.path.expanduser('~/.claude')
 ORPHAN_MAX = 8                  # items of other sessions one block names at most
-ORPHAN_TEXT = ('Work items of a session that wrote nothing for 24 hours, with no change for 24 hours: %s. Close each one with '
-               '`claude-open close <ID> --answer "<evidence>"`, or take it over with `claude-open edit <ID> --status "..."`.')
+ORPHAN_TEXT = ('Work items of a session that wrote nothing for 24 hours, with no change for 24 hours: %s. If the work of an item '
+               'ended, close it with `claude-open close <ID> --answer "<evidence>"`. If the work goes on, take the item over '
+               'with `claude-open edit <ID> --status "..."`.')
 STALE_AGENTS_KEEP = 8 * 86400   # seconds the Stop hook remembers that it named an agent
 STALE_AGENTS_MAX = 10           # agents one block names at most (the rest come at the next stop)
 STALE_AGENT_TEXT = ('Each agent below wrote nothing for %g minutes, and no notice says that it ended:\n%s\n'
                     'Stop each one with TaskStop and its ID. Write in one line what it did before it stopped. '
                     'Then start the work again, or close its W item with `claude-open close <ID> --answer "<evidence>"`.')
-PARKED_RE = re.compile(r'\b(?:backlog|parked)\b', re.I)   # a work status that says the work is parked: it belongs in the plan's backlog
+PARKED_RE = re.compile(r'\b(?:backlog\w*|parked)\b', re.I)   # a work status that says the work is parked: it belongs in the plan's backlog
 NEGATED_RE = re.compile(r"\b(?:not|no|never|without|off|out of|from)\b|n't\b", re.I)   # in the 4 words before it: the status denies it
 PARKED_TEXT = "that status says the work is parked. Put parked work in the plan's backlog section, not in OPEN.md."
 STALE_SECONDS = 24 * 3600   # the restore marks work whose status is older than this

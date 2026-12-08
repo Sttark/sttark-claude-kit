@@ -1765,7 +1765,7 @@ for st_ in ('not parked, running', 'no longer parked: the press is back', 'unpar
     rc, out, err = oi('work', 'Wire the label scanner', '--status', st_, cwd=PW, env=EA)
     check('work accepts a status that denies it is parked: %r' % st_, rc == 0, (rc, out, err))
 check('...all of them were made', len(items('parkedwords')) == 7, sorted(items('parkedwords')))
-for st_ in ('not running, parked', 'waiting; parked, not started', 'Parked (not urgent)', 'not started, in the backlog', 'back in the backlog'):
+for st_ in ('not running, parked', 'waiting; parked, not started', 'Parked (not urgent)', 'not started, in the backlog', 'back in the backlog', 'backlogged', 'moved to the Backlog: waits'):
     rc, out, err = oi('work', 'Wire the label scanner', '--status', st_, cwd=PW, env=EA)
     check('work still refuses a status that says it is parked: %r' % st_, rc == 1 and 'backlog' in err, (rc, out, err))
 rc, out, err = oi('edit', 'W1', '--status', 'not parked, running again', cwd=PW, env=EA)
@@ -1821,7 +1821,7 @@ def end_notice(tp, aid, how='notice'):
             f.write(json.dumps({'type': 'queue-operation', 'operation': 'enqueue', 'timestamp': local_utc('13:10'), 'content':
                                 '<task-notification>\n<task-id>%s</task-id>\n<status>completed</status>\n<summary>Agent done</summary>\n</task-notification>' % aid}) + '\n')
         else:
-            f.write(json.dumps({'type': 'assistant', 'timestamp': local_utc('13:10'), 'message': {'role': 'assistant', 'content': [
+            f.write(json.dumps({'type': 'assistant', 'timestamp': time.strftime('%Y-%m-%dT%H:%M:%S.000Z', time.gmtime(time.time() - 1000)), 'message': {'role': 'assistant', 'content': [
                 {'type': 'tool_use', 'id': 'toolu_9', 'name': 'TaskStop', 'input': {'task_id': aid}}]}}, separators=(',', ':')) + '\n')
 
 
@@ -1884,6 +1884,36 @@ agent_rec(TPF, 'f002', age=2400, what='Order the die samples')
 check('Stop: an agent with no notice anywhere in that long record is named, the other one is not',
       stop('Built the page.', cwd=NOW_, sid=SF, transcript_path=TPF) == {'decision': 'block', 'reason': stale_agent_reason([line_of('Order the die samples', 'f002', 40)])})
 
+# an agent that a SendMessage continued after its end notice did not end (as running_agents() counts it); a notice after its last write ended it
+SK = 'a1b2c3d4-0000-4000-8000-000000000008'
+TPK = turn_tp('stale-k', SK)
+
+
+def notice_at(tp, aid, secs_ago):
+    with open(tp, 'a') as f:   # compact, as Claude Code writes a record: the Kit reads the time from "timestamp":"..."
+        f.write(json.dumps({'type': 'queue-operation', 'timestamp': time.strftime('%Y-%m-%dT%H:%M:%S.000Z', time.gmtime(time.time() - secs_ago)),
+                            'content': '<task-notification>\n<task-id>%s</task-id>\n<status>killed</status>\n</task-notification>' % aid},
+                           separators=(',', ':')) + '\n')
+
+
+def timed_agent(tp, aid, age, what):
+    agent_rec(tp, aid, age=age, what=what)
+    rec = os.path.join(tp[:-len('.jsonl')], 'subagents', 'agent-%s.jsonl' % aid)
+    open(rec, 'w').write(json.dumps({'type': 'assistant', 'timestamp': time.strftime('%Y-%m-%dT%H:%M:%S.000Z', time.gmtime(time.time() - age)),
+                                     'message': {'content': []}}, separators=(',', ':')) + '\n')
+    os.utime(rec, (time.time() - age, time.time() - age))
+
+
+timed_agent(TPK, 'k001', 2400, 'Check press 4 job ticket')   # last write 40 minutes ago
+notice_at(TPK, 'k001', 3000)                                  # notice 50 minutes ago: before that write, so a SendMessage went on with it
+timed_agent(TPK, 'k002', 2400, 'Order the die samples')
+notice_at(TPK, 'k002', 2000)                                  # notice 33 minutes ago: after its last write, so it ended
+out = stop('Built the page.', cwd=NOW_, sid=SK, transcript_path=TPK)
+check('Stop: an agent continued after its end notice is stale (named); one whose notice is after its last write is not',
+      out == {'decision': 'block', 'reason': stale_agent_reason([line_of('Check press 4 job ticket', 'k001', 40)])}, out)
+check('the record\'s notices are kept in ended-tasks.json, read once and then only what is new',
+      json.load(open(os.path.join(KIT, 'ended-tasks.json')))[TPK]['size'] == os.path.getsize(TPK))
+
 # P2a: work of a session that ended, or got a new session id after /clear, is named in any other session of the repo
 ODIR = os.path.join(tmp, 'claude-orphans')
 os.makedirs(os.path.join(ODIR, 'projects', '-Users-name-src'))
@@ -1910,8 +1940,9 @@ for n_ in ('W1', 'W2', 'W4', 'W5'):
     set_fields('orphans', n_, changed='2026-11-30 10:00:00')   # 2 days and 3 hours before the test clock
 set_fields('orphans', 'W3', changed='2026-12-02 12:00:00')
 set_fields('orphans', 'W5', cc=None, session='')
-ORPHANS = ('Work items of a session that wrote nothing for 24 hours, with no change for 24 hours: %s. Close each one with '
-           '`claude-open close <ID> --answer "<evidence>"`, or take it over with `claude-open edit <ID> --status "..."`.')
+ORPHANS = ('Work items of a session that wrote nothing for 24 hours, with no change for 24 hours: %s. If the work of an item ended, '
+           'close it with `claude-open close <ID> --answer "<evidence>"`. If the work goes on, take the item over with '
+           '`claude-open edit <ID> --status "..."`.')
 SG, SH, SI = ('c1b2c3d4-0000-4000-8000-00000000000%d' % i for i in range(1, 4))
 out = stop(BODY, cwd=ORP, sid=SG, env=OENV)
 check('Stop: work of a session with no write for 24 hours (and none for the item): named in another session, once each; a live session, a changed item, an item with no owner are left out',

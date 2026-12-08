@@ -57,6 +57,7 @@ KIT = os.environ.get('STTARK_KIT_DIR') or os.path.expanduser('~/Library/Applicat
 STATE = os.path.join(KIT, 'state.json')
 FILE = os.path.join(KIT, 'checkin-timers.json')
 CHECKINS = os.path.join(KIT, 'checkins.json')
+INDEX = os.path.join(KIT, 'ended-tasks.json')   # what each session's record already told about ended tasks (Index)
 LOG = os.environ.get('STTARK_KIT_LOG') or os.path.expanduser('~/Library/Logs/sttark-claude-kit.log')
 CLAUDE_DIR = os.environ.get('STTARK_CLAUDE_DIR') or os.path.expanduser('~/.claude')
 
@@ -332,17 +333,20 @@ def running(tp, now):
     background task of their own: dead, or in a long command), so the Kit is not sure that nothing runs. 'stale': of
     those, the agents with no write for STALE_AGENT_MIN minutes. A stale agent is not in 'quiet' and does not count as
     running, so work that only a stale agent holds shows as work that nothing runs (open-items.py, W24)."""
-    e = load('effort-hook')
+    e = effort()
     w = e.running_work(tp, now)
     out = {'agents': w.get('agents') or [], 'commands': w.get('commands') or [], 'quiet': 0, 'stale': []}
     counted = {a.get('id') for a in out['agents']}
-    cands = []
+    idx = Index(tp)
+    cands = {}
     for aid, meta, rec in agent_metas(tp):
-        m = read_json(meta)
-        if not (aid in counted or m.get('finished') or m.get('requestShape') == 'foreground'):
-            cands.append((aid, m, rec))
-    ended = ended_agents(tp, [c[0] for c in cands], e) if cands else set()
-    for aid, m, rec in cands:
+        if aid in counted:
+            continue
+        m = idx.open_agent(aid, meta)
+        if m is not None:
+            cands[aid] = (m, rec)
+    ended = idx.ended_agents({a: c[1] for a, c in cands.items()}) if cands else set()
+    for aid, (m, rec) in cands.items():
         if aid in ended:
             continue
         q = quiet_for(rec, now)
@@ -350,6 +354,7 @@ def running(tp, now):
             out['stale'].append({'id': aid, 'what': m.get('description') or '', 'quiet': q})
         else:
             out['quiet'] += 1
+    idx.save()
     out['stale'].sort(key=lambda a: -a['quiet'])
     return out
 
@@ -374,31 +379,139 @@ def quiet_for(record, now):
         return 0.0
 
 
-def ended_agents(tp, aids, e):
-    """The agents among `aids` that the session's record `tp` says ended, anywhere in it: a <task-notification> with a
-    <status>, or a TaskStop call (effort-hook.py ended_tasks()). That reads only the last 4 MB of the record, and a long
-    session writes more than that, so an agent whose notice is older would look as if it never ended. For those, the
-    whole record is searched for the agent's id with mmap (no parsing, about 1 GB a second), and only the lines that
-    hold the id are read."""
-    tail = e.ended_tasks(tp)
-    found = {a for a in aids if a in tail}
-    rest = [a for a in aids if a not in found]
-    try:
-        if not rest or os.path.getsize(tp) <= e.ENDS_TAIL:
-            return found
-        with open(tp, 'rb') as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as mm:
-            for a in rest:
-                for pat in ('<task-id>%s</task-id>' % a, '"task_id":"%s"' % a, '"shell_id":"%s"' % a):
-                    pos, hits = mm.find(pat.encode()), 0
-                    while pos >= 0 and hits < 20 and a not in found:
-                        s = mm.rfind(b'\n', 0, pos) + 1
-                        end = mm.find(b'\n', pos)
-                        if a in e.ended_tasks(tp, data=mm[s:end if end >= 0 else len(mm)]):
-                            found.add(a)
-                        pos, hits = mm.find(pat.encode(), pos + 1), hits + 1
-    except (OSError, ValueError):
-        pass
-    return found
+_EFFORT = []
+
+
+def effort():
+    """effort-hook.py, loaded once in a run."""
+    if not _EFFORT:
+        _EFFORT.append(load('effort-hook'))
+    return _EFFORT[0]
+
+
+class Index(object):
+    """What is already known of a session's record (ended-tasks.json in the Kit's folder, for each record):
+    'ended' {the id of an agent or task that a <task-notification> with a status, or a TaskStop call, says ended: when}
+    from the whole record, found in one pass and then only in the bytes written since ('size', the end of the last whole
+    line read; 'head', the record's first bytes, to see that it is the same file); 'done' {agents that are marked
+    finished or are foreground: the time of their meta.json then}. A long session writes records of 100 MB, and the end notice of an
+    agent can be anywhere in it, so each Stop reads only what is new. The file is written when something changed."""
+    HEAD = 256
+    KEEP = 8 * 86400
+
+    def __init__(self, tp):
+        self.tp = tp
+        self.all = read_json(INDEX)
+        e = self.all.get(tp)
+        self.e = e if isinstance(e, dict) else {}
+        self.e.setdefault('ended', {})
+        done = self.e.get('done')
+        self.done = done if isinstance(done, dict) else {}   # {agent id: the time of its meta.json}
+        self.dirty = False
+
+    def is_done(self, aid, meta):
+        """True when the agent was marked finished or foreground when its meta.json was last written (known from before)."""
+        try:
+            return self.done.get(aid) == os.stat(meta).st_mtime
+        except OSError:
+            return False
+
+    def open_agent(self, aid, meta):
+        """The agent's meta.json as a dict when it can still be at work; None when it is finished or foreground."""
+        if self.is_done(aid, meta):
+            return None
+        m = read_json(meta)
+        if m.get('finished') or m.get('requestShape') == 'foreground':
+            try:
+                self.done[aid] = os.stat(meta).st_mtime
+                self.dirty = True
+            except OSError:
+                pass
+            return None
+        return m
+
+    def head(self):
+        try:
+            with open(self.tp, 'rb') as f:
+                return f.read(self.HEAD).decode('latin-1')
+        except OSError:
+            return ''
+
+    def scan(self):
+        """Read the whole lines of the record that were written since the last read, for the notices that tasks ended."""
+        try:
+            size = os.path.getsize(self.tp)
+        except OSError:
+            return
+        head = self.head()
+        if self.e.get('head') != head or self.e.get('size', 0) > size:   # another file, or one that was written again
+            self.e.update(ended={}, size=0, head=head)
+            self.dirty = True
+        start = self.e.get('size', 0)
+        if size <= start:
+            return
+        e = effort()
+        try:
+            with open(self.tp, 'rb') as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as mm:
+                end = mm.rfind(b'\n', start, size) + 1
+                if end <= start:
+                    return
+                lines = set()
+                for pat in (b'<status>', b'"TaskStop"'):   # the only lines that ended_tasks() reads
+                    pos = mm.find(pat, start, end)
+                    while pos >= 0:
+                        a = max(mm.rfind(b'\n', start, pos) + 1, start)
+                        b = mm.find(b'\n', pos, end)
+                        lines.add((a, b))
+                        pos = mm.find(pat, b, end)
+                for a, b in sorted(lines):
+                    for k, t in e.ended_tasks(self.tp, data=mm[a:b]).items():
+                        self.e['ended'][k] = max(self.e['ended'].get(k, 0), t)
+                self.e['size'] = end
+                self.dirty = True
+        except (OSError, ValueError):
+            pass
+
+    def ended_agents(self, recs):
+        """The agents among `recs` ({agent id: its record's path}) that the session's record says ended, anywhere in it.
+        One that wrote again more than 5 seconds after its notice (a SendMessage continued it) did not end, as
+        running_agents() counts it."""
+        self.scan()
+        found = set()
+        e = effort()
+        for aid, rec in recs.items():
+            t = self.e['ended'].get(aid)
+            if t is None:
+                continue
+            if not t:   # the notice has no time that can be read: it counts as an end
+                found.add(aid)
+                continue
+            try:
+                mtime = os.stat(rec).st_mtime
+            except OSError:
+                found.add(aid)
+                continue
+            if mtime <= t + 5 or e.last_time(rec, mtime) <= t + 5:
+                found.add(aid)
+        return found
+
+    def save(self):
+        if not self.dirty:
+            return
+        now = time.time()
+        self.e['done'] = self.done
+        self.e['used'] = now
+        self.all[self.tp] = self.e
+        self.all = {p: v for p, v in self.all.items() if isinstance(v, dict) and now - v.get('used', 0) < self.KEEP
+                    and os.path.exists(p)}
+        try:
+            os.makedirs(KIT, exist_ok=True)
+            tmp = '%s.%d.tmp' % (INDEX, os.getpid())
+            with open(tmp, 'w') as f:
+                json.dump(self.all, f)
+            os.replace(tmp, INDEX)
+        except OSError:
+            pass
 
 
 def stale_agents(tp, now, skip=()):
@@ -408,31 +521,36 @@ def stale_agents(tp, now, skip=()):
     record's time first, and runs nothing more (no lsof, no read of the session's record) when no agent is that quiet.
     `skip`: agent ids to leave out first (the Stop hook has named them), so they cost no more than their time.
     [{'id' (as TaskStop takes it), 'what', 'quiet' (seconds)}], the quietest first."""
-    cands = []
+    idx = Index(tp)
+    cands = {}
     for aid, meta, rec in agent_metas(tp):
-        q = quiet_for(rec, now)
-        if q < STALE_AGENT_MIN * 60 or aid in skip:
+        if aid in skip or idx.is_done(aid, meta):
             continue
-        m = read_json(meta)
-        if not m.get('finished') and m.get('requestShape') != 'foreground':
-            cands.append((aid, m, rec, q))
-    if not cands:
-        return []
-    e = load('effort-hook')
-    ended = ended_agents(tp, [c[0] for c in cands], e)
-    cands = [c for c in cands if c[0] not in ended]
-    if not cands:
-        return []
-    tasks = e.open_tasks().get(os.path.basename(tp)[:-len('.jsonl')], set())
-    out = []
-    for aid, m, rec, q in cands:
-        try:
-            text = open(rec, 'rb').read() if tasks else b''
-        except OSError:
-            text = b''
-        if not any(('"backgroundTaskId":"%s"' % t).encode() in text for t in tasks):
-            out.append({'id': aid, 'what': m.get('description') or '', 'quiet': q})
-    return sorted(out, key=lambda a: -a['quiet'])
+        q = quiet_for(rec, now)
+        if q < STALE_AGENT_MIN * 60:
+            continue
+        m = idx.open_agent(aid, meta)
+        if m is not None:
+            cands[aid] = (m, rec, q)
+    try:
+        if not cands:
+            return []
+        ended = idx.ended_agents({a: c[1] for a, c in cands.items()})
+        cands = {a: c for a, c in cands.items() if a not in ended}
+        if not cands:
+            return []
+        tasks = effort().open_tasks().get(os.path.basename(tp)[:-len('.jsonl')], set())
+        out = []
+        for aid, (m, rec, q) in cands.items():
+            try:
+                text = open(rec, 'rb').read() if tasks else b''
+            except OSError:
+                text = b''
+            if not any(('"backgroundTaskId":"%s"' % t).encode() in text for t in tasks):
+                out.append({'id': aid, 'what': m.get('description') or '', 'quiet': q})
+        return sorted(out, key=lambda a: -a['quiet'])
+    finally:
+        idx.save()
 
 
 def unsure(work):
