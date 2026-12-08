@@ -95,10 +95,11 @@ message. Give each agent that changes files its own git worktree and a name that
 its worktree and does not merge: you merge, one at a time. When the spec of a running agent changes, stop it and \
 start a new one with the final spec. Never add scope with SendMessage. Do not use fork agents: a fork runs at the \
 session's effort level. When an agent completes, tell the person in one or two lines what it found or did.
-- Heavy jobs (a solver, a mesh, a simulation, a model run, a large build): run one alone first and read its peak \
-memory. Start more at the same time only when their total fits in the Mac's free memory; if not, run them one at a \
-time. Read memory and swap (sysctl vm.swapusage) before each start: free memory alone does not show a full swap. \
-Start them as background commands of the session, never with nohup or & in a loop. Keep their files out of /tmp.
+- Heavy jobs (a solver, a simulation, a model run, a large build): run one alone first and read its peak memory. \
+Start more at the same time only when their total fits in the Mac's free memory; if not, run them one at a time. \
+Read memory and swap (sysctl vm.swapusage) before each start. Start them as background commands, never with nohup \
+or & in a loop. Save their files in the project, not in /tmp or a scratchpad. Put this rule in the brief of each \
+agent that runs them.
 - End of turn: where we stand, what is left, what you need from the person; one line when nothing is left or \
 needed. When a prompt holds more than one ask, number the asks, and at every end of turn give this as a table with \
 each ask and its status, each status starting with its icon so the person sees it at a glance: ✅ Done, 🔄 In progress, \
