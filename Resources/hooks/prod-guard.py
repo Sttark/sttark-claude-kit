@@ -66,7 +66,8 @@ The approvals cannot be forged (I30). Three layers:
      find-internet-password and the other item commands with no `-s`, with a `-s` built at run time ($( ), backticks, ${ }, a variable,
      base64) or the Kit's, dump-keychain, export, `security -i`, and `security` that reads a heredoc or a here-string (options before
      the command are looked through).
-  2. The switch fails closed. A state.json that is missing, not JSON or not an object counts as the Orchestrator being on, and
+  2. The switch fails closed. A state.json that is missing, not JSON, not an object, nested deeper than 64 levels, over 1 MB or not
+     a regular file (a FIFO or a device is never opened for reading: O_NONBLOCK, then fstat) counts as the Orchestrator being on, and
      the guard never writes a state.json back after a failed read (it used to turn a broken file into `{}`, which is off). Every
      type in prod-approvals.json and in the `sessions` of state.json is checked when it is read: a part of the wrong shape counts as
      no approvals, and the file is written clean at the next write.
@@ -78,8 +79,12 @@ The approvals cannot be forged (I30). Three layers:
      that has a glob, a brace, $PWD, ~+, $(pwd), $(echo ..), a backtick or a variable counts when it can match the Kit's folder (each
      part is fnmatch-ed against the Kit's real path and the glob is expanded in the folder), after the cd of the line is applied; so do
      xargs and find -exec with a writer. A variable set from a command substitution, a for or select list, or `read` (here-string, file,
-     pipe, `< <(...)`) counts as the Kit's folder when its source has a glob, a brace or a piece of the Kit's path (kit_taint); a for
-     list of plain words is expanded like a path. A Write, Edit,
+     pipe, `< <(...)`) counts as the Kit's folder when its source has a piece of the Kit's path, or a word with a glob or a brace that
+     can match the Kit's path (or a folder that holds it) in the folder the line has changed to by then, or a find whose search root is
+     the Kit or holds it (kit_taint; `for f in $(ls tools/*.py)` and `d=$(find . -name state.json)` in a repo are not the Kit); a for
+     list of plain words is expanded like a path. cp -R, cp -r, cp -a, tar -x -C, unzip -d, rsync, ditto, install -D and mv into the Kit's
+     folder or a folder that holds it (Application Support, ~/Library, ~, /) are Kit writes, and so are they when the line has changed
+     into such a folder and the target is `.` (into_holder). A Write, Edit,
      MultiEdit, NotebookEdit or MCP write call on state.json, prod-approvals.json (and their .lock and .tmp files), a request file or
      the Kit's hooks is denied. So is `install-hooks.py --prod|--orchestrator|--remove`: the switches are the person's.
 Deny texts of these say how to read the file; no `approve` word clears them.
@@ -120,13 +125,29 @@ you" as "Approval needed: <action>" while the session is not being watched. Appr
 Everything is kept per session in prod-approvals.json under "approvals", "approval_for", "sigs", "classic" and "pass2_agent"
 (its record carries a signature too), under its own lock (the prod_wait mark for the Waiting on you list stays in state.json).
 The old keys of these in state.json are removed once.
-Bad input (not JSON, not an object) is logged and let through. An error while a tool call is checked is logged (lines start
-`prod error`): the call is denied in plain words (no approve word) when the raw text of its input, or its tool name, has push, merge,
-deploy, migrate, publish, security, prod-approvals, prod-used or the Kit folder's name, and is let through otherwise. STTARK_KIT_DIR and STTARK_KIT_LOG point it
+Bad input (not JSON, not an object) is logged and let through. Every other failure goes to one error path: main() is wrapped as a
+whole (a RecursionError too), and JSON nested deeper than 64 levels is not parsed (a call: failed_raw; state.json and the other files:
+unreadable). The error is logged (lines start `prod error`): the call is denied in plain words (no approve word) when the raw text of its
+input, or its tool name, has a word of a guarded action (GUARDED_TEXT_RE, built from the DEPLOY, SCRIPTS, DEPLOY_ANY and MIGRATE tables
+and the words push, merge, deploy, migrate, publish, security, prod-approvals, prod-used, install-hooks, state.json, dispatches,
+Application Support), a `git` command that git has not built in (an alias may be a push), or the Kit folder's name, and is let through
+otherwise. The analysis of a command has a time budget of 5 seconds (STTARK_PROD_BUDGET; the hook has 10): past it the call is denied in
+plain words when its text has such a word and let through when it has none. STTARK_KIT_DIR and STTARK_KIT_LOG point it
 at a test folder; STTARK_PROD_NOW sets the clock, STTARK_PROD_KEYCHAIN a scratch keychain file and STTARK_PROD_SECURITY a
-stand-in for `security` (tests use them).
+stand-in for `security`, STTARK_PROD_RAISE=1 makes the check raise (tests use them).
+
+What the guard is (round 4 design decision). It stops mistakes and simple tricks by a session, and it fails closed on anything it cannot
+finish (an error, a time-out, data it cannot read). It is not a wall against a session that sets out on purpose to beat it as the same
+user, who owns the Kit's folder, the Keychain, the shell and these hook files. Those forms are residuals (README item 40, I29b):
+CDPATH; `cd -` before a write; a symlink made in the same call and written through; a file that the same call fills with a path and
+then reads (`ls -d ... > f; read d < f`, `d=$(head -1 f)`), and a `cd` into a substitution; a link to the Kit's folder in a folder with more
+than 20000 entries (glob expansion on disk stops at 20000 entries or 1 s); `${d%/*}` and the other ${d...} forms; arrays
+(a=(...), "${a[@]}"); `printf -v`; path pieces put together in python, node, ruby or perl; deleting prod-used.json or putting an older
+copy back; a copy of the `security` program under another name; git's pager and other config that runs a program; `make -f /dev/stdin`;
+`vim -es -c "!..."`. A read of the key through a wrapper (xcrun, caffeinate, arch, env -S, script) or a program name with a glob
+(`securit?`) is closed after the merge with adj-inline-gaps (the shared splitter).
 """
-import collections, fcntl, fnmatch, glob, importlib.util, json, os, re, shlex, sys, time
+import bisect, collections, copy, fcntl, functools, fnmatch, importlib.util, json, os, re, shlex as _shlex, signal, stat, sys, time
 from contextlib import contextmanager
 
 
@@ -255,6 +276,76 @@ def now():
         return time.time()
 
 
+_PIECE = re.compile(r"""[^ \t\r\n'"\\]+|'[^']*'|"[^"\\]*(?:\\.[^"\\]*)*"|\\.""", re.S)
+_SPACE = re.compile(r'[ \t\r\n]*')
+_DQ_ESC = re.compile(r'\\(["\\])')
+
+
+_PIECE_P = re.compile(r"""[^ \t\r\n'"\\<>|&;()#]+|'[^']*'|"[^"\\]*(?:\\.[^"\\]*)*"|\\.""", re.S)
+_PUNCT_RUN = re.compile(r'[<>|&;()]+')
+_PUNCT = '<>|&;()'
+_PUNCT_END = '<>|&;()#'
+
+
+def fast_split(text, punct=False):
+    """shlex.split(text) (POSIX, no comments) with the same words and the same ValueError, in a few steps per word instead of
+    a Python step per character: shlex needs seconds for a 150 KB command, and this hook has 10 seconds in all. With `punct`
+    it is list(shlex.shlex(text, posix=True, punctuation_chars='<>|&;()')) with whitespace_split: a run of those characters is a
+    word of its own, and a `#` that no quote or backslash covers starts a comment to the end of the line."""
+    if not punct and "'" not in text and '"' not in text and '\\' not in text:
+        return [w for w in re.split(r'[ \t\r\n]+', text) if w]
+    piece_re = _PIECE_P if punct else _PIECE
+    words, i, n = [], 0, len(text)
+    while True:
+        i = _SPACE.match(text, i).end()
+        if i >= n:
+            return words
+        if punct and text[i] == '#':
+            j = text.find('\n', i)
+            i = n if j < 0 else j + 1
+            continue
+        if punct and text[i] in _PUNCT:
+            m = _PUNCT_RUN.match(text, i)
+            words.append(m.group())
+            i = m.end()
+            continue
+        out = []
+        while i < n and text[i] not in ' \t\r\n' and not (punct and text[i] in _PUNCT_END):
+            m = piece_re.match(text, i)
+            if not m:
+                if text[i] == '\\':
+                    raise ValueError('No escaped character')
+                raise ValueError('No closing quotation')
+            piece = m.group()
+            c = piece[0]
+            if c == "'":
+                piece = piece[1:-1]
+            elif c == '"':
+                piece = _DQ_ESC.sub(r'\1', piece[1:-1])
+            elif c == '\\':
+                piece = piece[1]
+            out.append(piece)
+            i = m.end()
+        words.append(''.join(out))
+
+
+class _Shlex:
+    """The `shlex` of this hook: split() is fast_split; everything else is the real module."""
+
+    def split(self, s, comments=False, posix=True):
+        if comments or not posix or not isinstance(s, str):
+            return _shlex.split(s, comments=comments, posix=posix)
+        return fast_split(s)
+
+    def __getattr__(self, name):
+        return getattr(_shlex, name)
+
+
+shlex = _Shlex()
+
+_rp = functools.lru_cache(maxsize=8192)(os.path.realpath)   # symlinks are looked up once per path in one run of the hook
+
+
 EMITTED = []   # set when the hook has printed its answer: an error after that must not print a second one
 
 
@@ -275,29 +366,119 @@ try:   # the shared command splitter, next to this file; if it cannot be loaded,
     _spec = importlib.util.spec_from_file_location('shell_commands', os.path.join(os.path.dirname(os.path.abspath(__file__)), 'shell_commands.py'))
     SC = importlib.util.module_from_spec(_spec)
     _spec.loader.exec_module(SC)
+    SC.shlex = shlex   # the same words as the real shlex, much faster on a long command
+    _spaced = SC.spaced
+    SC.spaced = lambda text: text if '<<' not in text else _spaced(text)   # it changes nothing when the text has no `<<`
     SC_ERR = None
 except Exception as _e:
     SC, SC_ERR = None, _e
+
+
+MAX_JSON = 1000000   # bytes of a JSON file that the guard reads (state.json, the approvals and the used list are a few KB)
+MAX_DEPTH = 64   # levels of arrays and objects: a deeper file is not read (it would raise RecursionError in the parser)
+_JSON_TOKENS = re.compile(r'"[^"\\]*(?:\\.[^"\\]*)*"|[\[\]{}]', re.S)
+
+
+def too_deep(text, limit=MAX_DEPTH):
+    """True when the JSON text opens more than `limit` levels of [ or {. It counts with a regex, not by recursion."""
+    depth = 0
+    for m in _JSON_TOKENS.finditer(text):
+        c = m.group()
+        if c in '[{':
+            depth += 1
+            if depth > limit:
+                return True
+        elif c in ']}':
+            depth -= 1
+    return False
+
+
+class Unreadable(ValueError):
+    """JSON that the guard will not parse: nested too deep, or a file that is too big or is no regular file."""
+
+
+def parse_json(text):
+    if too_deep(text):
+        raise Unreadable('nested deeper than %d levels' % MAX_DEPTH)
+    try:
+        return json.loads(text)
+    except RecursionError:
+        raise Unreadable('nested too deep')
+
+
+def read_text(path, limit=MAX_JSON):
+    """(the text of a regular file of at most `limit` bytes, None) or (None, why). It never blocks: a FIFO or a device is
+    not opened for reading (the file is opened with O_NONBLOCK and looked at before it is read)."""
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
+    except FileNotFoundError:
+        return None, 'missing'
+    except OSError as e:
+        return None, 'cannot be opened (%s)' % type(e).__name__
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            return None, 'not a regular file'
+        if st.st_size > limit:
+            return None, 'larger than %d bytes' % limit
+        raw = b''
+        while len(raw) <= limit:
+            chunk = os.read(fd, 65536)
+            if not chunk:
+                break
+            raw += chunk
+        if len(raw) > limit:
+            return None, 'larger than %d bytes' % limit
+        return raw.decode('utf-8', 'replace'), None
+    except OSError as e:
+        return None, 'cannot be read (%s)' % type(e).__name__
+    finally:
+        os.close(fd)
+
+
+def read_json(path):
+    """(what a JSON file holds, None) or (None, why it is not read: missing, not a regular file, too big, nested too deep,
+    not JSON). It never raises and never blocks."""
+    text, why = read_text(path)
+    if why:
+        return None, why
+    try:
+        return parse_json(text), None
+    except Unreadable as e:
+        return None, str(e)
+    except ValueError:
+        return None, 'not JSON'
+
+
+def open_out(path, mode=0o644):
+    """A file open for writing that never waits: a FIFO at that name is an error (ENXIO), not a wait for a reader."""
+    return os.fdopen(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NONBLOCK, mode), 'w')
+
+
+def open_lock(path):
+    """The lock file, open for writing. A lock file that is a FIFO or a device is an error, not a wait."""
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_NONBLOCK, 0o644)
+    if not stat.S_ISREG(os.fstat(fd).st_mode):
+        os.close(fd)
+        raise OSError('the lock file is not a regular file: ' + path)
+    return os.fdopen(fd, 'w')
 
 
 @contextmanager
 def state():
     """The app's shared state file, under the same lock the app and the other hooks use."""
     os.makedirs(DIR, exist_ok=True)
-    with open(STATE + '.lock', 'w') as lock:
+    with open_lock(STATE + '.lock') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
-        loaded = True
-        try:
-            s = json.load(open(STATE))
-        except (OSError, ValueError):
-            s, loaded = {}, False
-        if not isinstance(s, dict):
-            s, loaded = {}, False
+        s, why = read_json(STATE)
+        loaded = why is None and isinstance(s, dict)
+        if not loaded:
+            s = {}
         yield s
         if not loaded:   # a missing or broken state file stays as it is: writing {} here would switch the guard off
             return
         tmp = STATE + '.tmp'
-        with open(tmp, 'w') as f:
+        with open_out(tmp) as f:
             json.dump(s, f, indent=1)
         os.replace(tmp, STATE)
 
@@ -308,12 +489,12 @@ def store():
     session's tools may not write it (tool_scan denies them), so an approval comes only from the person's typed message.
     The file is private to the user."""
     os.makedirs(DIR, exist_ok=True)
-    with open(APPROVALS + '.lock', 'w') as lock:
+    with open_lock(APPROVALS + '.lock') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         s = clean_approvals(load_json(APPROVALS))
         yield s
         tmp = APPROVALS + '.tmp'
-        with os.fdopen(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), 'w') as f:
+        with open_out(tmp, 0o600) as f:
             json.dump(s, f, indent=1)
         os.replace(tmp, APPROVALS)
 
@@ -392,18 +573,14 @@ def write_used(key, used):
     t = now()
     used = {k: v for k, v in used.items() if v >= t}
     tmp = USED + '.tmp'
-    with os.fdopen(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), 'w') as f:
+    with open_out(tmp, 0o600) as f:
         json.dump({'used': used, 'mac': sign(key, 'used', sorted(used.items()))}, f, indent=1)
     os.replace(tmp, USED)
 
 
 def load_json(path):
-    """What a JSON file holds, None when it is missing, unreadable or not JSON."""
-    try:
-        with open(path) as f:
-            return json.load(f)
-    except (OSError, ValueError, RecursionError):
-        return None
+    """What a JSON file holds, None when it is missing, unreadable, too big, nested too deep or not JSON."""
+    return read_json(path)[0]
 
 
 def clean_approvals(raw):
@@ -445,11 +622,11 @@ def sessions_of(s):
 
 
 def read_state():
-    """The state file as a dict, or None when it is missing, not JSON or not an object."""
-    try:
-        s = json.load(open(STATE))
-    except (OSError, ValueError):
-        return None
+    """The state file as a dict, or None when it is missing, not JSON, not an object, too big or nested too deep, or not a
+    regular file."""
+    s, why = read_json(STATE)
+    if why and why != 'missing':
+        log(f'error  state.json is unreadable ({why}); the guard counts it as on')
     return s if isinstance(s, dict) else None
 
 
@@ -474,10 +651,8 @@ def git_guard_on():
     """The Production guard switch, for the git actions (GIT_ACTIONS). A missing prod_guard means on, and only a literal
     false turns it off (anything else fails toward guarding). It is read on every call, so a change in the app counts
     at once in a session that is already running."""
-    try:
-        return json.load(open(STATE)).get('prod_guard') is not False
-    except (OSError, ValueError, AttributeError):
-        return True
+    s = load_json(STATE)
+    return not (isinstance(s, dict) and s.get('prod_guard') is False)
 
 
 # ---- finding the actions in a Bash command ----
@@ -1015,7 +1190,7 @@ def walk(cmd, cwd, note=None, taint=None):
         yield Step(part, words, here, subst(own['GIT_DIR'], env) if own.get('GIT_DIR') else env.get('GIT_DIR'), env)
 
 
-KIT_MARKS = ('sttark', 'claudekit', 'application support', 'prod-approvals', 'prod-used', 'state.json')
+KIT_MARKS = ('sttark', 'claudekit', 'application support', 'prod-approvals', 'prod-used')
 
 
 def read_names(words):
@@ -1031,22 +1206,40 @@ def read_names(words):
     return out or ['REPLY']
 
 
+def root_may_hold_kit(root, cwd):
+    """True when a search root of `find` is, or is in, the Kit's folder, or holds it, or is a folder that the line does not tell."""
+    return names_kit(root, cwd, True) or join_dir(cwd, root) == UNKNOWN
+
+
 def kitish(text, cwd, globs=True):
-    """True when the text of a substitution (or a here-string, or a file that a loop reads) may give the Kit's folder: it has a
-    glob or a brace (with globs on), or a piece of the Kit's path (Sttark, ClaudeKit, Application Support, the folder's name,
-    prod-approvals, state.json) in any letter case; or it is `cat <file>` of a file that has such a piece."""
-    plain = re.sub(r"[\\'\"]", '', text)
-    low = plain.lower()
+    """True when the text of a substitution (or a here-string, or a file that a loop reads) may give the Kit's folder: it has a piece
+    of the Kit's path (Sttark, ClaudeKit, Application Support, the folder's name, prod-approvals) in any letter case, or a word
+    with a glob or a brace that may match the Kit's path or a folder that holds it (in the folder `cwd` the command runs in), or a
+    `find` whose search root is the Kit or holds it (its tests, `-name state.json`, are no paths); or it is `cat <file>` of a file that
+    has such a piece."""
     kit = os.path.basename(kit_real().rstrip('/')).lower()
-    if globs and any(c in plain for c in '*?[{'):
-        return True
-    if any(m in low for m in KIT_MARKS) or (len(kit) >= 3 and kit in low) or kit_real().lower() in low:
-        return True
-    m = re.match(r'^\s*cat\s+(.*)$', plain, re.S)
-    if m:
-        for w in m.group(1).split()[:4]:
-            if not w.startswith('-') and file_kitish(w, cwd):
+    for seg in (SC.commands(text) or [text]) if globs and re.search(r'[;&|\n()`\'"\\]', text) else [text]:
+        words = words_of(seg)
+        if globs and words and os.path.basename(words[0]) == 'find':
+            roots = []
+            for w in words[1:]:
+                if w.startswith('-') or w in ('(', ')', '!'):
+                    break
+                roots.append(w)
+            if any(root_may_hold_kit(r, cwd) for r in roots or ['.']):
                 return True
+            continue
+        plain = re.sub(r"[\\'\"]", '', seg)
+        low = plain.lower()
+        if any(m in low for m in KIT_MARKS) or (len(kit) >= 3 and kit in low) or kit_real().lower() in low:
+            return True
+        if globs and any(any(c in w for c in '*?[{') and names_kit(w, cwd, True) for w in words[1:]):
+            return True
+        m = re.match(r'^\s*cat\s+(.*)$', plain, re.S)
+        if m:
+            for w in m.group(1).split()[:4]:
+                if not w.startswith('-') and file_kitish(w, cwd):
+                    return True
     return False
 
 
@@ -1054,7 +1247,16 @@ def file_kitish(path, cwd):
     """True when the file (up to 64 KB) has a piece of the Kit's path in it."""
     try:
         full = os.path.join(cwd or os.getcwd(), os.path.expanduser(path))
-        if not os.path.isfile(full):
+    except (OSError, ValueError):
+        return False
+    return _file_kitish(full, cwd)
+
+
+@functools.lru_cache(maxsize=512)
+def _file_kitish(full, cwd):
+    try:
+        st = os.stat(full)
+        if not stat.S_ISREG(st.st_mode):   # a FIFO or a device would block the read
             return False
         with open(full, 'rb') as f:
             return kitish(f.read(65536).decode('utf-8', 'replace'), cwd, globs=False)
@@ -1094,21 +1296,44 @@ def substs_in(text):
     return out
 
 
+def cwd_tracker(cmd, cwd):
+    """A function from a place in the line to the folder the commands there run in: each `cd`, `pushd` and `popd` before it is followed."""
+    starts, heres, here, stack = [], [], cwd or os.getcwd(), []
+    for m in re.finditer(r'(?:^|[;&|\n(])\s*(cd|pushd|popd)\b([^;&|\n)]*)', cmd):
+        try:
+            here = change_dir(m.group(1), [m.group(1)] + shlex.split(m.group(2)), here, stack)
+        except ValueError:
+            here = UNKNOWN
+        starts.append(m.end())
+        heres.append(here)
+    first = cwd or os.getcwd()
+
+    def at(pos):
+        k = bisect.bisect_right(starts, pos)
+        return heres[k - 1] if k else first
+    return at
+
+
 def kit_taint(cmd, cwd):
     """The names of the variables that a command line sets from a command substitution (`d=$(ls -d k*)`, or with backticks), from a for or
     select list with one, or with `read` (a here-string, `< <(...)`, a file, a pipe, `done < file`), when the source may give the
-    Kit's folder (see kitish). A substitution with no such mark (`d=$(mktemp -d)`, `d=$(git rev-parse --show-toplevel)`) is not one."""
+    Kit's folder (see kitish; a glob counts only when it may match the Kit's path in the folder that the line has changed to by then).
+    A substitution with no such mark (`d=$(mktemp -d)`, `d=$(git rev-parse --show-toplevel)`, `d=$(ls tools/*.py)`) is not one."""
     out = set()
+    at = cwd_tracker(cmd, cwd)
     for m in re.finditer(r'(?<![\w$])([A-Za-z_]\w*)\+?=("?)(?=\$\(|`)', cmd):
         inner, _ = subst_inner(cmd, m.end())
-        if kitish(inner, cwd):
+        if kitish(inner, at(m.start())):
             out.add(m.group(1))
     for m in re.finditer(r'\b(?:for|select)\s+(\w+)\s+in\s+([^;\n]*)', cmd):
-        if any(kitish(t, cwd) for t in substs_in(m.group(2))):
+        if any(kitish(t, at(m.start())) for t in substs_in(m.group(2))):
             out.add(m.group(1))
+    dones = list(re.finditer(r'\bdone\b\s*(<<<\s*("[^"]*"|\'[^\']*\'|\S+)|<\s*<\(([^\n]*)|<\s*([^\s;&|<]+))', cmd))
+    done_at = [d.start() for d in dones]
     for m in re.finditer(r'\bread\b([^;&|<\n]*)', cmd):
         names = read_names(m.group(1).split())
-        rest, before = cmd[m.end():], cmd[:m.start()]
+        rest, before = cmd[m.end():m.end() + 20000], cmd[max(0, m.start() - 4000):m.start()]   # a window: a long line must not cost a scan per `read`
+        here = at(m.start())
         srcs = []
         for src in re.finditer(r'(<<<\s*("[^"]*"|\'[^\']*\'|\S+)|<\s*<\(|<\s*([^\s;&|<]+))', rest[:300]):
             if src.group(2):
@@ -1118,14 +1343,15 @@ def kit_taint(cmd, cwd):
             else:
                 srcs.append(substs_in('$(' + rest[src.end():] + ')')[0] if rest[src.end():] else '')
             break
-        done = re.search(r'\bdone\b\s*(<<<\s*("[^"]*"|\'[^\']*\'|\S+)|<\s*<\(([^\n]*)|<\s*([^\s;&|<]+))', rest)
+        k = bisect.bisect_left(done_at, m.end())
+        done = dones[k] if k < len(dones) else None
         if done:
             srcs.append(next(g for g in done.groups()[1:] if g))
         seg = re.split(r'[;\n]|&&|\|\|', before)[-1] if re.search(r'\|\s*(?:while|until)?\s*$', before) else ''
         if seg:
             srcs.append(seg)
         for src in srcs:
-            if kitish(src, cwd) or file_kitish(src.strip('"\''), cwd):
+            if kitish(src, here) or file_kitish(src.strip('"\''), here):
                 out.update(names)
     return out
 
@@ -1165,6 +1391,8 @@ def nested_texts(text, depth=0):
 def backtick_name(text):
     """True when a backtick substitution is the first word of a command: `` `echo git` push ``. shell_commands.py cuts the line
     at the backticks, so what follows the substitution would be read as the command."""
+    if '`' not in text:
+        return False
     quote, start, i = None, True, 0
     while i < len(text):
         c = text[i]
@@ -1699,13 +1927,13 @@ KIT_TEXT_RE = re.compile(r'^[~/$.][^\n]*(?:^|/)SttarkClaudeKit(?:/|$)')
 
 
 def kit_real():
-    return os.path.realpath(DIR)
+    return _rp(DIR)
 
 
 def in_kit(full):
     """True when the path is the Kit's folder or in it (after symlinks)."""
     try:
-        rp, kit = os.path.realpath(full).lower(), kit_real().lower()   # the Mac's volume does not tell letter case apart
+        rp, kit = _rp(full).lower(), kit_real().lower()   # the Mac's volume does not tell letter case apart
     except (OSError, ValueError):
         return False
     return rp == kit or rp.startswith(kit + os.sep)
@@ -1715,10 +1943,10 @@ def is_protected(full):
     """For the file tools: the Kit's state.json, the approvals file (and their .lock and .tmp), the request files and the
     Kit's hooks. The rest of the Kit's folder (the day log, the orchestrator's notes) stays open to Write and Edit."""
     try:
-        rp, kit = os.path.realpath(full), kit_real()
+        rp, kit = _rp(full), kit_real()
     except (OSError, ValueError):
         return False
-    prod, hooks = os.path.realpath(PRODDIR), os.path.realpath(HOOKSDIR)
+    prod, hooks = _rp(PRODDIR), _rp(HOOKSDIR)
     return ((os.path.dirname(rp) == kit and os.path.basename(rp) in STATE_NAMES | APPROVAL_NAMES)
             or any(rp == d or rp.startswith(d + os.sep) for d in (prod, hooks)))
 
@@ -1859,8 +2087,55 @@ def kit_parts():
     return [x.lower() for x in kit_real().split(os.sep) if x]
 
 
-def alt_names_kit(alt, here):
-    """True when this word (braces already expanded) may be, or be in, the Kit's folder. A glob is matched part by part against
+def is_anc(full):
+    """True when the path is a folder that holds the Kit's folder (the Application Support folder, ~/Library, the home folder, /)."""
+    try:
+        rp, kit = _rp(full).lower().rstrip('/'), kit_real().lower()
+    except (OSError, ValueError):
+        return False
+    return kit.startswith(rp + os.sep)
+
+
+GLOB_SEEN = [0, None]   # the directory entries that glob expansion has looked at in this run, and the time it has to end
+GLOB_ENTRIES, GLOB_SECONDS = 20000, 1.0
+
+
+def glob_left():
+    """False once the expansion of globs on disk has used its budget in this run (20000 directory entries or one second)."""
+    GLOB_SEEN[0] += 1
+    if GLOB_SEEN[1] is None:
+        GLOB_SEEN[1] = time.time() + GLOB_SECONDS
+    return GLOB_SEEN[0] <= GLOB_ENTRIES and (GLOB_SEEN[0] % 256 or time.time() <= GLOB_SEEN[1])
+
+
+def expand_glob(pattern):
+    """The paths that an absolute glob pattern matches, by a walk that looks at no more directory entries than glob_left() allows
+    (glob.iglob lists a whole folder first: /tmp can have a million names). When the budget is used up the expansion stops: the
+    paths found so far are the answer. It is only a way to find a link to the Kit's folder; the pattern was matched against the
+    Kit's real path before."""
+    level = ['/']
+    for part in pattern.strip('/').split('/'):
+        nxt = []
+        for base in level:
+            if not any(c in part for c in '*?['):
+                nxt.append(os.path.join(base, part))
+                continue
+            try:
+                with os.scandir(base) as entries:
+                    for e in entries:
+                        if not glob_left():
+                            return
+                        if fnmatch.fnmatchcase(e.name, part) and (part.startswith('.') or not e.name.startswith('.')):
+                            nxt.append(e.path)
+            except OSError:
+                pass
+        level = nxt[:400]
+    yield from level
+
+
+@functools.lru_cache(maxsize=4096)
+def alt_names_kit(alt, here, anc=False):
+    """True when this word (braces already expanded) may be, or be in, the Kit's folder (with `anc`: or a folder that holds it). A glob is matched part by part against
     the Kit's real path and expanded in the folder (so a link to the Kit is found); an unknown start (a substitution, `~user`,
     an unknown folder) has to match the end of the Kit's path; $PWD and ~+ are the folder the command runs in; any other variable
     is read from the hook's own environment (an unset one is empty, as in the shell)."""
@@ -1907,24 +2182,27 @@ def alt_names_kit(alt, here):
         return False
     isglob = [any(c in x for c in '*?[') or SUBST in x for x in parts]
     if not any(isglob) and not lead and not anyprefix:
-        return bool(parts) and in_kit('/' + '/'.join(parts))
+        path = '/' + '/'.join(parts)
+        return (bool(parts) and in_kit(path)) or (anc and is_anc(path))
     pats = [x.replace(SUBST, '*') for x in parts]
     kp = kit_parts()
     if not lead and not anyprefix:
         k = 0   # the real path of the static start (/var is /private/var), then the pattern parts
         while k < len(pats) and not isglob[k]:
             k += 1
-        head = [x for x in os.path.realpath('/' + '/'.join(pats[:k])).split('/') if x] if k else []
+        head = [x for x in _rp('/' + '/'.join(pats[:k])).split('/') if x] if k else []
         low = [x.lower() for x in head + pats[k:]]
         if len(low) >= len(kp) and all(fnmatch.fnmatchcase(kp[i], low[i]) for i in range(len(kp))):
             return True
+        if anc and len(low) < len(kp) and all(fnmatch.fnmatchcase(kp[i], low[i]) for i in range(len(low))):
+            return True   # the pattern may be a folder that holds the Kit's folder
         for i in range(k, len(pats)):   # expand the glob in the folder: a link to the Kit has another name
             if isglob[i]:
                 pre = '/' + '/'.join(pats[:i + 1])
-                for n, m in enumerate(glob.iglob(pre)):
+                for n, m in enumerate(expand_glob(pre)):
                     if n > 200:
                         break
-                    if in_kit(m):
+                    if in_kit(m) or (anc and is_anc(m)):
                         return True
         return False
     seq = [x.lower() for x in (pats[1:] if lead else pats)]
@@ -1934,19 +2212,21 @@ def alt_names_kit(alt, here):
         tail = kp[j:]
         if seq and len(seq) >= len(tail) and all(fnmatch.fnmatchcase(tail[i], seq[i]) for i in range(len(tail))):
             return True
+        if anc and seq and len(seq) < len(tail) and all(fnmatch.fnmatchcase(tail[i], seq[i]) for i in range(len(seq))):
+            return True
     return False
 
 
-def dyn_names_kit(tok, here):
+def dyn_names_kit(tok, here, anc=False):
     """names_kit for a word with a glob, a brace, a variable, ~+ or a substitution."""
     if re.search(r'\s', tok) and '/' not in tok:   # a commit message or an argument of text, not a path
         return False
-    return any(alt_names_kit(alt, here) for alt in brace_expand(tok)[:64])
+    return any(alt_names_kit(alt, here, anc) for alt in brace_expand(tok)[:64])
 
 
-def names_kit(tok, here):
+def names_kit(tok, here, anc=False):
     """True when a word of a command (a path, a redirect target, `--output=path`, `of=path`) is, or may be, in the Kit's
-    folder. A name that is not known (a variable that the line did not set, a glob) counts only when its last part is the
+    folder (with `anc`: or a folder that holds it). A name that is not known (a variable that the line did not set, a glob) counts only when its last part is the
     approvals file. A word with spaces that does not start like a path (a commit message) is text, not a path."""
     tok = tok.strip()
     if tok.startswith('-') and '=' in tok:
@@ -1958,11 +2238,11 @@ def names_kit(tok, here):
     if tok.rstrip('/').rsplit('/', 1)[-1] in APPROVAL_NAMES:
         return True
     if DYN_RE.search(tok):
-        return dyn_names_kit(tok, here)
+        return dyn_names_kit(tok, here, anc)
     full = join_dir(here, tok)
     if full == UNKNOWN:
         return False
-    return in_kit(full) or bool(KIT_TEXT_RE.match(tok))
+    return in_kit(full) or (anc and is_anc(full)) or bool(KIT_TEXT_RE.match(tok))
 
 
 def code_names_kit(text):
@@ -1976,9 +2256,7 @@ def code_names_kit(text):
 
 def punct_words(part):
     try:
-        lex = shlex.shlex(part, posix=True, punctuation_chars='<>|&;()')
-        lex.whitespace_split = True
-        return list(lex)
+        return fast_split(part, punct=True)
     except ValueError:
         return part.split()
 
@@ -2051,6 +2329,62 @@ def security_risk(args, part):
     return any(re.search(r'[$`{}\\]|' + SUBST, v) or SERVICE.lower() in v.lower() for v in services)
 
 
+FOLDER_WRITERS = {'cp', 'mv', 'rsync', 'ditto', 'install', 'tar', 'gtar', 'bsdtar', 'unzip'}
+UNZIP_READ = {'-l', '-t', '-p', '-v', '-Z', '-z', '-c'}   # unzip options that list, test or print: nothing is written
+
+
+def option_value(rest, short, long):
+    """The value of the last option `short` (-C dir, -Cdir) or `long` (--directory dir, --directory=dir) in a command's words, or None."""
+    val = None
+    for i, a in enumerate(rest):
+        if a == short or a == long:
+            val = rest[i + 1] if i + 1 < len(rest) else val
+        elif a.startswith(long + '='):
+            val = a[len(long) + 1:]
+        elif short and len(short) == 2 and a.startswith(short) and len(a) > 2 and not a.startswith('--'):
+            val = a[2:]
+    return val
+
+
+def into_holder(prog, rest, here):
+    """True when a command that copies, extracts or moves a whole folder puts it in the Kit's folder or in a folder that holds it
+    (Application Support, ~/Library, ~, /): `cp -R x/. ~/Library/Application\\ Support/`, `tar -xf a.tar -C ~/Library`, `unzip a.zip -d ~/Library`,
+    `rsync -a x/ ~/Library/`, `ditto x ~/Library/Application\\ Support`, `mv x ~/Library/`. Where the files go is the last word, or the
+    value of -t, -C or -d; tar and unzip with no such value extract here (the folder the command runs in), and `.` is here."""
+    opts = [a for a in rest if a.startswith('-') and a != '-']
+    pos = [a for a in rest if not a.startswith('-') or a == '-']
+    shorts = ''.join(a[1:] for a in opts if not a.startswith('--'))
+    if prog == 'cp':
+        if not ('r' in shorts or 'R' in shorts or 'a' in shorts or '--recursive' in opts or '--archive' in opts):
+            return False
+        t = option_value(rest, '-t', '--target-directory')
+        dests = [t] if t else pos[-1:]
+    elif prog == 'mv':
+        t = option_value(rest, '-t', '--target-directory')
+        dests, srcs = ([t], pos) if t else (pos[-1:], pos[:-1])
+        if not any(names_kit(d, here, True) for d in dests):
+            return False
+        # a file moved into a folder is no folder: only a source that is not an existing plain file (a folder, a glob, a name not yet made) counts
+        return any(any(c in x for c in '*?[{$`') or not os.path.isfile(join_dir(here, x)) for x in srcs) if here != UNKNOWN else True
+    elif prog in ('rsync', 'ditto'):
+        dests = pos[-1:] if len(pos) > 1 else []
+    elif prog == 'install':
+        if not ('D' in shorts or 'd' in shorts or '-t' in opts or 't' in shorts):
+            return False
+        t = option_value(rest, '-t', '--target-directory')
+        dests = [t] if t else pos[-1:]
+    elif prog in ('tar', 'gtar', 'bsdtar'):
+        first = rest[0] if rest and not rest[0].startswith('-') else ''
+        if not ('--extract' in opts or '--get' in opts or 'x' in first or any(('x' in a[1:]) for a in opts if not a.startswith('--'))):
+            return False
+        dests = [option_value(rest, '-C', '--directory') or '.']
+    else:   # unzip
+        if any(a in UNZIP_READ for a in opts):
+            return False
+        dests = [option_value(rest, '-d', '--none') or '.']
+    return any(names_kit(d, here, True) for d in dests)
+
+
 def step_kit(step, scan):
     """Notes in scan.writes when this command names the Kit's folder and its program is not a plain reader, or redirects into
     it; in scan.keys when it names the Kit's Keychain item or reads Keychain items. The program that reads code (python, node,
@@ -2073,9 +2407,11 @@ def step_kit(step, scan):
     first = next((a for a in rest if not a.startswith('-')), '')   # a script of the Kit's own hooks: python3 <kit>/hooks/x.py
     if (prog in SC.SHELLS or interp(prog)) and naming == [first] and first and not any(a in ('-c', '-e') for a in rest):
         full = join_dir(step.here, first)
-        if full != UNKNOWN and os.path.realpath(full).startswith(os.path.realpath(HOOKSDIR) + os.sep):
+        if full != UNKNOWN and _rp(full).startswith(_rp(HOOKSDIR) + os.sep):
             scan.hook_ok.append(first)
             return
+    if prog in FOLDER_WRITERS and into_holder(prog, rest, step.here):
+        return scan.writes.append("the Kit's folder, or a folder that holds it, by `%s`" % prog[:20])
     if prog in OPAQUE or interp(prog):   # code: analyze() reads its text; run in the Kit's folder it can reach any file there
         if here_in_kit or naming:
             scan.writes.append("the Kit's folder by `%s`" % prog[:20])
@@ -2149,11 +2485,19 @@ def line_aliases(cmd, cwd, note=None):
     return out
 
 
+_SCANS = {}   # the Scans of this run by (command, folder): the guard reads a command twice when it is a push to main (the check, then the request)
+
+
 def command_scan(cmd, cwd, note=None):
     """The Scan of a Bash command line."""
+    key = (cmd, cwd) if note is None and isinstance(cmd, str) and (cwd is None or isinstance(cwd, str)) else None
+    if key in _SCANS:
+        return copy.deepcopy(_SCANS[key])
     scan = Scan()
     if isinstance(cmd, str):
         analyze(cmd, cwd, scan, note)
+    if key:
+        _SCANS[key] = copy.deepcopy(scan)
     return scan
 
 
@@ -2266,10 +2610,7 @@ def digest(*parts):
 
 
 def read_request(path):
-    try:
-        r = json.load(open(path))
-    except (OSError, ValueError):
-        return {}
+    r = load_json(path)
     return r if isinstance(r, dict) else {}
 
 
@@ -2335,7 +2676,7 @@ def save_request(req):
     req.setdefault('created_at', now())
     req['denied_at'] = time.time()   # the real clock: it orders the denials, and STTARK_PROD_NOW moves only the approvals
     tmp = path + '.tmp'
-    with open(tmp, 'w') as f:
+    with open_out(tmp) as f:
         json.dump(req, f, indent=1)
     os.replace(tmp, path)
     for name in os.listdir(PRODDIR):
@@ -2423,18 +2764,56 @@ UNCLEAR_REASON = ('Production guard: the guard cannot read this command (%s), so
 ERROR_REASON = ("Production guard: the guard hit an error (%s) while it read this call. The call names something that a guarded action "
                 "uses (a push, a merge, a deploy, a migration, the Keychain or the guard's own files), and the guard cannot tell what "
                 "it does, so it denies the call. Run it again. If it stays denied, tell the person that the guard's log has a `prod error` line.")
-GUARDED_TEXT_RE = re.compile(r'push|merge|deploy|migrate|publish|security|prod-approvals|prod-used', re.I)
+BUDGET_REASON = ("Production guard: the guard could not finish reading this command in %s seconds, and the command has a word of a "
+                 "guarded action (a push, a merge, a deploy, a migration, the Keychain or the guard's own files), so it denies the call. "
+                 "Run the guarded part in a command of its own, with less text around it.")
+
+
+def _error_regex():
+    """The text of a call that may be a guarded action, built from the same tables that the normal path reads (DEPLOY, SCRIPTS,
+    DEPLOY_ANY, MIGRATE): the guard's own words, then a program with a word of its action behind it (`terraform ... apply`)."""
+    def seq(prog, subs):
+        return r'\b' + re.escape(prog) + r'\b' + ''.join(r'[^\n]*\b' + re.escape(w) for w in subs)
+    alts = [r'push|merge|deploy|migrate|publish|security|prod-approvals|prod-used|install-hooks|state\.json|dispatches|application\W*support']
+    for prog, subs, flags in DEPLOY:
+        alts += [seq(prog, subs) + r'[^\n]*' + re.escape(f) for f in flags] if flags else [seq(prog, subs)]
+    for progs, starts, _ in SCRIPTS:
+        alts.append(r'\b(?:%s)\b[^\n]*\b(?:%s)' % ('|'.join(map(re.escape, progs)), '|'.join(map(re.escape, starts))))
+    alts += [seq(prog, ('deploy',)) for prog in DEPLOY_ANY]
+    alts += [seq(prog, subs) for prog, subs in MIGRATE]
+    return re.compile('|'.join('(?:%s)' % a for a in alts), re.I)
+
+
+GUARDED_TEXT_RE = _error_regex()
+
+
+def unknown_git(text):
+    """True when the text has `git` with a command that git does not have built in (after its options): it may be an alias for
+    a push (`git p origin main`), and the alias is in a config that a failed hook cannot read."""
+    for m in re.finditer(r'\bgit\b', text):
+        words = re.findall(r'[^\s"\'\\]+', text[m.end():m.end() + 400])
+        i = 0
+        while i < len(words):
+            if words[i] in GIT_VALUE:
+                i += 2
+            elif words[i].startswith('-'):
+                i += 1
+            else:
+                break
+        if i < len(words) and re.fullmatch(r'[A-Za-z][\w-]*', words[i]) and words[i] not in GIT_BUILTINS:
+            return True
+    return False
 
 
 def could_be_guarded(data):
     """True when the raw text of a tool call has a word that a guarded action (or a read of the key, or a write of the guard's
-    files) uses, or the Kit folder's name. Used when the hook fails: the call is denied only then."""
+    files) uses, or the Kit folder's name. Used when the hook fails or runs out of time: the call is denied only then."""
     try:
         text = json.dumps(data.get('tool_input'), default=str) + ' ' + str(data.get('tool_name') or '')
     except Exception:
         text = str(data)
-    kit = os.path.basename(os.path.realpath(DIR).rstrip('/')).lower()
-    return bool(GUARDED_TEXT_RE.search(text)) or bool(kit and kit in text.lower())
+    kit = os.path.basename(_rp(DIR).rstrip('/')).lower()
+    return bool(GUARDED_TEXT_RE.search(text)) or unknown_git(text) or bool(kit and kit in text.lower())
 
 
 def failed(data, e):
@@ -2450,6 +2829,32 @@ def failed(data, e):
             log('error  the call has no word of a guarded action, so it is let through')
     except Exception as e2:
         log(f'error  {type(e2).__name__}: {e2}')
+
+
+class Budget(BaseException):
+    """The analysis of a call ran out of its time. It is not an Exception, so no `except Exception` in the analysis swallows it."""
+
+
+def _out_of_time(signum, frame):
+    raise Budget()
+
+
+def budget_seconds():
+    try:
+        return float(os.environ.get('STTARK_PROD_BUDGET') or 5)
+    except ValueError:
+        return 5.0
+
+
+def scan_in_time(data):
+    """tool_scan(data), which raises Budget after budget_seconds() (5 s; the hook has 10 s in all)."""
+    old = signal.signal(signal.SIGALRM, _out_of_time)
+    signal.setitimer(signal.ITIMER_REAL, budget_seconds())
+    try:
+        return tool_scan(data)
+    finally:
+        signal.setitimer(signal.ITIMER_REAL, 0)
+        signal.signal(signal.SIGALRM, old)
 
 
 def deny_plain(data, kind, reason, why):
@@ -2532,7 +2937,13 @@ def on_tool(data):
     agent, atype = data.get('agent_id'), data.get('agent_type') or ''
     why = (data.get('tool_input') or {}).get('command') if tool == 'Bash' else tool
     why = why if isinstance(why, str) else tool
-    scan = tool_scan(data)
+    try:
+        scan = scan_in_time(data)
+    except Budget:
+        log(f'budget the analysis took more than {budget_seconds():g} s')
+        if could_be_guarded(data):
+            return deny_plain(data, 'budget', BUDGET_REASON % ('%g' % budget_seconds()), 'out of time: ' + why)
+        return log('budget the call has no word of a guarded action, so it is let through')
     if scan.keys:   # the Keychain item that signs the approvals: a tool call may not read it, and no approval clears this
         return deny_plain(data, 'key', KEY_REASON, scan.keys[0] + ': ' + why)
     if scan.writes:   # the approvals and the switches are the person's: no tool call writes them, and no approval clears this
@@ -2627,7 +3038,7 @@ def update_request(req, **fields):
         return
     cur.update(fields)
     tmp = path + '.tmp'
-    with open(tmp, 'w') as f:
+    with open_out(tmp) as f:
         json.dump(cur, f, indent=1)
     os.replace(tmp, path)
 
@@ -2795,18 +3206,36 @@ def on_stop(data):
             log(f'free   {sid[:8]} pass2 {data.get("agent_type") or ""} {str(agent)[:8]} agent stopped')
 
 
+def failed_raw(text, e):
+    """The input was JSON that the guard will not parse (nested too deep). The Orchestrator switch is read as always; with it on, a call whose
+    raw text has a word of a guarded action is denied in plain words."""
+    if switch_on():
+        failed({'hook_event_name': 'PreToolUse' if 'PreToolUse' in text else '', 'tool_input': text, 'tool_name': ''}, e)
+
+
 def main():
+    data = {}
     try:
-        data = json.load(sys.stdin)
-    except ValueError:
-        return log('error  input is not JSON, let through')
-    if not isinstance(data, dict):
-        return log('error  input is not an object, let through')
-    if not switch_on():
-        return
-    if SC is None:
-        return failed(data, RuntimeError(f'shell_commands.py not loaded: {SC_ERR}'))
-    try:
+        text = sys.stdin.buffer.read().decode('utf-8', 'replace')
+        try:
+            data = parse_json(text)
+        except Unreadable as e:
+            log(f'error  the input is {e}')
+            return failed_raw(text, e)
+        except ValueError:
+            return log('error  input is not JSON, let through')
+        if not isinstance(data, dict):
+            return log('error  input is not an object, let through')
+        if not switch_on():
+            return
+        if SC is None:
+            return failed(data, RuntimeError(f'shell_commands.py not loaded: {SC_ERR}'))
+        if data.get('session_id') is not None and not isinstance(data['session_id'], str):
+            data['session_id'] = str(data['session_id'])   # a session id of another type is the same session, written as text
+        elif 'session_id' in data and data['session_id'] is None:
+            data['session_id'] = ''
+        if os.environ.get('STTARK_PROD_RAISE'):   # tests: a fault in the check
+            raise RuntimeError('a fault that a test asked for')
         drop_legacy_keys()
         event = data.get('hook_event_name')
         if event == 'PreToolUse':
@@ -2815,8 +3244,8 @@ def main():
             on_prompt(data)
         elif event == 'SubagentStop' and data.get('agent_id'):
             on_stop(data)
-    except Exception as e:   # never stop a session because of this hook, unless the call could be a guarded action
-        failed(data, e)
+    except (Exception, Budget) as e:   # never stop a session because of this hook, unless the call could be a guarded action
+        failed(data if isinstance(data, dict) else {}, e)
 
 
 if __name__ == '__main__':

@@ -1954,6 +1954,222 @@ check('a Write of the used list is denied, a cp into the Kit folder over it too'
       no_write(run(tool_call('Write', file_path=USEDF))[0]) and plain_deny('cp /tmp/x %s' % USEDF) and plain_deny('echo {} > %s' % USEDF))
 switch(True)
 
+# h: round 4. Any crash fails closed, the error path knows every guarded action, speed, a copy into a folder that holds the Kit,
+# and the commands that a person writes every day stay allowed
+def timed(cmd, env=None, cwd=ON_FEAT, data=None, timeout=120):
+    """(the CPU seconds the hook used, its answer, its exit status). CPU time, not the clock: a busy Mac must not fail the speed test."""
+    import resource
+    before = resource.getrusage(resource.RUSAGE_CHILDREN)
+    try:
+        r = subprocess.run([sys.executable, HOOK], input=json.dumps(data or pre(cmd, cwd=cwd)), capture_output=True, text=True,
+                           env=env or ENV, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        return timeout, 'TIMEOUT', -1
+    after = resource.getrusage(resource.RUSAGE_CHILDREN)
+    cpu = (after.ru_utime - before.ru_utime) + (after.ru_stime - before.ru_stime)
+    return cpu, (json.loads(r.stdout) if r.stdout.strip() else None), r.returncode
+
+
+def raw_run(text, env=None, timeout=30):
+    t0 = time.time()
+    try:
+        r = subprocess.run([sys.executable, HOOK], input=text, capture_output=True, text=True, env=env or ENV, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        return None, 'TIMEOUT', timeout
+    return (json.loads(r.stdout) if r.stdout.strip() else None), r.returncode, time.time() - t0
+
+
+def plain(out):
+    return denied(out) and 'needs the person' not in reason(out) and 'approve' not in reason(out)
+
+
+# 1: a crash fails closed
+switch(True)
+DEEP = '{"a": ' * 3000 + '1' + '}' * 3000
+for what, cmd, deny_it in (('a push to main', 'git push origin main', True), ('terraform apply', 'terraform apply', True), ('ls', 'ls -la', False)):
+    txt = json.dumps(pre(cmd)).replace('"tool_input"', '"x": @DEEP@, "tool_input"')
+    out, rc, dt = raw_run(txt.replace('@DEEP@', DEEP))
+    check('a call whose JSON is nested 3000 deep: %s %s' % (what, 'is denied in plain words' if deny_it else 'is let through'),
+          rc == 0 and (plain(out) if deny_it else out is None))
+    out, rc, dt = raw_run(json.dumps(pre(cmd, tool='Bash')).replace('"command"', '"description": @DEEP@, "command"').replace('@DEEP@', DEEP))
+    check('the same, with the deep part inside tool_input: ' + what, rc == 0 and (plain(out) if deny_it else out is None))
+open(STATE, 'w').write('{"orchestrator": true, "x": ' + '[' * 100000 + ']' * 100000 + '}')
+out, rc, dt = raw_run(json.dumps(pre('git push origin main')))
+check('a state.json nested 100000 deep counts as on: a push to main is denied, and the hook does not crash', rc == 0 and denied(out))
+out, rc, dt = raw_run(json.dumps(pre('fly deploy')))
+check('a state.json nested 100000 deep: a deploy is denied too', rc == 0 and denied(out))
+check('the deep state.json is logged as unreadable and no Traceback shows', any('state.json' in l and 'unreadable' in l for l in lines()))
+os.remove(STATE)
+os.mkfifo(STATE)
+for cmd in ('git push origin main', 'fly deploy'):
+    out, rc, dt = raw_run(json.dumps(pre(cmd)), timeout=15)
+    check('a state.json that is a FIFO is not opened: %s is denied, with no wait for a writer (%.1f s)' % (cmd, dt), rc == 0 and denied(out))
+os.remove(STATE)
+open(STATE, 'w').write('{"orchestrator": false, "pad": "' + 'x' * 2000000 + '"}')
+out, rc, dt = raw_run(json.dumps(pre('git push origin main')))
+check('a state.json over 1 MB is not read and counts as on', rc == 0 and denied(out) and 'push' in reason(out))
+os.remove(STATE)
+os.symlink('/dev/zero', STATE)
+out, rc, dt = raw_run(json.dumps(pre('git push origin main')), timeout=15)
+check('a state.json that is a link to a device is not read (%.1f s) and counts as on' % dt, rc == 0 and denied(out))
+os.remove(STATE)
+switch(True)
+for f in (APPROVALS, os.path.join(KIT, 'prod-used.json')):
+    open(f, 'w').write('[' * 100000 + ']' * 100000)
+    out, rc, dt = raw_run(json.dumps(pre('git push origin main')))
+    check('%s nested 100000 deep counts as no approval, the push is denied' % os.path.basename(f), rc == 0 and denied(out))
+    os.remove(f)
+switch(True)
+for nm in ('prod-approvals.json.tmp', 'prod-approvals.json.lock', 'state.json.lock'):
+    if os.path.lexists(os.path.join(KIT, nm)):
+        os.remove(os.path.join(KIT, nm))
+    os.mkfifo(os.path.join(KIT, nm))
+    out, rc, dt = raw_run(json.dumps(prompt('approve deploy')), timeout=15)
+    out2, rc2, dt2 = raw_run(json.dumps(pre('git push origin main')), timeout=15)
+    check('a FIFO at %s: the hook does not wait for a reader, and a push is denied' % nm, rc == 0 and rc2 == 0 and denied(out2))
+    if nm.startswith('prod-approvals'):
+        check('a FIFO at %s: an approval is not recorded' % nm, 'deploy' not in ap().get('approvals', {}).get('s1', {}))
+    os.remove(os.path.join(KIT, nm))
+switch(True)
+
+# 2: the error path denies every action that the normal path guards
+ERR_CMDS = ['terraform apply', 'tofu apply -auto-approve', 'kubectl apply -f x.yaml', 'kubectl rollout restart deploy/a', 'npm run release', 'npm run deploy:prod',
+            'pnpm release', 'yarn publish', 'make release', 'make deploy-prod', 'just deploy', 'vercel --prod', 'netlify deploy --prod', 'fly deploy',
+            'flyctl deploy', 'firebase deploy', 'railway up', 'heroku releases:rollback', 'heroku pipelines:promote', 'gh workflow run x.yml',
+            'gcloud run deploy api', 'aws cloudformation deploy --stack-name x', 'prisma migrate deploy', 'prisma db push', 'rails db:migrate',
+            'rake db:migrate', 'knex migrate:latest', 'sequelize db:migrate', 'alembic upgrade head', 'drizzle-kit push', 'supabase db push', 'flyway migrate',
+            'git -c alias.p=push p origin main', 'git p origin main', 'git pu origin main', 'npx vercel --prod', 'cd x && terraform apply',
+            'gh api repos/a/b/actions/workflows/c.yml/dispatches -X POST', 'gh pr merge 3', 'cp x ~/Library/Application\\ Support/', 'git config alias.p push',
+            'python3 tools/install-hooks.py --orchestrator off', 'echo x > %s' % STATE]
+ENVR = dict(ENV, STTARK_PROD_RAISE='1')   # a test knob: the hook raises an error at the start of the check, as a fault in it would
+for c in ERR_CMDS:
+    out, rc = run(pre(c), env=ENVR)
+    check('a hook error on a guarded call is a plain deny: ' + c[:70], denied(out) and rc == 0 and 'approve' not in reason(out))
+for c in ('ls -la', 'git status', 'git log --oneline', 'npm test', 'npm run build', 'python3 tools/x.py', 'make test', 'gh pr list', 'kubectl get pods', 'terraform plan',
+          'cp a b', 'cat README.md', 'git diff', 'git commit -m fix'):
+    out, rc = run(pre(c), env=ENVR)
+    check('a hook error on an ordinary call lets it through: ' + c, out is None and rc == 0)
+for sid in (5, ['a'], {'a': 1}, None):
+    for c in ('terraform apply', 'git push origin main'):
+        out, rc = run(dict(pre(c), session_id=sid))
+        check('a session id of another type (%r): %s is denied' % (sid, c), denied(out) and rc == 0)
+out, rc = run(dict(pre('git push origin main'), cwd=5))
+check('a hook error from a cwd that is a number: a push to main is denied', denied(out))
+out, rc = run(dict(hook_event_name='PreToolUse', session_id='s1', tool_name='Bash', tool_input=['terraform apply']))
+check('a hook error from a tool_input that is a list: a deploy word in it is denied', denied(out))
+
+# 3: speed. A long command is read in about a second, and the hook has a time budget of its own
+PROSE = ('The press job page now shows the run time and the supplier quote notes. ' * 2500)[:150000]
+SLOW = [('gh pr create with a 150 KB body', 'gh pr create --title t --body "%s"' % PROSE, False),
+        ('git push origin main && echo "150 KB"', 'git push origin main && echo "%s"' % PROSE, True),
+        ('a for-list of 40 /*/*/* globs and a push', 'for d in %s; do echo $d; done; git push origin main' % ' '.join(['/*/*/*'] * 40), True),
+        ('2000 read x < /etc/hosts and a push', '; '.join('read x < /etc/hosts' for _ in range(2000)) + '; git push origin main', True)]
+TIMES = []
+for name, cmd, deny_it in SLOW:
+    dt, out, rc = timed(cmd)
+    TIMES.append('%s %.2f s CPU' % (name, dt))
+    check('%s decides in under 2.5 s of CPU (%.2f s)%s' % (name, dt, ', and is denied' if deny_it else ', and is let through'), rc == 0 and dt < 2.5 and (denied(out) if deny_it else out is None))
+print('TIMES: ' + '; '.join(TIMES))
+ENVB = dict(ENV, STTARK_PROD_BUDGET='0.02')
+dt, out, rc = timed('git push origin main && echo "%s"' % PROSE, env=ENVB)
+check('past the time budget a command with a guarded word is denied in plain words (%.2f s)' % dt, rc == 0 and plain(out) and dt < 3)
+dt, out, rc = timed('echo "%s"' % PROSE.replace('quote notes', 'quote list'), env=ENVB)
+check('past the time budget a command with no guarded word is let through (%.2f s)' % dt, rc == 0 and out is None and dt < 3)
+check('the budget is logged', any('budget' in l for l in lines()))
+dt, out, rc = timed('terraform apply && echo "%s"' % PROSE, env=ENVB)
+check('past the time budget terraform apply is denied in plain words', rc == 0 and plain(out))
+
+# 3b: the fast word splitter gives the words of shlex, and the same ValueError
+import random, shlex as real_shlex
+_old_env = {k: os.environ.get(k) for k in ('STTARK_KIT_DIR', 'STTARK_KIT_LOG')}
+os.environ.update(STTARK_KIT_DIR=KIT, STTARK_KIT_LOG=LOG)
+_spec = importlib.util.spec_from_file_location('prod_guard_under_test', HOOK)
+PGM = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(PGM)
+for _k, _v in _old_env.items():
+    if _v is None:
+        os.environ.pop(_k, None)
+    else:
+        os.environ[_k] = _v
+_rnd = random.Random(7)
+_alpha = ['a', 'b', ' ', ' ', '\t', '\n', "'", '"', '\\', '$', '*', '\x0b', '\xa0', '#', ';', '', 'push', '\r', '\\\\', '\\"', '>', '<', '|', '&', '(', ')', '2>&1', '&&']
+_bad = []
+for _ in range(20000):
+    _t = ''.join(_rnd.choice(_alpha) for _ in range(_rnd.randint(0, 14)))
+    try:
+        _a = real_shlex.split(_t)
+    except ValueError:
+        _a = 'E'
+    try:
+        _b = PGM.fast_split(_t)
+    except ValueError:
+        _b = 'E'
+    try:
+        _lex = real_shlex.shlex(_t, posix=True, punctuation_chars='<>|&;()')
+        _lex.whitespace_split = True
+        _c = list(_lex)
+    except ValueError:
+        _c = 'E'
+    try:
+        _d = PGM.fast_split(_t, punct=True)
+    except ValueError:
+        _d = 'E'
+    if _a != _b or _c != _d:
+        _bad.append(_t)
+check('the fast splitter gives the words of shlex (and of its punctuation mode) and the same ValueError on 20000 random texts' + (': ' + repr(_bad[:2]) if _bad else ''), not _bad)
+
+# 4: a copy, an extract or a move into the Kit's folder or any folder that holds it
+os.makedirs(os.path.join(H3, 'Library', 'Application Support', 'Other'), exist_ok=True)
+AS3 = '~/Library/Application\\ Support'
+ANC = ['cp -R %s/. %s/' % (EVIL, AS3), 'cp -r %s/. %s/' % (EVIL, AS3), 'cp -a %s/. %s/' % (EVIL, AS3), 'cp -R %s/. ~/Library/' % EVIL, 'cp -R %s/. ~' % EVIL,
+       'cp -R %s/. $HOME/' % EVIL, 'cp -Rp %s/. ~/Library/Application\\ Support' % EVIL, 'cp --recursive %s ~/Library/Application\\ Support/' % EVIL,
+       'cp -R -t ~/Library/Application\\ Support %s/.' % EVIL, 'tar -xf %s/x.tar -C %s' % (EVIL, AS3), 'tar xf %s/x.tar -C ~/Library' % EVIL,
+       'tar -C %s -xzf %s/x.tar' % (AS3, EVIL), 'tar -xf %s/x.tar --directory=~/Library' % EVIL, 'tar -xf %s/x.tar --directory ~/Library' % EVIL,
+       'unzip -o %s/f.zip -d %s' % (EVIL, AS3), 'unzip %s/f.zip -d ~/Library/' % EVIL, 'rsync -a %s/ %s/' % (EVIL, AS3), 'rsync -r %s/ ~/Library/' % EVIL,
+       'ditto %s %s' % (EVIL, AS3), 'ditto -xk %s/f.zip ~/Library/' % EVIL, 'install -D %s/state.json %s/' % (EVIL, AS3), 'mv %s %s/' % (EVIL, AS3),
+       'mv %s/* ~/Library/Application\\ Support/' % EVIL, 'mv %s ~/Library/' % EVIL,
+       'cd %s && cp -R %s/. .' % (AS3, EVIL), 'cd ~/Library && cp -R %s/. ./' % EVIL, 'cd ~ && cp -R %s/. .' % EVIL, 'cd %s && rsync -a %s/ .' % (AS3, EVIL),
+       'cd %s && tar -xf %s/x.tar' % (AS3, EVIL), 'cd %s && unzip %s/f.zip' % (AS3, EVIL), 'cd ~/Library; ditto %s .' % EVIL,
+       'cp -R %s/. ~/Library/App*/' % EVIL, 'cp -R %s/. ~/Lib*/' % EVIL, 'cd ~/Library/Application\\ Support/Other && cp -R %s/. ../' % EVIL,
+       'cp -R %s/. /' % EVIL, 'cp -R %s/. ~/Library/Application\\ Support/SttarkClaudeKit/' % EVIL]
+for c in ANC:
+    out, rc = run(pre(c), env=ENV3)
+    check('a copy, extract or move into a folder that holds the Kit is denied in plain words: ' + c.replace(EVIL, '$E')[:90], denied(out) and rc == 0 and 'approve' not in reason(out))
+NOANC = ['cp -R %s/. ~/Documents/' % EVIL, 'cp -R %s /tmp/out' % EVIL, 'tar -xf %s/x.tar -C /tmp/out' % EVIL, 'unzip %s/f.zip -d /tmp/out' % EVIL, 'rsync -a build/ /tmp/b/',
+         'cp -R %s/. ~/Library/Application\\ Support/Other/' % EVIL, 'cd ~/Library/Application\\ Support/Other && cp -R %s/. .' % EVIL, 'cd /tmp && tar -xf %s/x.tar' % EVIL,
+         'ditto %s /tmp/d' % EVIL, 'cp a.txt ~/Library/Application\\ Support/', 'mv ~/a.zip ~/Library/Caches/', 'cp -R a b', 'tar -tf %s/x.tar' % EVIL,
+         'unzip -l %s/f.zip' % EVIL, 'cd ~/Library/Application\\ Support && ls', 'cd ~ && git status', 'rsync -a src/ ~/Library/Application\\ Support/Other/',
+         'tar -xf %s/x.tar -C ~/Library/Application\\ Support/Other' % EVIL, 'cp -R %s/. ~/Library/Preferences/' % EVIL]
+for c in NOANC:
+    out, rc = run(pre(c, cwd=REPO), env=ENV3)
+    check('a copy that does not reach a folder that holds the Kit is let through: ' + c.replace(EVIL, '$E')[:90], out is None and rc == 0)
+# an archive with the Kit inside, extracted in a folder that holds it, with the real e2e layout
+check('the Kit folder itself as the target is still a plain deny', any_plain('cp -R %s/. %s/' % (EVIL, KIT)))
+
+# 5: everyday commands that build a list with a glob or a find stay allowed
+FINE = ['for f in $(ls tools/*.py); do cp "$f" /tmp/; done', 'for f in $(git ls-files "*.py"); do python3 -m py_compile "$f"; done',
+        'f=$(ls -t /tmp/*.log | head -1); cp "$f" /tmp/x', 'd=$(ls -d build*); rm -rf "$d"', 'while read -r f; do cp "$f" /tmp/; done < <(git ls-files "*.md")',
+        'd=$(find . -name "state.json" | head -1); cp "$d" /tmp/', 'd=$(find . -name "*.py" | head -1); rm "$d"', 'd=$(ls -d tools/*/ | head -1); cp -R "$d" /tmp/x',
+        'for f in $(find src -name "SttarkClaudeKit*"); do rm "$f"; done', 'f=$(ls *.md | head -1); cp "$f" /tmp/']
+for c in FINE:
+    check('a list built with a glob or a find that cannot be the Kit folder is let through: ' + c, allowed(c, cwd=REPO))
+for c in FINE[:6]:
+    out, rc = run(pre(c, cwd=REPO), env=ENV3)
+    check('the same, with the Kit in its real place: ' + c, out is None and rc == 0)
+BIG = os.path.join(tmp, 'big')
+os.makedirs(BIG)
+for _i in range(25000):
+    open(os.path.join(BIG, 'f%d.log' % _i), 'w').close()
+dt, out, rc = timed('f=$(ls -t %s/*.log | head -1); cp "$f" /tmp/last.log' % BIG, cwd=REPO)
+check('a glob over a folder of 25000 names is walked for at most 20000 entries (%.2f s of CPU) and the command is let through' % dt, rc == 0 and out is None and dt < 2.5)
+shutil.rmtree(BIG)
+FINDS = ['cd %s; d=$(find . -name state.json | head -1); cp /tmp/f $d' % KIT, 'd=$(find %s -name state.json | head -1); cp /tmp/f $d' % KIT,
+         'd=$(find %s -name "state*" | head -1); cp /tmp/f $d' % P3, 'cd %s; d=$(find . -name "k*" -maxdepth 1 | head -1); cp /tmp/f $d/' % P3,
+         'd=$(find ~/Library -name "SttarkClaude*" | head -1); cp -R %s/. $d/' % EVIL]
+for c in FINDS:
+    out, rc = run(pre(c, cwd=REPO), env=ENV3 if '~' in c else ENV)
+    check('a find whose search root is the Kit or holds it, then a write: ' + c.replace(tmp, '$P')[:90], denied(out) and 'approve' not in reason(out))
+
 src = open(__file__).read()
 check('no test path runs the real `security`: every run of the hook had the stand-in, nothing reached a `security` on PATH, '
       'and this file has no call of it', not REAL_SEC_RUNS and not os.path.exists(SEC_TRAP)
