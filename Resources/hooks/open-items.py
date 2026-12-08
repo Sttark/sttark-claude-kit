@@ -25,7 +25,7 @@ and exits 1, a hook logs `open error ...` and goes on. (A guess would start a se
 
 Each item holds: id, kind (ask, todo, work), text, why (background of a question; why only the person can do an action),
 rec (the recommendation), steps (of an action for the person: the exact commands and steps, a list), status (of work), session (the claude.ai id cse_..., found as claude-wait finds it, else the Claude Code id, else blank),
-session_name, added, closed, closed_by (you or agent) and answer. The data also holds the counters, `tops` (the top
+session_name, added, changed (when it was made or last edited), cc (of work: the Claude Code id of the session that made or last edited it), closed, closed_by (you or agent) and answer. The data also holds the counters, `tops` (the top
 folders OPEN.md was written in) and `urls` (kept from older versions, no longer used). The last KEEP_CLOSED closed
 items are kept.
 
@@ -55,6 +55,8 @@ Commands (exit 0; an error goes to stderr with exit 1):
         in double quotes the shell would change $VAR, $(...) and backticks before this command sees them. Any other step
         is a thing to do. A number in front of a step is dropped (OPEN.md numbers the steps that are not commands).
   claude-open work "<text>" --status "<status>"              a piece of work; prints W7
+        A status that has "backlog" or "parked" in it (any letter case) is refused (also for edit --status): parked work
+        goes in the plan's backlog section, not in OPEN.md.
   claude-open edit <ID> [--text ...] [--why ...] [--rec ...] [--status ...] [--steps ... [--steps ...]]
         --why is for a question or an action, --rec for a question, --status for work, --steps (all the steps again)
         for an action. An action made before --why and --steps had them has none and stays valid.
@@ -88,7 +90,13 @@ Hooks (functions daylog.py calls with the hook input; each logs its own error an
                  closed, with the way to undo it: claude-open reopen <ID>.
   hook_stop      Stop (main agent, never when stop_hook_active): the reason to block once when the last reply asks a
                  question and names no open Q ID, or when data exists and the reply does not end with a link to
-                 OPEN.md.
+                 OPEN.md, or when this session has open W items whose status did not change in this turn (the
+                 change time is `changed`, the session `cc`, the Claude Code id of the session that made or last
+                 edited it; an older item counts from `added` and `session`) and no agent or background command
+                 of the session runs (checkin-timer.py running(); an agent that went quiet counts as running).
+                 The block names the items and says: close each with `claude-open close <ID> --answer`, or edit
+                 the status; parked work goes in the plan's backlog. The turn starts at the last typed message in
+                 the transcript; with no transcript there is no stale block. All reasons come in one block.
   hook_ask       AskUserQuestion (PostToolUse, PostToolUseFailure): each question is a Q item; one that was answered
                  is closed at once with the answer (history). Outside a git repo the item is kept in the data and no
                  OPEN.md is made in that folder (a hook only keeps up one that a command made there).
@@ -101,13 +109,14 @@ Hooks (functions daylog.py calls with the hook input; each logs its own error an
                  track it) and it is not README*, CHANGELOG*, AGENTS.md, CLAUDE.md, NEXT.md or in whats-new/, tests/,
                  fixtures/ and the like (made_here); never OPEN.md, node_modules, .git, the Kit folder or ~/.claude.
                  Not caught: a file a Bash command writes (a script that makes a PDF). Outside a git repo no OPEN.md is made.
-  hook_restore   SessionStart: the open items as text, at most the characters given.
+  hook_restore   SessionStart: the open items as text, at most the characters given. A W item whose status is
+                 older than 24 hours ends in "(no change for N days)" there (not in OPEN.md or `show`).
 
 Logged to ~/Library/Logs/sttark-claude-kit.log with lines starting `open`. STTARK_KIT_DIR and STTARK_KIT_LOG point it
 at a test folder and a test log; STTARK_OPEN_NOW (YYYY-MM-DD HH:MM:SS) sets the clock and STTARK_OPEN_GIT_TIMEOUT (seconds)
 sets how long git may take when it is asked (tests use them).
 """
-import argparse, fcntl, hashlib, importlib.util, json, os, re, shlex, subprocess, sys, time
+import argparse, calendar, fcntl, hashlib, importlib.util, json, os, re, shlex, subprocess, sys, time
 import urllib.parse
 from contextlib import contextmanager
 
@@ -152,6 +161,12 @@ UNDO = 'If this was not an answer, run claude-open reopen %s.'
 LEAD_RE = re.compile(r'^(?:\d{1,3}[.)]\s*|[-*•]\s+)?')
 ANSWER_RE = re.compile(r'^([QqAa]\d+)(?![A-Za-z0-9_])(?::|\)|\.(?!\d)|\s+-)\s*(.*)$', re.S)
 FENCE_RE = re.compile(r'^\s{0,3}(`{3,}|~{3,})')
+STALE_REASON = ('Work items of this session did not change this turn, and no agent or background command of this session '
+                'runs: %s. Close each one with `claude-open close <ID> --answer "<evidence>"`, or, when the work goes on, update '
+                'its status with `claude-open edit <ID> --status "..."`. Parked work goes in the plan\'s backlog, not in OPEN.md.')
+PARKED_RE = re.compile(r'backlog|parked', re.I)   # a work status that says the work is parked: it belongs in the plan's backlog
+PARKED_TEXT = "that status says the work is parked. Put parked work in the plan's backlog section, not in OPEN.md."
+STALE_SECONDS = 24 * 3600   # the restore marks work whose status is older than this
 LINK_END_RE = re.compile(r'\]\([^)\s]*OPEN\.md\)\s*$')
 ABBREV_RE = re.compile(r'(?:^|\s)(?:e\.g|i\.e|etc|vs|mr|mrs|ms|dr|approx|cf|[A-Za-z])\.$', re.I)
 
@@ -575,7 +590,8 @@ def new_item(d, kind, text, why='', rec='', status='', session=('', ''), steps=N
     n = max([counted if isinstance(counted, int) else 0] + nums) + 1
     d['counters'][p] = n
     item = {'id': '%s%d' % (p, n), 'kind': kind, 'text': text, 'why': why, 'rec': rec, 'status': status,
-            'session': session[0], 'session_name': session[1], 'added': now(), 'closed': '', 'closed_by': '', 'answer': ''}
+            'session': session[0], 'session_name': session[1], 'added': now(), 'closed': '', 'closed_by': '', 'answer': '',
+            'changed': now()}
     if kind == 'todo':   # an action for the person: the exact command or steps (an older action has none)
         item['steps'] = list(steps or [])
     d['items'].append(item)
@@ -601,7 +617,7 @@ def number(i):
 def reopen_item(d, item):
     """A closed item is open again, as if it had not been closed: no answer, no closer, and its place among the open
     items of its kind is the place of its ID. Its ID is the same."""
-    item.update(closed='', closed_by='', answer='')
+    item.update(closed='', closed_by='', answer='', changed=now())
     d['items'].remove(item)
     kind = str(item.get('id', ''))[:1]
     at = next((k for k, i in enumerate(d['items'])
@@ -924,9 +940,12 @@ def cmd_todo(a):
 def cmd_work(a):
     text = required(a.text, 'the text', 'the piece of work')
     status = required(a.status, '--status', 'where the work stands')
+    if PARKED_RE.search(status):
+        raise Fail(PARKED_TEXT)
     sess = session_of_command()
     with transaction(os.getcwd()) as tx:
         item = new_item(tx.d, 'work', text, status=status, session=sess)
+        item['cc'] = os.environ.get('CLAUDE_CODE_SESSION_ID', '')   # the Claude Code session that made it (an edit changes it)
         tx.dirty = True
     log('work %s' % item['id'])
     print(item['id'])
@@ -978,6 +997,11 @@ def cmd_edit(a):
                 item[field] = check_steps(value)
             else:
                 item[field] = required(value, '--' + field, 'it must not be empty')
+            if field == 'status' and PARKED_RE.search(item[field]):
+                raise Fail(PARKED_TEXT)
+        item['changed'] = now()
+        if item['kind'] == 'work' and os.environ.get('CLAUDE_CODE_SESSION_ID'):
+            item['cc'] = os.environ['CLAUDE_CODE_SESSION_ID']
         tx.dirty = True
     log('edit %s' % iid)
     print('%s changed' % iid)
@@ -1160,9 +1184,70 @@ def hook_prompt(data):
         return ''
 
 
+def turn_start(tp):
+    """The start of this turn, as the local time stamp of an item ('YYYY-MM-DD HH:MM:SS'): the time of the last typed
+    message of the person in the transcript. '' when it cannot be found."""
+    try:
+        daylog = load_module('daylog')
+        at = ''
+        for line in open(os.path.expanduser(tp), encoding='utf-8', errors='replace'):
+            try:
+                e = json.loads(line)
+            except ValueError:
+                continue
+            msg = e.get('message') if isinstance(e, dict) else None
+            if not isinstance(msg, dict) or e.get('isSidechain') or msg.get('role') != 'user' or daylog.user_text(msg) is None:
+                continue
+            at = str(e.get('timestamp') or '')
+        if not at:
+            return ''
+        return time.strftime('%Y-%m-%d %H:%M:%S', time.localtime(calendar.timegm(time.strptime(at[:19], '%Y-%m-%dT%H:%M:%S'))))
+    except Exception:
+        return ''
+
+
+def stale_work(d, data):
+    """The open W items of this session whose status did not change in this turn, when this session has no agent and no
+    background command at work (the Kit's own count, checkin-timer.py running(): an agent that went quiet counts as not
+    sure, so nothing is blocked then). [] for none, and when the turn's start or the work cannot be read."""
+    sid = data.get('session_id')
+    if not isinstance(sid, str) or not sid:
+        return []
+    mine = (sid, session_of_hook(sid)[0])
+    owned = [i for i in d['items'] if is_open(i, 'work') and (i.get('cc') or i.get('session')) in mine]
+    tp = data.get('transcript_path')
+    if not owned or not isinstance(tp, str) or not tp:
+        return []
+    start = turn_start(tp)
+    stale = [i for i in owned if start and str(i.get('changed') or i.get('added') or '') and
+             str(i.get('changed') or i.get('added')) < start]
+    if not stale:
+        return []
+    try:
+        w = load_module('checkin-timer').running(os.path.expanduser(tp), time.time())
+    except Exception as e:
+        log('error stop running work: %s %s' % (type(e).__name__, str(e)[:160]))
+        return []
+    return [] if w.get('agents') or w.get('commands') or w.get('quiet') else stale
+
+
+def stale_note(i):
+    """' (no change for N days)' for work whose status is older than 24 hours (by its changed time, else the time it was
+    added), else ''."""
+    try:
+        then = time.mktime(time.strptime(str(i.get('changed') or i.get('added'))[:19], '%Y-%m-%d %H:%M:%S'))
+        age = time.mktime(time.strptime(now()[:19], '%Y-%m-%d %H:%M:%S')) - then
+    except (ValueError, OverflowError):
+        return ''
+    n = int(age // 86400)
+    return ' (no change for %d day%s)' % (n, '' if n == 1 else 's') if age > STALE_SECONDS and n >= 1 else ''
+
+
 def hook_stop(data, reply, question):
     """The reason to block this Stop once ('' for none): `question` (the question text of the reply, '' for none) has no
-    ID of an open Q item in the reply, or the repo has open items data and the reply does not end with the OPEN.md link."""
+    ID of an open Q item in the reply, or the repo has open items data and the reply does not end with the OPEN.md link,
+    or this session has open work that did not change in this turn and no agent or background command at work
+    (stale_work). The reasons come in one block, and stop_hook_active ends it: one block for each turn."""
     try:
         if data.get('stop_hook_active') or data.get('agent_id') or not isinstance(reply, str) or not reply.strip():
             return ''
@@ -1178,8 +1263,14 @@ def hook_stop(data, reply, question):
             last = next((l for l in reversed(reply.splitlines()) if l.strip()), '')
             if not LINK_END_RE.search(last):
                 reason = LINK_REASON
+        why = ['a question with no open Q ID' if reason == ASK_REASON else 'no OPEN.md link at the end'] if reason else []
+        stale = stale_work(d, data) if d else []
+        if stale:
+            text = STALE_REASON % ', '.join('%s (%s)' % (i['id'], clean(i.get('text'))[:80]) for i in stale)
+            reason = reason + '\n' + text if reason else text
+            why.append('stale work ' + ' '.join(i['id'] for i in stale))
         if reason:
-            log('stop block %s: %s' % (where.name, 'a question with no open Q ID' if reason == ASK_REASON else 'no OPEN.md link at the end'))
+            log('stop block %s: %s' % (where.name, ', '.join(why)))
         return reason
     except Exception as e:
         log('error stop: %s %s' % (type(e).__name__, str(e)[:160]))
@@ -1410,7 +1501,10 @@ def hook_restore(cwd, cap):
         units = []   # one for each open item; the first of a section brings its heading
         for heading, its in sections(d):
             for n, i in enumerate(its):
-                units.append('\n'.join(([] if n else ['%s (%d):' % (heading, len(its))]) + item_lines(i, cut=True)))
+                lines = item_lines(i, cut=True)
+                if i.get('kind') == 'work':
+                    lines[0] += stale_note(i)
+                units.append('\n'.join(([] if n else ['%s (%d):' % (heading, len(its))]) + lines))
         if not units:
             return ''
         out, used = [head], len(head)
