@@ -24,7 +24,7 @@ Counts are kept per session in state.json under "guard", under the lock the app 
 Every deny and every note is logged to ~/Library/Logs/sttark-claude-kit.log, with lines starting `guard`.
 STTARK_KIT_DIR and STTARK_KIT_LOG point it at a test folder and a test log.
 """
-import difflib, fcntl, json, os, re, shlex, sys, time
+import fcntl, json, os, re, shlex, sys, time
 from contextlib import contextmanager
 
 DIR = os.environ.get('STTARK_KIT_DIR') or os.path.expanduser('~/Library/Application Support/SttarkClaudeKit')
@@ -71,6 +71,7 @@ GLOB_FILES = 4       # a glob counts as this many files
 DENY_LOOKUP = 'Delegate this. Write a brief and start an agent.'
 DENY_EDIT = 'Delegate to implementer.'
 DENY_LONG = 'Delegate to implementer or ops.'
+DENY_UNREADABLE = 'Inline guard: cannot read this command (%s). Write it in simple steps.'
 NOTE_BIG = 'That lookup was too big for inline. Delegate the next one.'
 
 
@@ -152,7 +153,7 @@ def read_files(cmd):
     for part in commands(cmd):
         part = strip_prefix(part)
         try:
-            words = shlex.split(part)
+            words = SC.shsplit(part)
         except ValueError:
             words = part.split()
         if not words or os.path.basename(words[0]) not in READ_CMDS:
@@ -190,6 +191,7 @@ def lines(text):
 
 def changed(old, new):
     """The lines a fix changes: the larger of the lines taken out and the lines put in."""
+    import difflib   # here only: it costs about 20 ms to load, and most calls do not need it
     a, b = (old or '').splitlines(), (new or '').splitlines()
     out = put = 0
     for tag, i1, i2, j1, j2 in difflib.SequenceMatcher(None, a, b, autojunk=False).get_opcodes():
@@ -257,6 +259,10 @@ def on_tool(data):
             deny(DENY_EDIT)
         return
     if tool == 'Bash':
+        why = SC.unreadable(ti['command']) if isinstance(ti.get('command'), str) else None
+        if why:
+            log(f'deny   {sid[:8]} Bash cannot read: {why}')
+            return deny(DENY_UNREADABLE % why)
         if only_daylog(ti.get('command')):
             return
         run = long_run(ti.get('command'))

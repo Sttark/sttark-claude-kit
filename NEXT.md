@@ -7,7 +7,7 @@ Nothing in progress. Phase 9 part 1 (`asana-sync`) is merged into `orchestrator`
 Nothing for an unattended run.
 
 ## Later
-- Nightly run (phase 9 part 2), parked by Cole on 2026-12-02. Branch `phase9-nightly`, last commit 9a1cd2b (unfinished round 6, not validated). Nothing of it is in `orchestrator`.
+- Nightly run (phase 9 part 2), parked by Cole on 2026-12-02, moved to the backlog by Cole on 2026-12-07. Branch `phase9-nightly`, last commit 9a1cd2b (unfinished round 6, not validated). Nothing of it is in `orchestrator`.
   - To resume: finish round 6, then a validator check, then the live proof with the real Claude (only with Cole's yes), then merge into `orchestrator`.
   - Round 6 scope: keep only plain files from a kept clone (no `.git` at any depth) and delete the clone; tighter size limit and env check; spy test for the claude timeout path; real-git shallow test.
   - Cole's decisions: items run only when marked `(nightly)` in NEXT.md (opt-in); login is the company Max plan, so `ANTHROPIC_API_KEY` and `ANTHROPIC_AUTH_TOKEN` never reach the run.

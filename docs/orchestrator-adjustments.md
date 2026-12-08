@@ -2,7 +2,7 @@
 
 Goal: remove the parts that Claude Code or main already does, and change four parts of the orchestrator.
 Branch: `orchestrator`. Each work item goes to an implementer, tests first, then a validator check.
-Status: decided by Cole, except the GitHub secret scanning check (item 1). Nothing is built yet.
+Status (2026-12-07): all items are built and merged into `orchestrator`: the production guard with its switch, change summary and secret scan (item 1, `adj-prod-guard`), the parallel hook (item 2, `adj-parallel`), no /clear with the restore at every start and the day log clean-up (items 3 and 4, `adj-no-clear`) and the open items file (item 6, `adj-open`). Later `adj-*` branches fixed gaps found in use; the list is in the plan file. Only the GitHub secret scanning check (item 1) is still unknown: see Decision 8. The text below is the plan as it was decided; the README says how each part works now.
 
 ## 1. Production guard: its own switch, a change summary and a secret scan
 
@@ -93,4 +93,4 @@ Decided (Cole, 2026-12-02):
 5. Guard switch: on for new installs. Decided.
 6. Rotation: removed; rely on auto-compact. Decided.
 7. Day log: keep, give back at every start, delete after 30 days. Decided.
-8. Open: is GitHub secret scanning on for Sttark repos?
+8. Open: is GitHub secret scanning on for Sttark repos? UNKNOWN (checked 2026-12-07). `gh api repos/Sttark/sttark-claude-kit` shows the repo is public, but its `security_and_analysis` field is empty because that field is shown only to a repo admin, and this Mac's token has push access, not admin. `gh api repos/Sttark/sttark-claude-kit/secret-scanning/alerts` answers 404 (off, or hidden from this token: it does not say which). GitHub turns secret scanning on by default for public repos, but that is not a check of this repo. An admin checks with `gh api repos/Sttark/sttark-claude-kit --jq .security_and_analysis` (look for `secret_scanning` and `secret_scanning_push_protection`, each `enabled`), or in Settings > Code security. The local hook stays either way.
