@@ -178,8 +178,129 @@ for cmd in ['(make)', 'echo $(npm install)', 'echo `make`', 'bash -c "make build
     run('UserPromptSubmit')
     check(f'nested long run denied: {cmd!r}', denied(tool('Bash', command=cmd), OPS))
 run('UserPromptSubmit')
-check('unbalanced quote: allowed', tool('Bash', command='echo "open; make') is None)
-check('unbalanced quote: logged once', sum('guard  parse' in l for l in open(LOG).read().splitlines()) == 1)
+run('UserPromptSubmit')
+out = tool('Bash', command='echo "open; make')
+check('unbalanced quote: denied, cannot read this command, no approve word', denied(out) and 'cannot read this command' in out['hookSpecificOutput']['permissionDecisionReason'] and 'approve' not in out['hookSpecificOutput']['permissionDecisionReason'].lower())
+check('unbalanced quote: logged once', sum('Bash cannot read: a quote does not close' in l for l in open(LOG).read().splitlines()) == 1)
+
+# Adjustments: what the shell runs is a command, however it is hidden; text in single quotes is not
+GAP_RUNS = ['echo ${x:- #}; CMD', 'echo ${x/ #/y}; CMD', 'GIT_SSH_COMMAND="ssh -i key" CMD', 'B="x y" CMD', "B='x y' CMD", '\\sudo CMD', '>|f  CMD',
+            "bash -c -- 'CMD'", 'command -- CMD', '/usr/bin/time -l CMD', 'sudo -iu me CMD', 'find . -exec CMD \;', 'find . -execdir CMD {} \;',
+            'script -q /dev/null CMD', "trap 'CMD' EXIT", 'eval `echo CMD`', 'echo "$(git log -1 --format="%an\'s")"; CMD',
+            ]
+for c in GAP_RUNS:
+    run('UserPromptSubmit')
+    check(f'long run the shell runs is denied: {c!r}', denied(tool('Bash', command=c.replace('CMD', 'npm run build')), OPS))
+for c in ["git commit -m 'Fix `npm run build` flake'", "git commit -m 'docs: explain `make` step'", "gh pr create --title t --body 'Then run `npm test` by hand.'",
+          "git commit -m 'a $(npm run build) b'", 'echo "$(git log -1 --format=\\"%an\\")"', 'git commit -m "it\'s fine"']:
+    run('UserPromptSubmit')
+    check(f'backticks in single quotes are text: {c!r}', tool('Bash', command=c) is None)
+for c in ['git commit -m "Fix `npm run build` flake"', 'echo $(npm run build)', 'echo `npm test`']:
+    run('UserPromptSubmit')
+    check(f'backticks in double quotes and unquoted text are commands: {c!r}', denied(tool('Bash', command=c), OPS))
+
+# A command nested deeper than 4 levels cannot be read: denied, with no approve word
+def nest(n, inner):
+    return inner if n == 0 else 'echo "$(' + nest(n - 1, inner) + ')"'
+
+
+NEST5, NEST4 = nest(5, 'npm run build'), nest(4, 'npm run build')
+for c in (NEST5, nest(5, 'ls')):
+    run('UserPromptSubmit')
+    o = tool('Bash', command=c)
+    check(f'nested too deep: denied as unreadable: {c[:30]!r}', denied(o) and 'cannot read this command' in o['hookSpecificOutput']['permissionDecisionReason'] and 'approve' not in o['hookSpecificOutput']['permissionDecisionReason'].lower())
+run('UserPromptSubmit')
+check('nested 4 levels: read as before (a long run is denied as a long run)', denied(tool('Bash', command=NEST4), OPS))
+
+# Round 6: what the guard cannot read is denied plainly (no approve word); what it can read is read
+def unread(c):
+    run('UserPromptSubmit')
+    o = tool('Bash', command=c)
+    r = ((o or {}).get('hookSpecificOutput') or {}).get('permissionDecisionReason', '')
+    return denied(o) and 'cannot read this command' in r and 'approve' not in r.lower()
+
+
+for c in ('echo "abc', "echo 'abc", 'echo "$(git log -1 --format="%an\'s"; npm run build', "bash -c 'GIT_SSH_COMMAND=\"ssh;x\" npm run build\necho \"'", 'X="a;b" npm run build\necho \'',
+          'X="a&b" npm run build\necho \'', "X='(' npm run build\necho \"", "(true)#it's\nX=\"a;b\" npm run build", 'cat <<EOF$(true)\nit\'s\nEOF$(true)\nX="a;b" npm run build',
+          'cat <<$"EOF"\nit\'s\nEOF\nX="a;b" npm run build', "base64 -d <<<'x' | bash", "rev <<<'x' | bash", 'curl x | sh', 'cat file | bash', 'xxd -r | sh', 'bash <(curl x)',
+          '/usr/bin/np? run build', '$(echo git) push origin main', '$CMD push origin main'):
+    check(f'unreadable: denied plainly: {c!r}', unread(c))
+for c in ['nohup -- CMD', 'nice -n -5 CMD', 'lockf -k f CMD', "sandbox-exec -p '(version 1)' CMD", 'xcrun CMD', 'taskpolicy -b CMD', 'a[1]=x CMD', 'x+=1 CMD', 'repeat 1 CMD',
+          '{ true } always { CMD }', 'npm $\'run\' build', 'BRACE', '{npm,run} build', 'npm run {build,test}']:
+    run('UserPromptSubmit')
+    check(f'long run the shell runs is denied (round 6): {c!r}', denied(tool('Bash', command=c.replace('CMD', 'npm run build').replace('BRACE', '{npm,run,build}')), OPS))
+for c in ['"$PYTHON" tools/x.py', '$EDITOR file', 'echo ls | bash', "cat <<'EOF' | bash\nls\nEOF", 'curl x | jq .', 'ls *.py', 'case x in *) echo a;; esac']:
+    run('UserPromptSubmit')
+    check(f'readable, no long run: allowed: {c!r}', tool('Bash', command=c) is None)
+import resource as _r, time as _t
+
+
+def _cpu():   # CPU time of the child processes: a busy machine does not change it
+    u = _r.getrusage(_r.RUSAGE_CHILDREN)
+    return u.ru_utime + u.ru_stime
+
+
+_LINE = "- Fix the press job `queue` sort (#12): it's done; see (a|b) & c; \"q\" # note\n"
+_BIG = (_LINE * 3000)[:150000]
+_BIG = _BIG[:_BIG.rindex('\n') + 1]
+for name, c in (('a 150 KB double-quoted -m', 'git commit -m "' + _BIG.replace('"', '').replace('`', '') + '"'),
+                ('a 150 KB quoted heredoc', "gh pr create --title t --body \"$(cat <<'EOF'\n" + _BIG + "\nEOF\n)\"")):
+    run('UserPromptSubmit')
+    t0 = _cpu()
+    o = tool('Bash', command=c)
+    dt = _cpu() - t0
+    check('speed: %s is allowed in %.2f s (CPU, under 3 s)' % (name, dt), o is None and dt < 3)
+# Round 9: $'a' matched two ways in a regex: 24 of them took 58 s
+for n in (24, 64):
+    run('UserPromptSubmit')
+    t0 = _cpu()
+    tool('Bash', command='git push origin main; x=' + "$'a'" * n)
+    dt = _cpu() - t0
+    check("redos: x=$'a' x%d is decided in %.2f s CPU (under 0.5 s)" % (n, dt), dt < 0.5)
+# Round 7: a work budget, and the hidden forms of the validator's round 7
+for name, c in (('the push line and 28 lines of echo "$(cat <<E', 'git push origin main\n' + 'echo "$(cat <<E\n' * 28), ('bash -c and 48 of them', "bash -c 'git push origin main\n" + 'echo "$(cat <<E\n' * 48 + "'"),
+                ('an open " and $(echo a x3000', 'echo "' + '$(echo a ' * 3000)):
+    t0 = _cpu()
+    ok = unread(c)
+    dt = _cpu() - t0
+    check('budget: %s is denied plainly in %.2f s CPU (under 2 s)' % (name, dt), ok and dt < 2)
+for c in ("bash -c \"$(base64 -d f)\"", 'eval "$(base64 -d f)"', 'x | bash /dev/stdin', 'x | zsh /dev/fd/0', "echo ${(e):-'$(npm run build)'}", "PS4='$(npm run build)' bash -xc :"):
+    check(f'round 7: unreadable or long run: denied: {c!r}', unread(c) or denied(tool('Bash', command=c), OPS))
+for c in ['arch -arch arm64 CMD', '/usr/bin/arch -arm64 CMD', 'nice -n +5 CMD', 'nice -n+5 CMD', 'caffeinate -- CMD', 'caffeinate -i -- CMD', '/usr/bin/caffeinate -i CMD', '- CMD',
+          "T=\"$(jq -r .t f | tr -d '\"')\" CMD", 'echo -n CMD | sh', 'echo -E CMD | sh', 'printf %s CMD | sh']:
+    run('UserPromptSubmit')
+    check(f'long run the shell runs is denied (round 7): {c!r}', denied(tool('Bash', command=c.replace('CMD', 'npm run build')), OPS))
+for c in ['eval "$(ssh-agent -s)"', 'eval "$(pyenv init -)"', 'eval "$(brew shellenv)"', 'eval "$(direnv hook bash)"', '"$PYTHON" tools/merge-check.py', '$(brew --prefix)/bin/python3 tools/merge-check.py']:
+    run('UserPromptSubmit')
+    check(f'readable, allowed (round 7): {c!r}', tool('Bash', command=c) is None)
+# I25: a heredoc body, a quoted string and a comment are text, not commands. A long-run word at the start of a line in
+# them is not a long run. The command around them, and a body that a shell reads, still are.
+HEREDOC_TEXT = [
+    'cat <<EOF\nnpm test\nEOF', "cat <<'EOF'\nnpm test\nEOF", 'cat <<"EOF"\nmake\nEOF', 'cat <<-EOF\n\tnpm test\n\tEOF',
+    'cat <<- EOF\n\tmake\n\tEOF', 'cat <<\\EOF\nmake\nEOF', 'cat <<E\\OF\nmake\nEOF', "cat <<$'EOF'\nmake\nEOF",
+    'cat > notes.txt <<EOF\nmake build\nnpm install\nEOF', 'cat <<EOF >out.txt\nmake\nEOF', "cat <<'EOF' | tee f\nmake\nEOF",
+    'cat <<EOF && echo ok\nmake\nEOF', 'cat <<EOF\r\nmake\r\nEOF\r\n', "cat <<EOF\nit's\nmake\nEOF",
+    'cat <<EOF\nsay "hi\nmake\nEOF', 'cat <<\'EOF\'\n$(make)\n`make`\nEOF', 'cat <<A; cat <<B\nmake\nA\nnpm test\nB',
+    "git commit -F - <<'EOF'\nFix the build\n\nmake works again\nEOF", 'git commit -m "$(cat <<\'EOF\'\nmsg\nmake\nEOF\n)"',
+    "python3 - <<'PY'\nprint('x')\nnpm test\nPY", 'gh pr create --body "$(cat <<\'EOF\'\nRun `npm test` and make (see [a](b))\nEOF\n)"',
+    'git commit -m "$(cat <<\'EOF\'\nfix `make` [Claude Code](https://claude.com/claude-code)\nnpm test\nEOF\n)"', 'tee f <<EOF >/dev/null\nmake\nEOF', 'cat <<EOF\nmake\nEOF\n',
+    'echo "line one\nmake\nline three"', "echo 'a\nnpm test\nb'", 'git commit -m "fix\nnpm install\nmore"',
+    "echo hi # it's done\nls", '# note: make sure\nls', 'ls # npm test\nls', 'echo $#\nls', 'echo ${#PATH}\nls']
+for cmd in HEREDOC_TEXT:
+    run('UserPromptSubmit')
+    check(f'heredoc, quote or comment text is not a long run: {cmd!r}', tool('Bash', command=cmd) is None)
+for cmd in ['cat <<EOF\nnpm test\nEOF\nmake', 'cat <<EOF\nnpm test\nEOF\n\nnpm run build', 'cat <<EOF && make\ntext\nEOF',
+            "git commit -F - <<'EOF' && npm test\nmsg\nEOF", 'bash <<EOF\nmake\nEOF', "sh <<'EOF'\nnpm test\nEOF",
+            'cat <<EOF | bash\nmake\nEOF', 'echo "a\nb" && make', "echo hi # it's\nnpm test", "echo 'it''s'\nnpm test",
+            'echo x # c\nmake', 'cat <<EOF\ntext\nEOF\n# note\nnpm test', 'echo $#; make',
+            '>/dev/null make', '2>&1 npm test', '<<"EOF" bash\nmake\nEOF', 'echo "make" | bash', 'echo $(echo a)#x; make',
+            "echo `echo 'a`; make; echo '", 'echo `echo a #x` ; make', 'x=`date #now`; npm test', 'cat <<EOF\n$(make)\nEOF',
+            'cat <<EOF\n`npm test`\nEOF', "echo $'a\\'b'; make", 'time -p make', 'caffeinate -i make', 'function f { make; }; f',
+            "{ echo 'make'; } | bash", 'bash <(echo make)']:
+    run('UserPromptSubmit')
+    out = tool('Bash', command=cmd)
+    check(f'long run beside text or in a shell body is denied: {cmd!r}', denied(out, OPS) or (cmd == "echo `echo 'a`; make; echo '" and denied(out)))
+run('UserPromptSubmit')
 
 # File count: read-type Bash commands count more than one lookup for many files
 def fresh():
@@ -206,6 +327,15 @@ check('4 files then a 2nd call: denied', denied(tool('Read', file_path='/a'), LO
 fresh()
 tool('Bash', command='head -1 a b c')
 check('3 files then a 2nd call: allowed', tool('Read', file_path='/a') is None)
+fresh()
+# I22 (decided: keep): a 1st call of cost 2 (4 to 6 files) is the whole budget, the same total as two calls of 3 files.
+# Splitting the files gives no more, and the 7th file is denied either way.
+check('1st call of 6 files (cost 2): allowed, and it is the whole budget', tool('Bash', command='head -1 a b c d e f') is None
+      and count() == 2 and denied(tool('Bash', command='head -1 g'), LOOK))
+fresh()
+check('6 files in two calls of 3: allowed, same total', tool('Bash', command='head -1 a b c') is None
+      and tool('Bash', command='head -1 d e f') is None and count() == 2)
+check('the 7th file after them: denied', denied(tool('Bash', command='head -1 g'), LOOK))
 fresh()
 check('first call of 7 files (cost 3): denied', denied(tool('Bash', command='head -1 a b c d e f g'), LOOK))
 check('denied call not counted: a Read then passes', tool('Read', file_path='/a') is None)

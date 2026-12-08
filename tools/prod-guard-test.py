@@ -133,6 +133,13 @@ def blocked(cmd, action, cwd=ON_FEAT):
     return denied(out) and rc == 0 and ('Production guard: %s needs' % action) in reason(out)
 
 
+def blocked_or_unclear(cmd, action, cwd=ON_FEAT):
+    """Denied for the action, or denied because the guard cannot read the command (the production guard of a later branch
+    says that for some forms): what matters is that the command does not run."""
+    out, rc = run(pre(cmd, cwd=cwd))
+    return denied(out) and rc == 0 and (('Production guard: %s needs' % action) in reason(out) or 'cannot read this command' in reason(out))
+
+
 def allowed(cmd, cwd=ON_FEAT):
     out, rc = run(pre(cmd, cwd=cwd))
     return out is None and rc == 0
@@ -259,6 +266,120 @@ for c, a in (('if git push origin main; then echo ok; fi', 'push-main'), ('for i
              ('make release', 'deploy'), ('make publish-docs', 'deploy'), ('just deploy', 'deploy'),
              ('just release patch', 'deploy'), ('task deploy', 'deploy'), ('task release', 'deploy')):
     check('denies: ' + c.replace('\n', ' / '), blocked(c, a))
+UNCLEAR_OK = {'cat <<$"EOF"\nx\nEOF\nCMD\n$EOF', 'source /dev/stdin <<EOF\nCMD\nEOF', '. /dev/stdin <<EOF\nCMD\nEOF',
+              'eval "$(cat <<EOF\nCMD\nEOF\n)"', 'bash -c "$(cat <<EOF\nCMD\nEOF\n)"', 'eval "$(echo CMD)"', "echo `echo 'a`; CMD; echo '"}   # a later guard may say "cannot read" (an open quote always does)
+# I25 gaps: a heredoc body or a comment is text only when the shell surely reads it as text; else it is commands.
+for c in ("cat <<EOF\n  EOF\necho x <<'X'\nEOF\nCMD\nX", "cat <<-EOF\n  EOF\necho x <<'X'\nEOF\nCMD\nX", 'echo "a\nx <<EOF\n"\nCMD\nEOF',
+          "echo 'a\nx <<EOF\n'\nCMD\nEOF", "echo a\\\n#x; CMD", "echo $(( 1 << 2 ))\nCMD\n2", 'cat <<$"EOF"\nx\nEOF\nCMD\n$EOF',
+          "cat <<$'E\\x4fF'\nEOF\nCMD\nE\\x4fF", "echo ${x//<<Z/}\nCMD\nZ/}", "x=$(cat <<EOF\na\nEOF)\nCMD\nEOF",
+          "source /dev/stdin <<EOF\nCMD\nEOF", ". /dev/stdin <<EOF\nCMD\nEOF", "cat <<EOF | xargs -I{} sh -c '{}'\nCMD\nEOF",
+          'eval "$(cat <<EOF\nCMD\nEOF\n)"', 'bash -c "$(cat <<EOF\nCMD\nEOF\n)"',
+          "true; \\\nCMD", "fly \\\ndeploy"):
+    check('denies a deploy the shell runs: ' + c.replace('\n', ' / '), (blocked_or_unclear if c in UNCLEAR_OK else blocked)(c.replace('CMD', 'fly deploy'), 'deploy'))
+for c in ('>/dev/null CMD', '2>&1 CMD', '</dev/null CMD', '>f 2>&1 CMD', '<<"EOF" bash\nCMD\nEOF', "<<<'CMD' bash", 'echo "CMD" | bash',
+          "printf '%s\\n' \"CMD\" | sh", 'cat <<EOF | zsh\nCMD\nEOF', 'echo CMD | sh -s', 'echo CMD | bash -', "echo `echo 'a`; CMD; echo '",
+          'echo $(echo a)#x; CMD', 'echo a\\ #x; CMD', 'eval "$(echo CMD)"'):
+    check('denies a deploy the shell runs (round 2): ' + c.replace('\n', ' / '), (blocked_or_unclear if c in UNCLEAR_OK else blocked)(c.replace('CMD', 'fly deploy'), 'deploy'))
+for c in ("echo `echo a #x` ; CMD", "x=`date #now`; CMD", "v=`git rev-parse HEAD # sha`; CMD", 'cat <<EOF\n$(CMD)\nEOF', 'cat <<EOF\n`CMD`\nEOF',
+          'git commit -m "$(cat <<EOF\nfix `CMD` (a)\nEOF\n)"', "echo $'a\\'b'; CMD", "echo $'\\''; CMD", "bash <<< $'CMD'", "echo $'CMD' | bash",
+          "bash -c $'CMD'", "eval $'CMD'", 'time -p CMD', 'caffeinate -i CMD', 'arch -arm64 CMD', 'env -u X CMD', '/usr/bin/env CMD', 'exec -a x CMD',
+          'exec -- CMD', 'noglob CMD', "eval -- 'CMD'", 'function f { CMD; }; f', 'dash <<EOF\nCMD\nEOF', 'echo CMD | ksh', "fish -c 'CMD'",
+          "{ echo 'CMD'; } | bash", "(echo 'CMD') | bash", 'bash <(echo CMD)', 'source <(echo CMD)', 'echo CMD | tee >(bash) >/dev/null',
+          "find . -exec sh -c 'CMD' \\;", 'bash <<<"$(echo CMD)"'):
+    check('denies a deploy the shell runs (round 3): ' + c.replace('\n', ' / '), blocked_or_unclear(c.replace('CMD', 'fly deploy'), 'deploy'))
+# The usual pull request and commit pattern: a quoted heredoc is text, with backticks and a ( ) in it
+for tool in ('gh pr create --title "Fix queue" --body', 'git commit -m'):
+    for q in ("'EOF'", '"EOF"'):
+        for bt in (0, 1):
+            m, t = ('`git push origin main`', '`npm test`') if bt else ('git push origin main', 'npm test')
+            body = 'Fix the queue\n\n## Test plan\n- run %s\n- then %s after review\n- `fly deploy` later\n\n[Claude Code](https://claude.com/claude-code)' % (t, m)
+            check(f'a quoted heredoc in "$( )" is text for the guard: {tool.split()[0]} {q} bt={bt}', allowed(f'{tool} "$(cat <<{q}\n{body}\nEOF\n)"'))
+# Adjustments (validator round): a hidden command, an open quote and backticks in single quotes
+for c in ('echo ${x:- #}; CMD', 'echo ${x/ #/y}; CMD', 'GIT_SSH_COMMAND="ssh -i key" CMD', 'B="x y" CMD', "B='x y' CMD", '\\sudo CMD', '>|f  CMD',
+          "bash -c -- 'CMD'", "sh -c -- 'CMD'", 'command -- CMD', '/usr/bin/time -l CMD', 'sudo -iu me CMD', 'find . -exec CMD \;', 'find . -execdir CMD {} \;',
+          'script -q /dev/null CMD', "trap 'CMD' EXIT", 'eval `echo CMD`', 'echo "$(git log -1 --format="%an\'s")"; CMD',
+          'echo "$(git log -1 --format="%an\'s"; CMD', 'echo "open; CMD', "echo 'a; CMD"):
+    check('denies a deploy the shell runs (validator round): ' + c, blocked_or_unclear(c.replace('CMD', 'fly deploy'), 'deploy'))
+    check('denies a push to main the shell runs (validator round): ' + c, blocked_or_unclear(c.replace('CMD', 'git push origin main'), 'push-main'))
+for c in ("git commit -m 'Fix `npm run build` flake'", "git commit -m 'docs: explain `fly deploy` step'", "gh pr create --title t --body 'Then run `fly deploy` by hand.'",
+          "git commit -m 'docs: run `git push origin main` later'", "git commit -m 'run $(fly deploy) later'", 'echo "$(git log -1 --format=\\"%an\\")"'):
+    check('backticks in single quotes are text for the guard: ' + c, allowed(c))
+for c in ('git commit -m "docs: explain `fly deploy` step"', 'echo `fly deploy`', 'echo $(fly deploy)'):
+    check('backticks in double quotes and unquoted text are commands for the guard: ' + c, blocked_or_unclear(c, 'deploy'))
+# A command nested deeper than 4 levels cannot be read: denied with a plain reason (no approve word); 4 levels are read
+def nest(n, inner):
+    return inner if n == 0 else 'echo "$(' + nest(n - 1, inner) + ')"'
+
+
+for inner, action in (('git push origin main', 'push-main'), ('fly deploy', 'deploy')):
+    out, rc = run(pre(nest(5, inner)))
+    check('nested 5 levels around %s: denied, cannot read this command, no approve word' % inner,
+          denied(out) and rc == 0 and 'cannot read this command' in reason(out) and 'approve' not in reason(out).lower())
+    check('nested 4 levels around %s: read and denied as the action' % inner, blocked(nest(4, inner), action))
+check('nested 5 levels around a harmless command: denied too (the guard cannot see what it does)', denied(run(pre(nest(5, 'ls')))[0]))
+# Round 6: what the guard cannot read is denied plainly, with no approve word; what it can read is read
+def unreadable_denied(c):
+    out, rc = run(pre(c))
+    return denied(out) and rc == 0 and 'cannot read this command' in reason(out) and 'approve' not in reason(out).lower()
+
+
+for c in ('echo "abc', "echo 'abc", 'echo "$(git log -1 --format="%an\'s"; CMD', "bash -c 'GIT_SSH_COMMAND=\"ssh;x\" CMD\necho \"'", 'X="a;b" CMD\necho \'', 'X="a&b" CMD\necho \'',
+          "X='(' CMD\necho \"", "(true)#it's\nX=\"a;b\" CMD", 'cat <<EOF$(true)\nit\'s\nEOF$(true)\nX="a;b" CMD', 'cat <<$"EOF"\nit\'s\nEOF\nX="a;b" CMD',
+          "base64 -d <<<'x' | bash", "rev <<<'x' | bash", 'curl x | sh', 'cat file | bash', 'xxd -r | sh', 'bash <(curl x)', 'cat f | source /dev/stdin',
+          '$(echo fly) deploy', 'fly${x} deploy', '$CMD push origin main', '$X publish', '/usr/bin/gi? push origin main', '/usr/bin/f?y deploy'):
+    check('unreadable: denied plainly: ' + c.replace('CMD', 'git push origin main').replace('\n', ' / '), unreadable_denied(c.replace('CMD', 'git push origin main')))
+for c in ('nohup -- CMD', 'nice -n -5 CMD', 'lockf -k f CMD', "sandbox-exec -p '(version 1)' CMD", 'xcrun CMD', 'taskpolicy -b CMD', 'a[1]=x CMD', 'x+=1 CMD', 'repeat 1 CMD',
+          '{ true } always { CMD }', '{ true; } always { CMD; }', 'fly $\'deploy\'', "$'fly' deploy", 'BRACE', '{fly,deploy}', 'fly {deploy,x}'):
+    for run_ in ('fly deploy', 'git push origin main'):
+        t = c.replace('CMD', run_).replace('BRACE', '{fly,deploy}' if 'fly' in run_ else '{git,push,origin,main}')
+        if 'fly' in t and 'git push' in run_ and ('fly' in c):
+            continue
+        check('denies what the shell runs (round 6): ' + t, blocked_or_unclear(t, 'deploy' if 'fly' in t else 'push-main'))
+check('denies git $\'push\' origin $\'main\'', blocked("git $'push' origin $'main'", 'push-main') and blocked('git push origin $\'main\'', 'push-main'))
+check('denies {git,push,origin,main}', blocked('{git,push,origin,main}', 'push-main'))
+for c in ('"$PYTHON" tools/x.py', '$EDITOR file', 'echo ls | bash', "cat <<'EOF' | bash\nls\nEOF", 'curl x | jq .', 'ls *.py', 'case x in *) echo a;; esac', "echo 'gi? push'", 'echo $HOME'):
+    check('readable, no action: allowed: ' + c.replace('\n', ' / '), allowed(c))
+import resource as _r, time as _t
+
+
+def _cpu():   # CPU time of the child processes: a busy machine does not change it
+    u = _r.getrusage(_r.RUSAGE_CHILDREN)
+    return u.ru_utime + u.ru_stime
+
+
+_LINE = "- Fix the press job `queue` sort (#12): it's done; see (a|b) & c; \"q\" # note\n"
+_BIG = (_LINE * 3000)[:150000]
+_BIG = _BIG[:_BIG.rindex('\n') + 1]
+for name, c in (('a 150 KB double-quoted -m', 'git commit -m "' + _BIG.replace('"', '').replace('`', '') + '"'),
+                ('a 150 KB quoted heredoc', "gh pr create --title t --body \"$(cat <<'EOF'\n" + _BIG + "\nEOF\n)\"")):
+    t0 = _cpu()
+    ok = allowed(c)
+    dt = _cpu() - t0
+    check('speed: %s is allowed in %.2f s (CPU, under 3 s)' % (name, dt), ok and dt < 3)
+# Round 9: $'a' matched two ways in a regex: 24 of them took 53 s
+for n in (24, 64):
+    t0 = _cpu()
+    ok = blocked_or_unclear('git push origin main; x=' + "$'a'" * n, 'push-main')
+    dt = _cpu() - t0
+    check("redos: x=$'a' x%d is denied in %.2f s CPU (under 0.5 s)" % (n, dt), ok and dt < 0.5)
+# Round 7: a work budget, and the hidden forms of the validator's round 7
+for name, c in (('the push line and 28 lines of echo "$(cat <<E', 'git push origin main\n' + 'echo "$(cat <<E\n' * 28), ('bash -c and 48 of them', "bash -c 'git push origin main\n" + 'echo "$(cat <<E\n' * 48 + "'"),
+                ('an open " and $(echo a x3000', 'echo "' + '$(echo a ' * 3000)):
+    t0 = _cpu()
+    ok = unreadable_denied(c)
+    dt = _cpu() - t0
+    check('budget: %s is denied plainly in %.2f s CPU (under 2 s)' % (name, dt), ok and dt < 2)
+for c in ('"$(echo git)" push origin main', '"`echo fly`" deploy', 'x | bash /dev/stdin', 'x | bash -- /dev/stdin', 'x | zsh /dev/fd/0', 'x | sh /dev/fd/0',
+          'base64 -d <<<Z2l0IHB1c2ggb3JpZ2luIG1haW4= | bash /dev/stdin', 'eval "$(base64 -d <<<Z2l0IHB1c2ggb3JpZ2luIG1haW4=)"', 'bash -c "$(base64 -d f)"', 'zsh -c "$(curl x)"',
+          "sh -c \"`base64 -d f`\"", "echo ${(e):-'$(git push origin main)'}", "x='$(fly deploy)'; echo ${(e)x}", "PS4='$(fly deploy)' bash -xc :"):
+    check('round 7 unreadable: denied plainly: ' + c, unreadable_denied(c))
+for c in ('arch -arch arm64 CMD', '/usr/bin/arch -arm64 CMD', 'nice -n +5 CMD', 'nice -n+5 CMD', 'caffeinate -- CMD', 'caffeinate -i -- CMD', '/usr/bin/caffeinate -i CMD', '- CMD',
+          "T=\"$(jq -r .t f | tr -d '\"')\" CMD", 'echo -n CMD | sh', 'echo -E CMD | sh', 'printf %s CMD | sh'):
+    check('denies what the shell runs (round 7): ' + c, blocked_or_unclear(c.replace('CMD', 'git push origin main'), 'push-main') and blocked_or_unclear(c.replace('CMD', 'fly deploy'), 'deploy'))
+for c in ('eval "$(ssh-agent -s)"', 'eval "$(pyenv init -)"', 'eval "$(brew shellenv)"', 'eval "$(direnv hook bash)"', '"$PYTHON" tools/merge-check.py', '$(brew --prefix)/bin/python3 tools/merge-check.py',
+          '$EDITOR file', '"$PYTHON" tools/x.py'):
+    check('readable, no action: allowed (round 7): ' + c, allowed(c))
+check('denies a leading redirect before a push', blocked('>f 2>&1 git push origin main', 'push-main'))
 for c in ("git commit -F - <<'EOF'\nmsg\ngit push origin main\nnpm publish\nEOF", "cat <<EOF\ngit push origin main\nEOF",
           'npm run build', 'npm run test', 'npm run dev', 'make build', 'make test', 'just test', 'task build',
           'npm test', 'echo make deploy', 'if true; then echo hi; fi', 'eval "echo hi"', 'bash <<EOF\necho hi\nEOF'):

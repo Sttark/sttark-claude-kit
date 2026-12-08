@@ -2730,11 +2730,19 @@ def agent_entry(sid, data, typ, desc, level, set_by, reason):
 
 
 def set_agent_id(rows, e, aid):
-    """Gives entry `e` the agent's id. Another entry that has the id got it by type and order, so it was wrong."""
+    """Gives entry `e` the agent's id. Another entry that has the id got it by type and order, so it was wrong. That
+    entry has no id again, and its `pos` and `scanned` are cleared: while it held the id, passes moved its `pos` past
+    its own error result (a call that auto mode refused, whose entry took the id of the call that ran), so it must be
+    read again from the start of the record. Returns those entries."""
+    lost = []
     for a in rows:
         if a is not e and a.get('agent_id') == aid:
             a['agent_id'] = None
+            a.pop('pos', None)
+            a.pop('scanned', None)
+            lost.append(a)
     e['agent_id'] = aid
+    return lost
 
 
 def agent_meta_tool(data, aid):
@@ -2900,11 +2908,13 @@ def read_agent_ends(sid, tp):
         if not x:
             return
         rows = agent_rows(x, now)
+        lost = []  # entries that lost their id to another entry in this pass: they were not read for a refusal
         for a in rows:
-            if a.get('done_at'):
+            if not a.get('done_at') and not a.get('agent_id') and ids.get(a.get('tool_use_id')):
+                lost += set_agent_id(rows, a, ids[a['tool_use_id']])
+        for a in rows:
+            if a.get('done_at') or any(a is b for b in lost):
                 continue
-            if not a.get('agent_id') and ids.get(a.get('tool_use_id')):
-                set_agent_id(rows, a, ids[a['tool_use_id']])
             t = ends.get(a.get('agent_id') or '') or ends.get(a.get('tool_use_id') or '')
             if t:
                 a['done_at'] = t
