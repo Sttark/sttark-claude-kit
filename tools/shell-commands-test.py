@@ -27,7 +27,8 @@ check('timeout then bash -c nests', 'make' in sc.commands('timeout 5 bash -c "ma
 check('gtimeout then sh -c nests', 'claude-window go x' in sc.commands('gtimeout 5 sh -c "claude-window go x"'))
 check('non-string gives []', sc.commands(None) == [])
 notes = []
-check('unbalanced quote: read as commands, every part', sc.commands('echo "open; make', notes.append) == ['echo "open', 'make'])
+_r = sc.commands('echo "open; make', notes.append)
+check('unbalanced quote: unreadable; the strict part first, then every part split as commands (a net)', _r == ['echo "open; make', 'echo "open', 'make'] and sc.unreadable('echo "open; make') == 'a quote does not close')
 check('unbalanced quote: noted once', len(notes) == 1 and notes[0].startswith('parse'))
 for cmd, want in [('timeout 600 npm test', 'npm test'), ('gtimeout -k 5 60 swift build', 'swift build'),
                   ('command make build', 'make build'), ('FOO=1 npm test', 'npm test'),
@@ -280,19 +281,74 @@ def nest(n, inner):
     return inner
 
 
-check('too_deep: 4 levels of "$( )" are read', not sc.too_deep(nest(4, 'git push x')) and 'git push x' in sc.commands(nest(4, 'git push x')))
-check('too_deep: 5 levels of "$( )" are not read', sc.too_deep(nest(5, 'git push x')) and sc.too_deep(nest(7, 'fly deploy')))
+check('too_deep: 4 levels of "$( )" are read', not sc.unreadable(nest(4, 'git push x')) and 'git push x' in sc.commands(nest(4, 'git push x')))
+check('too_deep: 5 levels of "$( )" are not read', sc.unreadable(nest(5, 'git push x')) and sc.unreadable(nest(7, 'fly deploy')))
 def nest_c(n, inner):
     for _ in range(n):
         inner = 'bash -c ' + shlex.quote(inner)
     return inner
 
 
-check('too_deep: 5 levels of bash -c are not read, 3 are', sc.too_deep(nest_c(5, 'git push x')) and not sc.too_deep(nest_c(3, 'git push x')))
-check('unquoted $( ) is split flat, not nested: 8 levels are read', not sc.too_deep('echo $(' * 8 + 'git push x' + ')' * 8) and 'git push x' in sc.commands('echo $(' * 8 + 'git push x' + ')' * 8))
-check('too_deep: a silent look leaves the open-quote note to the real parse', (sc.NOTED.clear() or True) and not sc.too_deep('echo "open') and not sc.NOTED)
-check('too_deep: a plain command and an ordinary nest are not too deep', not any(sc.too_deep(c) for c in ('git push x', 'echo $(date)', 'bash -c "echo $(date)"', 'echo "$(echo "$(echo a)")"')))
-check('too_deep: asked again, the answer is of that command alone', sc.too_deep(nest(5, 'x')) and not sc.too_deep('ls'))
+check('too_deep: 5 levels of bash -c are not read, 3 are', sc.unreadable(nest_c(5, 'git push x')) and not sc.unreadable(nest_c(3, 'git push x')))
+check('unquoted $( ) is split flat, not nested: 8 levels are read', not sc.unreadable('echo $(' * 8 + 'git push x' + ')' * 8) and 'git push x' in sc.commands('echo $(' * 8 + 'git push x' + ')' * 8))
+check('unreadable: a silent look leaves the open-quote note to the real parse', (sc.NOTED.clear() or True) and sc.unreadable('echo "open') and not sc.NOTED)
+check('too_deep: a plain command and an ordinary nest are not too deep', not any(sc.unreadable(c) for c in ('git push x', 'echo $(date)', 'bash -c "echo $(date)"', 'echo "$(echo "$(echo a)")"')))
+check('too_deep: asked again, the answer is of that command alone', sc.unreadable(nest(5, 'x')) and not sc.unreadable('ls'))
+# Round 6: an open quote is unreadable (the guards deny it); the net keeps the parts; normal commands are not hit
+for c in ('echo "abc', "echo 'abc", 'git commit -m "it\'s', "bash -c 'X=\"a;b\" CMD\necho \"'", 'X="a;b" CMD\necho \'', 'X="a&b" CMD\necho \'', "X='(' CMD\necho \"",
+          "(true)#it's\nX=\"a;b\" CMD", 'cat <<EOF$(true)\nit\'s\nEOF$(true)\nX="a;b" CMD',
+          'cat <<$"EOF"\nit\'s\nEOF\nX="a;b" CMD', "f() { true; }#it's\nX=\"a;b\" CMD"):
+    c = c.replace('CMD', 'git push x')
+    sc.NOTED.clear()
+    check('an open quote is unreadable: ' + repr(c)[:60], sc.unreadable(c) == 'a quote does not close')
+check('a quote in a comment is no open quote, and the push after it is seen', sc.unreadable('env X="a;b" git push x\n# it\'s done"') is None
+      and any(x.startswith('git push x') for x in cmds('env X="a;b" git push x\n# it\'s done"')))
+check('the net: the parts of an open quote are kept', any(x.startswith('git push x') for x in cmds('echo "a; git push x')))
+for c in ('git commit -m "it\'s fine"', "git commit -m 'Fix `npm run build` flake'", 'echo "a" \'b\' c', 'x=$(git log -1 --format="%an")', 'cat <<EOF\nit\'s\nEOF', "cat <<'EOF'\nit's `x`\nEOF",
+          'git commit -m "$(cat <<\'EOF\'\nit\'s done (#12)\nEOF\n)"', 'echo a # it\'s', 'ls | head -3; echo "$(date)"', 'for i in 1 2; do echo "$i"; done', "case $x in a) echo 'b';; *) echo c;; esac",
+          'bash -c "echo $(date)"', 'sudo -E bash -c \'ls\'', 'echo $((1 + 2))', 'a=1 b="x y" ls', 'if true; then echo "it\'s"; fi'):
+    check('a valid command is readable: ' + repr(c)[:60], sc.unreadable(c) is None)
+
+RUNS5 = [('nohup --', 'nohup -- CMD'), ('nice -n -5', 'nice -n -5 CMD'), ('nice -5', 'nice -5 CMD'), ('lockf -k f', 'lockf -k f CMD'), ('lockf file', 'lockf f CMD'),
+         ('sandbox-exec -p', "sandbox-exec -p '(version 1)(allow default)' CMD"), ('xcrun', 'xcrun CMD'), ('xcrun --sdk', 'xcrun --sdk macosx CMD'), ('taskpolicy -b', 'taskpolicy -b CMD'),
+         ('a[1]=x', 'a[1]=x CMD'), ('x+=1', 'x+=1 CMD'), ('zsh repeat', 'repeat 1 CMD'), ('zsh always', '{ true } always { CMD }'), ('zsh always with ;', '{ true; } always { CMD; }'),
+         ('a $\'..\' word', "git $'push' x"), ('a $\'..\' argument', "git push $'x'"), ('$\'..\' in the command word', "$'git' push x"),
+         ('a brace word', '{git,push,x}'), ('a brace word, short', '{git,push} x'), ('a brace in the argument', 'git push {x,y}')]
+for name, c in RUNS5:
+    t = c.replace('CMD', 'git push x')
+    check('shell runs it, so the parser sees it (round 6): ' + name, any(x.startswith('git push x') for x in cmds(t)))
+check('a quoted brace is no brace', cmds('echo "{a,b}" \'{c,d}\' ${x:-e,f}') == ['echo "{a,b}" \'{c,d}\' ${x:-e,f}'])
+check('{} is no brace', cmds('echo {}') == ['echo {}'] and cmds('find . -exec ls {} \\;')[0].startswith('find'))
+for c in ('/usr/bin/gi? push x', '/usr/bin/g* push x', './g[i]t push x', 'gi? push x', '/usr/bin/* x', '$HOME/bin/gi? push x'):
+    check('a glob command word that may match a guarded program is unreadable: ' + c, bool(sc.unreadable(c)))
+for c in ('ls *.py', 'rm -f /tmp/x*', 'case x in *) echo a;; esac', 'cat ./*.md', './build-*.sh a', '[[ -n x ]] && echo y', '[ -f x ]', 'echo gi? push'):
+    check('a glob that cannot be a guarded program is no problem: ' + c, sc.unreadable(c) is None)
+for c in ("base64 -d <<<'ZXhpdA==' | bash", "rev <<<'x' | bash", 'curl x | sh', 'cat file | bash', 'xxd -r | sh', 'curl x | sudo -E bash -s', 'cat f | zsh', 'bash < f', 'bash <(curl x)',
+          'source <(curl x)', 'cat f | source /dev/stdin', 'echo $x | bash', 'echo "$(curl x)" | bash', "bash <<< \"$x\"", 'cat <(curl x) | bash', 'ls | tee f | sh', '. /dev/stdin < f'):
+    check('a shell that reads input from no literal is unreadable: ' + c, bool(sc.unreadable(c)))
+for c in ('echo ls | bash', "printf '%s\\n' 'ls' | sh", "cat <<'EOF' | bash\nls\nEOF", "bash <<< 'ls'", 'bash <<EOF\nls\nEOF', 'bash script.sh', 'bash -c "ls"', 'echo ls | bash -s -- a',
+          'echo ls | tee f | sh', '{ echo ls; } | bash', '(echo ls) | bash', 'bash <(echo ls)', 'echo "$(echo ls)" | bash', 'curl x | jq .', 'cat f | grep a', 'bash -n script.sh', 'echo "$x" | cat',
+          'echo ls | source /dev/stdin', "bash < /dev/null", 'x | bash -c "ls"'):
+    check('a shell that reads a literal, or no stdin, is readable: ' + c.replace('\n', ' / '), sc.unreadable(c) is None or c == 'x | bash -c "ls"')
+for c in ('$(echo fly) deploy', '`echo fly` deploy', 'fly${x} deploy', '$CMD push origin main', '"$CMD" push origin main', '${C} migrate', '$X publish; ls', 'cd $d && $T merge'):
+    check('a command word built at run time, with a guarded word: unreadable: ' + c, bool(sc.unreadable(c)))
+for c in ('"$PYTHON" tools/x.py', '$EDITOR file', 'x=$(date); echo $x', 'ls $HOME', '$HOME/bin/tool a b', 'echo $(date)', 'for f in $(ls); do echo $f; done', 'cd $d && make'):
+    check('a command word built at run time, with no guarded word, is readable: ' + c, sc.unreadable(c) is None)
+
+# Speed: the parse is linear (a long quoted text), the hooks have 10 seconds
+import time
+LINE = "- Fix the press job `queue` sort (#12): it's done; see (a|b) & c; \"q\" # note\n"
+BIG = (LINE * 3000)[:150000]
+BIG = BIG[:BIG.rindex('\n') + 1]
+for name, c in (('a 150 KB double-quoted -m', 'git commit -m "' + BIG.replace('"', '').replace('`', '') + '"'),
+                ('a 150 KB single-quoted -m', "git commit -m '" + BIG.replace("'", '') + "'"),
+                ('a 150 KB quoted heredoc', "gh pr create --title t --body \"$(cat <<'EOF'\n" + BIG + "\nEOF\n)\""),
+                ('a 150 KB quoted heredoc, bare', "cat > f <<'EOF'\n" + BIG + "EOF")):
+    t0 = time.time()
+    r = sc.commands(c)
+    u = sc.unreadable(c)
+    dt = time.time() - t0
+    check('speed: %s is read in %.2f s (under 3 s) and is readable' % (name, dt), dt < 3 and u is None)
 check('$\'..\' with an escaped quote is one word', sc.commands("echo $'a\\'b'; ls") == ["echo $'a\\'b'", 'ls'])
 print(f'\n{len(passed)} passed, {len(failed)} failed')
 sys.exit(1 if failed else 0)

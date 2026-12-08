@@ -220,7 +220,7 @@ def git_guard_on():
 
 def words_of(part):
     try:
-        return shlex.split(SC.strip_prefix(part))
+        return SC.shsplit(SC.strip_prefix(part))
     except ValueError:
         return SC.strip_prefix(part).split()
 
@@ -932,10 +932,11 @@ def deny_head_flag(data, problems):
 def on_tool(data):
     sid, tool = data.get('session_id', ''), data.get('tool_name') or ''
     cmd = (data.get('tool_input') or {}).get('command')
-    if tool == 'Bash' and isinstance(cmd, str) and SC.too_deep(cmd):   # fail closed: the text past the depth limit is not read
-        log(f'deny   {sid[:8]} Bash cannot read: nested too deep')
+    why = SC.unreadable(cmd) if tool == 'Bash' and isinstance(cmd, str) else None
+    if why:   # fail closed, before any other check: what the guard cannot read it cannot judge
+        log(f'deny   {sid[:8]} Bash cannot read: {why}')
         return print(json.dumps({'hookSpecificOutput': {'hookEventName': 'PreToolUse', 'permissionDecision': 'deny',
-            'permissionDecisionReason': 'Production guard: cannot read this command, it nests deeper than 4 levels. Split it into simple steps.'}}))
+            'permissionDecisionReason': 'Production guard: cannot read this command (%s). Write it in simple steps.' % why}}))
     agent, atype = data.get('agent_id'), data.get('agent_type') or ''
     why = (data.get('tool_input') or {}).get('command') if tool == 'Bash' else tool
     why = why if isinstance(why, str) else tool

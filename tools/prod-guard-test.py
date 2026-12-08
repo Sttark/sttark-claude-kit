@@ -267,7 +267,7 @@ for c, a in (('if git push origin main; then echo ok; fi', 'push-main'), ('for i
              ('just release patch', 'deploy'), ('task deploy', 'deploy'), ('task release', 'deploy')):
     check('denies: ' + c.replace('\n', ' / '), blocked(c, a))
 UNCLEAR_OK = {'cat <<$"EOF"\nx\nEOF\nCMD\n$EOF', 'source /dev/stdin <<EOF\nCMD\nEOF', '. /dev/stdin <<EOF\nCMD\nEOF',
-              'eval "$(cat <<EOF\nCMD\nEOF\n)"', 'bash -c "$(cat <<EOF\nCMD\nEOF\n)"', 'eval "$(echo CMD)"'}   # a later guard may say "cannot read"
+              'eval "$(cat <<EOF\nCMD\nEOF\n)"', 'bash -c "$(cat <<EOF\nCMD\nEOF\n)"', 'eval "$(echo CMD)"', "echo `echo 'a`; CMD; echo '"}   # a later guard may say "cannot read" (an open quote always does)
 # I25 gaps: a heredoc body or a comment is text only when the shell surely reads it as text; else it is commands.
 for c in ("cat <<EOF\n  EOF\necho x <<'X'\nEOF\nCMD\nX", "cat <<-EOF\n  EOF\necho x <<'X'\nEOF\nCMD\nX", 'echo "a\nx <<EOF\n"\nCMD\nEOF',
           "echo 'a\nx <<EOF\n'\nCMD\nEOF", "echo a\\\n#x; CMD", "echo $(( 1 << 2 ))\nCMD\n2", 'cat <<$"EOF"\nx\nEOF\nCMD\n$EOF',
@@ -317,6 +317,38 @@ for inner, action in (('git push origin main', 'push-main'), ('fly deploy', 'dep
           denied(out) and rc == 0 and 'cannot read this command' in reason(out) and 'approve' not in reason(out).lower())
     check('nested 4 levels around %s: read and denied as the action' % inner, blocked(nest(4, inner), action))
 check('nested 5 levels around a harmless command: denied too (the guard cannot see what it does)', denied(run(pre(nest(5, 'ls')))[0]))
+# Round 6: what the guard cannot read is denied plainly, with no approve word; what it can read is read
+def unreadable_denied(c):
+    out, rc = run(pre(c))
+    return denied(out) and rc == 0 and 'cannot read this command' in reason(out) and 'approve' not in reason(out).lower()
+
+
+for c in ('echo "abc', "echo 'abc", 'echo "$(git log -1 --format="%an\'s"; CMD', "bash -c 'GIT_SSH_COMMAND=\"ssh;x\" CMD\necho \"'", 'X="a;b" CMD\necho \'', 'X="a&b" CMD\necho \'',
+          "X='(' CMD\necho \"", "(true)#it's\nX=\"a;b\" CMD", 'cat <<EOF$(true)\nit\'s\nEOF$(true)\nX="a;b" CMD', 'cat <<$"EOF"\nit\'s\nEOF\nX="a;b" CMD',
+          "base64 -d <<<'x' | bash", "rev <<<'x' | bash", 'curl x | sh', 'cat file | bash', 'xxd -r | sh', 'bash <(curl x)', 'cat f | source /dev/stdin',
+          '$(echo fly) deploy', 'fly${x} deploy', '$CMD push origin main', '$X publish', '/usr/bin/gi? push origin main', '/usr/bin/f?y deploy'):
+    check('unreadable: denied plainly: ' + c.replace('CMD', 'git push origin main').replace('\n', ' / '), unreadable_denied(c.replace('CMD', 'git push origin main')))
+for c in ('nohup -- CMD', 'nice -n -5 CMD', 'lockf -k f CMD', "sandbox-exec -p '(version 1)' CMD", 'xcrun CMD', 'taskpolicy -b CMD', 'a[1]=x CMD', 'x+=1 CMD', 'repeat 1 CMD',
+          '{ true } always { CMD }', '{ true; } always { CMD; }', 'fly $\'deploy\'', "$'fly' deploy", 'BRACE', '{fly,deploy}', 'fly {deploy,x}'):
+    for run_ in ('fly deploy', 'git push origin main'):
+        t = c.replace('CMD', run_).replace('BRACE', '{fly,deploy}' if 'fly' in run_ else '{git,push,origin,main}')
+        if 'fly' in t and 'git push' in run_ and ('fly' in c):
+            continue
+        check('denies what the shell runs (round 6): ' + t, blocked_or_unclear(t, 'deploy' if 'fly' in t else 'push-main'))
+check('denies git $\'push\' origin $\'main\'', blocked("git $'push' origin $'main'", 'push-main') and blocked('git push origin $\'main\'', 'push-main'))
+check('denies {git,push,origin,main}', blocked('{git,push,origin,main}', 'push-main'))
+for c in ('"$PYTHON" tools/x.py', '$EDITOR file', 'echo ls | bash', "cat <<'EOF' | bash\nls\nEOF", 'curl x | jq .', 'ls *.py', 'case x in *) echo a;; esac', "echo 'gi? push'", 'echo $HOME'):
+    check('readable, no action: allowed: ' + c.replace('\n', ' / '), allowed(c))
+import time as _t
+_LINE = "- Fix the press job `queue` sort (#12): it's done; see (a|b) & c; \"q\" # note\n"
+_BIG = (_LINE * 3000)[:150000]
+_BIG = _BIG[:_BIG.rindex('\n') + 1]
+for name, c in (('a 150 KB double-quoted -m', 'git commit -m "' + _BIG.replace('"', '').replace('`', '') + '"'),
+                ('a 150 KB quoted heredoc', "gh pr create --title t --body \"$(cat <<'EOF'\n" + _BIG + "\nEOF\n)\"")):
+    t0 = _t.time()
+    ok = allowed(c)
+    dt = _t.time() - t0
+    check('speed: %s is allowed in %.2f s (under 3 s)' % (name, dt), ok and dt < 3)
 check('denies a leading redirect before a push', blocked('>f 2>&1 git push origin main', 'push-main'))
 for c in ("git commit -F - <<'EOF'\nmsg\ngit push origin main\nnpm publish\nEOF", "cat <<EOF\ngit push origin main\nEOF",
           'npm run build', 'npm run test', 'npm run dev', 'make build', 'make test', 'just test', 'task build',
