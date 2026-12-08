@@ -24,16 +24,30 @@ Also read: quoted values in VAR=x prefixes, a backslash or quotes on a command w
 A command nested deeper than 4 levels is not read: too_deep(cmd) says so and the guards deny it.
 heredocs() gives (head, body) pairs; heredocs_quoted() adds whether the end word was quoted.
 """
-import fnmatch, os, re, shlex
+import fnmatch, os, re, shlex, time
 
 # A word, with its quotes ('..', "..", $'..') and backslashes: a blank in them does not end it.
 _QUOTED = r"""(?:\$'(?:[^'\\]|\\.)*'|'[^']*'|"(?:[^"\\]|\\.)*"|\\.|[^\s'"\\])"""
 _SUDO_LONG = 'user|group|chdir|chroot|host|prompt|role|type|other-user|close-from|command-timeout'
 _SUDO = r'(?:\S*/)?sudo(?:\s+(?:--(?:%s)\s+\S+|-[^ugCDhprRtTU\s-]*(?:[ugCDhprRtTU](?:\S+|\s+\S+))?|-\S*))*' % _SUDO_LONG   # -iu me, -uroot, --user me
-PREFIX_RE = re.compile(r'^(?:(?:\w+(?:\[[^\]\s]*\])?\+?=' + _QUOTED + r'*|' + _SUDO + r'|(?:\S*/)?time(?:\s+(?:-[fo]\s+' + _QUOTED + r'+|-\S+))*|function\s+[\w.:-]+|(?:\S*/)?env(?:\s+(?:-[uCP]\s+\S+|-\S+))*|(?:\S*/)?nohup(?:\s+--)?|(?:\S*/)?lockf(?:\s+(?:-[ks]+|-t\s+\S+))*\s+\S+|(?:\S*/)?sandbox-exec(?:\s+(?:-p\s+' + _QUOTED + r'+|-[fnD]\s+\S+))*|(?:\S*/)?xcrun(?:\s+(?:--?(?:sdk|toolchain)\s+\S+|-\S+))*|(?:\S*/)?taskpolicy(?:\s+(?:-[cdgBp]\s+\S+|-\S+))*|repeat\s+\S+|always(?=\s+\{)|exec(?:\s+(?:-a\s+\S+|-\S+))*|command(?:\s+-[pP]+)*(?:\s+--)?|builtin|coproc(?:\s+[A-Za-z_]\w*(?=\s+\{))?|noglob|nocorrect|caffeinate(?:\s+-[a-z]+(?:\s+\d+)?)*|arch(?:\s+-\S+)*|stdbuf(?:\s+-\S+)*|if|then|else|elif|do|while|until|\{|\}|!|(?:\S*/)?nice(?:\s+-n\s*-?\d+|\s+--adjustment=\S+|\s+-+\d+)*|(?:\S*/)?g?timeout\s+(?:-[sk]\s+\S+\s+|-\S+\s+(?:(?=\d\S*\s+\d)\S+\s+)?)*\d\S*)\s+)*')
+PREFIX_RE = re.compile(r'^(?:(?:\w+(?:\[[^\]\s]*\])?\+?=' + _QUOTED + r'*|' + _SUDO + r'|(?:\S*/)?time(?:\s+(?:-[fo]\s+' + _QUOTED + r'+|-\S+))*|function\s+[\w.:-]+|(?:\S*/)?env(?:\s+(?:-[uCP]\s+\S+|-\S+))*|(?:\S*/)?nohup(?:\s+--)?|(?:\S*/)?lockf(?:\s+(?:-[ks]+|-t\s+\S+))*\s+\S+|(?:\S*/)?sandbox-exec(?:\s+(?:-p\s+' + _QUOTED + r'+|-[fnD]\s+\S+))*|(?:\S*/)?xcrun(?:\s+(?:--?(?:sdk|toolchain)\s+\S+|-\S+))*|(?:\S*/)?taskpolicy(?:\s+(?:-[cdgBp]\s+\S+|-\S+))*|repeat\s+\S+|always(?=\s+\{)|-|exec(?:\s+(?:-a\s+\S+|-\S+))*|command(?:\s+-[pP]+)*(?:\s+--)?|builtin|coproc(?:\s+[A-Za-z_]\w*(?=\s+\{))?|noglob|nocorrect|(?:\S*/)?caffeinate(?:\s+(?:-[a-z]+(?:\s+\d+)?|--))*|(?:\S*/)?arch(?:\s+(?:-arch\s+\S+|-\S+))*|(?:\S*/)?stdbuf(?:\s+-\S+)*|if|then|else|elif|do|while|until|\{|\}|!|(?:\S*/)?nice(?:\s+-n\s*[-+]?\d+|\s+--adjustment=\S+|\s+-+\d+)*|(?:\S*/)?g?timeout\s+(?:-[sk]\s+\S+\s+|-\S+\s+(?:(?=\d\S*\s+\d)\S+\s+)?)*\d\S*)\s+)*')
 
 SHELLS = {'bash', 'sh', 'zsh', 'dash', 'ksh', 'fish', 'ash', 'mksh', 'csh', 'tcsh'}
 NOTED = []   # one parse line per hook run
+WORK_BUDGET = 0.75   # CPU seconds that unreadable() may use; past it the text is "too complex to read" and the guards deny it
+_DEADLINE = [None]
+
+
+class TooComplex(Exception):
+    pass
+
+
+def budget_check():
+    d = _DEADLINE[0]
+    if d is not None and time.process_time() > d:
+        raise TooComplex()
+
+
 UNREADABLE = []   # why a text cannot be read (see unreadable): the guards deny it, with no approve word
 MAX_DEPTH = 4
 GUARD_WORDS = ('push', 'deploy', 'migrate', 'publish', 'merge', 'fly', 'prisma', 'security')
@@ -46,8 +60,11 @@ WORD_END = ' \t\n;&|<>()'   # a heredoc's end word stops at a blank or one of th
 def skip_dquote(s, i, depth=0):
     """The index after the `"` that closes a double-quoted string whose text starts at s[i], or None. A `$( )` in it has
     its own quotes."""
-    n = len(s)
+    n, steps = len(s), 0
     while i < n:
+        steps += 1
+        if not steps & 255:
+            budget_check()
         c = s[i]
         if c == '\\':
             i += 2
@@ -68,8 +85,11 @@ def match_paren(s, i, depth=0):
     n = len(s)
     if depth > 40:
         return None
-    level = 1
+    level, steps = 1, 0
     while i < n:
+        steps += 1
+        if not steps & 255:
+            budget_check()
         c = s[i]
         if c == '\\':
             i += 2
@@ -269,8 +289,9 @@ def shsplit(s):
     return out
 
 
-def has_var(s):
-    """True when the text holds a `$name`, `${`, `$1`, `$@` and the like outside single quotes (a value known only at run time)."""
+def has_var(s, subst=False):
+    """True when the text holds a `$name`, `${`, `$1`, `$@` and the like outside single quotes (a value known only at run time).
+    `subst`: a `$( )` or a backtick counts too (in or out of double quotes)."""
     i, n, sq = 0, len(s), False
     while i < n:
         c = s[i]
@@ -280,7 +301,9 @@ def has_var(s):
             i += 1
         elif c == "'":
             sq = True
-        elif c == '$' and re.match(r'[A-Za-z_{@*#?!\d-]', s[i + 1:i + 2] or ' '):
+        elif c == '$' and re.match(r'[A-Za-z_{@*#?!\d' + ('(`' if subst else '') + '-]', s[i + 1:i + 2] or ' '):
+            return True
+        elif c == '`' and subst:
             return True
         i += 1
     return False
@@ -311,11 +334,13 @@ def first_word(s):
     return s[:e] if e else ''
 
 
-def guard_piece(text):
-    """True when the text holds a guarded word (push, deploy, migrate, publish, merge, fly, prisma, security) or a piece of one."""
-    for w in re.findall(r'[a-z]{3,}', text.lower()):
-        if any(g in w or w in g for g in GUARD_WORDS):
-            return True
+def guard_piece(words):
+    """True when one of the words holds a guarded word (push, deploy, migrate, publish, merge, fly, prisma, security) or a
+    piece of one (3 letters or more). A path is no word: `tools/merge-check.py` does not count."""
+    for t in words:
+        for w in re.findall(r'[a-z]{3,}', t.lower()):
+            if any(g in w or w in g for g in GUARD_WORDS):
+                return True
     return False
 
 
@@ -492,7 +517,11 @@ def heredocs_quoted(cmd):
         ls = lss.pop()
         while pend and pend[-1][2] > len(st):   # opened in a level that has ended: not read as a heredoc
             pend.pop()
+    steps = 0
     while i < n:
+        steps += 1
+        if not steps & 255:
+            budget_check()
         c, top, nx = cmd[i], st[-1], cmd[i + 1:i + 2]
         if top == 's':
             if c == "'":
@@ -712,7 +741,10 @@ def literal_text(w):
     new line), and the word after a `<<<`. When the pipe leads into a shell, the text is commands."""
     out = [w[k + 1] for k in range(len(w) - 1) if w[k] == '<<<']
     if w and os.path.basename(w[0]) in ('echo', 'printf', 'print'):
-        for x in w[1:] + [' '.join(w[1:])]:   # each word, and all of them as echo writes them
+        args = w[1:]
+        while args and os.path.basename(w[0]) != 'printf' and re.match(r'^-[neE]+$', args[0]):   # echo -n, -e, -E
+            args = args[1:]
+        for x in args + [' '.join(args)] + [' '.join(args[1:])]:   # each word, and all of them as echo writes them (printf: after the format)
             out.append(x)
             if '\\n' in x:
                 out.append(x.replace('\\n', '\n'))
@@ -739,7 +771,7 @@ def redirects(w):
     return pos, ops
 
 
-STDIN_FILES = ('/dev/stdin', '/dev/fd/0', '-')
+STDIN_FILES = ('/dev/stdin', '/dev/fd/0', '/proc/self/fd/0', '-')
 
 
 def reads_stdin(w):
@@ -762,7 +794,7 @@ def reads_stdin(w):
     rest = pos[k:]
     if rest[:1] == ['--']:
         rest = rest[1:]
-    return s_flag or not rest or rest == ['-']
+    return s_flag or not rest or rest[0] in STDIN_FILES
 
 
 def commands(cmd, note=None, depth=0, all_bodies=False):
@@ -770,15 +802,19 @@ def commands(cmd, note=None, depth=0, all_bodies=False):
     (which open a nested command), but not inside quotes ('...', "...", $'...'). A nested command in double
     quotes ($(...) or backticks) and the text after `bash -c`, `sh -c` or `zsh -c` are split too.
     `note` is called once per run with a text when a quote is left open. The text is then unreadable (see unreadable()): the
-    guards deny it. As a net for a caller that does not ask, the text is also split with every quote, comment and
-    backslash as plain text, and those parts are added after the others (nothing is taken away).
+    guards deny it.
     `all_bodies`: the text is run by `eval` or `bash -c` and may hold what a command writes: every heredoc body in it
     and the text of every echo or printf in it is read as commands."""
     if not isinstance(cmd, str):
         return []
+    budget_check()
+    if UNREADABLE and _DEADLINE[0] is not None:   # unreadable() has its answer: no more work
+        return []
     if depth > MAX_DEPTH:   # not read: unreadable() tells the guards, which deny the command
         UNREADABLE.append('it nests deeper than %d levels' % MAX_DEPTH)
         return []
+    if ('$(' in cmd or '`' in cmd) and EXEC_SQ.search(cmd):
+        UNREADABLE.append('a ${(e)} flag, PS4= or PROMPT_COMMAND= runs the text of a $( ) again')
     cmd, bodies = heredocs_quoted(cmd) if '<<' in cmd else (cmd, [])
     n = len(cmd)
     out, seps, buf = [], [], []
@@ -789,106 +825,92 @@ def commands(cmd, note=None, depth=0, all_bodies=False):
         if seg:
             out.append(seg)
             seps.append(sep)   # '|' when a pipe follows
-    strict = None
-    for loose in (False, True):   # loose: after a quote that did not close, every quote, comment and backslash is plain text
-        out.clear()
-        seps.clear()
-        buf.clear()
-        quote, i, brace = None, 0, 0   # brace: how many `${` are open (a # in them is no comment)
-        qbt = bt = False   # bt: inside backticks; qbt: the open quote began inside backticks
-        opened, closed, piped, last_close = [], [], [], None   # groups ( ): (first segment, kind), and the closed ones
-        while i < n:
-            c = cmd[i]
-            if c not in ' \t|' and not quote:
-                last_close = None
-            if loose:
-                if c in ';|\n(`)' or (c == '&' and cmd[i - 1:i] not in ('>', '<') and cmd[i + 1:i + 2] != '>'):
-                    single = c == '|' and cmd[i + 1:i + 2] != '|' and cmd[i - 1:i] != '|'
-                    end('|' if single else ';')
-                else:
-                    buf.append(c)
-            elif quote:
-                if not qbt:   # inside a string: jump to the next character that matters
-                    m = _QUOTE_NEXT[quote].search(cmd, i)
-                    if not m:
-                        buf.append(cmd[i:])
-                        break
-                    if m.start() > i:
-                        buf.append(cmd[i:m.start()])
-                        i = m.start()
-                        c = cmd[i]
-                if c == '`' and qbt:   # the shell ends the backticks here, quote or not: read the rest as commands
-                    quote, bt = None, False
-                    end()
-                elif c == '$' and quote == '"' and cmd[i + 1:i + 2] == '(' and match_paren(cmd, i + 2):   # a $( ) in a string has its own quotes
-                    j = match_paren(cmd, i + 2)
-                    buf.append(cmd[i:j])
-                    i = j - 1
-                else:
-                    buf.append(c)
-                    if c == '\\' and quote != "'" and i + 1 < n:
-                        buf.append(cmd[i + 1])
-                        i += 1
-                    elif c == quote[-1]:
-                        quote = None
-            elif c == '\\' and i + 1 < n:
-                if cmd[i + 1] != '\n':   # a backslash-newline joins two lines: the shell drops it
-                    buf.append(c + cmd[i + 1])
-                i += 1
-            elif c == "'" or c == '"':
-                quote, qbt = c, bt
-                buf.append(c)
-            elif c == '$' and cmd[i + 1:i + 2] == "'":
-                quote, qbt = "$'", bt   # a backslash takes the next character, a quote too
-                buf.append("$'")
-                i += 1
-            elif c == '$' and cmd[i + 1:i + 2] == '{':
-                brace += 1
-                buf.append('${')
-                i += 1
-            elif c == '}' and brace:
-                brace -= 1
-                buf.append(c)
-            elif not brace and comment_at(cmd, i):   # a comment runs to the end of the line (in backticks: to the closing backtick)
-                while i + 1 < n and cmd[i + 1] != '\n' and not (bt and cmd[i + 1] == '`'):
-                    i += 1
-            elif (c in ';|\n(`)' and not (c == '|' and clobber(cmd, i))) or (c == '&' and cmd[i - 1:i] not in ('>', '<') and cmd[i + 1:i + 2] != '>'):
-                single = c == '|' and cmd[i + 1:i + 2] != '|' and cmd[i - 1:i] != '|'
-                empty = ''.join(buf).strip() in ('', '$')   # a substitution at the start of a command: its output is run
-                if c == '`':
-                    bt = not bt
-                    if bt:
-                        opened.append((len(out) + (1 if ''.join(buf).strip() else 0), 'cmdsub' if empty else 'sub'))
-                    elif opened:
-                        first, kind = opened.pop()
-                        closed.append((first, len(out) + (1 if ''.join(buf).strip() else 0), kind))
-                if c == '|' and single and not ''.join(buf).strip() and last_close:   # ( ... ) | next: the group writes into the pipe
-                    piped.append((last_close, len(out)))
-                end('|' if single else ';')
-                if c == '(':
-                    opened.append((len(out), 'cmdsub' if cmd[i - 1:i] == '$' and empty else {'<': 'proc<', '>': 'proc>', '$': 'sub'}.get(cmd[i - 1:i], 'plain')))
-                elif c == ')' and opened:
-                    first, kind = opened.pop()
-                    last_close = (first, len(out), kind)
-                    closed.append(last_close)
+    quote, i, brace = None, 0, 0   # brace: how many `${` are open (a # in them is no comment)
+    qbt = bt = False   # bt: inside backticks; qbt: the open quote began inside backticks
+    steps = 0
+    opened, closed, piped, last_close = [], [], [], None   # groups ( ): (first segment, kind), and the closed ones
+    while i < n:
+        steps += 1
+        if not steps & 255:
+            budget_check()
+        c = cmd[i]
+        if c not in ' \t|' and not quote:
+            last_close = None
+        if quote:
+            if not qbt:   # inside a string: jump to the next character that matters
+                m = _QUOTE_NEXT[quote].search(cmd, i)
+                if not m:
+                    buf.append(cmd[i:])
+                    break
+                if m.start() > i:
+                    buf.append(cmd[i:m.start()])
+                    i = m.start()
+                    c = cmd[i]
+            if c == '`' and qbt:   # the shell ends the backticks here, quote or not: read the rest as commands
+                quote, bt = None, False
+                end()
+            elif c == '$' and quote == '"' and cmd[i + 1:i + 2] == '(' and (j := match_paren(cmd, i + 2)):   # a $( ) in a string has its own quotes
+                buf.append(cmd[i:j])
+                i = j - 1
             else:
                 buf.append(c)
+                if c == '\\' and quote != "'" and i + 1 < n:
+                    buf.append(cmd[i + 1])
+                    i += 1
+                elif c == quote[-1]:
+                    quote = None
+        elif c == '\\' and i + 1 < n:
+            if cmd[i + 1] != '\n':   # a backslash-newline joins two lines: the shell drops it
+                buf.append(c + cmd[i + 1])
             i += 1
-        end()
-        if loose:   # the net: its parts come after the strict ones, whose groups and pipes stay as they were
-            s_out, s_seps, opened, closed, piped = strict
-            if s_seps:
-                s_seps[-1] = ';'
-            out[:], seps[:] = s_out + out, s_seps + seps
-            break
-        if not quote:
-            break
+        elif c == "'" or c == '"':
+            quote, qbt = c, bt
+            buf.append(c)
+        elif c == '$' and cmd[i + 1:i + 2] == "'":
+            quote, qbt = "$'", bt   # a backslash takes the next character, a quote too
+            buf.append("$'")
+            i += 1
+        elif c == '$' and cmd[i + 1:i + 2] == '{':
+            brace += 1
+            buf.append('${')
+            i += 1
+        elif c == '}' and brace:
+            brace -= 1
+            buf.append(c)
+        elif not brace and comment_at(cmd, i):   # a comment runs to the end of the line (in backticks: to the closing backtick)
+            while i + 1 < n and cmd[i + 1] != '\n' and not (bt and cmd[i + 1] == '`'):
+                i += 1
+        elif (c in ';|\n(`)' and not (c == '|' and clobber(cmd, i))) or (c == '&' and cmd[i - 1:i] not in ('>', '<') and cmd[i + 1:i + 2] != '>'):
+            single = c == '|' and cmd[i + 1:i + 2] != '|' and cmd[i - 1:i] != '|'
+            empty = ''.join(buf).strip() in ('', '$')   # a substitution at the start of a command: its output is run
+            if c == '`':
+                bt = not bt
+                if bt:
+                    opened.append((len(out) + (1 if ''.join(buf).strip() else 0), 'cmdsub' if empty else 'sub'))
+                elif opened:
+                    first, kind = opened.pop()
+                    closed.append((first, len(out) + (1 if ''.join(buf).strip() else 0), kind))
+            if c == '|' and single and not ''.join(buf).strip() and last_close:   # ( ... ) | next: the group writes into the pipe
+                piped.append((last_close, len(out)))
+            end('|' if single else ';')
+            if c == '(':
+                opened.append((len(out), 'cmdsub' if cmd[i - 1:i] == '$' and empty else {'<': 'proc<', '>': 'proc>', '$': 'sub'}.get(cmd[i - 1:i], 'plain')))
+            elif c == ')' and opened:
+                first, kind = opened.pop()
+                last_close = (first, len(out), kind)
+                closed.append(last_close)
+        else:
+            buf.append(c)
+        i += 1
+    end()
+    if quote:
         UNREADABLE.append('a quote does not close')
         if depth == 0 and not NOTED:
             NOTED.append(1)
             if note:
                 note(f'parse  unbalanced quote: {cmd[:60]!r}')
-        strict = (list(out), list(seps), opened, closed, piped)
+    if UNREADABLE and _DEADLINE[0] is not None:
+        return out
     more, every_body = [], all_bodies
     parsed = [None] * len(out)
 
@@ -952,6 +974,8 @@ def commands(cmd, note=None, depth=0, all_bodies=False):
             w = parse(first - 1)[0]
             if w and (os.path.basename(w[0]) == 'eval' or (os.path.basename(w[0]) in SHELLS and any(re.match(r'^-\w*c$', x) for x in w[1:]))):
                 feeding.update(range(first, last))
+                if any(decoder(parse(j)[0]) for j in range(first, last)):
+                    UNREADABLE.append('eval or -c of text that a decoder or a download writes')
     check_words(out, parse, links, closed, cmd, depth)
     for k in range(len(out) - 1, -1, -1):
         if any(t in feeding or consumer(t) for t in links[k]):
@@ -976,6 +1000,10 @@ def commands(cmd, note=None, depth=0, all_bodies=False):
             text = words[words.index('<<<') + 1]
             more += commands(text, note, depth + 1, '$(' in text or '`' in text)
         more += wrapped(words, note, depth)
+        if words and (os.path.basename(words[0]) == 'eval' or (os.path.basename(words[0]) in SHELLS and any(re.match(r'^-\w*c$', x) for x in words[1:]))):
+            for _, t in nested_texts(seg):   # eval "$(base64 -d ..)", bash -c "`curl ..`": what a decoder writes is run
+                if any(decoder(words_of(s2)) for s2 in commands(t, None, depth + 1)):
+                    UNREADABLE.append('eval or -c of text that a decoder or a download writes')
         m_al = re.search(r'\}\s+always\s+\{', seg)   # zsh: { try } always { cmd }
         if m_al:
             more += commands(seg[m_al.end():], note, depth + 1)
@@ -988,6 +1016,46 @@ def commands(cmd, note=None, depth=0, all_bodies=False):
                         break
                 break
     return out + more
+
+
+DECODERS = ('base64', 'xxd', 'rev', 'openssl', 'uudecode', 'gzip', 'gunzip', 'zcat', 'tr', 'sed', 'awk', 'gawk', 'curl', 'wget', 'nc', 'ncat', 'perl', 'ruby', 'node')
+
+
+def decoder(w):
+    """True when the command `w` (its words) decodes or fetches text: base64, xxd, rev, openssl, curl, python -c and the like."""
+    if not w:
+        return False
+    b = os.path.basename(w[0])
+    return b in DECODERS or bool(re.match(r'^python[\d.]*$', b))
+
+
+EXEC_SQ = re.compile(r'\$\{\([a-zA-Z@]*e|\b(?:PS4|PROMPT_COMMAND)=')   # a zsh ${(e)x} flag, PS4 and PROMPT_COMMAND: they run text a second time
+
+
+def mask_subst(x):
+    """The text with each `$( )` and each pair of backticks written as x's of the same length (so that a prefix pattern
+    does not stop at a quote inside them)."""
+    out, i, n = [], 0, len(x)
+    while i < n:
+        if x[i] == '$' and x[i + 1:i + 2] == '(':
+            j = match_paren(x, i + 2) or n
+            out.append('x' * (j - i))
+            i = j
+        elif x[i] == '`':
+            j = x.find('`', i + 1)
+            j = n if j < 0 else j + 1
+            out.append('x' * (j - i))
+            i = j
+        else:
+            out.append(x[i])
+            i += 1
+    return ''.join(out)
+
+
+def drop_prefix(x):
+    if '$(' in x or '`' in x:
+        return x[PREFIX_RE.match(mask_subst(x)).end():]
+    return PREFIX_RE.sub('', x)
 
 
 def check_words(out, parse, links, closed, cmd, depth):
@@ -1046,15 +1114,21 @@ def check_words(out, parse, links, closed, cmd, depth):
         if bad:
             UNREADABLE.append('a shell reads its commands from input that is no literal text')
     run_time = any(kind == 'cmdsub' for _, _, kind in closed)
-    for seg in out:
+    pieces = []
+    for k, seg in enumerate(out):
+        w = parse(k)[0]
+        for x in w[:1] + [y for y in w[1:] if re.fullmatch(r'[A-Za-z][\w-]*', y)]:   # the command word, and the words that are plain
+            pieces.append(os.path.basename(x) if x is w[0] else x)
         fw = first_word(strip_leading(seg))
         if not fw or re.match(r'^[\d<>&]', fw):
             continue
         base = fw.rsplit('/', 1)[-1]
         if glob_word(base) and (re.search(r'[\w.-]', base) or '/' in fw) and any(fnmatch.fnmatchcase(g, unquoted(base)) for g in GUARDED_PROGS):
             UNREADABLE.append('a command word with a glob that may match a guarded program')
-        run_time = run_time or has_var(fw)
-    if run_time and guard_piece(cmd):
+        if has_var(fw, True):
+            run_time = True
+            pieces.append(re.sub(r'\$\{?\w+\}?', ' ', fw))
+    if run_time and guard_piece(pieces):
         UNREADABLE.append('a command word built at run time, on a line with a guarded word')
 
 
@@ -1111,8 +1185,16 @@ def unreadable(cmd):
     a glob that may match a guarded program; a command word built at run time on a line that has a guarded word."""
     UNREADABLE.clear()
     noted = list(NOTED)   # this look is silent: the real parse still logs its open quote
-    commands(cmd)
-    NOTED[:] = noted
+    _DEADLINE[0] = time.process_time() + WORK_BUDGET
+    try:
+        commands(cmd)
+    except (TooComplex, RecursionError):
+        UNREADABLE.insert(0, 'it is too complex to read')
+    except Exception as e:   # a text that makes the reader fail is a text it cannot read
+        UNREADABLE.insert(0, 'the reader failed on it (%s)' % type(e).__name__)
+    finally:
+        _DEADLINE[0] = None
+        NOTED[:] = noted
     return UNREADABLE[0] if UNREADABLE else None
 
 
@@ -1170,7 +1252,7 @@ def strip_redirects(part, found=None):
 def strip_leading(part, found=None):
     s = part.strip().lstrip('(')
     while True:
-        t = PREFIX_RE.sub('', plain_word(s))
+        t = drop_prefix(plain_word(s))
         m = REDIR_RE.match(t)
         if m:
             e = word_end(t, m.end())

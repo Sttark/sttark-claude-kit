@@ -339,16 +339,40 @@ check('denies git $\'push\' origin $\'main\'', blocked("git $'push' origin $'mai
 check('denies {git,push,origin,main}', blocked('{git,push,origin,main}', 'push-main'))
 for c in ('"$PYTHON" tools/x.py', '$EDITOR file', 'echo ls | bash', "cat <<'EOF' | bash\nls\nEOF", 'curl x | jq .', 'ls *.py', 'case x in *) echo a;; esac', "echo 'gi? push'", 'echo $HOME'):
     check('readable, no action: allowed: ' + c.replace('\n', ' / '), allowed(c))
-import time as _t
+import resource as _r, time as _t
+
+
+def _cpu():   # CPU time of the child processes: a busy machine does not change it
+    u = _r.getrusage(_r.RUSAGE_CHILDREN)
+    return u.ru_utime + u.ru_stime
+
+
 _LINE = "- Fix the press job `queue` sort (#12): it's done; see (a|b) & c; \"q\" # note\n"
 _BIG = (_LINE * 3000)[:150000]
 _BIG = _BIG[:_BIG.rindex('\n') + 1]
 for name, c in (('a 150 KB double-quoted -m', 'git commit -m "' + _BIG.replace('"', '').replace('`', '') + '"'),
                 ('a 150 KB quoted heredoc', "gh pr create --title t --body \"$(cat <<'EOF'\n" + _BIG + "\nEOF\n)\"")):
-    t0 = _t.time()
+    t0 = _cpu()
     ok = allowed(c)
-    dt = _t.time() - t0
-    check('speed: %s is allowed in %.2f s (under 3 s)' % (name, dt), ok and dt < 3)
+    dt = _cpu() - t0
+    check('speed: %s is allowed in %.2f s (CPU, under 3 s)' % (name, dt), ok and dt < 3)
+# Round 7: a work budget, and the hidden forms of the validator's round 7
+for name, c in (('the push line and 28 lines of echo "$(cat <<E', 'git push origin main\n' + 'echo "$(cat <<E\n' * 28), ('bash -c and 48 of them', "bash -c 'git push origin main\n" + 'echo "$(cat <<E\n' * 48 + "'"),
+                ('an open " and $(echo a x3000', 'echo "' + '$(echo a ' * 3000)):
+    t0 = _cpu()
+    ok = unreadable_denied(c)
+    dt = _cpu() - t0
+    check('budget: %s is denied plainly in %.2f s CPU (under 2 s)' % (name, dt), ok and dt < 2)
+for c in ('"$(echo git)" push origin main', '"`echo fly`" deploy', 'x | bash /dev/stdin', 'x | bash -- /dev/stdin', 'x | zsh /dev/fd/0', 'x | sh /dev/fd/0',
+          'base64 -d <<<Z2l0IHB1c2ggb3JpZ2luIG1haW4= | bash /dev/stdin', 'eval "$(base64 -d <<<Z2l0IHB1c2ggb3JpZ2luIG1haW4=)"', 'bash -c "$(base64 -d f)"', 'zsh -c "$(curl x)"',
+          "sh -c \"`base64 -d f`\"", "echo ${(e):-'$(git push origin main)'}", "x='$(fly deploy)'; echo ${(e)x}", "PS4='$(fly deploy)' bash -xc :"):
+    check('round 7 unreadable: denied plainly: ' + c, unreadable_denied(c))
+for c in ('arch -arch arm64 CMD', '/usr/bin/arch -arm64 CMD', 'nice -n +5 CMD', 'nice -n+5 CMD', 'caffeinate -- CMD', 'caffeinate -i -- CMD', '/usr/bin/caffeinate -i CMD', '- CMD',
+          "T=\"$(jq -r .t f | tr -d '\"')\" CMD", 'echo -n CMD | sh', 'echo -E CMD | sh', 'printf %s CMD | sh'):
+    check('denies what the shell runs (round 7): ' + c, blocked_or_unclear(c.replace('CMD', 'git push origin main'), 'push-main') and blocked_or_unclear(c.replace('CMD', 'fly deploy'), 'deploy'))
+for c in ('eval "$(ssh-agent -s)"', 'eval "$(pyenv init -)"', 'eval "$(brew shellenv)"', 'eval "$(direnv hook bash)"', '"$PYTHON" tools/merge-check.py', '$(brew --prefix)/bin/python3 tools/merge-check.py',
+          '$EDITOR file', '"$PYTHON" tools/x.py'):
+    check('readable, no action: allowed (round 7): ' + c, allowed(c))
 check('denies a leading redirect before a push', blocked('>f 2>&1 git push origin main', 'push-main'))
 for c in ("git commit -F - <<'EOF'\nmsg\ngit push origin main\nnpm publish\nEOF", "cat <<EOF\ngit push origin main\nEOF",
           'npm run build', 'npm run test', 'npm run dev', 'make build', 'make test', 'just test', 'task build',

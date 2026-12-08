@@ -232,17 +232,40 @@ for c in ['nohup -- CMD', 'nice -n -5 CMD', 'lockf -k f CMD', "sandbox-exec -p '
 for c in ['"$PYTHON" tools/x.py', '$EDITOR file', 'echo ls | bash', "cat <<'EOF' | bash\nls\nEOF", 'curl x | jq .', 'ls *.py', 'case x in *) echo a;; esac']:
     run('UserPromptSubmit')
     check(f'readable, no long run: allowed: {c!r}', tool('Bash', command=c) is None)
-import time as _t
+import resource as _r, time as _t
+
+
+def _cpu():   # CPU time of the child processes: a busy machine does not change it
+    u = _r.getrusage(_r.RUSAGE_CHILDREN)
+    return u.ru_utime + u.ru_stime
+
+
 _LINE = "- Fix the press job `queue` sort (#12): it's done; see (a|b) & c; \"q\" # note\n"
 _BIG = (_LINE * 3000)[:150000]
 _BIG = _BIG[:_BIG.rindex('\n') + 1]
 for name, c in (('a 150 KB double-quoted -m', 'git commit -m "' + _BIG.replace('"', '').replace('`', '') + '"'),
                 ('a 150 KB quoted heredoc', "gh pr create --title t --body \"$(cat <<'EOF'\n" + _BIG + "\nEOF\n)\"")):
     run('UserPromptSubmit')
-    t0 = _t.time()
+    t0 = _cpu()
     o = tool('Bash', command=c)
-    dt = _t.time() - t0
-    check('speed: %s is allowed in %.2f s (under 3 s)' % (name, dt), o is None and dt < 3)
+    dt = _cpu() - t0
+    check('speed: %s is allowed in %.2f s (CPU, under 3 s)' % (name, dt), o is None and dt < 3)
+# Round 7: a work budget, and the hidden forms of the validator's round 7
+for name, c in (('the push line and 28 lines of echo "$(cat <<E', 'git push origin main\n' + 'echo "$(cat <<E\n' * 28), ('bash -c and 48 of them', "bash -c 'git push origin main\n" + 'echo "$(cat <<E\n' * 48 + "'"),
+                ('an open " and $(echo a x3000', 'echo "' + '$(echo a ' * 3000)):
+    t0 = _cpu()
+    ok = unread(c)
+    dt = _cpu() - t0
+    check('budget: %s is denied plainly in %.2f s CPU (under 2 s)' % (name, dt), ok and dt < 2)
+for c in ("bash -c \"$(base64 -d f)\"", 'eval "$(base64 -d f)"', 'x | bash /dev/stdin', 'x | zsh /dev/fd/0', "echo ${(e):-'$(npm run build)'}", "PS4='$(npm run build)' bash -xc :"):
+    check(f'round 7: unreadable or long run: denied: {c!r}', unread(c) or denied(tool('Bash', command=c), OPS))
+for c in ['arch -arch arm64 CMD', '/usr/bin/arch -arm64 CMD', 'nice -n +5 CMD', 'nice -n+5 CMD', 'caffeinate -- CMD', 'caffeinate -i -- CMD', '/usr/bin/caffeinate -i CMD', '- CMD',
+          "T=\"$(jq -r .t f | tr -d '\"')\" CMD", 'echo -n CMD | sh', 'echo -E CMD | sh', 'printf %s CMD | sh']:
+    run('UserPromptSubmit')
+    check(f'long run the shell runs is denied (round 7): {c!r}', denied(tool('Bash', command=c.replace('CMD', 'npm run build')), OPS))
+for c in ['eval "$(ssh-agent -s)"', 'eval "$(pyenv init -)"', 'eval "$(brew shellenv)"', 'eval "$(direnv hook bash)"', '"$PYTHON" tools/merge-check.py', '$(brew --prefix)/bin/python3 tools/merge-check.py']:
+    run('UserPromptSubmit')
+    check(f'readable, allowed (round 7): {c!r}', tool('Bash', command=c) is None)
 # I25: a heredoc body, a quoted string and a comment are text, not commands. A long-run word at the start of a line in
 # them is not a long run. The command around them, and a body that a shell reads, still are.
 HEREDOC_TEXT = [

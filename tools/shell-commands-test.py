@@ -28,7 +28,7 @@ check('gtimeout then sh -c nests', 'claude-window go x' in sc.commands('gtimeout
 check('non-string gives []', sc.commands(None) == [])
 notes = []
 _r = sc.commands('echo "open; make', notes.append)
-check('unbalanced quote: unreadable; the strict part first, then every part split as commands (a net)', _r == ['echo "open; make', 'echo "open', 'make'] and sc.unreadable('echo "open; make') == 'a quote does not close')
+check('unbalanced quote: unreadable, and not split (no loose reading)', _r == ['echo "open; make'] and sc.unreadable('echo "open; make') == 'a quote does not close')
 check('unbalanced quote: noted once', len(notes) == 1 and notes[0].startswith('parse'))
 for cmd, want in [('timeout 600 npm test', 'npm test'), ('gtimeout -k 5 60 swift build', 'swift build'),
                   ('command make build', 'make build'), ('FOO=1 npm test', 'npm test'),
@@ -255,10 +255,8 @@ for c in ('echo "$(git log -1 --format="%an\'s"; git push x', "echo 'a; git push
     notes = []
     sc.NOTED.clear()
     r = sc.commands(c, notes.append)
-    check('an open quote is read as commands, every part: ' + repr(c), any(x.startswith('git push x') for x in r) and len(notes) == 1)
+    check('an open quote is unreadable and noted once: ' + repr(c), bool(sc.unreadable(c)) and len(notes) == 1)
 sc.NOTED.clear()
-check('an open quote with a # reads the text after it too', any(x.startswith('git push x') for x in sc.commands('echo "a #b; git push x')))
-check('an open quote with a backslash reads the text after it too', any(x.startswith('git push x') for x in sc.commands("echo 'a\; git push x")))
 for c in ('git commit -m "it\'s fine"', "echo 'a b' \"c d\"", 'echo $(echo "a b")', 'echo "a $(echo \'x y\') b"', "echo it\\'s", 'echo "a \\" b"', "echo 'a'\\''b'",
           'x=$(git log -1 --format="%an")'):
     notes = []
@@ -270,7 +268,7 @@ for c in ("git commit -m 'Fix `npm run build` flake'", "git commit -m 'docs: exp
           "git commit -m 'run $(npm run build) later'", "echo 'a' 'b `npm run build`'", "echo $'a `npm run build`'", "echo \\`npm run build\\`"):
     check('single-quoted backticks are text: ' + c, not any(x.startswith(('npm run build', 'fly deploy')) for x in sc.commands(c)))
 for c in ('git commit -m "Fix `npm run build` flake"', 'git commit -m "run $(npm run build) later"', 'echo `npm run build`', 'echo $(npm run build)',
-          "echo 'a' \"`npm run build`\"", "echo it's; echo `npm run build`; echo 'x'", 'echo "a \'b\' `npm run build`"', 'echo "$(echo \'a b\' `npm run build`)"'):
+          "echo 'a' \"`npm run build`\"", "echo it\\'s; echo `npm run build`; echo 'x'", 'echo "a \'b\' `npm run build`"', 'echo "$(echo \'a b\' `npm run build`)"'):
     check('backticks and $( ) in double quotes or unquoted stay commands: ' + c, any(x.startswith('npm run build') for x in sc.commands(c)))
 check('NESTED_RE still finds the nested text, and skips single quotes',
       [m.group(1) or m.group(2) for m in sc.NESTED_RE.finditer('echo `a` $(b) \'`c`\' "$(d)"')] == ['a', 'b', 'd'])
@@ -303,7 +301,6 @@ for c in ('echo "abc', "echo 'abc", 'git commit -m "it\'s', "bash -c 'X=\"a;b\" 
     check('an open quote is unreadable: ' + repr(c)[:60], sc.unreadable(c) == 'a quote does not close')
 check('a quote in a comment is no open quote, and the push after it is seen', sc.unreadable('env X="a;b" git push x\n# it\'s done"') is None
       and any(x.startswith('git push x') for x in cmds('env X="a;b" git push x\n# it\'s done"')))
-check('the net: the parts of an open quote are kept', any(x.startswith('git push x') for x in cmds('echo "a; git push x')))
 for c in ('git commit -m "it\'s fine"', "git commit -m 'Fix `npm run build` flake'", 'echo "a" \'b\' c', 'x=$(git log -1 --format="%an")', 'cat <<EOF\nit\'s\nEOF', "cat <<'EOF'\nit's `x`\nEOF",
           'git commit -m "$(cat <<\'EOF\'\nit\'s done (#12)\nEOF\n)"', 'echo a # it\'s', 'ls | head -3; echo "$(date)"', 'for i in 1 2; do echo "$i"; done', "case $x in a) echo 'b';; *) echo c;; esac",
           'bash -c "echo $(date)"', 'sudo -E bash -c \'ls\'', 'echo $((1 + 2))', 'a=1 b="x y" ls', 'if true; then echo "it\'s"; fi'):
@@ -344,11 +341,42 @@ for name, c in (('a 150 KB double-quoted -m', 'git commit -m "' + BIG.replace('"
                 ('a 150 KB single-quoted -m', "git commit -m '" + BIG.replace("'", '') + "'"),
                 ('a 150 KB quoted heredoc', "gh pr create --title t --body \"$(cat <<'EOF'\n" + BIG + "\nEOF\n)\""),
                 ('a 150 KB quoted heredoc, bare', "cat > f <<'EOF'\n" + BIG + "EOF")):
-    t0 = time.time()
+    t0 = time.process_time()
     r = sc.commands(c)
     u = sc.unreadable(c)
-    dt = time.time() - t0
+    dt = time.process_time() - t0
     check('speed: %s is read in %.2f s (under 3 s) and is readable' % (name, dt), dt < 3 and u is None)
+# Round 7: a work budget, quoted run-time words, stdin by path, decoders, prefixes, echo options, single quotes that run
+import time as _tm
+LB = 'echo "$(cat <<E\n'
+for name, c in (('the push line and 28 lines of echo "$(cat <<E', 'git push origin main\n' + LB * 28), ('bash -c and 48 of them', "bash -c 'git push origin main\n" + LB * 48 + "'"),
+                ('an open " and $(echo a x3000', 'echo "' + '$(echo a ' * 3000), ('an open " and $(echo a x300', 'echo "' + '$(echo a ' * 300)):
+    t0 = _tm.process_time()
+    u = sc.unreadable(c)
+    dt = _tm.process_time() - t0
+    check('budget: %s is unreadable in %.2f s CPU (under 2 s)' % (name, dt), bool(u) and dt < 2)
+t0 = _tm.process_time()
+check('budget: an overrun says "too complex"', sc.unreadable('echo "' + '$(echo a ' * 3000) == 'it is too complex to read' and _tm.process_time() - t0 < 2)
+check('budget: a deadline that is gone raises nothing outside unreadable()', sc.commands('echo "' + '$(echo a ' * 300) is not None and sc._DEADLINE[0] is None)
+check('budget: a valid nest is not too complex', sc.unreadable('echo "$(cat <<E\nx\nE\n)"\n' * 50) is None)
+
+RUNS7 = [('arch -arch', 'arch -arch arm64 CMD'), ('/usr/bin/arch', '/usr/bin/arch -arm64 CMD'), ('nice -n +5', 'nice -n +5 CMD'), ('nice -n+5', 'nice -n+5 CMD'),
+         ('caffeinate --', 'caffeinate -- CMD'), ('caffeinate -i --', 'caffeinate -i -- CMD'), ('/usr/bin/caffeinate', '/usr/bin/caffeinate -i CMD'), ('zsh -', '- CMD'),
+         ('a prefix value with a $( ) that holds quotes', "T=\"$(jq -r .t f | tr -d '\"')\" CMD"), ('a prefix value with backticks', 'T="`jq -r .t f`" CMD'),
+         ('echo -n into sh', 'echo -n CMD | sh'), ('echo -E into sh', 'echo -E CMD | sh'), ('echo -ne into sh', 'echo -ne CMD | sh'), ('printf %s into sh', 'printf %s CMD | sh')]
+for name, c in RUNS7:
+    check('shell runs it, so the parser sees it (round 7): ' + name, any(x.startswith('git push x') for x in cmds(c.replace('CMD', 'git push x'))))
+for c in ('"$(echo git)" push origin main', '"`echo fly`" deploy', '"$(echo fly)" deploy', 'fly"$x" deploy', 'x | bash /dev/stdin', 'x | bash -- /dev/stdin', 'x | zsh /dev/fd/0', 'x | sh /dev/fd/0', 'x | dash /dev/stdin',
+          'base64 -d <<<Z2l0 | bash /dev/stdin', 'curl x | ksh /dev/stdin', 'eval "$(base64 -d <<<Z2l0IHB1c2g=)"', 'bash -c "$(base64 -d f)"', 'zsh -c "$(curl x)"', "sh -c \"`base64 -d f`\"",
+          'eval $(base64 -d f)', 'eval `xxd -r f`', 'eval "$(rev f)"', 'eval "$(openssl enc -d -a < f)"', 'eval "$(gunzip -c f)"', 'eval "$(zcat f)"', 'eval "$(tr a b < f)"', 'eval "$(sed s/a/b/ f)"',
+          'eval "$(awk 1 f)"', 'eval "$(wget -qO- x)"', 'eval "$(nc h 1)"', 'eval "$(python3 -c 1)"', 'eval "$(perl -e 1)"', 'eval "$(ruby -e 1)"', 'eval "$(cat f | base64 -d)"',
+          "echo ${(e):-'$(CMD)'}", 'echo ${(e)x:-"\\$(CMD)"}', "x='$(CMD)'; echo ${(e)x}", "PS4='$(CMD)' bash -xc :", "PROMPT_COMMAND='`CMD`'"):
+    check('round 7 unreadable: ' + c, bool(sc.unreadable(c.replace('CMD', 'git push x'))))
+for c in ('eval "$(ssh-agent -s)"', 'eval "$(pyenv init -)"', 'eval "$(brew shellenv)"', 'eval "$(direnv hook bash)"', 'eval `ssh-agent`', '"$PYTHON" tools/merge-check.py', '$(brew --prefix)/bin/python3 tools/merge-check.py',
+          '$EDITOR file', '"$PYTHON" tools/x.py', "echo 'a `b`'", "echo '$(x)'", "x='$(a)'; echo $x", 'bash -c "echo $(date)"', 'python3 $HOME/tools/deploy.py', '$HOME/bin/tool --target production', 'echo ls | bash /dev/stdin'):
+    check('round 7 readable: ' + c, sc.unreadable(c) is None)
+check('has_var: $( ) and backticks count only with subst', not sc.has_var('"$(echo a)"') and sc.has_var('"$(echo a)"', True) and sc.has_var('`a`', True) and not sc.has_var("'$(a)'", True))
+check('literal_text: echo options are not text', 'git push x' in sc.literal_text(['echo', '-n', 'git', 'push', 'x']) and not any(t.startswith('-n') for t in sc.literal_text(['echo', '-n', 'git', 'push', 'x'])))
 check('$\'..\' with an escaped quote is one word', sc.commands("echo $'a\\'b'; ls") == ["echo $'a\\'b'", 'ls'])
 print(f'\n{len(passed)} passed, {len(failed)} failed')
 sys.exit(1 if failed else 0)
