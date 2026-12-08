@@ -1822,7 +1822,15 @@ def scan_step(step, aliases, scan, depth, seen, deep=False):
         words = raw_words(SC.strip_prefix(shlex.join(words))) or words
         prog = os.path.basename(words[0])
     deep = deep or words != step.words   # a command that a wrapper (xargs, find -exec) runs: shell_commands.py did not read inside it
-    if '$' in prog or '`' in prog:   # a variable the line did not set, or a substitution, is the name of the command
+    if prog == 'eval' and any('$(' in w or '`' in w for w in words[1:]):   # eval runs the output of a substitution (a known setup line was cut out first)
+        scan.cannot('a $( ) or backtick substitution where the name of the command should be',
+                    'write the program name out (for example `python3 -m pytest`), or set the variable to its value in the same '
+                    'command line (`PYTHON=python3; $PYTHON -m pytest`)')
+        return
+    if ('$' in prog or '`' in prog) and (deep or SC.guard_piece([prog] + [w for w in words[1:] if re.fullmatch(r'[A-Za-z][\w-]*', w)])):
+        # a variable the line did not set, or a substitution, is the name of the command. SC.unreadable() has already denied that
+        # on a line with a guarded word; a run-time name that stands alone at the top (`"$PYTHON" tools/x.py`, `$EDITOR file`)
+        # is let through. What a wrapper runs (xargs $x, find -exec) is not: that text is unknown.
         what = ('a $( ) or backtick substitution where the name of the command should be' if words[0] in ('$', '`')
                 or words[0].startswith(('$(', '`')) else 'a command name that is a variable (%s)' % words[0][:30])
         scan.cannot(what, 'write the program name out (for example `python3 -m pytest`), or set the variable to its value in the same '
@@ -2991,7 +2999,7 @@ def on_tool(data):
     if why:   # fail closed, before any other check: what the guard cannot read it cannot judge
         log(f'deny   {sid[:8]} Bash cannot read: {why}')
         return print(json.dumps({'hookSpecificOutput': {'hookEventName': 'PreToolUse', 'permissionDecision': 'deny',
-            'permissionDecisionReason': 'Production guard: cannot read this command (%s). Write it in simple steps.' % why}}))
+            'permissionDecisionReason': 'Production guard: the guard cannot read this command (%s). Write it in plain, simple steps.' % why}}))
     agent, atype = data.get('agent_id'), data.get('agent_type') or ''
     why = (data.get('tool_input') or {}).get('command') if tool == 'Bash' else tool
     why = why if isinstance(why, str) else tool

