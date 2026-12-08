@@ -15,7 +15,7 @@
 - other prompts: a timer left set with no work gets a reminder; with work, or with no timer, nothing;
 - the log lines the Events page reads; bad input never fails; install-hooks.py adds the two entries and takes them out.
 Run from the repo root: /usr/bin/python3 tools/checkin-timer-test.py"""
-import contextlib, importlib.util, io, json, os, subprocess, sys, tempfile, time
+import contextlib, importlib.util, io, json, os, shutil, subprocess, sys, tempfile, time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 HOOKS = os.path.join(ROOT, 'Resources', 'hooks')
@@ -85,16 +85,18 @@ STATE = {'sessions': {'cse_01PressColorTest01': {'transcript': TP[SID], 'title':
                       'cse_01LabelStockTest2': {'transcript': TP[SID2], 'title': 'Label stock'}}}
 
 
-def agent_record(sid, aid, what, finished=False, last='npm test'):
+def agent_record(sid, aid, what, finished=False, last='npm test', age=0):
     sub = os.path.join(PROJ, sid, 'subagents')
     os.makedirs(sub, exist_ok=True)
     with open(os.path.join(sub, 'agent-%s.meta.json' % aid), 'w') as f:
         json.dump({'description': what, 'finished': finished}, f)
     with open(os.path.join(sub, 'agent-%s.jsonl' % aid), 'w') as f:
-        f.write(json.dumps({'type': 'assistant', 'timestamp': time.strftime('%Y-%m-%dT%H:%M:%S.000Z', time.gmtime()),
+        f.write(json.dumps({'type': 'assistant', 'timestamp': time.strftime('%Y-%m-%dT%H:%M:%S.000Z', time.gmtime(time.time() - age)),
                             'entrypoint': 'sdk-cli', 'message': {'content': [
                                 {'type': 'tool_use', 'id': 'toolu_1', 'name': 'Bash',
                                  'input': {'command': last, 'description': 'Run the tests'}}]}}) + '\n')
+    if age:
+        os.utime(os.path.join(sub, 'agent-%s.jsonl' % aid), (time.time() - age, time.time() - age))
 
 
 def agent_start(sid, what='Build the color page', bg=None, aid=None, status='async_launched'):
@@ -245,8 +247,78 @@ ctx, _ = run(prompt(SID, T.PROMPT), copy1.pid)
 check('an agent that went quiet with no notice: the note to delete is only if none still runs, with the reply rules: %r' % ctx[:240],
       '1 agent went quiet' in ctx and 'If none of your agents or background commands still runs' in ctx
       and 'CronDelete with id "3f9a2c1d"' in ctx and T.REPLY in ctx)
+check('an agent quiet for 20 minutes: the note says a quiet agent past 30 minutes is stale and is stopped with TaskStop',
+      'An agent quiet for 30 minutes is stale: stop it with TaskStop' in ctx and 'Past that now' not in ctx)
+# a stale agent: 31 minutes with no write and no notice. Not running(), not 'quiet': it is in 'stale'
+os.utime(q, (time.time() - 1860, time.time() - 1860))
+w = T.running(TP[SID], time.time())
+check('running(): an agent quiet for 31 minutes is in stale, not in agents or quiet: %r' % (w,),
+      w['agents'] == [] and w['quiet'] == 0 and [a['id'] for a in w['stale']] == ['c3d4e5f6a7b8c9d0e']
+      and w['stale'][0]['what'] == 'Order the die' and 1860 <= w['stale'][0]['quiet'] < 1900)
+w = T.running(TP[SID], time.time() - 360)   # 25 minutes after its last write (written 31 minutes ago): only quiet, not yet stale
+check('running(): the same agent 25 minutes after its last write is only quiet', w['quiet'] == 1 and w['stale'] == [])
+ctx, _ = run(prompt(SID, T.PROMPT), copy1.pid)
+check('a check-in with a stale agent: the 15 minute note stays, it names the agent past 30 minutes and says it is named at the next stop: %r' % ctx[:500],
+      '1 agent went quiet for 15 minutes' in ctx and 'If none of your agents or background commands still runs' in ctx
+      and 'An agent quiet for 30 minutes is stale: stop it with TaskStop' in ctx
+      and 'Past that now: "Order the die" (c3d4e5f6a7b8c9d0e). The Kit names them again when your turn ends.' in ctx)
+os.environ['STTARK_STALE_AGENT_MIN'] = '45'   # the variable in the hook's environment (run() copies os.environ)
+ctx, _ = run(prompt(SID, T.PROMPT), copy1.pid)
+check('STTARK_STALE_AGENT_MIN changes the limit: 45 minutes, the agent is only quiet', 'Past that now' not in ctx
+      and 'An agent quiet for 45 minutes is stale' in ctx)
+os.environ.pop('STTARK_STALE_AGENT_MIN')
+agent_record(SID, 'f6a7b8c9d0e1f2a3b', 'Check the labels')
+with open(os.path.join(PROJ, SID + '.jsonl'), 'a') as f:   # a notice that the agent ended, in the session's record
+    f.write(json.dumps({'type': 'queue-operation', 'timestamp': time.strftime('%Y-%m-%dT%H:%M:%S.000Z', time.gmtime()),
+                        'content': '<task-notification>\n<task-id>c3d4e5f6a7b8c9d0e</task-id>\n<status>killed</status>\n</task-notification>'}) + '\n')
+w = T.running(TP[SID], time.time())
+check('running(): a stale agent with a notice that it ended is not stale and not quiet; a fresh agent is at work',
+      w['stale'] == [] and w['quiet'] == 0 and [a['id'] for a in w['agents']] == ['f6a7b8c9d0e1f2a3b'])
+# the notice is older than the last 4 MB of a long session's record: the whole record is searched for it
+agent_record(SID2, 'd4e5f6a7b8c9d0e1f', 'Check the die drawings', age=2400)
+with open(TP[SID2], 'a') as f:
+    f.write(json.dumps({'type': 'queue-operation', 'timestamp': time.strftime('%Y-%m-%dT%H:%M:%S.000Z', time.gmtime()),
+                        'content': '<task-notification>\n<task-id>d4e5f6a7b8c9d0e1f</task-id>\n<status>killed</status>\n</task-notification>'}) + '\n')
+    for _ in range(5000):
+        f.write(json.dumps({'type': 'assistant', 'timestamp': '2026-01-05T15:20:00.000Z', 'message': {'content': [{'type': 'text', 'text': 'x' * 1000}]}}) + '\n')
+w = T.running(TP[SID2], time.time())
+check('running(): an agent whose end notice is before the last 4 MB of the record is not quiet and not stale; stale_agents() agrees',
+      os.path.getsize(TP[SID2]) > 4 * 1024 * 1024 and w['quiet'] == 0 and w['stale'] == []
+      and T.stale_agents(TP[SID2], time.time()) == [])
+agent_record(SID2, 'e5f6a7b8c9d0e1f2a', 'Order the die samples', age=2400)
+check('stale_agents(): the agent with no notice in the whole record is stale, with the TaskStop ID and the seconds',
+      [(a['id'], a['what'], 2390 < a['quiet'] < 2500) for a in T.stale_agents(TP[SID2], time.time())] == [('e5f6a7b8c9d0e1f2a', 'Order the die samples', True)])
+
+
+def notice(sid, aid, secs_ago, status='killed'):
+    with open(TP[sid], 'a') as f:
+        f.write(json.dumps({'type': 'queue-operation', 'timestamp': time.strftime('%Y-%m-%dT%H:%M:%S.000Z', time.gmtime(time.time() - secs_ago)),
+                            'content': '<task-notification>\n<task-id>%s</task-id>\n<status>%s</status>\n</task-notification>' % (aid, status)},
+                           separators=(',', ':')) + '\n')   # as Claude Code writes a record: Kit reads the time from "timestamp":"..."
+
+
+# an agent that a SendMessage continued after its notice did not end (running_agents() counts it so); a notice after its last write ended it
+agent_record(SID2, 'g7a8b9c0d1e2f3a4b', 'Check the labels', age=2400)    # its last write: 40 minutes ago
+notice(SID2, 'g7a8b9c0d1e2f3a4b', 3000)                                   # the notice: 50 minutes ago, 10 minutes before that write
+agent_record(SID2, 'h8b9c0d1e2f3a4b5c', 'Print the rolls', age=2400)
+notice(SID2, 'h8b9c0d1e2f3a4b5c', 2000)                                   # the notice: 33 minutes ago, after its last write
+ids = sorted(a['id'] for a in T.stale_agents(TP[SID2], time.time()))
+check('a notice before the last write (the agent was continued) does not end the agent; a notice after it does; the file was already read up to its end (only the new bytes are read): %r' % ids,
+      ids == ['e5f6a7b8c9d0e1f2a', 'g7a8b9c0d1e2f3a4b'])
+w = T.running(TP[SID2], time.time())
+check('running() agrees: the continued agent is stale, the one with the later notice is not there', sorted(a['id'] for a in w['stale']) == ['e5f6a7b8c9d0e1f2a', 'g7a8b9c0d1e2f3a4b'] and w['quiet'] == 0)
+idx = json.load(open(os.path.join(KIT, 'ended-tasks.json')))[TP[SID2]]
+check('ended-tasks.json holds what was read: the end of the last whole line, and the agents that ended',
+      idx['size'] == os.path.getsize(TP[SID2]) and 'd4e5f6a7b8c9d0e1f' in idx['ended'] and 'h8b9c0d1e2f3a4b5c' in idx['ended'])
+shutil.rmtree(os.path.join(PROJ, SID2))
+with open(TP[SID2], 'w') as f:
+    f.write(json.dumps({'type': 'user', 'timestamp': '2026-01-05T15:00:00.000Z', 'message': {'content': 'Build it'}}) + '\n')
 os.remove(q)
 os.remove(q[:-len('.jsonl')] + '.meta.json')
+os.remove(os.path.join(PROJ, SID, 'subagents', 'agent-f6a7b8c9d0e1f2a3b.jsonl'))
+os.remove(os.path.join(PROJ, SID, 'subagents', 'agent-f6a7b8c9d0e1f2a3b.meta.json'))
+with open(TP[SID], 'w') as f:
+    f.write(json.dumps({'type': 'user', 'timestamp': '2026-01-05T15:00:00.000Z', 'message': {'content': 'Build it'}}) + '\n')
 agent_record(SID, 'b2c3d4e5f6a7b8c9d', 'Check the links')
 ctx, _ = run(prompt(SID, T.PROMPT), copy1.pid, off)
 check('a check-in with the switch off: the session is told to delete the timer',

@@ -42,16 +42,22 @@ the Events page shows.
 The switch: "checkins_chat" in the state file, false when the person turns Check-ins in the session off in Settings
 > Sessions. Off, the hook asks for no timer, and a timer that is still set gets a note to delete it.
 
+Stale agents: an agent of the session with no write to its record for STALE_AGENT_MIN minutes (30), not finished, with
+no notice that it ended, and no background task of its own that runs, is stale (stale_agents(), running()['stale']).
+It is not counted as running. open-items.py's Stop hook names each one once, and the session stops it with TaskStop; a
+check-in says that an agent quiet for that long is stale. A hook cannot stop an agent, only the session can.
+
 No hook here makes a model call. A test points STTARK_KIT_DIR, STTARK_KIT_LOG and STTARK_CLAUDE_DIR at copies
 (tools/checkin-timer-test.py); STTARK_TIMER_CRON gives the cron in place of every 15 minutes (a live test: "* * * * *").
 """
-import fcntl, importlib.util, json, os, re, subprocess, sys, time
+import fcntl, importlib.util, json, mmap, os, re, subprocess, sys, time
 
 HERE = os.path.dirname(os.path.realpath(__file__))
 KIT = os.environ.get('STTARK_KIT_DIR') or os.path.expanduser('~/Library/Application Support/SttarkClaudeKit')
 STATE = os.path.join(KIT, 'state.json')
 FILE = os.path.join(KIT, 'checkin-timers.json')
 CHECKINS = os.path.join(KIT, 'checkins.json')
+INDEX = os.path.join(KIT, 'ended-tasks.json')   # what each session's record already told about ended tasks (Index)
 LOG = os.environ.get('STTARK_KIT_LOG') or os.path.expanduser('~/Library/Logs/sttark-claude-kit.log')
 CLAUDE_DIR = os.environ.get('STTARK_CLAUDE_DIR') or os.path.expanduser('~/.claude')
 
@@ -64,6 +70,13 @@ NOTE_FRESH = 1200      # seconds the Kit's own progress note on the work counts 
 AGENT_TOOLS = ('Agent', 'Task')
 LIST_MAX = 6           # pieces of work named at most in the context
 STUCK = 20 * 60        # seconds an agent may run with no file changed in its folder before the check-in names it
+# Minutes with no write to its record, and no notice that it ended, after which a background agent is stale. A
+# foreground Bash call lasts 10 minutes at most, so 30 minutes with no write means stuck or dead. A test sets
+# STTARK_STALE_AGENT_MIN to change it.
+try:
+    STALE_AGENT_MIN = max(0.05, float(os.environ.get('STTARK_STALE_AGENT_MIN') or 30))
+except ValueError:
+    STALE_AGENT_MIN = 30.0
 
 PROMPT = (MARK + ' Tell me in one or two lines how your work in the background goes. Use no tool but CronDelete, and '
           'start no new work. When none of it still runs, delete this timer with CronDelete.')  # short: the person sees it each time
@@ -318,35 +331,235 @@ def running(tp, now):
     """What runs in the session now, as the Kit counts it (effort-hook.py running_work()): its agents and its
     background commands. A Monitor only watches, and tells the session itself. 'quiet': the agents the count leaves
     out though Claude Code never marked them finished and no notice says they ended (quiet for 15 minutes with no
-    background task of their own: dead, or in a long command), so the Kit is not sure that nothing runs."""
-    e = load('effort-hook')
+    background task of their own: dead, or in a long command), so the Kit is not sure that nothing runs. 'stale': of
+    those, the agents with no write for STALE_AGENT_MIN minutes. A stale agent is not in 'quiet' and does not count as
+    running, so work that only a stale agent holds shows as work that nothing runs (open-items.py, W24)."""
+    e = effort()
     w = e.running_work(tp, now)
-    out = {'agents': w.get('agents') or [], 'commands': w.get('commands') or [], 'quiet': 0}
+    out = {'agents': w.get('agents') or [], 'commands': w.get('commands') or [], 'quiet': 0, 'stale': []}
+    counted = {a.get('id') for a in out['agents']}
+    idx = Index(tp)
+    cands = {}
+    for aid, meta, rec in agent_metas(tp):
+        if aid in counted:
+            continue
+        m = idx.open_agent(aid, meta)
+        if m is not None:
+            cands[aid] = (m, rec)
+    ended = idx.ended_agents({a: c[1] for a, c in cands.items()}) if cands else set()
+    for aid, (m, rec) in cands.items():
+        if aid in ended:
+            continue
+        q = quiet_for(rec, now)
+        if q >= STALE_AGENT_MIN * 60:
+            out['stale'].append({'id': aid, 'what': m.get('description') or '', 'quiet': q})
+        else:
+            out['quiet'] += 1
+    idx.save()
+    out['stale'].sort(key=lambda a: -a['quiet'])
+    return out
+
+
+def agent_metas(tp):
+    """[(agent id, its meta.json path, its record's path)] for the agents of the session's record `tp`."""
     sub = os.path.join(tp[:-len('.jsonl')], 'subagents') if tp.endswith('.jsonl') else ''
     try:
-        metas = [n for n in os.listdir(sub) if n.endswith('.meta.json')] if sub else []
+        names = [n for n in os.listdir(sub) if n.endswith('.meta.json')] if sub else []
     except OSError:
-        metas = []
-    counted = {a.get('id') for a in out['agents']}
-    ended = None
-    for n in metas:
-        aid = n[len('agent-'):-len('.meta.json')] if n.startswith('agent-') else n[:-len('.meta.json')]
-        m = read_json(os.path.join(sub, n))
-        if aid in counted or m.get('finished') or m.get('requestShape') == 'foreground':
+        names = []
+    return [((n[len('agent-'):-len('.meta.json')] if n.startswith('agent-') else n[:-len('.meta.json')]),
+             os.path.join(sub, n), os.path.join(sub, n[:-len('.meta.json')] + '.jsonl')) for n in names]
+
+
+def quiet_for(record, now):
+    """Seconds since the agent's record was written (its file's time, as running_agents() reads it); 0 when it cannot
+    be read."""
+    try:
+        return max(0.0, now - os.stat(record).st_mtime)
+    except OSError:
+        return 0.0
+
+
+_EFFORT = []
+
+
+def effort():
+    """effort-hook.py, loaded once in a run."""
+    if not _EFFORT:
+        _EFFORT.append(load('effort-hook'))
+    return _EFFORT[0]
+
+
+class Index(object):
+    """What is already known of a session's record (ended-tasks.json in the Kit's folder, for each record):
+    'ended' {the id of an agent or task that a <task-notification> with a status, or a TaskStop call, says ended: when}
+    from the whole record, found in one pass and then only in the bytes written since ('size', the end of the last whole
+    line read; 'head', the record's first bytes, to see that it is the same file); 'done' {agents that are marked
+    finished or are foreground: the time of their meta.json then}. A long session writes records of 100 MB, and the end notice of an
+    agent can be anywhere in it, so each Stop reads only what is new. The file is written when something changed."""
+    HEAD = 256
+    KEEP = 8 * 86400
+
+    def __init__(self, tp):
+        self.tp = tp
+        self.all = read_json(INDEX)
+        e = self.all.get(tp)
+        self.e = e if isinstance(e, dict) else {}
+        self.e.setdefault('ended', {})
+        done = self.e.get('done')
+        self.done = done if isinstance(done, dict) else {}   # {agent id: the time of its meta.json}
+        self.dirty = False
+
+    def is_done(self, aid, meta):
+        """True when the agent was marked finished or foreground when its meta.json was last written (known from before)."""
+        try:
+            return self.done.get(aid) == os.stat(meta).st_mtime
+        except OSError:
+            return False
+
+    def open_agent(self, aid, meta):
+        """The agent's meta.json as a dict when it can still be at work; None when it is finished or foreground."""
+        if self.is_done(aid, meta):
+            return None
+        m = read_json(meta)
+        if m.get('finished') or m.get('requestShape') == 'foreground':
+            try:
+                self.done[aid] = os.stat(meta).st_mtime
+                self.dirty = True
+            except OSError:
+                pass
+            return None
+        return m
+
+    def head(self):
+        try:
+            with open(self.tp, 'rb') as f:
+                return f.read(self.HEAD).decode('latin-1')
+        except OSError:
+            return ''
+
+    def scan(self):
+        """Read the whole lines of the record that were written since the last read, for the notices that tasks ended."""
+        try:
+            size = os.path.getsize(self.tp)
+        except OSError:
+            return
+        head = self.head()
+        if self.e.get('head') != head or self.e.get('size', 0) > size:   # another file, or one that was written again
+            self.e.update(ended={}, size=0, head=head)
+            self.dirty = True
+        start = self.e.get('size', 0)
+        if size <= start:
+            return
+        e = effort()
+        try:
+            with open(self.tp, 'rb') as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as mm:
+                end = mm.rfind(b'\n', start, size) + 1
+                if end <= start:
+                    return
+                lines = set()
+                for pat in (b'<status>', b'"TaskStop"'):   # the only lines that ended_tasks() reads
+                    pos = mm.find(pat, start, end)
+                    while pos >= 0:
+                        a = max(mm.rfind(b'\n', start, pos) + 1, start)
+                        b = mm.find(b'\n', pos, end)
+                        lines.add((a, b))
+                        pos = mm.find(pat, b, end)
+                for a, b in sorted(lines):
+                    for k, t in e.ended_tasks(self.tp, data=mm[a:b]).items():
+                        self.e['ended'][k] = max(self.e['ended'].get(k, 0), t)
+                self.e['size'] = end
+                self.dirty = True
+        except (OSError, ValueError):
+            pass
+
+    def ended_agents(self, recs):
+        """The agents among `recs` ({agent id: its record's path}) that the session's record says ended, anywhere in it.
+        One that wrote again more than 5 seconds after its notice (a SendMessage continued it) did not end, as
+        running_agents() counts it."""
+        self.scan()
+        found = set()
+        e = effort()
+        for aid, rec in recs.items():
+            t = self.e['ended'].get(aid)
+            if t is None:
+                continue
+            if not t:   # the notice has no time that can be read: it counts as an end
+                found.add(aid)
+                continue
+            try:
+                mtime = os.stat(rec).st_mtime
+            except OSError:
+                found.add(aid)
+                continue
+            if mtime <= t + 5 or e.last_time(rec, mtime) <= t + 5:
+                found.add(aid)
+        return found
+
+    def save(self):
+        if not self.dirty:
+            return
+        now = time.time()
+        self.e['done'] = self.done
+        self.e['used'] = now
+        self.all[self.tp] = self.e
+        self.all = {p: v for p, v in self.all.items() if isinstance(v, dict) and now - v.get('used', 0) < self.KEEP
+                    and os.path.exists(p)}
+        try:
+            os.makedirs(KIT, exist_ok=True)
+            tmp = '%s.%d.tmp' % (INDEX, os.getpid())
+            with open(tmp, 'w') as f:
+                json.dump(self.all, f)
+            os.replace(tmp, INDEX)
+        except OSError:
+            pass
+
+
+def stale_agents(tp, now, skip=()):
+    """The background agents of the session's record `tp` that are stale: not marked finished, not foreground, no write
+    to the record for STALE_AGENT_MIN minutes, no notice (<task-notification> or TaskStop) that it ended, and no
+    background task of its own that still runs (it waits on that). The cheap check for the Stop hook: it reads a
+    record's time first, and runs nothing more (no lsof, no read of the session's record) when no agent is that quiet.
+    `skip`: agent ids to leave out first (the Stop hook has named them), so they cost no more than their time.
+    [{'id' (as TaskStop takes it), 'what', 'quiet' (seconds)}], the quietest first."""
+    idx = Index(tp)
+    cands = {}
+    for aid, meta, rec in agent_metas(tp):
+        if aid in skip or idx.is_done(aid, meta):
             continue
-        if ended is None:
-            ended = e.ended_tasks(tp)
-        if aid not in ended:
-            out['quiet'] += 1
-    return out
+        q = quiet_for(rec, now)
+        if q < STALE_AGENT_MIN * 60:
+            continue
+        m = idx.open_agent(aid, meta)
+        if m is not None:
+            cands[aid] = (m, rec, q)
+    try:
+        if not cands:
+            return []
+        ended = idx.ended_agents({a: c[1] for a, c in cands.items()})
+        cands = {a: c for a, c in cands.items() if a not in ended}
+        if not cands:
+            return []
+        tasks = effort().open_tasks().get(os.path.basename(tp)[:-len('.jsonl')], set())
+        out = []
+        for aid, (m, rec, q) in cands.items():
+            try:
+                text = open(rec, 'rb').read() if tasks else b''
+            except OSError:
+                text = b''
+            if not any(('"backgroundTaskId":"%s"' % t).encode() in text for t in tasks):
+                out.append({'id': aid, 'what': m.get('description') or '', 'quiet': q})
+        return sorted(out, key=lambda a: -a['quiet'])
+    finally:
+        idx.save()
 
 
 def unsure(work):
     """How firm the note to delete the timer is: the records say every agent ended, or some went quiet."""
-    if work['quiet']:
+    n = work['quiet'] + len(work['stale'])
+    if n:
         return ('%d agent%s went quiet for 15 minutes, with no notice that %s ended. If none of your agents or '
-                'background commands still runs,' % (work['quiet'], '' if work['quiet'] == 1 else 's',
-                                                     'it' if work['quiet'] == 1 else 'they'))
+                'background commands still runs,' % (n, '' if n == 1 else 's', 'it' if n == 1 else 'they'))
     return 'Each agent and background command you started has ended, so'
 
 
@@ -372,6 +585,20 @@ def changes(cwd, start):
         return files + len(new), lines
     except (OSError, subprocess.SubprocessError, ValueError):
         return None
+
+
+def stale_line(work):
+    """The sentence for agents that are quiet: one quiet for STALE_AGENT_MIN minutes is stale, and the session stops it
+    with TaskStop. '' when no agent is quiet. It names the agents that are past that now, and says the Stop hook names
+    them again. TaskStop is the one tool besides CronDelete that the check-in allows."""
+    if not work['quiet'] and not work['stale']:
+        return ''
+    line = ('An agent quiet for %g minutes is stale: stop it with TaskStop (the one tool that you may use besides '
+            'CronDelete).' % STALE_AGENT_MIN)
+    if work['stale']:
+        line += ' Past that now: %s. The Kit names them again when your turn ends.' % ', '.join(
+            '"%s" (%s)' % (one_line(a['what'] or 'unnamed', 60), a['id']) for a in work['stale'][:LIST_MAX])
+    return line
 
 
 def work_lines(work, now):
@@ -465,15 +692,16 @@ def on_prompt(data, now):
         say(sid, 'reminder %s' % job, 'no work runs: asked to delete it')
         out('UserPromptSubmit', '[Sttark Claude Kit] Your check-in timer (job %s) is still set, but no agent or '
                                 'background command of this session runs now, as the Kit reads the records. %s call '
-                                'CronDelete with id "%s" in this turn. Say nothing about it in your reply.'
-                                % (job, unsure(work), job))
+                                'CronDelete with id "%s" in this turn. Say nothing about it in your reply.%s'
+                                % (job, unsure(work), job, (' ' + stale_line(work)) if stale_line(work) else ''))
         return
     if not busy:
         say(sid, 'check-in %s' % (job or '?'), 'no work runs: asked to delete it')
         out('UserPromptSubmit', '[Sttark Claude Kit] This is your check-in timer. No agent or background command of '
                                 'this session runs now, as the Kit reads the records. %s call CronDelete with %s now, '
-                                'then reply in one line that the work is done. Use no other tool. %s'
-                                % (unsure(work), the_id, '' if not work['quiet'] else 'Else: ' + REPLY))
+                                'then reply in one line that the work is done. Use no other tool. %s%s'
+                                % (unsure(work), the_id, '' if not (work['quiet'] or work['stale']) else 'Else: ' + REPLY,
+                                   (' ' + stale_line(work)) if stale_line(work) else ''))
         return
     lines = ['[Sttark Claude Kit] This is your check-in timer. ' + REPLY + ' What runs in this session now, as the Kit '
              'sees it, for your answer with no tool call:'] + work_lines(work, now)
@@ -482,6 +710,8 @@ def on_prompt(data, now):
         lines.append('The Kit\'s own note on this work, %s ago: %s' % (words(note[1]), note[0]))
     if job:
         lines.append('Your check-in timer is job %s.' % job)
+    if stale_line(work):
+        lines.append(stale_line(work))
     say(sid, 'check-in %s' % (job or '?'), counts(work))
     out('UserPromptSubmit', '\n'.join(lines))
 
