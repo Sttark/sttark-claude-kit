@@ -99,6 +99,11 @@ check('Orchestrator on: the OPEN.md rule says to close a work item when its work
       len(open_rule) == 1 and WORK_END in open_rule[0], open_rule)
 check('Orchestrator on: that sentence is in the orchestrate skill too',
       WORK_END in open(os.path.join(ROOT, 'Resources', 'skills', 'orchestrate', 'SKILL.md')).read())
+STOP_AGENT = 'Stop an agent that wrote nothing for 30 minutes with TaskStop, and say why.'
+check('Orchestrator on: the OPEN.md rule says to stop an agent that wrote nothing for 30 minutes with TaskStop, and to say why',
+      len(open_rule) == 1 and STOP_AGENT in open_rule[0], open_rule)
+check('Orchestrator on: that sentence is in the orchestrate skill too',
+      STOP_AGENT in open(os.path.join(ROOT, 'Resources', 'skills', 'orchestrate', 'SKILL.md')).read())
 check('Orchestrator on: that rule says never to print a table of asks, and to end each message with the line claude-open link prints',
       len(open_rule) == 1 and 'Never print a table of asks' in open_rule[0] and 'End each message with the line that claude-open link prints' in open_rule[0])
 check('Orchestrator on: the todo rule names --why (why it is needed, one short sentence) and --steps (the exact command or steps), and how to write them',

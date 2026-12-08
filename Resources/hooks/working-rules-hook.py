@@ -148,7 +148,8 @@ It prints the ID, for example Q14. Add an action that only the person can do wit
 piece of work with claude-open work "<text>" --status "<status>". Use claude-open edit <ID> when an item changes, \
 for example the status of work. Use claude-open close <ID> when it is done or dropped. Close work with --answer, \
 and give the evidence in it (tests, page-check, PR, validator verdict). Close a work item when its work ends; \
-parked work goes in the plan's backlog, not OPEN.md. Put each file, page or artifact you make \
+parked work goes in the plan's backlog, not OPEN.md. Stop an agent that wrote nothing for 30 minutes with \
+TaskStop, and say why. Put each file, page or artifact you make \
 for the person in OPEN.md, under Made for you. Use claude-open file "<path or URL>" "<what it is>". The Kit adds \
 most of them by itself. Put the ID with each question in your \
 message. The person answers with a line that starts with the ID, for example "Q14: 30 days". Never print a table \

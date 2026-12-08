@@ -23,6 +23,7 @@
 //   whats-new/show-files-from-other-folders.png a still: a file an agent wrote in its own worktree, claude-show, the link that opens
 //   whats-new/open-items-made-for-you.png a still: the Made for you part of OPEN.md: three entries, each a link, one line and a date
 //   whats-new/open-items-stale-work.png a still: a turn ends with work that did not change; the commands that close or update it
+//   whats-new/stale-agents-stop.png    a still: an agent wrote nothing for 30 minutes; the session stops it with TaskStop
 // Each also as <slug>-dark.gif, in the dark tokens, which the app shows in dark mode.
 // Run from the repo root:
 //   swiftc -o /tmp/pictures tools/whats-new-pictures.swift && /tmp/pictures [slug ...]   (slugs draw only those)
@@ -857,6 +858,33 @@ func staleWorkPicture() -> NSBitmapImageRep {
     }
 }
 
+/// A still: a turn ends while two background agents wrote nothing for 30 minutes; the Kit names each one with its ID,
+/// and the session stops it with TaskStop. Made-up plant work.
+func staleAgentsPicture() -> NSBitmapImageRep {
+    let cx: CGFloat = 16, cw = W - 32, inner = cw - 28
+    let rows = ["Check press 4 job ticket (a1b2c3d4): quiet for 31 minutes", "Order the die samples (e5f6a7b8): quiet for 44 minutes"]
+    let cmds = ["TaskStop a1b2c3d4", "TaskStop e5f6a7b8"]
+    let cardTop: CGFloat = 32, cardH: CGFloat = 81
+    let boxH: CGFloat = 30
+    let boxTop: CGFloat = cardTop + cardH + 44
+    let h: CGFloat = boxTop + 2 * boxH + 8 + 30
+    assert(h <= 280, "the picture must fit 880 by 560 pixels")
+    return frame(h) {
+        text("The turn ends. These agents wrote nothing for 30 minutes:", cx, 10, size: 12, color: C.steel)
+        card(NSRect(x: cx, y: cardTop, width: cw, height: cardH), radius: 8)
+        var y = cardTop + 10
+        y += text("Agents with no sign of work (2)", cx + 14, y, size: 13, bold: true, color: C.steel) + 8
+        for r in rows { y += text(r, cx + 14, y, size: 13, width: inner) + 4 }
+        text("The session stops each one:", cx, cardTop + cardH + 14, size: 12, color: C.steel)
+        for (n, c) in cmds.enumerated() {
+            let box = NSRect(x: cx, y: boxTop + CGFloat(n) * (boxH + 8), width: cw, height: boxH)
+            card(box, fill: C.paper, border: C.line, radius: 6)
+            command(c, box.minX + 12, box.midY - 8, size: 12)
+        }
+        text("Then it starts the work again, or closes its W item with evidence.", cx, boxTop + 2 * (boxH + 8) + 2, size: 12, color: C.steel)
+    }
+}
+
 /// A still: a file an agent wrote in its own worktree is outside the session's folders, so the Claude app cannot open it.
 /// The session runs claude-show on its path; it copies the file into the session's folder, and the message gets a link
 /// that opens. Made-up plant work.
@@ -951,5 +979,6 @@ for dark in [false, true] {
     if wanted("show-files-from-other-folders") { png(showFilesPicture(), to: "whats-new/show-files-from-other-folders" + (dark ? "-dark.png" : ".png")) }
     if wanted("open-items-made-for-you") { png(madeForYouPicture(), to: "whats-new/open-items-made-for-you" + (dark ? "-dark.png" : ".png")) }
     if wanted("open-items-steps") { png(openItemsStepsPicture(), to: "whats-new/open-items-steps" + (dark ? "-dark.png" : ".png")) }
+    if wanted("stale-agents-stop") { png(staleAgentsPicture(), to: "whats-new/stale-agents-stop" + (dark ? "-dark.png" : ".png")) }
     if wanted("open-items-stale-work") { png(staleWorkPicture(), to: "whats-new/open-items-stale-work" + (dark ? "-dark.png" : ".png")) }
 }

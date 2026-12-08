@@ -1703,11 +1703,11 @@ def turn_tp(name, sid, turn_at='13:00'):
     return p
 
 
-def agent_rec(tp, aid, age=0, finished=False):
+def agent_rec(tp, aid, age=0, finished=False, what='Build the quote page'):
     """A record of an agent of the session; `age` seconds since its last step."""
     sub = os.path.join(tp[:-len('.jsonl')], 'subagents')
     os.makedirs(sub, exist_ok=True)
-    json.dump({'description': 'Build the quote page', 'finished': finished}, open(os.path.join(sub, 'agent-%s.meta.json' % aid), 'w'))
+    json.dump({'description': what, 'finished': finished}, open(os.path.join(sub, 'agent-%s.meta.json' % aid), 'w'))
     rec = os.path.join(sub, 'agent-%s.jsonl' % aid)
     with open(rec, 'w') as f:
         f.write(json.dumps({'type': 'assistant', 'timestamp': time.strftime('%Y-%m-%dT%H:%M:%S.000Z', time.gmtime()), 'entrypoint': 'sdk-cli',
@@ -1760,6 +1760,16 @@ rc, out, err = oi('edit', 'W1', '--status', 'parked until Monday', cwd=STALE, en
 check('edit --status refuses a parked status too, and keeps the old one', rc == 1 and 'backlog' in err and items('stalework')['W1']['status'] == 'build running', (rc, err))
 check('a status with neither word is accepted', work('Order the roller', 'waiting for the supplier quote', cwd=STALE, env=EA) == 'W3')
 oi('close', 'W3', cwd=STALE, env=EA)
+PW = repo('parkedwords')
+for st_ in ('not parked, running', 'no longer parked: the press is back', 'unparked on Monday', "isn't in the backlog now", 'taken out of the backlog', 'pulled from the backlog, running', 'running'):
+    rc, out, err = oi('work', 'Wire the label scanner', '--status', st_, cwd=PW, env=EA)
+    check('work accepts a status that denies it is parked: %r' % st_, rc == 0, (rc, out, err))
+check('...all of them were made', len(items('parkedwords')) == 7, sorted(items('parkedwords')))
+for st_ in ('not running, parked', 'waiting; parked, not started', 'Parked (not urgent)', 'not started, in the backlog', 'back in the backlog'):
+    rc, out, err = oi('work', 'Wire the label scanner', '--status', st_, cwd=PW, env=EA)
+    check('work still refuses a status that says it is parked: %r' % st_, rc == 1 and 'backlog' in err, (rc, out, err))
+rc, out, err = oi('edit', 'W1', '--status', 'not parked, running again', cwd=PW, env=EA)
+check('edit --status accepts a status that denies it is parked', rc == 0 and items('parkedwords')['W1']['status'] == 'not parked, running again', (rc, err))
 
 # W1 as an older Kit made it: no cc, no changed
 set_fields('stalework', 'W1', cc=None, changed=None, session=SA, added='2026-12-02 10:00:00')
@@ -1789,8 +1799,170 @@ check('Stop: an agent of the session at work: no block (the work goes on)', stop
 check('Stop: an agent of session A does not stop the block of session B', (stop(BODY, cwd=STALE, sid=SB, transcript_path=TPB) or {}).get('reason', '').startswith('Work items of this session'))
 agent_rec(TPA, 'a111', age=10, finished=True)
 check('Stop: an agent that finished does not count: blocked', (stop(BODY, cwd=STALE, sid=SA, transcript_path=TPA) or {}).get('reason') == stale_reason(W1_LINE))
-agent_rec(TPA, 'a111', age=2000)
-check('Stop: an agent that went quiet (the Kit is not sure it ended): no block', stop(BODY, cwd=STALE, sid=SA, transcript_path=TPA) is None)
+agent_rec(TPA, 'a111', age=1200)
+check('Stop: an agent that went quiet for 20 minutes (the Kit is not sure it ended): no block', stop(BODY, cwd=STALE, sid=SA, transcript_path=TPA) is None)
+
+# stale agents: no write for 30 minutes, no notice that it ended. One block each, in the same block as stale work.
+def stale_agent_reason(lines, minutes=30):
+    return ('Each agent below wrote nothing for %g minutes, and no notice says that it ended:\n%s\n'
+            'Stop each one with TaskStop and its ID. Write in one line what it did before it stopped. Then start the work again, '
+            'or close its W item with `claude-open close <ID> --answer "<evidence>"`.' % (minutes, '\n'.join(lines)))
+
+
+def line_of(what, aid, minutes):
+    return '- "%s" (ID %s), quiet for %d minutes' % (what, aid, minutes)
+
+
+def end_notice(tp, aid, how='notice'):
+    """The session's record says an agent ended: a <task-notification> with a status, or a TaskStop call (as Claude Code
+    writes a record, with no space after a colon or a comma)."""
+    with open(tp, 'a') as f:
+        if how == 'notice':
+            f.write(json.dumps({'type': 'queue-operation', 'operation': 'enqueue', 'timestamp': local_utc('13:10'), 'content':
+                                '<task-notification>\n<task-id>%s</task-id>\n<status>completed</status>\n<summary>Agent done</summary>\n</task-notification>' % aid}) + '\n')
+        else:
+            f.write(json.dumps({'type': 'assistant', 'timestamp': local_utc('13:10'), 'message': {'role': 'assistant', 'content': [
+                {'type': 'tool_use', 'id': 'toolu_9', 'name': 'TaskStop', 'input': {'task_id': aid}}]}}, separators=(',', ':')) + '\n')
+
+
+agent_rec(TPA, 'a111', age=1860, what='Check press 4 job ticket')   # 31 minutes
+out = stop(BODY, cwd=STALE, sid=SA, transcript_path=TPA)
+check('Stop: an agent quiet for 31 minutes and a stale W item: one block with both parts, the agent first',
+      out == {'decision': 'block', 'reason': stale_agent_reason([line_of('Check press 4 job ticket', 'a111', 31)]) + '\n' + stale_reason(W1_LINE)}, out)
+check('...it is logged with the agent', any('stop block' in l and 'stale agents a111' in l and 'stale work W1' in l for l in log()), [l for l in log() if 'stop' in l][-2:])
+out = stop(BODY, cwd=STALE, sid=SA, transcript_path=TPA)
+check('Stop: the same agent at the next stop is not named again; the stale agent does not count as running, so the W item is blocked',
+      out == {'decision': 'block', 'reason': stale_reason(W1_LINE)}, out)
+check('Stop: never when stop_hook_active is set, also for a stale agent', stop(BODY, cwd=STALE, sid=SA, transcript_path=TPA, active=True) is None)
+check('Stop: a subagent is never blocked for a stale agent', stop(BODY, cwd=STALE, sid=SA, transcript_path=TPA, agent_id='a9') is None)
+mem = json.load(open(os.path.join(KIT, 'stale-named.json')))
+check('the agent is remembered under the session in the Kit\'s folder', list(mem.get(SA, {})) == ['a111'], mem)
+
+# the agent, and no W item: only the agent part
+SC = 'a1b2c3d4-0000-4000-8000-000000000003'
+TPC = turn_tp('stale-c', SC)
+NOW_ = repo('staleagents')
+agent_rec(TPC, 'c001', age=300, what='Check press 4 job ticket')
+check('Stop: a fresh agent (5 minutes): no block', stop(BODY, cwd=NOW_, sid=SC, transcript_path=TPC) is None)
+agent_rec(TPC, 'c001', age=1860, what='Check press 4 job ticket')
+out = stop('Built the page.', cwd=NOW_, sid=SC, transcript_path=TPC)
+check('Stop: the same agent quiet for 31 minutes: a block that names it with its ID and the minutes (no repo data, so no link needed)',
+      out == {'decision': 'block', 'reason': stale_agent_reason([line_of('Check press 4 job ticket', 'c001', 31)])}, out)
+check('Stop: the same agent at the next stop: no second block', stop('Built the page.', cwd=NOW_, sid=SC, transcript_path=TPC) is None)
+agent_rec(TPC, 'c002', age=2400, what='Order the die samples')
+out = stop('Built the page.', cwd=NOW_, sid=SC, transcript_path=TPC)
+check('Stop: a second stale agent is named alone', out == {'decision': 'block', 'reason': stale_agent_reason([line_of('Order the die samples', 'c002', 40)])}, out)
+agent_rec(TPC, 'c003', age=2400, what='Draw the label proof')
+end_notice(TPC, 'c003')
+agent_rec(TPC, 'c004', age=2400, what='Print the supplier list')
+end_notice(TPC, 'c004', how='stop')
+agent_rec(TPC, 'c005', age=2400, what='Check the rolls', finished=True)
+check('Stop: agents with an end notice, a TaskStop or the finished mark are not stale', stop('Built the page.', cwd=NOW_, sid=SC, transcript_path=TPC) is None)
+SD = 'a1b2c3d4-0000-4000-8000-000000000004'
+check('Stop: the stale agent of another session (its transcript) is never named', stop('Built the page.', cwd=NOW_, sid=SD, transcript_path=turn_tp('stale-d', SD)) is None)
+agent_rec(TPC, 'c006', age=2400, what='Check the rolls')
+check('Stop: that session\'s own stale agent is named, with the minutes set by STTARK_STALE_AGENT_MIN reaching the text',
+      (stop('Built the page.', cwd=NOW_, sid=SC, transcript_path=TPC, env=dict(ENV, STTARK_STALE_AGENT_MIN='45')) is None)
+      and (stop('Built the page.', cwd=NOW_, sid=SC, transcript_path=TPC, env=dict(ENV, STTARK_STALE_AGENT_MIN='20')) or {}).get('reason')
+      == stale_agent_reason([line_of('Check the rolls', 'c006', 40)], minutes=20))
+check('Stop: no transcript: no stale agent block (fails open)', stop('Built the page.', cwd=NOW_, sid=SC) is None)
+
+# P1: the notice that an agent ended is older than the last 4 MB of a long session's record
+SF = 'a1b2c3d4-0000-4000-8000-000000000006'
+TPF = turn_tp('stale-f', SF)
+with open(TPF, 'a') as f:
+    f.write(json.dumps({'type': 'queue-operation', 'timestamp': local_utc('09:30'), 'content':
+                        '<task-notification>\n<task-id>f001</task-id>\n<status>killed</status>\n</task-notification>'}) + '\n')
+with open(TPF, 'a') as f:
+    for _ in range(5000):
+        f.write(json.dumps({'type': 'assistant', 'timestamp': local_utc('13:03'), 'message': {'role': 'assistant', 'content': [
+            {'type': 'text', 'text': 'x' * 1000}]}}) + '\n')
+agent_rec(TPF, 'f001', age=2400, what='Check press 4 job ticket')
+check('Stop: an agent whose end notice is before the last 4 MB of the record is not stale', os.path.getsize(TPF) > 4 * 1024 * 1024
+      and stop('Built the page.', cwd=NOW_, sid=SF, transcript_path=TPF) is None)
+agent_rec(TPF, 'f002', age=2400, what='Order the die samples')
+check('Stop: an agent with no notice anywhere in that long record is named, the other one is not',
+      stop('Built the page.', cwd=NOW_, sid=SF, transcript_path=TPF) == {'decision': 'block', 'reason': stale_agent_reason([line_of('Order the die samples', 'f002', 40)])})
+
+# P2a: work of a session that ended, or got a new session id after /clear, is named in any other session of the repo
+ODIR = os.path.join(tmp, 'claude-orphans')
+os.makedirs(os.path.join(ODIR, 'projects', '-Users-name-src'))
+OA, OB, OC, OD = ('b1b2c3d4-0000-4000-8000-00000000000%d' % i for i in range(1, 5))
+
+
+def session_file(sid, age):
+    p = os.path.join(ODIR, 'projects', '-Users-name-src', sid + '.jsonl')
+    open(p, 'w').write(json.dumps({'type': 'user', 'message': {'role': 'user', 'content': 'x'}}) + '\n')
+    os.utime(p, (time.time() - age, time.time() - age))
+
+
+session_file(OA, 3 * 86400)   # ended 3 days ago
+session_file(OB, 600)         # at work now
+session_file(OC, 5 * 86400)   # ended, but its item changed today
+OENV = dict(ENV, STTARK_CLAUDE_DIR=ODIR)
+ORP = repo('orphans')
+work('Update the supplier quote page', 'build running', cwd=ORP, env=dict(EA, CLAUDE_CODE_SESSION_ID=OA))
+work('Check the die drawings', 'with the agent', cwd=ORP, env=dict(EA, CLAUDE_CODE_SESSION_ID=OB))
+work('Order the label rolls', 'waiting for the quote', cwd=ORP, env=dict(EA, CLAUDE_CODE_SESSION_ID=OC))
+work('Draw the press 4 layout', 'drawn, not checked', cwd=ORP, env=dict(EA, CLAUDE_CODE_SESSION_ID=OD))   # OD has no transcript at all
+work('Wire the scanner', 'started', cwd=ORP, env=dict(EA, CLAUDE_CODE_SESSION_ID=''))                     # no known owner
+for n_ in ('W1', 'W2', 'W4', 'W5'):
+    set_fields('orphans', n_, changed='2026-11-30 10:00:00')   # 2 days and 3 hours before the test clock
+set_fields('orphans', 'W3', changed='2026-12-02 12:00:00')
+set_fields('orphans', 'W5', cc=None, session='')
+ORPHANS = ('Work items of a session that wrote nothing for 24 hours, with no change for 24 hours: %s. Close each one with '
+           '`claude-open close <ID> --answer "<evidence>"`, or take it over with `claude-open edit <ID> --status "..."`.')
+SG, SH, SI = ('c1b2c3d4-0000-4000-8000-00000000000%d' % i for i in range(1, 4))
+out = stop(BODY, cwd=ORP, sid=SG, env=OENV)
+check('Stop: work of a session with no write for 24 hours (and none for the item): named in another session, once each; a live session, a changed item, an item with no owner are left out',
+      out == {'decision': 'block', 'reason': ORPHANS % 'W1 (Update the supplier quote page), W4 (Draw the press 4 layout)'}, out)
+check('Stop: the same session is not told again', stop(BODY, cwd=ORP, sid=SG, env=OENV) is None)
+check('Stop: another session of the repo is told once, too', (stop(BODY, cwd=ORP, sid=SH, env=OENV) or {}).get('reason') == ORPHANS % 'W1 (Update the supplier quote page), W4 (Draw the press 4 layout)')
+check('...the block is logged', any('stop block' in l and 'work of ended sessions W1 W4' in l for l in log()))
+oi('edit', 'W1', '--status', 'taken over: quote page still open', cwd=ORP, env=dict(EA, CLAUDE_CODE_SESSION_ID=SH))
+check('edit sets the session that edits it (cc) and the time', items('orphans')['W1'].get('cc') == SH and items('orphans')['W1']['changed'] == '2026-12-02 10:00:00', items('orphans')['W1'])
+check('Stop: an item that a session took over is no longer named; the other one is', (stop(BODY, cwd=ORP, sid=SI, env=OENV) or {}).get('reason') == ORPHANS % 'W4 (Draw the press 4 layout)')
+oi('close', 'W4', '--answer', 'drawn and checked', cwd=ORP, env=dict(EA, CLAUDE_CODE_SESSION_ID=SH))
+check('Stop: a closed item is not named', stop(BODY, cwd=ORP, sid='c1b2c3d4-0000-4000-8000-00000000000d', env=OENV) is None)
+# an own stale item, a stale agent and orphans: one block, in the order agents, own work, other sessions' work
+ORP2 = repo('orphans2')
+work('Check press 4 job ticket', 'waiting', cwd=ORP2, env=dict(EA, CLAUDE_CODE_SESSION_ID=OD))
+set_fields('orphans2', 'W1', changed='2026-11-30 10:00:00')
+work('Fix the die list', 'in progress', cwd=ORP2, env=dict(EA, CLAUDE_CODE_SESSION_ID=SA))
+set_fields('orphans2', 'W2', changed='2026-12-02 10:00:00')
+TPA2 = turn_tp('stale-a3', SA)
+agent_rec(TPA2, 'a333', age=1860, what='Build the quote page')
+out = stop(BODY, cwd=ORP2, sid=SA, transcript_path=TPA2, env=OENV)
+check('Stop: a stale agent, an own stale item and an item of an ended session: one block with the three parts in that order',
+      out == {'decision': 'block', 'reason': stale_agent_reason([line_of('Build the quote page', 'a333', 31)]) + '\n'
+              + stale_reason('W2 (Fix the die list)') + '\n' + ORPHANS % 'W1 (Check press 4 job ticket)'}, out)
+
+# P3a: a message that a machine writes as a user message does not start the turn
+SE = 'a1b2c3d4-0000-4000-8000-000000000007'
+MM = repo('machinemsgs')
+work('Update the supplier quote page', 'build running', cwd=MM, env=dict(EA, CLAUDE_CODE_SESSION_ID=SE))
+oi('edit', 'W1', '--status', 'quote page built', cwd=MM, env=at('13:02', CLAUDE_CODE_SESSION_ID=SE))
+
+
+def machine_tp(name, extra):
+    """A record with a typed prompt at 13:00 and then `extra` user entries: (time, content, flags)."""
+    p = turn_tp(name, SE)
+    with open(p, 'a') as f:
+        for hhmm, content, flags in extra:
+            f.write(json.dumps(dict({'type': 'user', 'timestamp': local_utc(hhmm), 'message': {'role': 'user', 'content': content}}, **flags)) + '\n')
+    return p
+
+
+MACHINE = [('13:20', '[Sttark Claude Kit] Check-in: Tell me in one or two lines how your work in the background goes.', {}),
+           ('13:21', 'Stop hook feedback:\n[~/.claude/hooks/open-items]: End the message with the line that claude-open link prints.', {}),
+           ('13:22', 'This session is being continued from a previous conversation that ran out of context. Summary: ...', {'isCompactSummary': True}),
+           ('13:23', [{'type': 'text', 'text': 'Caveat: The messages below were generated by the user while running local commands.'}], {'isMeta': True}),
+           ('13:24', '<task-notification><task-id>a1</task-id><status>completed</status></task-notification>', {})]
+check('Stop: the turn starts at the last typed message, so a check-in, a Stop hook\'s feedback, a compaction summary and a notice after it do not start a turn: no block',
+      stop(BODY, cwd=MM, sid=SE, transcript_path=machine_tp('machine-a', MACHINE), env=OENV) is None)
+check('Stop: a message that the person typed after the edit does start a new turn: the item did not change in it, so blocked',
+      (stop(BODY, cwd=MM, sid=SE, transcript_path=machine_tp('machine-b', MACHINE + [('13:30', 'Now check the die list', {})]), env=OENV) or {}).get('reason')
+      == stale_reason('W1 (Update the supplier quote page)'))
 shutil.rmtree(TPA[:-len('.jsonl')])
 oi('close', 'W1', '--answer', 'done', cwd=STALE, env=EA)
 check('Stop: a closed item is not named', stop(BODY, cwd=STALE, sid=SA, transcript_path=TPA) is None)

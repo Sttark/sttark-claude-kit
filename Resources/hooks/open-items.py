@@ -93,10 +93,17 @@ Hooks (functions daylog.py calls with the hook input; each logs its own error an
                  OPEN.md, or when this session has open W items whose status did not change in this turn (the
                  change time is `changed`, the session `cc`, the Claude Code id of the session that made or last
                  edited it; an older item counts from `added` and `session`) and no agent or background command
-                 of the session runs (checkin-timer.py running(); an agent that went quiet counts as running).
-                 The block names the items and says: close each with `claude-open close <ID> --answer`, or edit
-                 the status; parked work goes in the plan's backlog. The turn starts at the last typed message in
-                 the transcript; with no transcript there is no stale block. All reasons come in one block.
+                 of the session runs (checkin-timer.py running(); an agent that went quiet for 15 minutes counts as
+                 running, a stale one does not). The block names the items and says: close each with `claude-open
+                 close <ID> --answer`, or edit the status; parked work goes in the plan's backlog. The turn starts at
+                 the last typed message in the transcript; with no transcript there is no stale block. Also when
+                 this session has a stale agent: a background agent with no write to its record for 30 minutes
+                 (STTARK_STALE_AGENT_MIN changes it), not finished, with no notice that it ended and no background
+                 task of its own that runs. The block names each one (its description, the ID for TaskStop, the
+                 minutes) and says: stop it with TaskStop, write in a line what it did, then start the work again or
+                 close its W item. Each agent is named once (stale-agents.json in the Kit's folder), and only the
+                 agents of the session's own transcript count. All reasons come in one block, the stale agents
+                 before the stale work.
   hook_ask       AskUserQuestion (PostToolUse, PostToolUseFailure): each question is a Q item; one that was answered
                  is closed at once with the answer (history). Outside a git repo the item is kept in the data and no
                  OPEN.md is made in that folder (a hook only keeps up one that a command made there).
@@ -164,7 +171,18 @@ FENCE_RE = re.compile(r'^\s{0,3}(`{3,}|~{3,})')
 STALE_REASON = ('Work items of this session did not change this turn, and no agent or background command of this session '
                 'runs: %s. Close each one with `claude-open close <ID> --answer "<evidence>"`, or, when the work goes on, update '
                 'its status with `claude-open edit <ID> --status "..."`. Parked work goes in the plan\'s backlog, not in OPEN.md.')
-PARKED_RE = re.compile(r'backlog|parked', re.I)   # a work status that says the work is parked: it belongs in the plan's backlog
+STALE_AGENTS = os.path.join(KIT, 'stale-named.json')   # {session id: {agent id, or 'item W3': when the Stop hook named it}}: named once
+CLAUDE_DIR = os.environ.get('STTARK_CLAUDE_DIR') or os.path.expanduser('~/.claude')
+ORPHAN_MAX = 8                  # items of other sessions one block names at most
+ORPHAN_TEXT = ('Work items of a session that wrote nothing for 24 hours, with no change for 24 hours: %s. Close each one with '
+               '`claude-open close <ID> --answer "<evidence>"`, or take it over with `claude-open edit <ID> --status "..."`.')
+STALE_AGENTS_KEEP = 8 * 86400   # seconds the Stop hook remembers that it named an agent
+STALE_AGENTS_MAX = 10           # agents one block names at most (the rest come at the next stop)
+STALE_AGENT_TEXT = ('Each agent below wrote nothing for %g minutes, and no notice says that it ended:\n%s\n'
+                    'Stop each one with TaskStop and its ID. Write in one line what it did before it stopped. '
+                    'Then start the work again, or close its W item with `claude-open close <ID> --answer "<evidence>"`.')
+PARKED_RE = re.compile(r'\b(?:backlog|parked)\b', re.I)   # a work status that says the work is parked: it belongs in the plan's backlog
+NEGATED_RE = re.compile(r"\b(?:not|no|never|without|off|out of|from)\b|n't\b", re.I)   # in the 4 words before it: the status denies it
 PARKED_TEXT = "that status says the work is parked. Put parked work in the plan's backlog section, not in OPEN.md."
 STALE_SECONDS = 24 * 3600   # the restore marks work whose status is older than this
 LINK_END_RE = re.compile(r'\]\([^)\s]*OPEN\.md\)\s*$')
@@ -937,10 +955,21 @@ def cmd_todo(a):
     print(item['id'])
 
 
+def says_parked(status):
+    """True when a work status says the work is parked or in the backlog. A status that denies it (`not parked, running`,
+    `taken out of the backlog`) does not: a word in the 4 words before `parked` or `backlog`, in the same clause, that
+    denies it (not, no, never, without, off, out of, from, n't)."""
+    for m in PARKED_RE.finditer(str(status)):
+        clause = re.split(r'[,;.:()\n]', str(status)[:m.start()])[-1]
+        if not NEGATED_RE.search(' '.join(clause.split()[-4:])):
+            return True
+    return False
+
+
 def cmd_work(a):
     text = required(a.text, 'the text', 'the piece of work')
     status = required(a.status, '--status', 'where the work stands')
-    if PARKED_RE.search(status):
+    if says_parked(status):
         raise Fail(PARKED_TEXT)
     sess = session_of_command()
     with transaction(os.getcwd()) as tx:
@@ -997,7 +1026,7 @@ def cmd_edit(a):
                 item[field] = check_steps(value)
             else:
                 item[field] = required(value, '--' + field, 'it must not be empty')
-            if field == 'status' and PARKED_RE.search(item[field]):
+            if field == 'status' and says_parked(item[field]):
                 raise Fail(PARKED_TEXT)
         item['changed'] = now()
         if item['kind'] == 'work' and os.environ.get('CLAUDE_CODE_SESSION_ID'):
@@ -1184,24 +1213,52 @@ def hook_prompt(data):
         return ''
 
 
+MACHINE_STARTS = ('[Sttark Claude Kit]', 'Stop hook feedback', 'This session is being continued from a previous conversation',
+                  'Caveat: The messages below were generated by the user while running local commands', '<local-command-',
+                  '[Request interrupted by user')   # a user message that starts so did not come from the person typing
+USER_ROLE_RE = re.compile(rb'"role":\s*"user"')
+
+
+def typed_entry(e, daylog):
+    """True when a transcript entry is a message the person typed: a user message of the main thread, with text that the
+    day log counts as typed (no tool result, no task notice, no slash command), and that is no machine message that
+    Claude Code or the Kit writes as a user message (a Kit check-in, a Stop hook's feedback, the summary after a
+    compaction, a caveat for a local command, an interrupt)."""
+    msg = e.get('message') if isinstance(e, dict) else None
+    if not isinstance(msg, dict) or e.get('isSidechain') or e.get('isMeta') or e.get('isCompactSummary') or msg.get('role') != 'user':
+        return False
+    text = daylog.user_text(msg)
+    return text is not None and not text.lstrip().startswith(MACHINE_STARTS)
+
+
 def turn_start(tp):
-    """The start of this turn, as the local time stamp of an item ('YYYY-MM-DD HH:MM:SS'): the time of the last typed
-    message of the person in the transcript. '' when it cannot be found."""
+    """The start of this turn, as the local time stamp of an item ('YYYY-MM-DD HH:MM:SS'): the time of the last message
+    that the person typed in the transcript (typed_entry()). Read from the end of the file, in growing pieces, so a long
+    transcript costs only its last turn. '' when it cannot be found."""
     try:
         daylog = load_module('daylog')
-        at = ''
-        for line in open(os.path.expanduser(tp), encoding='utf-8', errors='replace'):
-            try:
-                e = json.loads(line)
-            except ValueError:
-                continue
-            msg = e.get('message') if isinstance(e, dict) else None
-            if not isinstance(msg, dict) or e.get('isSidechain') or msg.get('role') != 'user' or daylog.user_text(msg) is None:
-                continue
-            at = str(e.get('timestamp') or '')
-        if not at:
-            return ''
-        return time.strftime('%Y-%m-%d %H:%M:%S', time.localtime(calendar.timegm(time.strptime(at[:19], '%Y-%m-%dT%H:%M:%S'))))
+        path = os.path.expanduser(tp)
+        size, chunk = os.path.getsize(path), 1 << 20
+        while True:
+            with open(path, 'rb') as f:
+                f.seek(max(0, size - chunk))
+                data = f.read()
+            if chunk < size:
+                data = data[data.find(b'\n') + 1:]   # the piece starts inside a line: leave that line out
+            for raw in reversed(data.split(b'\n')):
+                if not USER_ROLE_RE.search(raw):
+                    continue
+                try:
+                    e = json.loads(raw.decode('utf-8', 'replace'))
+                except ValueError:
+                    continue
+                if typed_entry(e, daylog):
+                    at = str(e.get('timestamp') or '')
+                    return time.strftime('%Y-%m-%d %H:%M:%S', time.localtime(
+                        calendar.timegm(time.strptime(at[:19], '%Y-%m-%dT%H:%M:%S')))) if at else ''
+            if chunk >= size:
+                return ''
+            chunk *= 4
     except Exception:
         return ''
 
@@ -1229,6 +1286,110 @@ def stale_work(d, data):
         log('error stop running work: %s %s' % (type(e).__name__, str(e)[:160]))
         return []
     return [] if w.get('agents') or w.get('commands') or w.get('quiet') else stale
+
+
+def named_by(sid):
+    """{agent id, or 'item W3': when} that the Stop hook named in the session `sid` (stale-named.json)."""
+    try:
+        told = json.load(open(STALE_AGENTS)).get(sid)
+        return told if isinstance(told, dict) else {}
+    except (OSError, ValueError, AttributeError):
+        return {}
+
+
+def transcript_time(owner):
+    """When the transcript of the session `owner` was last written (seconds, 0 when there is none): a Claude Code id is
+    a <id>.jsonl in a folder of ~/.claude/projects, and a claude.ai id (cse_...) is the transcript that the Kit's state
+    names."""
+    if owner.startswith('cse_'):
+        x = (kit_state().get('sessions') or {}).get(owner)
+        paths = [os.path.expanduser(x.get('transcript') or '')] if isinstance(x, dict) and x.get('transcript') else []
+    else:
+        root = os.path.join(CLAUDE_DIR, 'projects')
+        try:
+            paths = [os.path.join(root, n, owner + '.jsonl') for n in os.listdir(root)]
+        except OSError:
+            paths = []
+    times = []
+    for p in paths:
+        try:
+            times.append(os.stat(p).st_mtime)
+        except OSError:
+            pass
+    return max(times, default=0)
+
+
+def orphan_work(d, data, repo_key):
+    """The open W items of this repo that no session looks after: made or last edited by another session whose
+    transcript has had no write for 24 hours (it ended, or the person ran /clear and got a new session id), and
+    with no change in the item for 24 hours; not yet named in this session. A session with no known owner (blank `cc`
+    and `session`) is left out. [] for none."""
+    sid = data.get('session_id')
+    if not isinstance(sid, str) or not sid:
+        return []
+    mine = (sid, session_of_hook(sid)[0])
+    try:
+        clock = time.mktime(time.strptime(now()[:19], '%Y-%m-%d %H:%M:%S'))
+    except (ValueError, OverflowError):
+        return []
+    told, times, out = named_by(sid), {}, []
+    for i in d['items']:
+        owner = str(i.get('cc') or i.get('session') or '')
+        if not is_open(i, 'work') or not owner or owner in mine or 'item %s %s' % (repo_key, i['id']) in told:
+            continue
+        try:
+            changed = time.mktime(time.strptime(str(i.get('changed') or i.get('added'))[:19], '%Y-%m-%d %H:%M:%S'))
+        except (ValueError, OverflowError):
+            continue
+        if clock - changed < STALE_SECONDS:
+            continue
+        if owner not in times:
+            times[owner] = transcript_time(owner)
+        if time.time() - times[owner] >= STALE_SECONDS:
+            out.append(i)
+    return out[:ORPHAN_MAX]
+
+
+def stale_agent_text(data):
+    """(the text, the IDs it names) for the stale background agents of this session that the Stop hook has not named
+    yet; ('', []) for none. A stale agent is one with no write to its record for STALE_AGENT_MIN minutes (checkin-timer.py
+    stale_agents(), the cheap check) and no notice that it ended. Only the agents of this session's own transcript count."""
+    sid, tp = data.get('session_id'), data.get('transcript_path')
+    if not isinstance(sid, str) or not sid or not isinstance(tp, str) or not tp:
+        return '', []
+    timer = load_module('checkin-timer')
+    told = named_by(sid)
+    stale = timer.stale_agents(os.path.expanduser(tp), time.time(), skip=told)
+    if not stale:
+        return '', []
+    new = [a for a in stale if a['id'] not in told][:STALE_AGENTS_MAX]
+    if not new:
+        return '', []
+    lines = '\n'.join('- "%s" (ID %s), quiet for %d minutes' % (clean(a['what'] or 'unnamed')[:80], a['id'], round(a['quiet'] / 60))
+                      for a in new)
+    return STALE_AGENT_TEXT % (timer.STALE_AGENT_MIN, lines), [a['id'] for a in new]
+
+
+def remember_named(sid, ids):
+    """Keep that the Stop hook named these agents of the session, so it names each one once."""
+    try:
+        os.makedirs(KIT, exist_ok=True)
+        with open(STALE_AGENTS + '.lock', 'w') as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            try:
+                data = json.load(open(STALE_AGENTS))
+                data = data if isinstance(data, dict) else {}
+            except (OSError, ValueError):
+                data = {}
+            t = time.time()
+            data = {s: {a: w for a, w in v.items() if t - w < STALE_AGENTS_KEEP} for s, v in data.items() if isinstance(v, dict)}
+            data = {s: v for s, v in data.items() if v}
+            data.setdefault(sid, {}).update({a: t for a in ids})
+            with open(STALE_AGENTS + '.tmp', 'w') as f:
+                json.dump(data, f)
+            os.replace(STALE_AGENTS + '.tmp', STALE_AGENTS)
+    except Exception as e:
+        log('error stale agents memory: %s %s' % (type(e).__name__, str(e)[:160]))
 
 
 def stale_note(i):
@@ -1264,12 +1425,32 @@ def hook_stop(data, reply, question):
             if not LINK_END_RE.search(last):
                 reason = LINK_REASON
         why = ['a question with no open Q ID' if reason == ASK_REASON else 'no OPEN.md link at the end'] if reason else []
+        try:   # first of the stale parts: the agent is stopped, then the work is judged
+            agents_text, agent_ids = stale_agent_text(data)
+        except Exception as e:
+            log('error stop stale agents: %s %s' % (type(e).__name__, str(e)[:160]))
+            agents_text, agent_ids = '', []
+        if agents_text:
+            reason = reason + '\n' + agents_text if reason else agents_text
+            why.append('stale agents ' + ' '.join(agent_ids))
         stale = stale_work(d, data) if d else []
         if stale:
             text = STALE_REASON % ', '.join('%s (%s)' % (i['id'], clean(i.get('text'))[:80]) for i in stale)
             reason = reason + '\n' + text if reason else text
             why.append('stale work ' + ' '.join(i['id'] for i in stale))
+        repo_key = os.path.basename(where.path)
+        try:
+            orphans = orphan_work(d, data, repo_key) if d else []
+        except Exception as e:
+            log('error stop orphan work: %s %s' % (type(e).__name__, str(e)[:160]))
+            orphans = []
+        if orphans:
+            text = ORPHAN_TEXT % ', '.join('%s (%s)' % (i['id'], clean(i.get('text'))[:80]) for i in orphans)
+            reason = reason + '\n' + text if reason else text
+            why.append('work of ended sessions ' + ' '.join(i['id'] for i in orphans))
         if reason:
+            if agent_ids or orphans:
+                remember_named(data['session_id'], agent_ids + ['item %s %s' % (repo_key, i['id']) for i in orphans])
             log('stop block %s: %s' % (where.name, ', '.join(why)))
         return reason
     except Exception as e:
