@@ -21,6 +21,7 @@
 //   whats-new/file-cards-and-links.png a still: a file in the session's folders as a link, any other file as a file card
 //   whats-new/open-items-steps.png    a still: an action for the person in OPEN.md: why it is needed, the command, the step
 //   whats-new/show-files-from-other-folders.png a still: a file an agent wrote in its own worktree, claude-show, the link that opens
+//   whats-new/open-items-made-for-you.png a still: the Made for you part of OPEN.md: three entries, each a link, one line and a date
 // Each also as <slug>-dark.gif, in the dark tokens, which the app shows in dark mode.
 // Run from the repo root:
 //   swiftc -o /tmp/pictures tools/whats-new-pictures.swift && /tmp/pictures [slug ...]   (slugs draw only those)
@@ -859,6 +860,36 @@ func showFilesPicture() -> NSBitmapImageRep {
     }
 }
 
+/// A still: the Made for you part of OPEN.md. Each file, page or artifact a session made for the person is an entry with a
+/// link, one line and the date, newest first. Made-up plant work.
+func madeForYouPicture() -> NSBitmapImageRep {
+    let cx: CGFloat = 16, cw = W - 32, inner = cw - 28
+    let entries = [("F3", "press3-downtime-chart.png", "Press 3 downtime chart, week 49", "2026-12-08"),
+                   ("F2", "press-3-checklist", "The press 3 checklist page", "2026-12-08"),
+                   ("F1", "quote-summary.md", "The three supplier quotes for the die set", "2026-12-07")]
+    let top: CGFloat = 34
+    let ch = 10 + 17 + 8 + CGFloat(entries.count) * 40 + 4
+    let h = ceil(top + ch + 14 + 17 + 14)
+    assert(h <= 280, "the picture must fit 880 by 560 pixels")
+    return frame(h) {
+        text("OPEN.md, in your project folder", cx, 12, size: 12, color: C.steel)
+        card(NSRect(x: cx, y: top, width: cw, height: ch), radius: 8)
+        var y = top + 10
+        y += text("Made for you (\(entries.count))", cx + 14, y, size: 13, bold: true, color: C.steel) + 8
+        for (id, name, line, day) in entries {
+            let lead = "\(id). "
+            text(lead, cx + 14, y, size: 13.5, bold: true)
+            let nx = cx + 14 + width(lead, size: 13.5, bold: true)
+            text(name, nx, y, size: 13.5, bold: true, color: C.infoText)
+            C.infoText.setFill()
+            NSRect(x: nx, y: y + 18, width: width(name, size: 13.5, bold: true), height: 1).fill()
+            text("\(line) (\(day))", cx + 14, y + 19, size: 12.5, color: C.steel, width: inner)
+            y += 40
+        }
+        text("Each file, page or artifact a session made for you, newest first.", cx, top + ch + 14, size: 12, color: C.steel)
+    }
+}
+
 func png(_ rep: NSBitmapImageRep, to path: String) {
     try! rep.representation(using: .png, properties: [:])!.write(to: URL(fileURLWithPath: path))
     print("wrote \(path)")
@@ -890,5 +921,6 @@ for dark in [false, true] {
     if wanted("open-items-file") { png(openItemsPicture(), to: "whats-new/open-items-file" + (dark ? "-dark.png" : ".png")) }
     if wanted("file-cards-and-links") { png(fileCardsPicture(), to: "whats-new/file-cards-and-links" + (dark ? "-dark.png" : ".png")) }
     if wanted("show-files-from-other-folders") { png(showFilesPicture(), to: "whats-new/show-files-from-other-folders" + (dark ? "-dark.png" : ".png")) }
+    if wanted("open-items-made-for-you") { png(madeForYouPicture(), to: "whats-new/open-items-made-for-you" + (dark ? "-dark.png" : ".png")) }
     if wanted("open-items-steps") { png(openItemsStepsPicture(), to: "whats-new/open-items-steps" + (dark ? "-dark.png" : ".png")) }
 }

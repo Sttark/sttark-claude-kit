@@ -470,7 +470,8 @@ GOLDEN = '\n'.join([
     '## Work in progress (1)', '',
     '- **W1.** Update the supplier quote page: build running', '',
     '## Closed (last 10)', '',
-    '- **Q2.** Which printer does the press room use?: Zebra (agent, 13:41)', ''])
+    '- **Q2.** Which printer does the press room use?: Zebra (agent, 13:41)', '',
+    '## Made for you (0)', '', 'None.', ''])
 check('OPEN.md: the whole layout, markdown only', md(PLANT) == GOLDEN, md(PLANT))
 check('OPEN.md has no table', not re.search(r'^\s*\|', md(PLANT), re.M))
 oi('close', 'A1', cwd=PLANT, env=at('13:42'))
@@ -562,7 +563,7 @@ rc, out, err = oi('link', cwd=LINKY)
 check('link with no items: [Open items: none](<full path of OPEN.md>), one line', (rc, out) == (0, '[Open items: none](%s)' % lk(LINKY)), (rc, out, err))
 check('the link is the full path of OPEN.md: it starts with / and holds no bare OPEN.md target', out.startswith('[Open items: none](/') and '](OPEN.md)' not in out, out)
 check('link makes OPEN.md when it is not there yet, so the link opens something',
-      md(LINKY).startswith('# Open items: linky') and md(LINKY).count('None.') == 4 and len(dfiles('linky')) == 1, md(LINKY))
+      md(LINKY).startswith('# Open items: linky') and md(LINKY).count('None.') == 5 and len(dfiles('linky')) == 1, md(LINKY))
 ask('First question?', cwd=LINKY)
 ask('Second question?', cwd=LINKY)
 todo('Sign the form', cwd=LINKY)
@@ -1443,6 +1444,175 @@ os.remove(os.path.join(FAKE, 'git'))
 rc, out, err = oi('todo', 'Plain and fine', *TODO_ARGS, cwd=PSLOW)
 check('with the normal git again, the same folder is a plain folder: OPEN.md is made there',
       rc == 0 and out == 'A1' and 'Plain and fine' in md(PSLOW) and len(dfiles('plain slow')) == 1, (rc, out, err))
+
+# ---- 21. Made for you: files, pages and artifacts the session made (claude-open file, F items) ----
+MF = repo('madefor')
+mfdir = os.path.join(tmp, 'outside')   # not in any repo
+os.makedirs(mfdir)
+quote = os.path.join(mfdir, 'quote-summary.md')
+open(quote, 'w').write('# Quote summary\n')
+rc, out, err = oi('file', quote, 'The three supplier quotes for the die set', cwd=MF)
+check('file prints the ID F1 and exits 0', (rc, out) == (0, 'F1'), (rc, out, err))
+text = md(MF)
+check('OPEN.md has a Made for you section (1) after the Closed section',
+      '## Made for you (1)' in text and text.index('## Made for you') > text.index('## Closed'), text)
+check('the entry is the ID, a Markdown link with the full path, the one line and the date',
+      '- **F1.** [quote-summary.md](%s): The three supplier quotes for the die set (2026-12-02)' % urllib.parse.quote(quote, safe='/.') in text, text)
+rc, out, err = oi('file', quote, 'Quote summary, with the lead times', cwd=MF, env=at('15:00'))
+f_items = [i for i in data('madefor')['items'] if i.get('kind') == 'file']
+check('the same path twice updates the entry: same ID, one entry, the new line',
+      (rc, out) == (0, 'F1') and len(f_items) == 1 and f_items[0]['text'] == 'Quote summary, with the lead times'
+      and md(MF).count('- **F1.**') == 1 and 'with the lead times' in md(MF), (rc, out, err, f_items))
+page = 'https://artifacts.sttark.com/a/press-3-checklist'
+rc, out, err = oi('file', page, 'The press 3 checklist page', cwd=MF)
+check('an address gets the next ID, and the link target is the address',
+      (rc, out) == (0, 'F2') and '- **F2.** [artifacts.sttark.com/a/press-3-checklist](%s): The press 3 checklist page (2026-12-02)' % page in md(MF), (rc, out, err, md(MF)))
+check('the same address twice is no second entry', oi('file', page, 'The press 3 checklist', cwd=MF)[1] == 'F2'
+      and sum(1 for i in data('madefor')['items'] if i.get('kind') == 'file') == 2)
+rc, out, err = oi('file', os.path.join(mfdir, 'nothing-here.md'), 'A file that is not there', cwd=MF)
+check('a path that is not a file: exit 1, says so, no entry', rc == 1 and 'no such file' in err
+      and sum(1 for i in data('madefor')['items'] if i.get('kind') == 'file') == 2, (rc, out, err))
+rc, out, err = oi('file', quote, '', cwd=MF)
+check('no one line: exit 1', rc == 1 and 'needed' in err, (rc, out, err))
+rc, out, err = oi('file', quote, cwd=MF)
+check('no description at all: exit 1', rc == 1, (rc, out, err))
+check('F items are not open questions or work: the link line counts them nowhere, show lists them apart',
+      '[Open items: none](' in oi('link', cwd=MF)[1] and 'Made for you (2):' in oi('show', cwd=MF)[1]
+      and 'F1.' in oi('show', cwd=MF)[1], oi('link', cwd=MF))
+check('edit refuses an F item and names claude-open file',
+      oi('edit', 'F1', '--text', 'x', cwd=MF)[0] == 1 and 'claude-open file' in oi('edit', 'F1', '--text', 'x', cwd=MF)[2])
+rc, out, err = oi('close', 'F2', cwd=MF)
+check('close F2 removes the entry; it is not in Closed', rc == 0 and 'F2' not in md(MF) and '## Made for you (1)' in md(MF)
+      and 'F2' not in json.dumps([i for i in data('madefor')['items'] if i.get('closed')]), (rc, out, err, md(MF)))
+check('a second close of F2: no item F2 (exit 1)', oi('close', 'F2', cwd=MF)[0] == 1)
+check('the ID is not used again: the next file is F3', oi('file', page, 'The press 3 checklist page again', cwd=MF)[1] == 'F3')
+check('reopen of an F item is refused', oi('reopen', 'F3', cwd=MF)[0] == 1)
+rc, out, err = oi('file', 'https://artifacts.sttark.com/a/a(b) c', 'A page with brackets in its address', cwd=MF)
+check('an address with a space or brackets still makes a link that works in Markdown',
+      rc == 0 and '(https://artifacts.sttark.com/a/a%28b%29%20c)' in md(MF), (rc, out, err, md(MF)))
+# 14 days and 20 entries
+MD14 = repo('mfage')
+old = os.path.join(mfdir, 'old.md')
+open(old, 'w').write('x')
+oi('file', old, 'Made 15 days ago', cwd=MD14, env=dict(ENV, STTARK_OPEN_NOW='2026-11-17 10:00:00'))
+oi('file', quote, 'Made 14 days ago', cwd=MD14, env=dict(ENV, STTARK_OPEN_NOW='2026-11-18 10:00:00'))
+oi('file', page, 'Made today', cwd=MD14)
+check('an entry older than 14 days is dropped when OPEN.md is written, one of 14 days stays',
+      'Made 15 days ago' not in md(MD14) and 'Made 14 days ago' in md(MD14) and 'Made today' in md(MD14), md(MD14))
+MD20 = repo('mf20')
+for n in range(23):
+    oi('file', 'https://artifacts.sttark.com/a/page-%02d' % n, 'Page number %02d' % n, cwd=MD20, env=at('%02d:%02d' % (8 + n // 60, n % 60)))
+fs = [i for i in data('mf20')['items'] if i.get('kind') == 'file']
+check('at most 20 entries: the 3 oldest are dropped', len(fs) == 20 and 'Page number 00' not in md(MD20) and 'Page number 02' not in md(MD20)
+      and 'Page number 03' in md(MD20) and '## Made for you (20)' in md(MD20), [i['id'] for i in fs])
+check('the newest entry is first in the section',
+      md(MD20).index('Page number 22') < md(MD20).index('Page number 21') < md(MD20).index('Page number 03'))
+EMPTY = repo('mfempty')
+oi('work', 'Something', '--status', 'running', cwd=EMPTY)
+check('a repo with no file entries: the section says None.', '## Made for you (0)\n\nNone.' in md(EMPTY), md(EMPTY))
+
+# the hook: PostToolUse on SendUserFile, the artifact tools, claude-link in Bash and Write
+HK = repo('hookrepo')
+os.makedirs(os.path.join(HK, 'docs'))
+
+
+def post(tool, tool_input, response='', cwd=None, env=None, event='PostToolUse'):
+    return hook(dict(hook_event_name=event, tool_name=tool, session_id='mf1', cwd=cwd or HK, tool_input=tool_input,
+                     tool_response=response), env)
+
+
+def made(name='hookrepo'):
+    return [i for i in data(name).get('items', []) if i.get('kind') == 'file']
+
+
+chart = os.path.join(mfdir, 'chart.png')
+sheet = os.path.join(mfdir, 'sheet.pdf')
+for f in (chart, sheet):
+    open(f, 'w').write('x')
+n_rc = len(rcs)
+out = post('SendUserFile', {'files': [chart, sheet], 'caption': 'Press 3 downtime chart', 'status': 'normal'}, 'sent')
+check('SendUserFile: each file is an F entry with the caption, no output', out is None and rcs[n_rc:] == [0]
+      and [(i['target'], i['text']) for i in made()] == [(chart, 'Press 3 downtime chart'), (sheet, 'Press 3 downtime chart')], made())
+check('...and OPEN.md lists them in the repo', 'chart.png' in md(HK) and 'sheet.pdf' in md(HK))
+post('SendUserFile', {'files': [chart], 'caption': 'Press 3 downtime chart, week 49'}, 'sent')
+check('SendUserFile with the same file again updates the entry', len(made()) == 2
+      and any(i['text'] == 'Press 3 downtime chart, week 49' for i in made()), made())
+post('SendUserFile', {'files': [os.path.join(mfdir, 'gone.png')]}, 'sent')
+check('a file that is not there is no entry', len(made()) == 2, made())
+post('SendUserFile', {'files': [chart]}, 'sent', event='PostToolUseFailure')
+check('a failed tool call (PostToolUseFailure) adds nothing', len(made()) == 2)
+post('mcp__claude-artifacts__publish_files', {'title': 'Press 3 checklist', 'files': [{'path': 'index.html'}]},
+     {'content': [{'type': 'text', 'text': 'Published. View it at https://artifacts.sttark.com/a/hk-checklist (private).'}]})
+check('publish_files: the URL from the result, the title as the line',
+      any(i['target'] == 'https://artifacts.sttark.com/a/hk-checklist' and i['text'] == 'Press 3 checklist' for i in made()), made())
+post('mcp__claude-artifacts__publish_version', {'artifact_id': 'x'}, {'url': 'https://artifacts.sttark.com/a/hk-checklist', 'version': 2})
+check('publish_version for the same URL: no second entry', sum(1 for i in made() if 'hk-checklist' in i['target']) == 1, made())
+post('mcp__claude-artifacts__publish_files', {'title': 'No link'}, {'ok': True})
+check('a publish result with no URL: no entry', len(made()) == 3, made())
+post('mcp__claude-artifacts__read_artifact', {'id': 'x'}, 'https://artifacts.sttark.com/a/other')
+check('other claude-artifacts tools (read_artifact) add nothing', len(made()) == 3)
+note = os.path.join(mfdir, 'notes.md')
+open(note, 'w').write('# Notes\n')
+post('Bash', {'command': 'claude-link %s' % note}, {'stdout': 'http://10.0.0.5:8732/Ab12Cd/notes.md\n'})
+fl = [i for i in made() if i['target'].startswith('http://10.0.0.5')]
+check('Bash claude-link <path>: an entry with the printed link, and the path kept', len(fl) == 1 and fl[0].get('path') == note
+      and 'notes.md' in md(HK) and note in md(HK), made())
+post('Bash', {'command': 'cd /x && claude-link "%s"' % note}, 'http://10.0.0.5:8732/Zz99Zz/notes.md')
+check('claude-link in a longer command and with a plain string result: the same file, still one entry',
+      len([i for i in made() if i.get('path') == note]) == 1 and len(made()) == 4, made())
+post('Bash', {'command': 'ls -l %s' % note}, 'x')
+post('Bash', {'command': 'echo claude-link'}, 'x')
+check('other Bash commands add nothing', len(made()) == 4)
+w_md = os.path.join(mfdir, 'plan.md')
+open(w_md, 'w').write('# Press 3 service plan\n\nText.\n')
+post('Write', {'file_path': w_md, 'content': '# Press 3 service plan'}, 'created')
+wi = [i for i in made() if i['target'] == w_md]
+check('Write of a .md outside a repo: an entry, the first heading as the line', len(wi) == 1 and wi[0]['text'] == 'Press 3 service plan', made())
+scratch = os.path.join(tmp, 'claude-501', 'tmp', 's', 'scratchpad')
+os.makedirs(scratch)
+for name_ in ('report.html', 'data.csv', 'pic.svg', 'pic.png', 'doc.pdf', 'book.xlsx'):
+    open(os.path.join(scratch, name_), 'w').write('<title>x</title>')
+    post('Write', {'file_path': os.path.join(scratch, name_)}, 'created')
+check('Write of .html, .csv, .svg, .png, .pdf and .xlsx in a scratchpad (a tmp folder above it) counts',
+      all(any(i['target'] == os.path.join(scratch, n_) for i in made()) for n_ in ('report.html', 'data.csv', 'pic.svg', 'pic.png', 'doc.pdf', 'book.xlsx')), made())
+before = len(made())
+skipped = [os.path.join(mfdir, rel) for rel in ('x.py', 'x.txt', 'x.swift', 'x.json')]
+skipped += [os.path.join(HK, 'docs', 'readme.md'), os.path.join(HK, 'OPEN.md'),
+            os.path.join(mfdir, 'tests', 'case.md'), os.path.join(mfdir, 'tmp', 'case.md'), os.path.join(mfdir, 'node_modules', 'p', 'r.md'),
+            os.path.join(mfdir, '.git', 'x.md'), os.path.join(KIT, 'orchestrator', 'note.md'),
+            os.path.join(HOME, '.claude', 'plans', 'plan.md')]
+for f in skipped:
+    os.makedirs(os.path.dirname(f), exist_ok=True)
+    if not f.endswith('OPEN.md'):
+        open(f, 'w').write('# x\n')
+    post('Write', {'file_path': f}, 'created')
+check('Write of other types, a file in the repo, a tests or tmp folder, node_modules, .git, OPEN.md, the Kit folder or ~/.claude adds nothing',
+      len(made()) == before, [i['target'] for i in made()][before:])
+post('Write', {'file_path': os.path.join(mfdir, 'not-written.md')}, 'created')
+post('Write', {'file_path': 5}, 'created')
+post('Write', 'junk', 'created')
+post('SendUserFile', {'files': 'x'}, 'sent')
+post('SendUserFile', {'files': [5, None, {'a': 1}]}, 'sent')
+post('Bash', {'command': 5}, {'stdout': 5})
+post('mcp__claude-artifacts__publish_files', 'junk', 5)
+check('bad input: exit 0, no entry', set(rcs[n_rc:]) == {0} and len(made()) == before, (set(rcs[n_rc:]), len(made()), before))
+off_env = dict(ENV, STTARK_KIT_DIR=os.path.join(tmp, 'kit-off'))
+os.makedirs(off_env['STTARK_KIT_DIR'])
+json.dump({'orchestrator': False}, open(os.path.join(off_env['STTARK_KIT_DIR'], 'state.json'), 'w'))
+post('SendUserFile', {'files': [sheet], 'caption': 'x'}, 'sent', env=off_env)
+check('Orchestrator off: the hook adds nothing', len(made()) == before and not os.path.isdir(os.path.join(off_env['STTARK_KIT_DIR'], 'orchestrator')))
+PLAINF = os.path.join(tmp, 'plainfolder')
+os.makedirs(PLAINF)
+post('SendUserFile', {'files': [sheet], 'caption': 'Sheet from a plain folder'}, 'sent', cwd=PLAINF)
+check('outside a git repo: the entry is in the data, no OPEN.md is made there',
+      any(i['text'] == 'Sheet from a plain folder' for i in made('plainfolder')) and not os.path.exists(os.path.join(PLAINF, 'OPEN.md')), made('plainfolder'))
+BADF = repo('badfdata')
+oi('work', 'Seed', '--status', 'x', cwd=BADF)
+open(dfile('badfdata'), 'w').write('{not json')
+n_log = len(log())
+post('SendUserFile', {'files': [sheet], 'caption': 'x'}, 'sent', cwd=BADF)
+check('an unreadable data file: the hook exits 0, logs the error, and the file is left alone',
+      rcs[-1] == 0 and open(dfile('badfdata')).read() == '{not json' and any('open error' in l for l in log()[n_log:]), log()[n_log:])
 
 shutil.rmtree(tmp, ignore_errors=True)
 print('\n%d passed, %d failed' % (len(passed), len(failed)))

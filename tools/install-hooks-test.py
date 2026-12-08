@@ -120,6 +120,25 @@ check('--orchestrator off: old lock entries removed', lock_gone())
 check('--orchestrator off: output has no browser word', 'browser' not in out)
 check('--orchestrator off: browser guard still installed', guard_in())
 
+# the saver of the files made for the person: a second daylog PostToolUse entry
+def made_entries():
+    return [g for g in json.load(open(SET)).get('hooks', {}).get('PostToolUse', [])
+            if any('daylog.py' in h.get('command', '') for h in g.get('hooks', [])) and 'SendUserFile' in g.get('matcher', '')]
+
+
+install('--orchestrator', 'on')
+me = made_entries()
+check('--orchestrator on: one daylog PostToolUse entry for SendUserFile, the artifact publish tools, Bash and Write',
+      len(me) == 1 and all(w in me[0]['matcher'] for w in ('SendUserFile', 'mcp__claude-artifacts__publish_', 'Bash', 'Write'))
+      and me[0]['hooks'][0]['command'].endswith('daylog.py" --hook'), me)
+install()
+check('a plain install keeps one such entry, and the run is unchanged', len(made_entries()) == 1 and install() == 'unchanged')
+install('--orchestrator', 'off')
+check('--orchestrator off: that entry is gone', made_entries() == [])
+install('--orchestrator', 'on')
+install('--remove')
+check('--remove: that entry is gone', made_entries() == [])
+
 # --remove
 seed()
 install('--remove')

@@ -12,7 +12,7 @@ own name outside a repo. The digits are a hash of the real path of the common gi
 a repo): two clones with one name keep their own items, and a repo shares its items with all its worktrees. A file of
 the first version, <repo>.open.json, is moved to the new name once, when the repo has no file yet; of its top folders
 only those of this repo stay, so two clones with one name do not write each other's OPEN.md. IDs count up for each
-repo and each kind (Q for a question, A for an action for the person, W for work) and are never used again, also after
+repo and each kind (Q for a question, A for an action for the person, W for work, F for a file made for the person) and are never used again, also after
 a close. Every write takes a lock (<file>.lock) and goes through a temp file, so two sessions never lose a change. A data
 file that cannot be read is never overwritten: the command says so (exit 1) and a hook logs an error and goes on.
 
@@ -40,6 +40,7 @@ repo). It is markdown only, no tables:
                                       a fenced bash block (one block for each command), other steps as a numbered list
     ## Work in progress (<n>)         - **W7.** <text>: <status>
     ## Closed (last 10)               - **Q13.** <question>: <answer> (you, 13:41)
+    ## Made for you (<n>)             - **F3.** [<file name>](<full path or address>): <one line> (<date>), newest first
     An empty section says None.
 
 A file named OPEN.md that this command did not make (its first line is not `# Open items: `) is never overwritten:
@@ -58,6 +59,12 @@ Commands (exit 0; an error goes to stderr with exit 1):
         --why is for a question or an action, --rec for a question, --status for work, --steps (all the steps again)
         for an action. An action made before --why and --steps had them has none and stays valid.
   claude-open close <ID> [--answer "..."]                    by the agent
+  claude-open file <path-or-url> "<what it is, one line>"    a file, page or artifact made for the person; prints F3.
+        It goes in the section Made for you, with a link (the full path of a local file, the address of a page), the line
+        and the date. The same path or address again updates its entry (same ID, no second one). `close F3` removes an
+        entry (it is not kept in Closed). F items are no open questions or work: the link line does not count them. The
+        section keeps at most FILE_MAX entries (the oldest go) and drops an entry older than FILE_DAYS days. The hook
+        hook_made adds most of them by itself.
   claude-open reopen <ID>                                    an item that was closed is open again (a wrong close)
   claude-open show                                           the open items as plain text
   claude-open link                                           the line to end a message with, for example
@@ -85,6 +92,11 @@ Hooks (functions daylog.py calls with the hook input; each logs its own error an
   hook_ask       AskUserQuestion (PostToolUse, PostToolUseFailure): each question is a Q item; one that was answered
                  is closed at once with the answer (history). Outside a git repo the item is kept in the data and no
                  OPEN.md is made in that folder (a hook only keeps up one that a command made there).
+  hook_made      PostToolUse: a file, page or artifact the session made for the person goes in as an F entry: each file of
+                 SendUserFile (the caption is the line), the address in the result of an mcp__claude-artifacts__publish_*
+                 tool, `claude-link <path>` in Bash (the printed link, with the path), and a Write of a .md, .html, .pdf,
+                 .png, .svg, .csv or .xlsx file that is not in a git repo, a tests or tmp folder (a scratchpad is allowed),
+                 node_modules, .git, the Kit folder or ~/.claude. Outside a git repo no OPEN.md is made.
   hook_restore   SessionStart: the open items as text, at most the characters given.
 
 Logged to ~/Library/Logs/sttark-claude-kit.log with lines starting `open`. STTARK_KIT_DIR and STTARK_KIT_LOG point it
@@ -105,7 +117,14 @@ LOG = os.environ.get('STTARK_KIT_LOG') or os.path.expanduser('~/Library/Logs/stt
 MD = 'OPEN.md'
 EXCLUDE_LINE = '/OPEN.md'
 TITLE = '# Open items: '   # the first line of an OPEN.md made here; a file with another first line is never overwritten
-PREFIX = {'ask': 'Q', 'todo': 'A', 'work': 'W'}
+PREFIX = {'ask': 'Q', 'todo': 'A', 'work': 'W', 'file': 'F'}
+FILE_MAX = 20              # entries in Made for you; the oldest go
+FILE_DAYS = 14             # an entry older than this many days goes
+FILE_TEXT_MAX = 160        # characters of the one line of an entry
+MADE_EXT = ('.md', '.html', '.pdf', '.png', '.svg', '.csv', '.xlsx')   # what a Write makes for the person
+MADE_SKIP_DIRS = ('tests', 'test', '__tests__', 'spec', 'tmp', 'temp', '.tmp', '.git', 'node_modules')   # not for the person
+URL_RE = re.compile(r'https?://[^\s<>"\'`\])]+')
+LINK_CMD_RE = re.compile(r'(?:^|[;&|(]|\$\()\s*(?:\S*/)?claude-link\s+(?:"([^"]+)"|\'([^\']+)\'|(\S+))')
 KEEP_CLOSED = 200          # closed items kept in the data; the counters stay, so an ID is not used again
 SHOW_CLOSED = 10           # closed items that OPEN.md lists
 WHY_MAX = 2                # sentences of background in --why of a question
@@ -443,6 +462,7 @@ def finish(tx):
     closed = [i for i in d['items'] if i.get('closed')]
     for i in closed[:max(0, len(closed) - KEEP_CLOSED)]:
         d['items'].remove(i)
+    prune_files(d)
     tops = [t for t in d['tops'] if isinstance(t, str)]
     if tx.top not in tops:
         tops.append(tx.top)
@@ -591,6 +611,86 @@ def session_label(i):
     return clean(i.get('session_name'))
 
 
+# ---- files made for the person (F items) ----
+
+def is_url(t):
+    return bool(re.match(r'https?://\S', str(t)))
+
+
+def file_items(d):
+    """The F entries, newest first."""
+    out = [i for i in d['items'] if i.get('kind') == 'file' and not i.get('closed')]
+    return sorted(out, key=lambda i: (str(i.get('added', '')), number(i)), reverse=True)
+
+
+def day_number(stamp):
+    """The calendar day of 'YYYY-MM-DD ...' as a number, or None."""
+    try:
+        return int(time.mktime(time.strptime(str(stamp)[:10], '%Y-%m-%d')) // 86400)
+    except (ValueError, OverflowError):
+        return None
+
+
+def prune_files(d):
+    """Entries older than FILE_DAYS (by calendar day) go, then only the newest FILE_MAX stay."""
+    today = day_number(now())
+    keep = file_items(d)
+    if today is not None:
+        keep = [i for i in keep if day_number(i.get('added')) is None or today - day_number(i.get('added')) <= FILE_DAYS]
+    keep = keep[:FILE_MAX]
+    d['items'] = [i for i in d['items'] if i.get('kind') != 'file' or i in keep]
+
+
+def put_file(d, target, text, path=''):
+    """An F entry for `target` (a full path or an address): the entry that has this target or this path is updated (same
+    ID, new line and date), else a new one is made. A local file that has an address now (claude-link) keeps the address."""
+    text = clean(text)
+    text = text if len(text) <= FILE_TEXT_MAX else text[:FILE_TEXT_MAX - 4].rstrip() + ' ...'
+    keys = {k for k in (target, path) if k}
+    item = next((i for i in d['items'] if i.get('kind') == 'file' and keys & ({i.get('target'), i.get('path')} - {'', None})), None)
+    if item is None:
+        item = new_item(d, 'file', text)
+        item['target'] = target
+    elif path or not (item.get('path') and item.get('path') == target):
+        item['target'] = target
+    if path:
+        item['path'] = path
+    item.update(text=text, added=now())
+    return item
+
+
+def md_link(target, label):
+    """A Markdown link that holds a path or an address with a space or a bracket."""
+    t = target.replace(' ', '%20').replace('(', '%28').replace(')', '%29').replace('<', '%3C').replace('>', '%3E') \
+        if is_url(target) else urllib.parse.quote(target, safe='/.')
+    return '[%s](%s)' % (label.replace('[', '\\[').replace(']', '\\]'), t)
+
+
+def file_label(i):
+    t, path = str(i.get('target', '')), str(i.get('path', ''))
+    if path or not is_url(t):
+        return os.path.basename(path or t) or t
+    bare = re.sub(r'^https?://', '', t)
+    return bare if len(bare) <= 60 else bare[:57] + '...'
+
+
+def file_line(i):
+    line = '- **%s.** %s: %s (%s)' % (i['id'], md_link(str(i.get('target', '')), file_label(i)), i.get('text', ''),
+                                      str(i.get('added', ''))[:10])
+    return line + (' File: %s' % i['path'] if i.get('path') and is_url(str(i.get('target', ''))) else '')
+
+
+def file_target(value, cwd):
+    """What `claude-open file` is given: an address stays as it is; a path becomes the full path of a file that is there."""
+    v = str(value).strip()
+    if is_url(v):
+        return v
+    p = os.path.abspath(os.path.join(cwd, os.path.expanduser(v))) if v else ''
+    if not p or not os.path.isfile(p):
+        raise Fail('no such file: %s (give the path of a file that is there, or an address that starts with http)' % v)
+    return p
+
+
 # ---- OPEN.md and the plain text ----
 
 def one_line_step(value):
@@ -668,6 +768,9 @@ def render(d):
         lines.append('- **%s.** %s%s (%s, %s)' % (i['id'], i.get('text', ''), ': ' + a if a else '',
                                                   i.get('closed_by') or 'agent', hm(i.get('closed'))))
     lines += [''] if closed else ['None.', '']
+    files = file_items(d)
+    lines += ['## Made for you (%d)' % len(files), '']
+    lines += [file_line(i) for i in files] + ([''] if files else ['None.', ''])
     return '\n'.join(lines)
 
 
@@ -708,6 +811,10 @@ def show_text(d):
             out += item_lines(i)
         if not its:
             out.append('None.')
+    files = file_items(d)
+    if files:
+        out.append('Made for you (%d):' % len(files))
+        out += ['%s. %s: %s (%s)' % (i['id'], file_label(i), i.get('text', ''), str(i.get('added', ''))[:10]) for i in files]
     return '\n'.join(out)
 
 
@@ -818,10 +925,20 @@ def cmd_work(a):
     print(item['id'])
 
 
+def cmd_file(a):
+    text = required(a.text, 'the one line', 'what the file, page or artifact is')
+    target = file_target(a.target, os.getcwd())
+    with transaction(os.getcwd()) as tx:
+        item = put_file(tx.d, target, text)
+        tx.dirty = True
+    log('file %s' % item['id'])
+    print(item['id'])
+
+
 def item_id(text):
     iid = str(text).strip().upper()
-    if not re.fullmatch(r'[QAW]\d+', iid):
-        raise Fail('%s is not an item ID (for example Q14, A3, W7)' % text)
+    if not re.fullmatch(r'[QAWF]\d+', iid):
+        raise Fail('%s is not an item ID (for example Q14, A3, W7, F2)' % text)
     return iid
 
 
@@ -836,6 +953,9 @@ def cmd_edit(a):
             raise Fail('no item %s' % iid)
         if item.get('closed'):
             raise Fail('%s is closed' % iid)
+        if item.get('kind') == 'file':
+            raise Fail('%s is a file made for you. Run claude-open file <path-or-url> "<line>" again to change its line, or '
+                       'claude-open close %s to remove it.' % (iid, iid))
         for field, value in given.items():
             if field == 'why' and item['kind'] == 'work':
                 raise Fail('--why is only for a question or an action for you (%s is work)' % iid)
@@ -862,6 +982,12 @@ def cmd_close(a):
         item = find(tx.d, iid)
         if not item:
             raise Fail('no item %s' % iid)
+        if item.get('kind') == 'file':   # an entry of Made for you is removed, not kept in Closed
+            tx.d['items'].remove(item)
+            tx.dirty = True
+            log('file %s removed' % iid)
+            print('%s removed' % iid)
+            return
         if item.get('closed'):
             print('%s is closed already' % iid)
             return
@@ -877,6 +1003,8 @@ def cmd_reopen(a):
         item = find(tx.d, iid)
         if not item:
             raise Fail('no item %s' % iid)
+        if item.get('kind') == 'file':
+            raise Fail('%s is a file made for you, not a question, action or work. Run claude-open file again to add it.' % iid)
         if not item.get('closed'):
             print('%s is open already' % iid)
             return
@@ -945,12 +1073,15 @@ def parser():
     s.add_argument('--answer')
     s = sub.add_parser('reopen', help='open a closed item again, to undo a close that was wrong')
     s.add_argument('id')
+    s = sub.add_parser('file', help='add a file, page or artifact made for the person; prints its ID, for example F3')
+    s.add_argument('target', help='the path of a file, or the address of a page or artifact')
+    s.add_argument('text', help='what it is, one line')
     sub.add_parser('show', help='print the open items as plain text')
     sub.add_parser('link', help='print the line to end a message with: the link to OPEN.md')
     return p
 
 
-COMMANDS = {'ask': cmd_ask, 'todo': cmd_todo, 'work': cmd_work, 'edit': cmd_edit, 'close': cmd_close, 'reopen': cmd_reopen,
+COMMANDS = {'ask': cmd_ask, 'todo': cmd_todo, 'work': cmd_work, 'file': cmd_file, 'edit': cmd_edit, 'close': cmd_close, 'reopen': cmd_reopen,
             'show': cmd_show, 'link': cmd_link}
 
 
@@ -958,7 +1089,7 @@ def cli(argv):
     try:
         a = parser().parse_args(argv)
         if not a.cmd:
-            raise Fail('give a command: ask, todo, work, edit, close, reopen, show or link (claude-open --help)')
+            raise Fail('give a command: ask, todo, work, file, edit, close, reopen, show or link (claude-open --help)')
         COMMANDS[a.cmd](a)
         return 0
     except Fail as e:
@@ -1093,6 +1224,128 @@ def hook_ask(data, questions, answers):
         return made
     except Exception as e:
         log('error ask: %s %s' % (type(e).__name__, str(e)[:160]))
+        return 0
+
+
+def strings_in(x, depth=0):
+    """Every string in a tool result of any shape (text, a dict, a list of content parts)."""
+    if isinstance(x, str):
+        yield x
+    elif depth < 6 and isinstance(x, dict):
+        for v in x.values():
+            yield from strings_in(v, depth + 1)
+    elif depth < 6 and isinstance(x, list):
+        for v in x:
+            yield from strings_in(v, depth + 1)
+
+
+def first_url(resp, prefer=()):
+    """The first web address in a tool result; a value under one of the `prefer` keys of a dict comes first."""
+    if isinstance(resp, dict):
+        for k in prefer:
+            for s in strings_in(resp.get(k)):
+                m = URL_RE.search(s)
+                if m:
+                    return m.group(0).rstrip('.,;:!?')
+    for s in strings_in(resp):
+        m = URL_RE.search(s)
+        if m:
+            return m.group(0).rstrip('.,;:!?')
+    return ''
+
+
+def describe_file(path):
+    """One line for a file: the first heading of a .md file, the title of an .html file, else the file name."""
+    name = os.path.basename(path)
+    try:
+        with open(path, encoding='utf-8', errors='replace') as f:
+            head = f.read(8192)
+        if path.lower().endswith('.md'):
+            for line in head.splitlines()[:30]:
+                if line.startswith('#') and clean(line.lstrip('#')):
+                    return clean(line.lstrip('#'))
+        elif path.lower().endswith('.html'):
+            m = re.search(r'<title[^>]*>(.*?)</title>', head, re.I | re.S)
+            if m and clean(m.group(1)):
+                return clean(re.sub(r'<[^>]+>', '', m.group(1)))
+    except OSError:
+        pass
+    return name
+
+
+def made_here(path):
+    """True when a file a Write made is for the person: a document or picture type, not in a git repo (that is source),
+    not in a tests or tmp folder (a scratchpad is allowed), node_modules or .git, not OPEN.md, not in the Kit's own
+    folder or ~/.claude."""
+    real = os.path.realpath(path)
+    if not real.lower().endswith(MADE_EXT) or os.path.basename(real) == MD:
+        return False
+    parts = real.split(os.sep)
+    if '.git' in parts or 'node_modules' in parts:
+        return False
+    if 'scratchpad' not in parts and any(p in MADE_SKIP_DIRS for p in parts):
+        return False
+    for own in (KIT, os.path.expanduser('~/.claude')):
+        own = os.path.realpath(own)
+        if real == own or real.startswith(own + os.sep):
+            return False
+    return find_git(os.path.dirname(real)) is None
+
+
+def full_path(p, cwd):
+    p = os.path.expanduser(p)
+    return os.path.normpath(p if os.path.isabs(p) else os.path.join(cwd if isinstance(cwd, str) else '', p))
+
+
+def made_by(data):
+    """[(target, line, path)] for what a PostToolUse input says a session made for the person ([] for anything else)."""
+    tool, ti, resp, cwd = data.get('tool_name'), data.get('tool_input'), data.get('tool_response'), data.get('cwd')
+    if not isinstance(tool, str) or not isinstance(ti, dict):
+        return []
+    out = []
+    if tool == 'SendUserFile':
+        files = ti.get('files')
+        for f in files if isinstance(files, list) else []:
+            if isinstance(f, str) and f.strip():
+                p = full_path(f.strip(), cwd)
+                if os.path.isfile(p):
+                    out.append((p, clean(ti.get('caption')) or describe_file(p), ''))
+    elif tool.startswith('mcp__claude-artifacts__publish_'):
+        url = first_url(resp, ('url', 'view_url', 'artifact_url', 'link', 'share_url'))
+        if url:
+            out.append((url, next((clean(ti.get(k)) for k in ('title', 'name', 'description') if clean(ti.get(k))), 'Artifact'), ''))
+    elif tool == 'Bash':
+        cmd = ti.get('command')
+        m = LINK_CMD_RE.search(cmd) if isinstance(cmd, str) else None
+        url = first_url(resp, ('stdout',)) if m else ''
+        if url:
+            p = full_path(next(g for g in m.groups() if g), cwd)
+            if os.path.isfile(p):
+                out.append((url, describe_file(p), p))
+    elif tool == 'Write':
+        f = ti.get('file_path')
+        if isinstance(f, str) and f.strip():
+            p = full_path(f.strip(), cwd)
+            if os.path.isfile(p) and made_here(p):
+                out.append((p, describe_file(p), ''))
+    return out
+
+
+def hook_made(data):
+    """PostToolUse: what the session made for the person goes in OPEN.md under Made for you (F entries; see made_by).
+    Returns the number of entries added or updated. Never raises: an error is logged and the session goes on."""
+    try:
+        found = made_by(data)
+        if not found:
+            return 0
+        with transaction(data.get('cwd'), strict=False, make_md=False) as tx:
+            for target, text, path in found:
+                put_file(tx.d, target, text, path)
+            tx.dirty = True
+        log('made for you: %d %s (%s)' % (len(found), 'entry' if len(found) == 1 else 'entries', data.get('tool_name')))
+        return len(found)
+    except Exception as e:
+        log('error made: %s %s' % (type(e).__name__, str(e)[:160]))
         return 0
 
 

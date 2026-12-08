@@ -147,7 +147,9 @@ It prints the ID, for example Q14. Add an action that only the person can do wit
 --steps '$ <command>', in single quotes so the shell does not change it, and use one --steps for each step. Add a \
 piece of work with claude-open work "<text>" --status "<status>". Use claude-open edit <ID> when an item changes, \
 for example the status of work. Use claude-open close <ID> when it is done or dropped. Close work with --answer, \
-and give the evidence in it (tests, page-check, PR, validator verdict). Put the ID with each question in your \
+and give the evidence in it (tests, page-check, PR, validator verdict). Put each file, page or artifact you make \
+for the person in OPEN.md, under Made for you. Use claude-open file "<path or URL>" "<what it is>". The Kit adds \
+most of them by itself. Put the ID with each question in your \
 message. The person answers with a line that starts with the ID, for example "Q14: 30 days". Never print a table \
 of asks. End each message with the line that claude-open link prints. Do not change the line: its link is the full \
 path of OPEN.md. Never send OPEN.md as a file card: the link line is the only way to show it.""",

@@ -737,8 +737,8 @@ check('SubagentStop: one entry, no matcher (all agents), quoted command with --h
 check('Stop: one entry, no matcher; SessionStart: one entry, matcher startup|clear|compact|resume',
       len(st) == 1 and 'matcher' not in st[0] and len(ss) == 1 and ss[0]['matcher'] == 'startup|clear|compact|resume')
 pt, up, pf = entries('PostToolUse'), entries('UserPromptSubmit'), entries('PostToolUseFailure')
-check('PostToolUse: one daylog entry with matcher AskUserQuestion; UserPromptSubmit: one, no matcher',
-      len(pt) == 1 and pt[0]['matcher'] == 'AskUserQuestion' and len(pf) == 1 and pf[0]['matcher'] == 'AskUserQuestion' and len(up) == 1 and 'matcher' not in up[0])
+check('PostToolUse: a daylog entry with matcher AskUserQuestion and one for the files made for the person; UserPromptSubmit: one, no matcher',
+      len(pt) == 2 and pt[0]['matcher'] == 'AskUserQuestion' and 'SendUserFile' in pt[1]['matcher'] and len(pf) == 1 and pf[0]['matcher'] == 'AskUserQuestion' and len(up) == 1 and 'matcher' not in up[0])
 check('--status daylog true', json.loads(install('--status'))['daylog'] is True)
 check('the kit own Stop hook (working rules --check, async) and other Stop hooks are unaffected',
       any(c.endswith('working-rules-hook.py" --check') for c in cmds('Stop')) and 'other-stop.sh' in cmds('Stop'))

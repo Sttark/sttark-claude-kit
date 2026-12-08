@@ -1211,6 +1211,9 @@ def hook():
         elif event in ('PostToolUse', 'PostToolUseFailure'):
             if data.get('tool_name') == 'AskUserQuestion':
                 on_ask(data)
+            elif event == 'PostToolUse' and str(data.get('tool_name')).startswith(('SendUserFile', 'Bash', 'Write', 'mcp__claude-artifacts__publish_')):
+                # what the session made for the person goes in OPEN.md (Made for you)
+                open_items().hook_made(data)
         elif event == 'UserPromptSubmit':
             on_prompt(data)
         elif event == 'SessionStart':

@@ -28,7 +28,7 @@ The inline guard hooks (inline-guard.py: PreToolUse, PostToolUse and UserPromptS
 Orchestrator switch is on, and come out when it is off and with --remove (--status calls them "inline"). So does the subagent rules hook
 (subagent-rules-hook.py: SubagentStart), which gives subagents the worker rules, and the page-check guard
 (ui-check-guard.py: SubagentStop, matcher implementer), which blocks an implementer once when it changed
-UI files and reports no page-check output. So does the day log (daylog.py --hook: SubagentStop, Stop, SessionStart, PostToolUse with matcher AskUserQuestion and UserPromptSubmit), which
+UI files and reports no page-check output. So does the day log (daylog.py --hook: SubagentStop, Stop, SessionStart, PostToolUse with matcher AskUserQuestion, PostToolUse for the files made for the person, and UserPromptSubmit), which
 records the validator's verdict, blocks a turn until the day log has the entry, saves questions and agent findings, and at every start (startup, clear, compact, resume: one SessionStart entry) gives back the repo's state file, the day log's open items and the saved questions and findings. It also moves old day logs and findings to the Trash, once a day. An old entry of the retired rotation hook (rotation-hook.py), or of an old clear-only restore, is taken out or replaced on each run.
 So does the production guard (prod-guard.py: PreToolUse with a matcher for Bash, Write, Edit, MultiEdit, NotebookEdit and MCP tools, UserPromptSubmit and
 SubagentStop), which denies pushes to main, merges, deploys and production migrations until the person types
@@ -496,24 +496,31 @@ def is_daylog(cmd):
     return 'daylog.py' in cmd
 
 
+MADE_MATCHER = '^(SendUserFile|mcp__claude-artifacts__publish_.*|Bash|Write)$'   # the files made for the person (open-items.py hook_made)
+
+
 def set_daylog(hooks, on):
     """The day log hooks, with the Orchestrator switch on: the verdict recorder and findings saver (SubagentStop,
     all agents), the day log check and plain-text question saver when a turn ends (Stop), the restore at
-    SessionStart (startup, clear, compact, resume), the question saver (PostToolUse, AskUserQuestion) and the
-    resolver of saved questions (UserPromptSubmit)."""
-    matchers = {'SubagentStop': None, 'Stop': None, 'SessionStart': 'startup|clear|compact|resume',
-                'PostToolUse': 'AskUserQuestion', 'PostToolUseFailure': 'AskUserQuestion',
-                'UserPromptSubmit': None}
-    for event, matcher in matchers.items():
+    SessionStart (startup, clear, compact, resume), the question saver (PostToolUse, AskUserQuestion), the saver of
+    the files, pages and artifacts made for the person (PostToolUse, MADE_MATCHER: they go in OPEN.md under Made for
+    you) and the resolver of saved questions (UserPromptSubmit)."""
+    entries = [('SubagentStop', None), ('Stop', None), ('SessionStart', 'startup|clear|compact|resume'),
+               ('PostToolUse', 'AskUserQuestion'), ('PostToolUse', MADE_MATCHER), ('PostToolUseFailure', 'AskUserQuestion'),
+               ('UserPromptSubmit', None)]
+    for event in dict.fromkeys(e for e, _ in entries):
         groups = hooks.get(event, [])
         for g in groups:
             g['hooks'] = [h for h in g.get('hooks', []) if not is_daylog(h.get('command', ''))]
         groups = [g for g in groups if g.get('hooks')]
         if on:
-            group = {'hooks': [{'type': 'command', 'command': f'"{DAYLOG}" --hook', 'timeout': 10}]}
-            if matcher:
-                group = {'matcher': matcher, **group}
-            groups.append(group)
+            for ev, matcher in entries:
+                if ev != event:
+                    continue
+                group = {'hooks': [{'type': 'command', 'command': f'"{DAYLOG}" --hook', 'timeout': 10}]}
+                if matcher:
+                    group = {'matcher': matcher, **group}
+                groups.append(group)
         if groups:
             hooks[event] = groups
         else:
