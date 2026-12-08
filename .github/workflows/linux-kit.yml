@@ -1,0 +1,23 @@
+# Linux checks for the Linux version of the Kit. Runs only on linux-kit branches,
+# never on main, and deploys and releases nothing.
+name: Linux Kit
+on:
+  push:
+    branches: [linux-kit, 'linux-kit-*']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Tools
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq zsh screen lsof jq >/dev/null
+      - name: Parse every hook
+        run: |
+          python3 --version
+          python3 -m py_compile Resources/hooks/*.py
+          for f in Resources/hooks/*.sh; do bash -n "$f" || zsh -n "$f"; done
+      - name: Linux tests
+        run: if [ -x tools/linux-test.sh ]; then tools/linux-test.sh; else echo "no tools/linux-test.sh yet"; fi
