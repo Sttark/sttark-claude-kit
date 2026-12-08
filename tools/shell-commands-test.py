@@ -378,5 +378,59 @@ for c in ('eval "$(ssh-agent -s)"', 'eval "$(pyenv init -)"', 'eval "$(brew shel
 check('has_var: $( ) and backticks count only with subst', not sc.has_var('"$(echo a)"') and sc.has_var('"$(echo a)"', True) and sc.has_var('`a`', True) and not sc.has_var("'$(a)'", True))
 check('literal_text: echo options are not text', 'git push x' in sc.literal_text(['echo', '-n', 'git', 'push', 'x']) and not any(t.startswith('-n') for t in sc.literal_text(['echo', '-n', 'git', 'push', 'x'])))
 check('$\'..\' with an escaped quote is one word', sc.commands("echo $'a\\'b'; ls") == ["echo $'a\\'b'", 'ls'])
+# Round 9: no regex backtracks without bound. $'a' once matched two ways inside PREFIX_RE: 24 of them took 53 s
+check("redos: x=$'a' x24 and x64 are read in under 0.5 s CPU each", all((lambda t0: (sc.commands('git push origin main; x=' + "$'a'" * n), sc.unreadable('git push origin main; x=' + "$'a'" * n), time.process_time() - t0)[2] < 0.5)(time.process_time()) for n in (24, 64)))
+import ast, re, signal
+_HOOKS = os.path.join(REPO, 'Resources', 'hooks')
+_mods = []
+for _f in ('shell_commands.py', 'inline-guard.py', 'prod-guard.py'):
+    _sp = importlib.util.spec_from_file_location('redos_' + _f[:-3].replace('-', '_'), os.path.join(_HOOKS, _f))
+    _m = importlib.util.module_from_spec(_sp)
+    _sp.loader.exec_module(_m)
+    _pats = [v for v in vars(_m).values() if isinstance(v, re.Pattern)] + [x for v in vars(_m).values() if isinstance(v, dict) for x in v.values() if isinstance(x, re.Pattern)]
+    for _node in ast.walk(ast.parse(open(os.path.join(_HOOKS, _f)).read())):   # the patterns written inside re.match(...), re.search(...) and so on
+        if isinstance(_node, ast.Call) and isinstance(_node.func, ast.Attribute) and isinstance(_node.func.value, ast.Name) and _node.func.value.id == 're' and _node.args and isinstance(_node.args[0], ast.Constant) and isinstance(_node.args[0].value, str):
+            _fl = 0
+            for _k in _node.args[1:] + [k.value for k in _node.keywords]:
+                if isinstance(_k, ast.Attribute) and isinstance(_k.value, ast.Name) and _k.value.id == 're':
+                    _fl |= getattr(re, _k.attr)
+            _pats.append(re.compile(_node.args[0].value, _fl))
+    _mods.append((_f, _pats))
+_UNITS = ['a', '1', ' ', '-', '--', '/', '$', "'", '"', '\\', '(', ')', '`', ';', '=', '$(', "$'a'", '"a"', "'a'", '\\ ', 'a=', 'a=1 ', '-k ', '-s ', '5 ', '-- ', 'sudo ', 'env ', 'time ', './a ', 'a/b/', '-X ', 'put', 'pulls/1/merge ',
+          'actions/workflows/a/', 'SUMMARY-FOR: ', 'https://a/', 'a b ', 'npm run ', 'python -m ', 'build.sh', '-c', '<<', '<<<', '>&', '2>', '\\x1', '\\u']
+_TAILS = ['', '!', '"', '\n']
+_WORDS = ['x=', 'a[1]=', 'x+=', 'sudo ', 'timeout ', 'env ', 'time ', 'nice ', 'nohup ', 'caffeinate ', 'arch ', 'function ']
+
+
+class _Slow(Exception):
+    pass
+
+
+def _alarm(*a):
+    raise _Slow()
+
+
+signal.signal(signal.SIGVTALRM, _alarm)
+_slow, _calls, _worst = [], 0, 0.0
+for _f, _pats in _mods:
+    for _p in _pats:
+        for _u in _UNITS:
+            for _n in (16, 32, 64):
+                for _t in _TAILS:
+                    for _s in (_u * _n + _t, 'x ' + _u * _n + _t + _u * _n) + tuple(_w + _u * _n + _t for _w in _WORDS):   # _WORDS: the words that open a prefix in PREFIX_RE
+                        for _meth in (_p.match, _p.search):
+                            _t0 = time.process_time()
+                            signal.setitimer(signal.ITIMER_VIRTUAL, 0.5)
+                            try:
+                                _meth(_s)
+                                _d = time.process_time() - _t0
+                            except _Slow:
+                                _d = 9.9
+                            signal.setitimer(signal.ITIMER_VIRTUAL, 0)
+                            _calls += 1
+                            _worst = max(_worst, _d)
+                            if _d >= 0.5 and len(_slow) < 5:
+                                _slow.append((_f, _p.pattern[:40], _u, _n))
+check('redos: %d patterns of the 3 hooks, %d adversarial inputs, the worst is %.3f s CPU (under 0.5 s)%s' % (sum(len(p) for f, p in _mods), _calls, _worst, ' ' + repr(_slow) if _slow else ''), not _slow)
 print(f'\n{len(passed)} passed, {len(failed)} failed')
 sys.exit(1 if failed else 0)

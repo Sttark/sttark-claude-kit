@@ -356,6 +356,12 @@ for name, c in (('a 150 KB double-quoted -m', 'git commit -m "' + _BIG.replace('
     ok = allowed(c)
     dt = _cpu() - t0
     check('speed: %s is allowed in %.2f s (CPU, under 3 s)' % (name, dt), ok and dt < 3)
+# Round 9: $'a' matched two ways in a regex: 24 of them took 53 s
+for n in (24, 64):
+    t0 = _cpu()
+    ok = blocked_or_unclear('git push origin main; x=' + "$'a'" * n, 'push-main')
+    dt = _cpu() - t0
+    check("redos: x=$'a' x%d is denied in %.2f s CPU (under 0.5 s)" % (n, dt), ok and dt < 0.5)
 # Round 7: a work budget, and the hidden forms of the validator's round 7
 for name, c in (('the push line and 28 lines of echo "$(cat <<E', 'git push origin main\n' + 'echo "$(cat <<E\n' * 28), ('bash -c and 48 of them', "bash -c 'git push origin main\n" + 'echo "$(cat <<E\n' * 48 + "'"),
                 ('an open " and $(echo a x3000', 'echo "' + '$(echo a ' * 3000)):
