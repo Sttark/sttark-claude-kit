@@ -117,6 +117,13 @@ check('the memory rule: facts and pointers only, a rule on how Claude works is a
       'Memory holds only facts and pointers' in w.RULES and 'propose a Kit change, not a memory' in w.RULES)
 check('the agent rules from #195 stand (no fork agents, no scope with SendMessage)',
       'Do not use fork agents' in w.RULES and 'Never add scope with SendMessage' in w.RULES)
+check('the heavy jobs rule: one run alone first, more at once only when their total fits, memory and swap read '
+      'before each start, no nohup loop',
+      len([r for r in rules if r.startswith('- Heavy jobs')]) == 1
+      and all(t in w.RULES for t in ('run one alone first and read its peak memory',
+                                     'only when their total fits in the Mac\'s free memory',
+                                     'sysctl vm.swapusage', 'never with nohup or & in a loop',
+                                     'Keep their files out of /tmp')))
 check('no person\'s name in the rules', not PEOPLE.search(w.RULES), PEOPLE.search(w.RULES) and PEOPLE.search(w.RULES).group(0))
 check('the rules stay short: one part, at most 7,000 characters (%d)' % len(w.RULES), len(pieces) == 1 and len(w.RULES) <= 7000)
 check('each later part says which part it is', all(p.startswith(w.MORE % (i + 2, len(pieces))) for i, p in enumerate(pieces[1:])))

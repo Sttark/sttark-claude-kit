@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="880" height="560" viewBox="0 0 440 280">
+<rect width="440" height="280" fill="#121417"/>
+<rect x="16" y="16" width="408" height="248" rx="6" fill="#1a1d21" stroke="#2b2f34"/>
+<text x="32" y="44" font-family='Helvetica Neue, Arial, sans-serif' font-size="13" font-weight="600" fill="#9aa3ad">Before a heavy job</text>
+<text x="32" y="74" font-family='Helvetica Neue, Arial, sans-serif' font-size="13" font-weight="600" fill="#e6e8ea">One run alone  ·  peak memory 12 GB</text>
+<rect x="32" y="84" width="376" height="14" rx="3" fill="#121417" stroke="#2b2f34"/>
+<rect x="32" y="84" width="226" height="14" rx="3" fill="#00a82d"/>
+<text x="32" y="116" font-family='Helvetica Neue, Arial, sans-serif' font-size="12" fill="#9aa3ad">12 GB of 20 GB free memory</text>
+<line x1="32" y1="130" x2="408" y2="130" stroke="#2b2f34"/>
+<text x="32" y="154" font-family='Helvetica Neue, Arial, sans-serif' font-size="13" font-weight="600" fill="#e6e8ea">4 runs at the same time  ·  48 GB</text>
+<rect x="32" y="164" width="212" height="22" rx="11" fill="#2b2512"/>
+<text x="44" y="179" font-family='Helvetica Neue, Arial, sans-serif' font-size="12" font-weight="600" fill="#e8c547">More than the 20 GB that is free</text>
+<text x="32" y="212" font-family='Helvetica Neue, Arial, sans-serif' font-size="13" fill="#e6e8ea">The session runs them one at a time.</text>
+<text x="32" y="230" font-family='Helvetica Neue, Arial, sans-serif' font-size="13" fill="#e6e8ea">It reads memory and swap before each start.</text>
+<text x="32" y="252" font-family='Helvetica Neue, Arial, sans-serif' font-size="12" fill="#9aa3ad">Heavy jobs: a solver, a simulation, a large build.</text>
+</svg>
