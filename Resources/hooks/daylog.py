@@ -1188,12 +1188,29 @@ def cleanup():
     log('cleanup (keep %d days): %s' % (keep, ', '.join(counts)))
 
 
+MADE_QUICK = ('.md', '.html', '.pdf', '.png', '.svg', '.csv', '.xlsx', '.docx', '.pptx')   # open-items.py MADE_EXT
+
+
+def nothing_made(data):
+    """True for a PostToolUse call of Bash or Write that cannot add a Made for you entry, so the hook leaves at once: no state
+    read, no import of open-items.py. A Bash command with no `claude-link` in it; a Write by a subagent or of a file whose type
+    is not one of MADE_QUICK."""
+    ti = data.get('tool_input')
+    if not isinstance(ti, dict):
+        return False
+    if data.get('tool_name') == 'Bash':
+        return 'claude-link' not in str(ti.get('command'))
+    if data.get('tool_name') == 'Write':
+        return bool(data.get('agent_id')) or not str(ti.get('file_path')).lower().endswith(MADE_QUICK)
+    return False
+
+
 def hook():
     try:
         data = json.load(sys.stdin)
     except ValueError:
         return
-    if not isinstance(data, dict) or not switch_on():
+    if not isinstance(data, dict) or (data.get('hook_event_name') == 'PostToolUse' and nothing_made(data)) or not switch_on():
         return
     try:
         event = data.get('hook_event_name')
@@ -1211,7 +1228,7 @@ def hook():
         elif event in ('PostToolUse', 'PostToolUseFailure'):
             if data.get('tool_name') == 'AskUserQuestion':
                 on_ask(data)
-            elif event == 'PostToolUse' and str(data.get('tool_name')).startswith(('SendUserFile', 'Bash', 'Write', 'mcp__claude-artifacts__publish_')):
+            elif event == 'PostToolUse' and str(data.get('tool_name')).startswith(('SendUserFile', 'Bash', 'Write', 'mcp__claude-artifacts__')):
                 # what the session made for the person goes in OPEN.md (Made for you)
                 open_items().hook_made(data)
         elif event == 'UserPromptSubmit':

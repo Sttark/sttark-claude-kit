@@ -94,16 +94,20 @@ Hooks (functions daylog.py calls with the hook input; each logs its own error an
                  OPEN.md is made in that folder (a hook only keeps up one that a command made there).
   hook_made      PostToolUse: a file, page or artifact the session made for the person goes in as an F entry: each file of
                  SendUserFile (the caption is the line), the address in the result of an mcp__claude-artifacts__publish_*
-                 tool, `claude-link <path>` in Bash (the printed link, with the path), and a Write of a .md, .html, .pdf,
-                 .png, .svg, .csv or .xlsx file that is not in a git repo, a tests or tmp folder (a scratchpad is allowed),
-                 node_modules, .git, the Kit folder or ~/.claude. Outside a git repo no OPEN.md is made.
+                 tool (also create_from_type and copy_file; only when the result has an address), `claude-link <paths>` in
+                 Bash (each path with its printed link), and a Write by the main session (never a subagent's) of a .md,
+                 .html, .pdf, .png, .svg, .csv, .xlsx, .docx or .pptx file: outside a git repo when it is not in a tests,
+                 fixtures or tmp folder (a scratchpad is allowed), in a repo when the Write created it (or git does not
+                 track it) and it is not README*, CHANGELOG*, AGENTS.md, CLAUDE.md, NEXT.md or in whats-new/, tests/,
+                 fixtures/ and the like (made_here); never OPEN.md, node_modules, .git, the Kit folder or ~/.claude.
+                 Not caught: a file a Bash command writes (a script that makes a PDF). Outside a git repo no OPEN.md is made.
   hook_restore   SessionStart: the open items as text, at most the characters given.
 
 Logged to ~/Library/Logs/sttark-claude-kit.log with lines starting `open`. STTARK_KIT_DIR and STTARK_KIT_LOG point it
 at a test folder and a test log; STTARK_OPEN_NOW (YYYY-MM-DD HH:MM:SS) sets the clock and STTARK_OPEN_GIT_TIMEOUT (seconds)
 sets how long git may take when it is asked (tests use them).
 """
-import argparse, fcntl, hashlib, importlib.util, json, os, re, subprocess, sys, time
+import argparse, fcntl, hashlib, importlib.util, json, os, re, shlex, subprocess, sys, time
 import urllib.parse
 from contextlib import contextmanager
 
@@ -121,10 +125,13 @@ PREFIX = {'ask': 'Q', 'todo': 'A', 'work': 'W', 'file': 'F'}
 FILE_MAX = 20              # entries in Made for you; the oldest go
 FILE_DAYS = 14             # an entry older than this many days goes
 FILE_TEXT_MAX = 160        # characters of the one line of an entry
-MADE_EXT = ('.md', '.html', '.pdf', '.png', '.svg', '.csv', '.xlsx')   # what a Write makes for the person
-MADE_SKIP_DIRS = ('tests', 'test', '__tests__', 'spec', 'tmp', 'temp', '.tmp', '.git', 'node_modules')   # not for the person
+MADE_EXT = ('.md', '.html', '.pdf', '.png', '.svg', '.csv', '.xlsx', '.docx', '.pptx')   # what a Write makes for the person
+MADE_SKIP_DIRS = ('tests', 'test', '__tests__', 'spec', 'fixtures', 'tmp', 'temp', '.tmp', '.git', 'node_modules')   # not for the person
+REPO_SKIP_DIRS = ('whats-new', 'tests', 'test', 'fixtures', 'spec', '__snapshots__', '.github', 'node_modules', '.git', '.claude')
+REPO_SKIP_NAMES = ('AGENTS.md', 'CLAUDE.md', 'NEXT.md', MD)   # MD is OPEN.md; README* and CHANGELOG* are skipped by prefix too
+ARTIFACT_TOOLS = ('mcp__claude-artifacts__publish_', 'mcp__claude-artifacts__create_from_type', 'mcp__claude-artifacts__copy_file')
 URL_RE = re.compile(r'https?://[^\s<>"\'`\])]+')
-LINK_CMD_RE = re.compile(r'(?:^|[;&|(]|\$\()\s*(?:\S*/)?claude-link\s+(?:"([^"]+)"|\'([^\']+)\'|(\S+))')
+LINK_CMD_RE = re.compile(r'(?:^|[;&|(]|\$\()\s*(?:\S*/)?claude-link\s+([^;&|)\n]+)')   # the arguments of claude-link
 KEEP_CLOSED = 200          # closed items kept in the data; the counters stay, so an ID is not used again
 SHOW_CLOSED = 10           # closed items that OPEN.md lists
 WHY_MAX = 2                # sentences of background in --why of a question
@@ -685,7 +692,7 @@ def file_target(value, cwd):
     v = str(value).strip()
     if is_url(v):
         return v
-    p = os.path.abspath(os.path.join(cwd, os.path.expanduser(v))) if v else ''
+    p = os.path.realpath(os.path.join(cwd, os.path.expanduser(v))) if v else ''
     if not p or not os.path.isfile(p):
         raise Fail('no such file: %s (give the path of a file that is there, or an address that starts with http)' % v)
     return p
@@ -1273,28 +1280,64 @@ def describe_file(path):
     return name
 
 
-def made_here(path):
-    """True when a file a Write made is for the person: a document or picture type, not in a git repo (that is source),
-    not in a tests or tmp folder (a scratchpad is allowed), node_modules or .git, not OPEN.md, not in the Kit's own
-    folder or ~/.claude."""
+def in_own_folder(real):
+    for own in (KIT, os.path.expanduser('~/.claude')):
+        own = os.path.realpath(own)
+        if real == own or real.startswith(own + os.sep):
+            return True
+    return False
+
+
+def untracked(top, real):
+    """True when git says the repo does not track the file (`git ls-files --error-unmatch` exits 1). A git that cannot
+    answer is not a yes."""
+    try:
+        r = subprocess.run(['git', '-C', top, 'ls-files', '--error-unmatch', '--', real], capture_output=True, text=True,
+                           errors='replace', timeout=TRACKED_WAIT, env=dict(os.environ, LC_ALL='C'))
+        return r.returncode == 1
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
+def made_here(path, resp=None):
+    """True when a file a Write made is for the person: a document or picture type, not OPEN.md, not in node_modules or .git,
+    not in the Kit's own folder or ~/.claude. Outside a git repo: not in a tests, fixtures or tmp folder either (a scratchpad
+    is allowed). In a git repo (the file is source unless it is a report for the person): only a file the Write created (the
+    result says `create`, or git does not track it), and not README*, CHANGELOG*, AGENTS.md, CLAUDE.md, NEXT.md, nor in
+    whats-new/, tests/, test/, fixtures/, spec/, __snapshots__/, .github/, node_modules/, .git/ or .claude/."""
     real = os.path.realpath(path)
-    if not real.lower().endswith(MADE_EXT) or os.path.basename(real) == MD:
+    name = os.path.basename(real)
+    if not real.lower().endswith(MADE_EXT) or name == MD or in_own_folder(real):
         return False
     parts = real.split(os.sep)
     if '.git' in parts or 'node_modules' in parts:
         return False
-    if 'scratchpad' not in parts and any(p in MADE_SKIP_DIRS for p in parts):
+    found = find_git(os.path.dirname(real))
+    if found is None:
+        return 'scratchpad' in parts or not any(p in MADE_SKIP_DIRS for p in parts)
+    top = found[0]
+    rel = os.path.relpath(real, top).split(os.sep)
+    if name.upper().startswith(('README', 'CHANGELOG')) or name in REPO_SKIP_NAMES or any(p in REPO_SKIP_DIRS for p in rel[:-1]):
         return False
-    for own in (KIT, os.path.expanduser('~/.claude')):
-        own = os.path.realpath(own)
-        if real == own or real.startswith(own + os.sep):
-            return False
-    return find_git(os.path.dirname(real)) is None
+    created = isinstance(resp, dict) and resp.get('type') == 'create'
+    return created or untracked(top, real)
 
 
 def full_path(p, cwd):
+    """The real path of a file the tool named, so one file is one entry however it was named (a symbolic link, ..)."""
     p = os.path.expanduser(p)
-    return os.path.normpath(p if os.path.isabs(p) else os.path.join(cwd if isinstance(cwd, str) else '', p))
+    return os.path.realpath(p if os.path.isabs(p) else os.path.join(cwd if isinstance(cwd, str) else '', p))
+
+
+def link_paths(cmd):
+    """The paths after `claude-link` in a Bash command ([] when it does not run claude-link)."""
+    m = LINK_CMD_RE.search(cmd)
+    if not m:
+        return []
+    try:
+        return [a for a in shlex.split(m.group(1)) if not a.startswith('-')]
+    except ValueError:
+        return []
 
 
 def made_by(data):
@@ -1310,23 +1353,26 @@ def made_by(data):
                 p = full_path(f.strip(), cwd)
                 if os.path.isfile(p):
                     out.append((p, clean(ti.get('caption')) or describe_file(p), ''))
-    elif tool.startswith('mcp__claude-artifacts__publish_'):
+    elif tool.startswith(ARTIFACT_TOOLS):
         url = first_url(resp, ('url', 'view_url', 'artifact_url', 'link', 'share_url'))
         if url:
             out.append((url, next((clean(ti.get(k)) for k in ('title', 'name', 'description') if clean(ti.get(k))), 'Artifact'), ''))
     elif tool == 'Bash':
         cmd = ti.get('command')
-        m = LINK_CMD_RE.search(cmd) if isinstance(cmd, str) else None
-        url = first_url(resp, ('stdout',)) if m else ''
-        if url:
-            p = full_path(next(g for g in m.groups() if g), cwd)
-            if os.path.isfile(p):
+        paths = link_paths(cmd) if isinstance(cmd, str) and 'claude-link' in cmd else []
+        urls = []
+        for s_ in strings_in(resp.get('stdout') if isinstance(resp, dict) else resp):
+            urls += [u.rstrip('.,;:!?') for u in URL_RE.findall(s_)]
+        for n, f in enumerate(paths):
+            p = full_path(f, cwd)
+            url = urls[n] if n < len(urls) else (urls[0] if len(paths) == 1 and urls else '')
+            if url and os.path.isfile(p):
                 out.append((url, describe_file(p), p))
-    elif tool == 'Write':
+    elif tool == 'Write' and not data.get('agent_id'):   # a subagent's files are its own work, not made for the person
         f = ti.get('file_path')
         if isinstance(f, str) and f.strip():
             p = full_path(f.strip(), cwd)
-            if os.path.isfile(p) and made_here(p):
+            if os.path.isfile(p) and made_here(p, resp):
                 out.append((p, describe_file(p), ''))
     return out
 

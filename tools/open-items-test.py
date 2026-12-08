@@ -1447,8 +1447,8 @@ check('with the normal git again, the same folder is a plain folder: OPEN.md is 
 
 # ---- 21. Made for you: files, pages and artifacts the session made (claude-open file, F items) ----
 MF = repo('madefor')
-mfdir = os.path.join(tmp, 'outside')   # not in any repo
-os.makedirs(mfdir)
+os.makedirs(os.path.join(tmp, 'outside'))
+mfdir = os.path.realpath(os.path.join(tmp, 'outside'))   # not in any repo; the real path, as the entries hold it
 quote = os.path.join(mfdir, 'quote-summary.md')
 open(quote, 'w').write('# Quote summary\n')
 rc, out, err = oi('file', quote, 'The three supplier quotes for the die set', cwd=MF)
@@ -1516,9 +1516,9 @@ HK = repo('hookrepo')
 os.makedirs(os.path.join(HK, 'docs'))
 
 
-def post(tool, tool_input, response='', cwd=None, env=None, event='PostToolUse'):
+def post(tool, tool_input, response='', cwd=None, env=None, event='PostToolUse', **more):
     return hook(dict(hook_event_name=event, tool_name=tool, session_id='mf1', cwd=cwd or HK, tool_input=tool_input,
-                     tool_response=response), env)
+                     tool_response=response, **more), env)
 
 
 def made(name='hookrepo'):
@@ -1570,6 +1570,7 @@ wi = [i for i in made() if i['target'] == w_md]
 check('Write of a .md outside a repo: an entry, the first heading as the line', len(wi) == 1 and wi[0]['text'] == 'Press 3 service plan', made())
 scratch = os.path.join(tmp, 'claude-501', 'tmp', 's', 'scratchpad')
 os.makedirs(scratch)
+scratch = os.path.realpath(scratch)
 for name_ in ('report.html', 'data.csv', 'pic.svg', 'pic.png', 'doc.pdf', 'book.xlsx'):
     open(os.path.join(scratch, name_), 'w').write('<title>x</title>')
     post('Write', {'file_path': os.path.join(scratch, name_)}, 'created')
@@ -1596,6 +1597,73 @@ post('SendUserFile', {'files': [5, None, {'a': 1}]}, 'sent')
 post('Bash', {'command': 5}, {'stdout': 5})
 post('mcp__claude-artifacts__publish_files', 'junk', 5)
 check('bad input: exit 0, no entry', set(rcs[n_rc:]) == {0} and len(made()) == before, (set(rcs[n_rc:]), len(made()), before))
+# validator round: a Write in a repo, a Write by a subagent, and the smaller points
+HKR = os.path.realpath(HK)
+for rel, body in (('docs/guide.md', '# Guide\n'), ('README.md', '# Readme\n'), ('CHANGELOG.md', '# Log\n')):
+    open(os.path.join(HK, rel), 'w').write(body)
+git('add', '-A', cwd=HK)
+git('commit', '-q', '-m', 'docs', cwd=HK)
+n0 = len(made())
+rep_md = os.path.join(HK, 'docs', 'press-report.md')
+open(rep_md, 'w').write('# Press 3 report\n\nText.\n')
+post('Write', {'file_path': rep_md}, {'type': 'create', 'filePath': rep_md}, agent_id='ag1')
+check('P2b: a Write by a subagent (agent_id) adds nothing, also in a repo', len(made()) == n0, made())
+post('Write', {'file_path': rep_md}, {'type': 'create', 'filePath': rep_md})
+check('P2a: a new docs/press-report.md that the main session writes in its repo counts, with its heading as the line',
+      len(made()) == n0 + 1 and any(i['target'] == os.path.join(HKR, 'docs', 'press-report.md') and i['text'] == 'Press 3 report' for i in made()), made())
+post('Write', {'file_path': rep_md}, {'type': 'update', 'filePath': rep_md})
+check('P2a: a second Write of the same untracked file (not tracked by git) updates the entry', len(made()) == n0 + 1, made())
+for f in ('docs/guide.md', 'README.md', 'CHANGELOG.md'):
+    post('Write', {'file_path': os.path.join(HK, f)}, {'type': 'update', 'filePath': os.path.join(HK, f)})
+check('P2a: an edit of a tracked file (docs/guide.md, README.md, CHANGELOG.md) adds nothing', len(made()) == n0 + 1, made())
+post('Write', {'file_path': os.path.join(HK, 'docs', 'guide.md')}, 'written')
+check('P2a: a tracked file with no create in the result adds nothing either', len(made()) == n0 + 1, made())
+os.makedirs(os.path.join(HK, 'whats-new'), exist_ok=True)
+for rel in ('README.md.new', 'whats-new/note.md', 'tests/t.md', 'test/t.md', 'fixtures/t.md', 'spec/t.md', '__snapshots__/t.md', '.github/t.md',
+            'node_modules/p/t.md', '.claude/t.md', 'AGENTS.md', 'CLAUDE.md', 'NEXT.md', 'README-extra.md', 'CHANGELOG-2026.md', 'src/x.py',
+            'docs/data.json', 'docs/notes.txt'):
+    f = os.path.join(HK, rel)
+    os.makedirs(os.path.dirname(f), exist_ok=True)
+    open(f, 'w').write('# x\n')
+    post('Write', {'file_path': f}, {'type': 'create', 'filePath': f})
+check('P2a: a new file in a repo does not count when it is README*, CHANGELOG*, AGENTS.md, CLAUDE.md, NEXT.md, OPEN.md, in whats-new/, tests/, '
+      'test/, fixtures/, spec/, __snapshots__/, .github/, node_modules/ or .claude/, or not a document type',
+      len(made()) == n0 + 1, [i['target'] for i in made()][n0 + 1:])
+for ext in ('docx', 'pptx'):
+    f = os.path.join(mfdir, 'deck.' + ext)
+    open(f, 'w').write('x')
+    post('Write', {'file_path': f}, {'type': 'create'})
+open(os.path.join(mfdir, 'OPEN.md'), 'w').write('# x\n')
+n1 = len(made())
+post('Write', {'file_path': os.path.join(mfdir, 'OPEN.md')}, {'type': 'create'})
+check('a Write of a file named OPEN.md adds nothing', len(made()) == n1)
+check('P3: .docx and .pptx count (outside a repo)', all(any(i['target'] == os.path.join(mfdir, 'deck.' + e) for i in made()) for e in ('docx', 'pptx')), made())
+f = os.path.join(mfdir, 'fixtures', 'case.md')
+os.makedirs(os.path.dirname(f))
+open(f, 'w').write('# x\n')
+n1 = len(made())
+post('Write', {'file_path': f}, {'type': 'create'})
+check('P3: a fixtures folder is skipped outside a repo too', len(made()) == n1, made())
+note2 = os.path.join(mfdir, 'notes2.md')
+open(note2, 'w').write('# Notes two\n')
+post('Bash', {'command': 'claude-link %s "%s"' % (note, note2)}, {'stdout': 'http://10.0.0.5:8732/A1/notes.md\nhttp://10.0.0.5:8732/B2/notes2.md\n'})
+check('P3: claude-link with two paths adds each path with its own link',
+      any(i.get('path') == note2 and i['target'].endswith('/B2/notes2.md') for i in made())
+      and any(i.get('path') == note and i['target'].endswith('/A1/notes.md') for i in made()), made())
+n1 = len(made())
+link_dir = os.path.join(tmp, 'linkdir')
+os.symlink(mfdir, link_dir)
+post('SendUserFile', {'files': [os.path.join(link_dir, 'chart.png')], 'caption': 'Chart through a link'}, 'sent')
+check('P3: a path through a symbolic link is the real path: the same entry, no second one',
+      len(made()) == n1 and any(i['target'] == chart and i['text'] == 'Chart through a link' for i in made()), made())
+for tool_ in ('create_from_type', 'copy_file'):
+    n1 = len(made())
+    post('mcp__claude-artifacts__' + tool_, {'title': 'From ' + tool_}, {'content': [{'type': 'text', 'text': 'Done: https://artifacts.sttark.com/a/%s-1' % tool_}]})
+    post('mcp__claude-artifacts__' + tool_, {'title': 'No url ' + tool_}, {'ok': True})
+    check('P3: %s adds an entry only when its result has a URL' % tool_,
+          len(made()) == n1 + 1 and any(i['target'].endswith('/%s-1' % tool_) for i in made()), made())
+before = len(made())   # the checks below count from here
+
 off_env = dict(ENV, STTARK_KIT_DIR=os.path.join(tmp, 'kit-off'))
 os.makedirs(off_env['STTARK_KIT_DIR'])
 json.dump({'orchestrator': False}, open(os.path.join(off_env['STTARK_KIT_DIR'], 'state.json'), 'w'))

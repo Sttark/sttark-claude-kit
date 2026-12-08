@@ -496,7 +496,8 @@ def is_daylog(cmd):
     return 'daylog.py' in cmd
 
 
-MADE_MATCHER = '^(SendUserFile|mcp__claude-artifacts__publish_.*|Bash|Write)$'   # the files made for the person (open-items.py hook_made)
+MADE_MATCHER = ('^(SendUserFile|mcp__claude-artifacts__publish_.*|mcp__claude-artifacts__create_from_type|'
+                'mcp__claude-artifacts__copy_file|Bash|Write)$')   # the files made for the person (open-items.py hook_made)
 
 
 def set_daylog(hooks, on):

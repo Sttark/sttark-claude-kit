@@ -129,7 +129,7 @@ def made_entries():
 install('--orchestrator', 'on')
 me = made_entries()
 check('--orchestrator on: one daylog PostToolUse entry for SendUserFile, the artifact publish tools, Bash and Write',
-      len(me) == 1 and all(w in me[0]['matcher'] for w in ('SendUserFile', 'mcp__claude-artifacts__publish_', 'Bash', 'Write'))
+      len(me) == 1 and all(w in me[0]['matcher'] for w in ('SendUserFile', 'mcp__claude-artifacts__publish_', 'mcp__claude-artifacts__create_from_type', 'mcp__claude-artifacts__copy_file', 'Bash', 'Write'))
       and me[0]['hooks'][0]['command'].endswith('daylog.py" --hook'), me)
 install()
 check('a plain install keeps one such entry, and the run is unchanged', len(made_entries()) == 1 and install() == 'unchanged')
