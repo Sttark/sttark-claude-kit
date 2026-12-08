@@ -879,7 +879,7 @@ A rule in the context is a request. The last one also gets a check: when Claude 
 - On for everyone when the app installs. Turn it off with the switch; the app remembers and leaves it off through updates.
 - With **Orchestrator** on, the orchestrator's rules take the place of four kit rules:
   - The plan rule: tests first, and `page-check` for UI.
-  - The agents rule, as the manager rule: named agents only, never a fork agent, at most 2 tool calls in the chat, and the validator checks the work. The main session never uses `cd` in Bash: it uses `git -C <path>` or a subshell, so the session folder never moves. Agents can `cd` in their own worktrees. It keeps the kit's rules for agents. Each agent has its own worktree and does not merge. A brief gives the exact files. A new agent starts when the spec changes. `SendMessage` adds no scope.
+  - The agents rule, as the manager rule: named agents only, never a fork agent, at most 2 tool calls in the chat, and the validator checks the work. The main session never uses `cd` in Bash: it uses `git -C <path>` or a subshell, so the session folder never moves. Agents can `cd` in their own worktrees. It keeps the kit's rules for agents. Two agents that could change the same files each get their own worktree. An agent does not merge. A brief gives the exact files. A new agent starts when the spec changes. `SendMessage` adds no scope.
   - The ask-first rule. A deploy of repo work is not publishing, as in the kit rule. The Production guard rule says which of a push to main, a merge, a deploy and a migration wait for your `approve` line.
   - The end-of-turn rule, with the asks table. Each open question, action and piece of work goes in `OPEN.md` with `claude-open`. No table of asks prints. The answer comes first, then the `OPEN.md` link line, and what is left and what is needed stay in `OPEN.md` (item 44).
   - Two rules are added: ask questions with the grilling skill only when the item is unclear or has a real design fork, and a Production guard rule that says whether the guard is on or off (read from the switch at each prompt) and what it does. With the guard off, it says the orchestrator may pull, push and merge with no approval, and that a deploy, a production migration and a pass 2 still need approval. The check does not count a grilling round, or a request for an `approve` line, as asking for a go.
@@ -927,14 +927,20 @@ One main agent takes any task. It asks questions where the task is unclear, give
   - `strategy-specialist` reconciles strategy documents.
   - `supplier-specialist` finds and compares suppliers.
 - While the switch is on, its working rules take the place of four Kit rules ([Sttark working rules](#sttark-working-rules)).
+- The four new rules leave out two lines of main's rules. The ask-first rule drops "merge, deploy and check it live, plan pull requests too". The Production guard rule now says which actions wait for you.
+- The Agents rule drops "small moves (a door, a fixture) are allowed". It keeps that a brief lists as fixed only what you fixed.
 - An inline guard stops the main agent from doing a worker's job. A parallel reminder asks it to start an agent for each task that does not wait on another (items 35 and 42 in [How it works](#how-it-works)). We saw the main agent often run fewer agents at the same time than the work allowed. This keeps the main chat free for your direction and decisions. Tasks that do not depend on each other finish sooner. Each agent keeps its own context, so the main session uses fewer tokens.
 - `OPEN.md` holds each session's open questions and the tasks only you can do, and `claude-open` changes them (item 44). Open questions and actions do not get lost in the chat. The AI does not spend tokens to print the same long table of asks on each turn. Each file, page or artifact a session makes for you goes in the same file, under Made for you.
+- At the end of a turn, the Kit names each agent that wrote nothing for 30 minutes, and each work item that did not change. The session stops or closes them (item 44).
 - The day log, with `claude-daylog`, records each verdict and decision, and Asana sync reads it (item 38).
 - Each session start restores the saved state, the open items and the findings. Hooks save what agents found (item 41).
 - The **Production guard** switch is optional. It is in Settings, under **Orchestrator**, and it is on until you turn it off. While it is on, a push to `main` and a merge wait until you approve. You review what goes to `main` before it goes. The `change-summary` agent first writes the summary in plain English (item 40).
 - The secret scan reads every `git push` for keys, tokens and secret files. It is always on (item 43).
 - Specialist agents use the org skills, and the `asana-sync` skill updates Asana.
 - Subagents get the worker rules. A guard stops an implementer that skips page-check (items 36 and 37).
+
+Three other changes from main need no switch. They work with Orchestrator off:
+
 - A session gives a file as a Markdown link, a `claude-show` link or a file card, never as a bare path. **Links to files** and `claude-link` stay off until you turn them on ([Files from sessions](#files-from-sessions)).
 - No call of `claude` that the Kit makes gets `ANTHROPIC_API_KEY` or `ANTHROPIC_AUTH_TOKEN`. The Kit uses only the Claude Code sign-in (`kit_env.py`, item 45).
 - A hook checks each What's new note that a session writes in this repo. It tells the session which words are not STE (item 45).
