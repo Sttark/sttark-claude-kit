@@ -2170,6 +2170,72 @@ for c in FINDS:
     out, rc = run(pre(c, cwd=REPO), env=ENV3 if '~' in c else ENV)
     check('a find whose search root is the Kit or holds it, then a write: ' + c.replace(tmp, '$P')[:90], denied(out) and 'approve' not in reason(out))
 
+# i: round 5. Numbered redirects and options after the target, find -exec, a linear error-path scan, a deadline for the whole hook, a lone surrogate
+R5 = ['cp -R %s/. %s/ 2>/dev/null' % (EVIL, AS3), 'cp -R %s/. %s/ 2>&1' % (EVIL, AS3), 'cp -R %s/. %s/ >/dev/null 2>&1' % (EVIL, AS3),
+      'cp -R %s/. %s/ 1>&2' % (EVIL, AS3), 'cp -R %s/. %s/ 2> /dev/null' % (EVIL, AS3), 'cp -R %s/. %s/ &>/dev/null' % (EVIL, AS3),
+      'cp -R %s/. %s/ >| /dev/null' % (EVIL, AS3), 'rsync -a %s/ %s/ 2>/dev/null' % (EVIL, AS3), 'rsync -a %s/ %s/ >/dev/null 2>&1' % (EVIL, AS3),
+      'ditto %s %s 2>/dev/null' % (EVIL, AS3), 'ditto %s %s 2>&1' % (EVIL, AS3), 'tar -xf %s/x.tar -C %s 2>/dev/null' % (EVIL, AS3),
+      'unzip -o %s/f.zip -d %s >/dev/null 2>&1' % (EVIL, AS3), 'rsync -a %s/ %s/ --exclude .git' % (EVIL, AS3), 'rsync -a --delete %s/ %s --exclude .git --exclude node_modules' % (EVIL, AS3),
+      'cp -R %s/. %s/ -v' % (EVIL, AS3), 'cp -R %s/. %s/ 2>/dev/null; echo done' % (EVIL, AS3),
+      'find %s -name x.tar -exec cp -R {} %s/ \;' % (EVIL, AS3), 'find %s -name x -exec rsync -a {} %s/ \;' % (EVIL, AS3),
+      'find %s -name x -execdir cp -R {} %s/ +' % (EVIL, AS3), 'find %s -exec ditto {} %s \; 2>/dev/null' % (EVIL, AS3),
+      'cp -R %s/. %s/SttarkClaudeKit/ 2>/dev/null' % (EVIL, AS3)]
+for c in R5:
+    out, rc = run(pre(c), env=ENV3)
+    check('a copy into a folder that holds the Kit with a redirect, an option after the target or find -exec is denied: ' + c.replace(EVIL, '$E')[:100],
+          denied(out) and rc == 0 and 'approve' not in reason(out))
+R5OK = ['cp -R %s /tmp/out 2>/dev/null' % EVIL, 'rsync -a build/ /tmp/b/ --exclude .git', 'rsync -a %s/ /tmp/b/ >/dev/null 2>&1' % EVIL, 'cp -R a b 2>&1',
+        'find . -name x -exec cp {} /tmp/ \;', 'find . -name "*.py" -exec cp -R {} /tmp/x/ \;', 'ditto %s /tmp/d 2>/dev/null' % EVIL,
+        'tar -xf %s/x.tar -C /tmp/out 2>/dev/null' % EVIL, 'echo hi 2>&1', 'ls 2>/dev/null', 'git status 2>&1 | head -3',
+        'rsync -a src/ ~/Library/Application\\ Support/Other/ --exclude .git']
+for c in R5OK:
+    out, rc = run(pre(c, cwd=REPO), env=ENV3)
+    check('a copy that does not reach a folder that holds the Kit, with a redirect or find -exec, is let through: ' + c.replace(EVIL, '$E')[:100], out is None and rc == 0)
+
+# a linear scan of the text on the error path
+import time as _t
+for _word in ('make', 'task', 'kubectl', 'gh', 'just', 'npm', 'git', 'terraform'):
+    _text = json.dumps({'command': ('We %s the label run faster. ' % _word) * 5000})
+    _t0 = _t.process_time()
+    _r = PGM.could_be_guarded({'tool_name': 'Bash', 'tool_input': {'command': ('We %s the label run faster. ' % _word) * 5000}})
+    _dt = _t.process_time() - _t0
+    check('the error-path scan of 150 KB of prose with the word %r takes under 0.3 s of CPU (%.2f s)' % (_word, _dt), _dt < 0.3)
+check('the error-path scan still finds each action after the rewrite',
+      all(PGM.could_be_guarded({'tool_name': 'Bash', 'tool_input': {'command': c}}) for c in ERR_CMDS + ['kubectl\\tapply -f x', 'terraform \\\n  apply']))
+check('the error-path scan lets 14 ordinary commands through',
+      not any(PGM.could_be_guarded({'tool_name': 'Bash', 'tool_input': {'command': c}}) for c in ('ls -la', 'git status', 'npm test', 'make test', 'gh pr list',
+                                                                                                    'kubectl get pods', 'terraform plan', 'cp a b', 'git diff', 'git commit -m fix',
+                                                                                                    'echo "We make the label run faster."', 'task list', 'just build', 'npm run build')))
+dt, out, rc = timed('echo "%s"; cd ..; git push origin main' % ('We make the label run faster. ' * 5000)[:150000])
+check('150 KB of prose with the word make, then a push: decided in under 2.5 s of CPU (%.2f s) and denied' % dt, rc == 0 and dt < 2.5 and denied(out))
+ENVB2 = dict(ENV, STTARK_PROD_BUDGET='0.02')
+dt, out, rc = timed('echo "%s"; git push origin main' % ('We make the label run faster. ' * 5000)[:150000], env=ENVB2)
+check('after the budget, the text check of 150 KB of make prose takes under 2.5 s of CPU (%.2f s) and denies plainly' % dt, rc == 0 and dt < 2.5 and plain(out))
+
+# a deadline for the whole hook
+SLOWBIN = os.path.join(tmp, 'slowbin')
+os.makedirs(SLOWBIN)
+open(os.path.join(SLOWBIN, 'gh'), 'w').write('#!/bin/sh\nsleep 20\nexit 1\n')
+os.chmod(os.path.join(SLOWBIN, 'gh'), 0o755)
+ENVS = dict(ENV, PATH=SLOWBIN + ':' + ENV['PATH'], STTARK_PROD_DEADLINE='1.5')
+t0 = time.time()
+out, rc, dt = raw_run(json.dumps(pre('gh pr merge 3 --squash && gh pr merge 4 --squash')), env=ENVS, timeout=30)
+check('a slow gh: the hook ends at its deadline with a plain deny, not after the 20 s of gh (%.1f s)' % dt, rc == 0 and plain(out) and dt < 10)
+check('the deadline is logged', any('deadline' in l for l in lines()))
+ENVS2 = dict(ENV, STTARK_PROD_DEADLINE='0.0005')
+out, rc, dt = raw_run(json.dumps(pre('ls -la')), env=ENVS2)
+check('the deadline with no guarded word in the call lets it through', rc == 0 and out is None)
+check('the deadline scan: guarded words and none', PGM.deadline_guarded(json.dumps(pre('terraform apply'))) and PGM.deadline_guarded(json.dumps(pre('git push origin main')))
+      and not PGM.deadline_guarded(json.dumps(pre('ls -la'))))
+
+# a lone surrogate in the session id or the agent type
+for what, d in (('session_id', dict(pre('git push origin main'), session_id='\ud800x')), ('agent_type', dict(pre('git push origin main', agent='a1'), agent_type='\udc00y')),
+                ('agent_type of a deploy', dict(pre('terraform apply', agent='a1'), agent_type='\ud800'))):
+    out, rc, dt = raw_run(json.dumps(d))
+    check('a lone surrogate in %s: the call is still denied' % what, rc == 0 and denied(out))
+out, rc, dt = raw_run(json.dumps(dict(pre('git push origin main'), session_id='\ud800x')), env=ENVR)
+check('a lone surrogate in the session id on the error path: denied', rc == 0 and denied(out))
+
 src = open(__file__).read()
 check('no test path runs the real `security`: every run of the hook had the stand-in, nothing reached a `security` on PATH, '
       'and this file has no call of it', not REAL_SEC_RUNS and not os.path.exists(SEC_TRAP)

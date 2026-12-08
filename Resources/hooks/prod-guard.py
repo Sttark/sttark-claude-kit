@@ -84,7 +84,8 @@ The approvals cannot be forged (I30). Three layers:
      the Kit or holds it (kit_taint; `for f in $(ls tools/*.py)` and `d=$(find . -name state.json)` in a repo are not the Kit); a for
      list of plain words is expanded like a path. cp -R, cp -r, cp -a, tar -x -C, unzip -d, rsync, ditto, install -D and mv into the Kit's
      folder or a folder that holds it (Application Support, ~/Library, ~, /) are Kit writes, and so are they when the line has changed
-     into such a folder and the target is `.` (into_holder). A Write, Edit,
+     into such a folder and the target is `.` (into_holder). A numbered redirect (2>/dev/null, 2>&1) is no word of the command, an option after the
+     target does not hide it, and find -exec runs the same rules. A Write, Edit,
      MultiEdit, NotebookEdit or MCP write call on state.json, prod-approvals.json (and their .lock and .tmp files), a request file or
      the Kit's hooks is denied. So is `install-hooks.py --prod|--orchestrator|--remove`: the switches are the person's.
 Deny texts of these say how to read the file; no `approve` word clears them.
@@ -128,11 +129,13 @@ The old keys of these in state.json are removed once.
 Bad input (not JSON, not an object) is logged and let through. Every other failure goes to one error path: main() is wrapped as a
 whole (a RecursionError too), and JSON nested deeper than 64 levels is not parsed (a call: failed_raw; state.json and the other files:
 unreadable). The error is logged (lines start `prod error`): the call is denied in plain words (no approve word) when the raw text of its
-input, or its tool name, has a word of a guarded action (GUARDED_TEXT_RE, built from the DEPLOY, SCRIPTS, DEPLOY_ANY and MIGRATE tables
-and the words push, merge, deploy, migrate, publish, security, prod-approvals, prod-used, install-hooks, state.json, dispatches,
+input, or its tool name, has a word of a guarded action (text_guarded: a linear scan, built from the DEPLOY, SCRIPTS, DEPLOY_ANY and MIGRATE tables:
+a program's name and its action word in the 600 characters after it; and the words push, merge, deploy, migrate, publish, security, prod-approvals, prod-used, install-hooks, state.json, dispatches,
 Application Support), a `git` command that git has not built in (an alias may be a push), or the Kit folder's name, and is let through
 otherwise. The analysis of a command has a time budget of 5 seconds (STTARK_PROD_BUDGET; the hook has 10): past it the call is denied in
-plain words when its text has such a word and let through when it has none. STTARK_KIT_DIR and STTARK_KIT_LOG point it
+plain words when its text has such a word and let through when it has none. The whole hook has a deadline of 7 seconds (STTARK_PROD_DEADLINE),
+kept by a timer thread: a PreToolUse call whose raw text has a guarded word (deadline_guarded) is denied in plain words, any other is let
+through, and the hook ends. Logs and files are written with errors=replace (a lone surrogate must not stop a deny). STTARK_KIT_DIR and STTARK_KIT_LOG point it
 at a test folder; STTARK_PROD_NOW sets the clock, STTARK_PROD_KEYCHAIN a scratch keychain file and STTARK_PROD_SECURITY a
 stand-in for `security`, STTARK_PROD_RAISE=1 makes the check raise (tests use them).
 
@@ -144,10 +147,12 @@ then reads (`ls -d ... > f; read d < f`, `d=$(head -1 f)`), and a `cd` into a su
 than 20000 entries (glob expansion on disk stops at 20000 entries or 1 s); `${d%/*}` and the other ${d...} forms; arrays
 (a=(...), "${a[@]}"); `printf -v`; path pieces put together in python, node, ruby or perl; deleting prod-used.json or putting an older
 copy back; a copy of the `security` program under another name; git's pager and other config that runs a program; `make -f /dev/stdin`;
-`vim -es -c "!..."`. A read of the key through a wrapper (xcrun, caffeinate, arch, env -S, script) or a program name with a glob
+`vim -es -c "!..."`; scp -r, tar --cd, unzip -od, pax -r and cpio -p into a folder that holds the Kit; `security < file`, `cat f | security`,
+`printf ... | xargs security`, `sandbox-exec ... security`, `find /usr/bin -name securit? -exec {}`; `npm run-script release` on the error path.
+False denies that stay: `cp <Kit>/state.json /tmp/`, a single-quoted backtick, text that names the Keychain service. A read of the key through a wrapper (xcrun, caffeinate, arch, env -S, script) or a program name with a glob
 (`securit?`) is closed after the merge with adj-inline-gaps (the shared splitter).
 """
-import bisect, collections, copy, fcntl, functools, fnmatch, importlib.util, json, os, re, shlex as _shlex, signal, stat, sys, time
+import bisect, collections, copy, fcntl, functools, fnmatch, importlib.util, json, os, re, shlex as _shlex, signal, stat, sys, threading, time
 from contextlib import contextmanager
 
 
@@ -346,20 +351,28 @@ shlex = _Shlex()
 _rp = functools.lru_cache(maxsize=8192)(os.path.realpath)   # symlinks are looked up once per path in one run of the hook
 
 
-EMITTED = []   # set when the hook has printed its answer: an error after that must not print a second one
+EMITTED = []   # set when the hook has printed its answer
+START = time.time()
+_EMIT_LOCK = threading.Lock()
+_DEAD = []   # set when the deadline has printed the answer: nothing else may print
 
 
 def emit(obj):
-    EMITTED.append(1)
-    print(json.dumps(obj))
+    with _EMIT_LOCK:
+        if _DEAD:
+            return
+        EMITTED.append(1)
+        print(json.dumps(obj))
+        sys.stdout.flush()
 
 
 def log(line):
     try:
-        with open(LOG, 'a') as f:
+        with open(LOG, 'a', encoding='utf-8', errors='replace') as f:   # a lone surrogate in a session id must not make the log raise
             f.write(time.strftime('%F %T ') + 'prod ' + line + '\n')
-    except OSError:
+    except (OSError, ValueError):
         pass
+
 
 try:   # the shared command splitter, next to this file; if it cannot be loaded, the hook logs and allows
     import importlib.util
@@ -452,7 +465,7 @@ def read_json(path):
 
 def open_out(path, mode=0o644):
     """A file open for writing that never waits: a FIFO at that name is an error (ENXIO), not a wait for a reader."""
-    return os.fdopen(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NONBLOCK, mode), 'w')
+    return os.fdopen(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NONBLOCK, mode), 'w', encoding='utf-8', errors='replace')
 
 
 def open_lock(path):
@@ -1828,7 +1841,7 @@ def scan_step(step, aliases, scan, depth, seen, deep=False):
         nested_command(shell_c_text(words), step.here, scan, depth, seen, fed)
     if prog == 'find':   # find ... -exec <cmd> {} \;
         for cmd in find_commands(words):
-            scan_step(Step(' '.join(cmd), cmd, step.here, step.gitdir, step.env), aliases, scan, depth, seen, True)
+            scan_step(Step(shlex.join(cmd), cmd, step.here, step.gitdir, step.env), aliases, scan, depth, seen, True)
     if prog in AWKS:
         for code in awk_programs(words):
             awk_scan(code, step.here, scan, depth, seen)
@@ -2261,15 +2274,22 @@ def punct_words(part):
         return part.split()
 
 
-def split_redirects(toks):
-    """(the words, the files that `>`, `>>`, `>|`, `&>` write) of a command's words from punct_words."""
+def split_redirects(toks, part=''):
+    """(the words, the files that `>`, `>>`, `>|`, `&>` write) of a command's words from punct_words. A number glued to the front of a
+    redirect (`2>/dev/null`, `1>&2`, `2>&1`) is the file descriptor, not a word: it is left out of the words (`part`, the text of the
+    command, tells a glued `2>` from a word `2` that has a space before the `>`)."""
     args, targets, i = [], [], 0
+    ops = set('<>|&;()')
     while i < len(toks):
         t = toks[i]
-        if t and set(t) <= set('<>|&;()'):
+        if t and set(t) <= ops:
             if '>' in t and i + 1 < len(toks):
                 targets.append(toks[i + 1])
-            i += 2 if i + 1 < len(toks) and not (set(toks[i + 1]) <= set('<>|&;()')) else 1
+            i += 2 if i + 1 < len(toks) and not (set(toks[i + 1]) <= ops) else 1
+            continue
+        if (t.isdigit() and i + 1 < len(toks) and toks[i + 1] and set(toks[i + 1]) <= ops and set(toks[i + 1]) & set('<>')
+                and re.search(r'(?<![^\s;&|(])' + t + r'[<>]', part)):
+            i += 1
             continue
         args.append(t)
         i += 1
@@ -2367,7 +2387,7 @@ def into_holder(prog, rest, here):
         # a file moved into a folder is no folder: only a source that is not an existing plain file (a folder, a glob, a name not yet made) counts
         return any(any(c in x for c in '*?[{$`') or not os.path.isfile(join_dir(here, x)) for x in srcs) if here != UNKNOWN else True
     elif prog in ('rsync', 'ditto'):
-        dests = pos[-1:] if len(pos) > 1 else []
+        dests = pos[1:]   # an option with a value after the target (`--exclude .git`) must not hide it
     elif prog == 'install':
         if not ('D' in shorts or 'd' in shorts or '-t' in opts or 't' in shorts):
             return False
@@ -2390,7 +2410,7 @@ def step_kit(step, scan):
     it; in scan.keys when it names the Kit's Keychain item or reads Keychain items. The program that reads code (python, node,
     awk) is checked by its text in analyze()."""
     toks = [subst(t, step.env) for t in punct_words(SC.strip_prefix(step.part))]
-    args, targets = split_redirects(toks)
+    args, targets = split_redirects(toks, step.part)
     args, fed = unwrap(args)
     prog = os.path.basename(args[0]) if args else ''
     if SERVICE in step.part or SERVICE in ' '.join(args + targets) or (prog == 'security' and security_risk(args[1:], step.part)):
@@ -2769,22 +2789,54 @@ BUDGET_REASON = ("Production guard: the guard could not finish reading this comm
                  "Run the guarded part in a command of its own, with less text around it.")
 
 
-def _error_regex():
-    """The text of a call that may be a guarded action, built from the same tables that the normal path reads (DEPLOY, SCRIPTS,
-    DEPLOY_ANY, MIGRATE): the guard's own words, then a program with a word of its action behind it (`terraform ... apply`)."""
-    def seq(prog, subs):
-        return r'\b' + re.escape(prog) + r'\b' + ''.join(r'[^\n]*\b' + re.escape(w) for w in subs)
-    alts = [r'push|merge|deploy|migrate|publish|security|prod-approvals|prod-used|install-hooks|state\.json|dispatches|application\W*support']
+GUARD_WORDS_RE = re.compile(r'push|merge|deploy|migrate|publish|security|prod-approvals|prod-used|install-hooks|state\.json|dispatches|'
+                            r'application\W*support', re.I)
+PROG_WINDOW = 600   # characters after a program's name in which its action word must come
+
+
+def _error_rules():
+    """The programs of the tables (DEPLOY, SCRIPTS, DEPLOY_ANY, MIGRATE) with, for each, the regexes of what must follow the name within
+    PROG_WINDOW characters: the action words in order (`terraform ... apply`), or a flag (`vercel ... --prod`). The scan looks for a
+    program's name and then at a bounded window, so its time grows with the text and not with its square."""
+    def seq(subs, tail=''):
+        return re.compile(r'(?s)' + '.*?'.join(r'\b' + re.escape(w) for w in subs) + tail, re.I)
+    rules = collections.defaultdict(list)
     for prog, subs, flags in DEPLOY:
-        alts += [seq(prog, subs) + r'[^\n]*' + re.escape(f) for f in flags] if flags else [seq(prog, subs)]
+        rules[prog].append(seq(subs, ('.*?(?:%s)' % '|'.join(map(re.escape, flags))) if flags else ''))
     for progs, starts, _ in SCRIPTS:
-        alts.append(r'\b(?:%s)\b[^\n]*\b(?:%s)' % ('|'.join(map(re.escape, progs)), '|'.join(map(re.escape, starts))))
-    alts += [seq(prog, ('deploy',)) for prog in DEPLOY_ANY]
-    alts += [seq(prog, subs) for prog, subs in MIGRATE]
-    return re.compile('|'.join('(?:%s)' % a for a in alts), re.I)
+        for prog in progs:
+            rules[prog].append(re.compile(r'(?s)\b(?:%s)' % '|'.join(map(re.escape, starts)), re.I))
+    for prog in DEPLOY_ANY:
+        rules[prog].append(seq(('deploy',)))
+    for prog, subs in MIGRATE:
+        rules[prog].append(seq(subs))
+    names = '|'.join(re.escape(x) for x in sorted(rules, key=len, reverse=True))
+    return re.compile(r'\b(?:%s)\b' % names, re.I), dict(rules)
 
 
-GUARDED_TEXT_RE = _error_regex()
+PROG_RE, PROG_RULES = _error_rules()
+ESCAPES_RE = re.compile(r'\\[tnr]')   # in the JSON text a tab or a new line is the two characters \t or \n
+DEADLINE_RE = re.compile(GUARD_WORDS_RE.pattern + r'|release|rollout|\b(?:terraform|tofu|kubectl|vercel|netlify|flyctl|firebase|railway|heroku|'
+                         r'supabase|prisma|alembic|flyway|knex|sequelize|rake|drizzle-kit|gcloud|aws)\b', re.I)
+
+
+def deadline_guarded(text):
+    """The cheap check that the deadline runs on the raw text of the call: any guarded word (the guard's own words, a program of the
+    tables, release, rollout). It makes no parse."""
+    return bool(DEADLINE_RE.search(text))
+
+
+def text_guarded(text):
+    """True when the text of a call names a guarded action: a word of the guard (push, merge, deploy, ...), or a program of the tables
+    with its action word in the window after it (`terraform` ... `apply`, `make` ... `release`)."""
+    if GUARD_WORDS_RE.search(text):
+        return True
+    text = ESCAPES_RE.sub(' ', text)
+    for m in PROG_RE.finditer(text):
+        window = text[m.end():m.end() + PROG_WINDOW]
+        if any(r.search(window) for r in PROG_RULES[m.group().lower()]):
+            return True
+    return False
 
 
 def unknown_git(text):
@@ -2813,7 +2865,7 @@ def could_be_guarded(data):
     except Exception:
         text = str(data)
     kit = os.path.basename(_rp(DIR).rstrip('/')).lower()
-    return bool(GUARDED_TEXT_RE.search(text)) or unknown_git(text) or bool(kit and kit in text.lower())
+    return text_guarded(text) or unknown_git(text) or bool(kit and kit in text.lower())
 
 
 def failed(data, e):
@@ -3206,6 +3258,39 @@ def on_stop(data):
             log(f'free   {sid[:8]} pass2 {data.get("agent_type") or ""} {str(agent)[:8]} agent stopped')
 
 
+DEADLINE_REASON = ("Production guard: the guard did not finish reading this call in %s seconds (the hook has 10), and the call has a word of "
+                   "a guarded action (a push, a merge, a deploy, a migration, the Keychain or the guard's own files), so it denies the call. "
+                   "Run the guarded part in a command of its own, with less text around it.")
+RAW = ['']   # the text of the call, for the deadline
+
+
+def deadline_seconds():
+    try:
+        return float(os.environ.get('STTARK_PROD_DEADLINE') or 7)
+    except ValueError:
+        return 7.0
+
+
+def _deadline_hit():
+    """Runs in a timer thread when the hook has run for deadline_seconds() (7 s; Claude Code stops the hook at 10 s and then lets the call
+    through). A PreToolUse call whose raw text has a guarded word (deadline_guarded) is denied in plain words; any other call is let
+    through. Then the hook ends at once."""
+    with _EMIT_LOCK:
+        if EMITTED or _DEAD:
+            return
+        _DEAD.append(1)
+        try:
+            text = RAW[0]
+            hit = 'PreToolUse' in text and deadline_guarded(text)
+            if hit:
+                print(json.dumps({'hookSpecificOutput': {'hookEventName': 'PreToolUse', 'permissionDecision': 'deny',
+                                                         'permissionDecisionReason': DEADLINE_REASON % ('%g' % deadline_seconds())}}))
+                sys.stdout.flush()
+            log(f'deadline the hook ran past {deadline_seconds():g} s: the call is {"denied" if hit else "let through"}')
+        finally:
+            os._exit(0)
+
+
 def failed_raw(text, e):
     """The input was JSON that the guard will not parse (nested too deep). The Orchestrator switch is read as always; with it on, a call whose
     raw text has a word of a guarded action is denied in plain words."""
@@ -3215,8 +3300,12 @@ def failed_raw(text, e):
 
 def main():
     data = {}
+    timer = threading.Timer(max(0.0, deadline_seconds() - (time.time() - START)), _deadline_hit)
+    timer.daemon = True
+    timer.start()
     try:
         text = sys.stdin.buffer.read().decode('utf-8', 'replace')
+        RAW[0] = text
         try:
             data = parse_json(text)
         except Unreadable as e:
@@ -3246,6 +3335,8 @@ def main():
             on_stop(data)
     except (Exception, Budget) as e:   # never stop a session because of this hook, unless the call could be a guarded action
         failed(data if isinstance(data, dict) else {}, e)
+    finally:
+        timer.cancel()
 
 
 if __name__ == '__main__':
