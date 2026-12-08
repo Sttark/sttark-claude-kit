@@ -392,6 +392,20 @@ export class FakeMac {
           row.sub = args.on ? 'Auto: Claude sets the effort' : 'Manual: you set the effort';
         });
       }
+      case 'set_range': {
+        const row = byCse(args.cse);
+        if (!row?.session) return out('gone', W.sessionGone);
+        const at = (l) => Object.keys(LEVEL).indexOf(l);
+        if (args.range && at(args.range.min) > at(args.range.max)) return out('bad', W.bad);
+        const set = this.snap.flags.effort_range ?? { min: 'low', max: 'max' };
+        const span = (r) => (r.min === r.max ? LEVEL[r.min] : `${LEVEL[r.min]} to ${LEVEL[r.max]}`);
+        const words = args.range
+          ? `Claude picks only ${span(args.range)} for this session and its agents now.`
+          : `It uses the levels in Settings now: ${set.min === set.max ? `${LEVEL[set.min]} only` : span(set)}.`;
+        return out('ok', words, { effort_range: row.session.effort_range ?? null }, { effort_range: args.range }, () => {
+          row.session.effort_range = args.range;
+        });
+      }
       case 'set_limit': {
         const row = byCse(args.cse);
         if (!row) return out('gone', W.sessionGone);
@@ -420,7 +434,7 @@ export class FakeMac {
           rows.push({
             id: item.cse, cse: item.cse, sid: null, group: 'working', title: item.title, sub: 'Brought back from the archive',
             sub_strong: null, sub_warn: null, late: false, time_at: now, url: item.url,
-            session: { level: 'medium', manual: false, reason: null, needs_you: false, why: null, waiting_since: null, turn_at: now },
+            session: { level: 'medium', manual: false, reason: null, needs_you: false, why: null, waiting_since: null, turn_at: now, effort_range: null },
             background: null, waits: [], hold: null, limit_mode: { mode: 'follow', at: null }, alerts: false, // no choice: off
           });
         });

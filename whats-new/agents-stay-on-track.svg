@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="880" height="560" viewBox="0 0 440 280">
+<rect width="440" height="280" fill="#f8f5f2"/>
+<rect x="16" y="16" width="408" height="248" rx="6" fill="#ffffff" stroke="#e6e1da"/>
+<text x="32" y="44" font-family='Helvetica Neue, Arial, sans-serif' font-size="13" font-weight="600" fill="#5b6570">[Sttark Claude Kit] Check-in</text>
+<text x="32" y="76" font-family='Helvetica Neue, Arial, sans-serif' font-size="13" font-weight="600" fill="#000000">Agent "Order form"  ·  14 min</text>
+<text x="32" y="96" font-family='Helvetica Neue, Arial, sans-serif' font-size="13" fill="#007a2a">3 files, 120 lines changed</text>
+<line x1="32" y1="114" x2="408" y2="114" stroke="#e6e1da"/>
+<text x="32" y="140" font-family='Helvetica Neue, Arial, sans-serif' font-size="13" font-weight="600" fill="#000000">Agent "Roof seams"  ·  25 min</text>
+<rect x="32" y="150" width="176" height="22" rx="11" fill="#fdf6d8"/>
+<text x="44" y="165" font-family='Helvetica Neue, Arial, sans-serif' font-size="12" font-weight="600" fill="#7a5c00">0 files changed in 20 min</text>
+<text x="32" y="198" font-family='Helvetica Neue, Arial, sans-serif' font-size="13" fill="#000000">The session stops it and starts a new agent</text>
+<text x="32" y="216" font-family='Helvetica Neue, Arial, sans-serif' font-size="13" fill="#000000">with the exact files, lines and values.</text>
+<text x="32" y="246" font-family='Helvetica Neue, Arial, sans-serif' font-size="12" fill="#5b6570">Small changes stay in the chat: no agent.</text>
+</svg>

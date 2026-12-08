@@ -1,0 +1,65 @@
+# Runs phone/ansible/playbooks/site.yml from GitHub: sets up the Kit's box,
+# the Linode sttark-kit (the base, the Kit's place, its nginx site and
+# certificate, the nightly backup of kit.db). A dry run unless check is
+# turned off. It never ships the Kit's code: phone-deploy.yml does.
+# Changes here never make a Mac release (release.yml builds only from the Mac app's files).
+#
+# The secrets are in this repo's production environment (Settings >
+# Environments > production), which admits only main, so a workflow edited
+# on a branch cannot read them:
+#   SSH_PRIVATE_KEY              the box workflows' key; its public half is in
+#                                root_authorized_keys (phone/ansible group_vars)
+#   VAULT_AGE_RECIPIENT          the backup's public key (age1...)
+#   VAULT_BACKUP_S3_ACCESS_KEY   the bucket-limited key phone-provision made
+#   VAULT_BACKUP_S3_SECRET_KEY
+#
+#   gh workflow run phone-site.yml -R Sttark/sttark-claude-kit -f check=true    # dry run
+#   gh workflow run phone-site.yml -R Sttark/sttark-claude-kit -f check=false   # apply
+name: phone-site
+
+on:
+  workflow_dispatch:
+    inputs:
+      check:
+        description: 'Dry run (--check): show what would change, change nothing'
+        type: boolean
+        default: true
+
+# No --diff: the rclone config is written from the secrets, and a diff would
+# print it into the run log.
+
+concurrency:
+  group: phone-box
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  site:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    environment: production
+    defaults:
+      run:
+        working-directory: phone/ansible
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/ansible
+        with:
+          ssh-key: ${{ secrets.SSH_PRIVATE_KEY }}
+        # The secrets site.yml reads, and no others.
+        env:
+          VAULT_AGE_RECIPIENT: ${{ secrets.VAULT_AGE_RECIPIENT }}
+          VAULT_BACKUP_S3_ACCESS_KEY: ${{ secrets.VAULT_BACKUP_S3_ACCESS_KEY }}
+          VAULT_BACKUP_S3_SECRET_KEY: ${{ secrets.VAULT_BACKUP_S3_SECRET_KEY }}
+      - name: ansible-playbook playbooks/site.yml
+        run: |
+          ansible-playbook playbooks/site.yml \
+            -e "@$RUNNER_TEMP/ansible/secrets.json" \
+            -e "ansible_ssh_private_key_file=$RUNNER_TEMP/ansible/ssh_key" \
+            ${{ inputs.check && '--check' || '' }}
+      - name: Remove secrets from the runner
+        if: always()
+        run: rm -rf "$RUNNER_TEMP/ansible"

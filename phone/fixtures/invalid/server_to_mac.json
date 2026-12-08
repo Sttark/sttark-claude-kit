@@ -120,5 +120,45 @@
         }
       }
     }
+  },
+  {
+    "why": "set_range with range as text",
+    "value": {
+      "event": "action",
+      "success": true,
+      "payload": {
+        "id": "act-1",
+        "act": "set_range",
+        "args": {
+          "cse": "session_01SampleKitDesign",
+          "range": "high-max"
+        },
+        "by": {
+          "email": "person@sttark.com",
+          "name": "Sample Person"
+        }
+      }
+    }
+  },
+  {
+    "why": "set_range with min missing",
+    "value": {
+      "event": "action",
+      "success": true,
+      "payload": {
+        "id": "act-1",
+        "act": "set_range",
+        "args": {
+          "cse": "session_01SampleKitDesign",
+          "range": {
+            "max": "max"
+          }
+        },
+        "by": {
+          "email": "person@sttark.com",
+          "name": "Sample Person"
+        }
+      }
+    }
   }
 ]

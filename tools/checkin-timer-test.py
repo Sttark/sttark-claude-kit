@@ -146,6 +146,8 @@ check('the ask carries the whole timer rule, as the working rules hold none of i
 check('the prompt starts with the mark and tells the session to delete the timer when its work ends',
       T.PROMPT.startswith('[Sttark Claude Kit] Check-in:') and 'CronDelete' in T.PROMPT and '—' not in T.PROMPT + ctx
       and '--' not in T.PROMPT)
+check('the prompt and the answer rule agree on tools: none but CronDelete',
+      'Use no tool but CronDelete' in T.PROMPT and 'Use no tools and' not in T.PROMPT and 'tools but CronDelete' in T.REPLY)
 check('the ask is logged with the session\'s name and the work: %r' % log_lines()[-1:],
       any('checkin cse_01PressColorTest01 "Press color" timer asked | agent "Build the color page" started, every 15 min' in ln
           for ln in log_lines()))

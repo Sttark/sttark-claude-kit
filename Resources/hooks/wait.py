@@ -553,8 +553,9 @@ def prompt_for(w, what, late):
         lines.append('The deadline came and it has not happened. Find out first whether it happened some other way '
                      '(read the thread or the pull request). If it still has not: get the next step ready so one word '
                      'from the person does it (for an email, a follow-up draft, written by the rules for that '
-                     'recipient), and ask in one line, for example "New Star has still not replied about the '
-                     'laminator quote. Should I send the follow-up now?" Do not send anything before they answer.')
+                     'recipient), and ask for the go in your claude-notify message (below), for example "New Star has '
+                     'still not replied about the laminator quote. Should I send the follow-up now?" Send nothing to '
+                     'anyone else before they answer.')
     if w['kind'] == 'email-reply' and (w.get('mailbox') or w.get('via') == 'mail'):
         box, f = mailbox(w), w.get('found') or {}
         lines.append('The Kit reads %s itself: %sclaude-mail search %s "<Gmail search>" finds more.'
@@ -713,14 +714,14 @@ def pick_level(e, cse, tp, prompt):
     with the same question as at a prompt), so the copy starts at that level (--effort) and the hook sends no change
     through the server while the copy answers it (effort-hook.py typed_waits()). (level, reason); ('', '') when Auto
     effort is off, at the usage limit, or when the check fails: the copy then starts at Claude Code's own level. A
-    session on Manual starts at its own level. The pick goes into the person's range (effort-hook.py ranged()); a
-    level on Manual does not. STTARK_WAIT_LEVEL stands in for the check in tests, and a test folder (STTARK_KIT_DIR)
+    session on Manual starts at its own level. The pick goes into the session's range (effort-hook.py ranged(): its
+    own range, else the one in Settings); a level on Manual does not. STTARK_WAIT_LEVEL stands in for the check in tests, and a test folder (STTARK_KIT_DIR)
     never calls the model."""
     stub = os.environ.get('STTARK_WAIT_LEVEL')
     if stub is not None:
         if stub not in e.LEVELS:
             return '', ''
-        level, answer = e.ranged(stub, stub + ' - a test level')
+        level, answer = e.ranged(stub, stub + ' - a test level', sid=cse)
         return level, answer.split(' - ', 1)[-1]
     if os.environ.get('STTARK_KIT_DIR'):
         return '', ''
@@ -734,13 +735,13 @@ def pick_level(e, cse, tp, prompt):
         e.limit_for(os.path.basename(tp)[:-len('.jsonl')], tp, cse)
         level, answer = e.judge(f'Recent conversation:\n{e.recent(tp, prompt) or "(none)"}\n\n'
                                 f'Current effort: {x.get("level") or "unknown"}\n\n'
-                                f'Latest user message:\n{prompt[:4000]}\n\nEffort level?', e.ranged_rules(e.RULES, st))
+                                f'Latest user message:\n{prompt[:4000]}\n\nEffort level?', e.ranged_rules(e.RULES, st, cse))
     except Exception as err:
         e.log(f'error  {cse} judge failed before the Kit typed a prompt in: {err!r}'[:300])
         return '', ''
     if not level:
         return '', ''
-    level, answer = e.ranged(level, answer, st)  # into the person's range
+    level, answer = e.ranged(level, answer, st, cse)  # into the session's range
     return level, answer.split(' - ', 1)[-1]
 
 

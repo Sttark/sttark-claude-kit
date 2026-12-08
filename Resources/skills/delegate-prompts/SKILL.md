@@ -49,8 +49,10 @@ In a Sttark repo, the Sttark Claude Kit hook gives each subagent the Sttark work
 ```
 Sttark context
 - Don't know it? Search. Don't guess.
-- Repo work: read the project docs before you change anything. Do not pull, switch branches or reset unless your brief says so.
+- Repo work: read the project docs before you change anything. Do not pull, switch branches or reset unless your brief says so. The projects have history, and so do plans and tasks: read a task, all its comments and the related work before you comment or suggest a change, and post only what is new.
 - When the brief gives an example, treat it as one instance of a pattern. Fix every instance.
+- Look at the real thing before a claim: the page, image or log, what a number refers to. Open each link before you give it.
+- Write what others read so that it stands without this chat: no context from it, no status, names or lists that soon go out of date, made-up data in public examples.
 - UI: usability first. See it rendered before you call it done.
 - Asana tasks: give the full URL, https://app.asana.com/0/0/[task_gid].
 - No em-dashes or double hyphens in text a person reads. Code, CLI flags and file syntax are exempt.

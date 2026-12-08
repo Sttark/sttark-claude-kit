@@ -1,9 +1,9 @@
 # Kit on your phone: the server
 
 The web app at **kit.sttark.com**: a person's Sttark Claude Kit sessions on
-their phone. It is an Astro server with a SQLite database, run on the
-sttark-building Linode behind its own nginx site, which passes every path
-to it. The design is in `DESIGN.md` beside this file, and the messages
+their phone. It is an Astro server with a SQLite database, run on its own
+Linode, sttark-kit, behind nginx, which passes every path to it (The box,
+below). The design is in `DESIGN.md` beside this file, and the messages
 between the server, the Kit on each Mac and the phone pages are in
 `asyncapi.yaml` and `schema/`. It started at building.sttark.com/kit; the
 code serves either way, by `APP_ORIGIN` and `BASE_PATH` only (Environment,
@@ -14,7 +14,7 @@ What it serves (under `BASE_PATH`, Environment below):
 | Path | What |
 |---|---|
 | `/` | **Sessions**, the first of three tabs: the four groups (Needs you first; a working row shows its last progress check-in under it; a row shows the agents that run now under it, one step in, at most 3 and how many more; a bell with a line through it after the name of a session whose alerts are off, as each session starts until the person turns them on), Idle with a message, Macs away, the usage strip. `?find=1` shows the search field (the top bar's Search); `?q=` searches every session, archived ones too: the groups with their counts, a Mac that is away in gray, then Archived (DESIGN.md, section 15) |
-| `/s/<cse>` | **One session**: what it does (with its last progress check-in while it works), its agents (Agents, below), Open in Claude, the messages the Kit kept for it while alerts are off (one the person answered themselves says "You replied" and the time), its waits (Stop, Stop watching, and Unarchive when the session is archived; an email reply whose thread the person replied in says so, and that it still waits for their reply), effort and Auto, At the usage limit, its Alerts switch, its changes from the phone, and the folder it works in (its own name), under the title. `?from=usage`, `archived`, `search` or `mac:<id>` sets the way back |
+| `/s/<cse>` | **One session**: what it does (with its last progress check-in while it works), its agents (Agents, below), Open in Claude, the messages the Kit kept for it while alerts are off (one the person answered themselves says "You replied" and the time), its waits (Stop, Stop watching, and Unarchive when the session is archived; an email reply whose thread the person replied in says so, and that it still waits for their reply), effort and Auto, Levels Claude can pick (Same as Settings, or its own From and To), At the usage limit, its Alerts switch, its changes from the phone, and the folder it works in (its own name), under the title. `?from=usage`, `archived`, `search` or `mac:<id>` sets the way back |
 | `/archived` | **Archived**, grouped by day. It has no search of its own: the top bar's Search finds archived sessions with every other one |
 | `/archived/<cse>` | One archived session, with **Unarchive**. `?from=search` sets the way back to the search |
 | `/usage` | **Usage**: the 5-hour and weekly limits, the sessions held at them, the Use credits setting, and **By session** (The pages, below): `?p=today`, `7d` (the default), `30d` or `custom` with `from` and `to` (days, `2026-11-02`); `?all=1` shows every row |
@@ -178,7 +178,7 @@ passes `/` and, with the Upgrade headers, `/mac` and `/live` to it (under
 `BASE_PATH`, as they came), with `Host`, `X-Forwarded-Proto` and
 `X-Real-IP` (or `X-Forwarded-For`): the link page compares the browser's
 address with the Mac's, and an address it cannot know shows the code. The
-site is kit.sttark.com's own (Sttark/building ansible, "Kit on this box").
+site is kit.sttark.com's own, set up by `ansible/` (The box, below).
 A restart (`SIGTERM`) closes every socket with 1012 first, so each Kit and
 page connects again at once.
 
@@ -194,6 +194,70 @@ commit.
 with `onUpgrade()` (`src/lib/upgrade.ts`) and refuses it while none is set;
 `npm run dev` passes `/mac` and `/live` to the same handler
 (`astro.config.mjs`). The handler is `src/lib/hub.ts`.
+
+## The box
+
+`ansible/` sets up the Kit's box, the Linode `sttark-kit` (us-southeast,
+1 GB, Ubuntu 24.04; its address is in `ansible/inventories/production.yml`),
+and makes it on Linode when it is not there. Its settings are in
+`ansible/inventories/group_vars/all/main.yml`. It runs only by hand, from
+three workflows; none of them ships the Kit's code, and none makes a Mac
+release.
+
+| Workflow | Playbook | What it does |
+|---|---|---|
+| `phone-site.yml` | `playbooks/site.yml` | Sets the box up: the base, the Kit's place, its site and certificate, the backup. A dry run unless `-f check=false` |
+| `phone-provision.yml` | `playbooks/provision.yml` | Create-only: the instance, its Cloud Firewall (22, 80 and 443 in, nothing else), the private bucket `sttark-kit-backups` and a key limited to it. A new key's secret is printed only encrypted to `VAULT_AGE_RECIPIENT` |
+| `phone-backup-key.yml` | `playbooks/backup-key.yml` | Puts the backup's key on the box for a restore (`-f action=install`) and takes it off (`-f action=remove`) |
+
+Each runs only from `main`, in the `production` environment, one at a time
+(the `phone-box` group), with `../.github/actions/ansible`, which installs
+ansible, writes the workflows' SSH key and hands ansible the `VAULT_*`
+secrets the workflow names, each as the lowercase `vault_*` name; no
+workflow gets the other secrets of the repo. `site.yml` refuses to run,
+before anything changes, when one it needs is missing.
+
+What `site.yml` sets up (roles `base`, `kit` and `backup`):
+
+| What | Where |
+|---|---|
+| Base | Unattended security upgrades, fail2ban, Node 24 (NodeSource), nginx and certbot with its renewal timer, and no default site |
+| SSH | Keys only, for every account: the box is not on our network, so every connection comes from the internet. root logs in with a key (`root_authorized_keys`: the operator key and the workflows' key); no password login |
+| User | `kit`; its `authorized_keys` (root-owned, in `/var/lib/claude-kit/.ssh`) holds `kit_deploy_keys`, each limited to `command="/usr/local/bin/kit-deploy"` |
+| Code | `/srv/claude-kit/releases/<sha>`, `current` links the live one; the last 5 are kept |
+| Data | `/srv/claude-kit-data/kit.db` |
+| Service | `claude-kit`: `node server.mjs` in `current`, on 127.0.0.1:4350, `EnvironmentFile=/srv/claude-kit/env`, restarts on failure; it does not start before the first deploy |
+| Front door | The site `/etc/nginx/sites-available/sttark-claude-kit`, for `kit.sttark.com`: every path goes to 4350 as it came, and the sockets `/mac` and `/live` with the Upgrade headers and a 1-hour timeout. nginx passes `Host`, `X-Forwarded-Proto`, `X-Real-IP` and `X-Forwarded-For`. Its certificate (`certbot --cert-name kit.sttark.com`) is made once the name points at the box |
+| Deploy | `/usr/local/bin/kit-deploy` (root-owned), run as `kit`: unpacks the pack and refuses one not built for the root, writes the env file (mode 600: `NODE_ENV`, `HOST`, `PORT`, `KIT_DB` and `APP_ORIGIN` from the box, the `VAULT_*` secrets from `phone-deploy.yml`, nothing else), moves `current`, restarts, checks `/healthz`, and goes back to the last release when the check fails |
+| sudo | One line, `/etc/sudoers.d/claude-kit`: `kit` may run `systemctl restart claude-kit`, nothing else |
+| Backup | Each night at 03:37 New York time (`claude-kit-backup.timer`): a consistent snapshot of `kit.db` (`sqlite3 .backup`, checked), encrypted to `VAULT_AGE_RECIPIENT` as `kit-<UTC time>.db.age`, kept 14 days in `/var/backups/claude-kit` and 90 in the bucket `sttark-kit-backups`; the run fails when the file did not reach the bucket. The box holds only the public key. `RESTORE.md` beside the files (`ansible/roles/backup/templates/RESTORE.md`) is how to restore |
+
+To change who can deploy, edit `kit_deploy_keys` and run `phone-site.yml`:
+the file is written whole, so a removed line leaves the box. A key leaves
+root's `authorized_keys` by moving to `root_removed_keys`.
+
+**Secrets**, in the `production` environment (Settings > Environments >
+production), which admits only `main`. GitHub never shows one back: to
+change one, a repo admin overwrites it and runs the workflow that uses it.
+
+| Secret | Used by | What |
+|---|---|---|
+| `SSH_PRIVATE_KEY` | `phone-site.yml`, `phone-backup-key.yml` | The box workflows' key: the private half of the `github-actions sttark-claude-kit production` line in `root_authorized_keys` |
+| `VAULT_AGE_RECIPIENT` | `phone-site.yml`, `phone-provision.yml` | The backup's public key (`age1...`) |
+| `VAULT_AGE_IDENTITY` | `phone-backup-key.yml` | The backup's private key, never on the box except during a restore. A copy for emergencies is the secret `sttark-kit-age-identity` in Google Secret Manager (project `frontier-account`) |
+| `VAULT_BACKUP_S3_ACCESS_KEY`, `VAULT_BACKUP_S3_SECRET_KEY` | `phone-site.yml` | The bucket-limited key `phone-provision.yml` made |
+| `LINODE_TOKEN` | `phone-provision.yml` | Added for one run (Linodes, Firewalls and Object Storage read/write, the shortest expiry), then deleted and revoked in Cloud Manager |
+| `DEPLOY_SSH_KEY`, `VAULT_GOOGLE_*`, `VAULT_ORG_SYNC_TOKEN`, `VAULT_VAPID_*` | `phone-deploy.yml` | The deploy key (`kit_deploy_keys`) and the server's own secrets (Environment, above), which the deploy sends with each pack |
+
+**A new box**, in this order: `phone-provision.yml` with `LINODE_TOKEN`;
+the two bucket key values from its sealed output as
+`VAULT_BACKUP_S3_ACCESS_KEY` and `VAULT_BACKUP_S3_SECRET_KEY`; its address in
+`ansible/inventories/production.yml`, and in `phone-deploy.yml` as
+`DEPLOY_HOST` with its host key (`/etc/ssh/ssh_host_ed25519_key.pub`, the
+same as `ssh-keyscan` shows) as `DEPLOY_HOST_KEY`; `phone-site.yml`, the dry
+run, then with `-f check=false`; the `kit` A record (DNSimple) to the
+address; `phone-site.yml` again for the certificate; then `phone-deploy`,
+and `kit.db` from the last backup (`RESTORE.md`).
 
 ## Linking a Mac
 
@@ -261,7 +325,7 @@ allow.
   the person's pages that show its period. A Mac that connects while a page
   shows Usage is asked at once. Sign out closes that sign-in's pages,
   Sign out everywhere every page of the person.
-- **Actions**: only the seven of the contract. The server checks that the
+- **Actions**: only the eight of the contract. The server checks that the
   Mac is the person's (else `denied`) and connected and live (else
   `offline` at once; nothing is kept for later), sends it with who asked,
   and waits 20 seconds for `result` (else `timeout`). Each outcome is one
@@ -443,7 +507,7 @@ Neue. A deploy runs `npm run fonts` before `npm run build`.
   off-roster Mac), a refused unknown field, snapshots to their person only,
   bye and unlink, the page's cookie and Origin, watching, an action and its
   record, one person acting on another's Mac (denied), offline, timeout and
-  a late answer, the seven actions only, archived want and delta with a
+  a late answer, the eight actions only, archived want and delta with a
   missing base, Usage by session lists (asked once for a period in the gap,
   kept, sent only to the pages on that period, a Mac that is away gives its
   last one, a Mac that connects is asked, only the newest range of days
@@ -523,3 +587,4 @@ Neue. A deploy runs `npm run fonts` before `npm run build`.
 | `test/` | The tests, and `sample-people.json`, the made-up people they use; `sample.mjs`, `sample-server.mjs` and `walk.mjs` (above) |
 | `tools/fake-mac.mjs` | The fake Mac (above) |
 | `tools/push-sink.mjs`, `test/notices-walk.mjs` | The stand-in push service, and the notices walk (above) |
+| `ansible/` | The Kit's box, the Linode `sttark-kit`: making it on Linode (`playbooks/provision.yml`), setting it up (`playbooks/site.yml`: roles `base`, `kit`, `backup`) and the backup's key for a restore (`playbooks/backup-key.yml`); The box, above |

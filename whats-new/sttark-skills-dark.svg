@@ -1,0 +1,25 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="880" height="560" viewBox="0 0 440 280">
+<rect width="440" height="280" fill="#121417"/>
+<rect x="16" y="16" width="408" height="248" rx="6" fill="#1a1d21" stroke="#2b2f34"/>
+<text x="32" y="44" font-family='Helvetica Neue, Arial, sans-serif' font-size="13" font-weight="600" fill="#9aa3ad">~/.claude/skills</text>
+<text x="408" y="44" text-anchor="end" font-family='Helvetica Neue, Arial, sans-serif' font-size="12" fill="#9aa3ad">Claude loads it before</text>
+<rect x="32" y="72" width="8" height="8" rx="2" fill="#00a82d"/>
+<text x="48" y="81" font-family='Helvetica Neue, Arial, sans-serif' font-size="13" font-weight="600" fill="#e6e8ea">sttark-purchases</text>
+<text x="48" y="97" font-family='Helvetica Neue, Arial, sans-serif' font-size="12" fill="#9aa3ad">a checkout, a card in a page, a receipt</text>
+<line x1="32" y1="102" x2="408" y2="102" stroke="#2b2f34"/>
+<rect x="32" y="110" width="8" height="8" rx="2" fill="#00a82d"/>
+<text x="48" y="119" font-family='Helvetica Neue, Arial, sans-serif' font-size="13" font-weight="600" fill="#e6e8ea">sttark-message-drafts</text>
+<text x="48" y="135" font-family='Helvetica Neue, Arial, sans-serif' font-size="12" fill="#9aa3ad">a mail, a Chat message, a comment</text>
+<line x1="32" y1="140" x2="408" y2="140" stroke="#2b2f34"/>
+<rect x="32" y="148" width="8" height="8" rx="2" fill="#00a82d"/>
+<text x="48" y="157" font-family='Helvetica Neue, Arial, sans-serif' font-size="13" font-weight="600" fill="#e6e8ea">sttark-docs-pages</text>
+<text x="48" y="173" font-family='Helvetica Neue, Arial, sans-serif' font-size="12" fill="#9aa3ad">a page on docs.sttark.com</text>
+<line x1="32" y1="178" x2="408" y2="178" stroke="#2b2f34"/>
+<rect x="32" y="186" width="8" height="8" rx="2" fill="#00a82d"/>
+<text x="48" y="195" font-family='Helvetica Neue, Arial, sans-serif' font-size="13" font-weight="600" fill="#e6e8ea">sttark-drawings-and-cad</text>
+<text x="48" y="211" font-family='Helvetica Neue, Arial, sans-serif' font-size="12" fill="#9aa3ad">a drawing, a CAD change, photos</text>
+<line x1="32" y1="216" x2="408" y2="216" stroke="#2b2f34"/>
+<rect x="32" y="224" width="8" height="8" rx="2" fill="#00a82d"/>
+<text x="48" y="233" font-family='Helvetica Neue, Arial, sans-serif' font-size="13" font-weight="600" fill="#e6e8ea">sttark-ui-review</text>
+<text x="48" y="249" font-family='Helvetica Neue, Arial, sans-serif' font-size="12" fill="#9aa3ad">a usability review of a web app</text>
+</svg>

@@ -1,0 +1,36 @@
+# Sets up the Kit's box: the base (packages, SSH by key only, Node, nginx,
+# certbot), the Kit's place (its user, folders, deploy command, systemd unit,
+# nginx site and certificate) and the nightly backup of kit.db. Idempotent;
+# safe to re-run. Code arrives with the phone-deploy workflow, never here.
+#
+# Runs from the phone-site workflow (a dry run unless check is turned off),
+# which passes the VAULT_* secrets it reads from the GitHub production
+# environment, each as a vault_* var.
+#
+#   gh workflow run phone-site.yml -R Sttark/sttark-claude-kit -f check=true    # dry run
+#   gh workflow run phone-site.yml -R Sttark/sttark-claude-kit -f check=false   # apply
+- hosts: sttark_kit
+  become: true
+  pre_tasks:
+    # A missing secret fails here, before anything changes: secrets are never
+    # defaulted.
+    - name: Refuse to run without the production secrets
+      assert:
+        that:
+          - (vault_age_recipient | default('')) is match('^age1')
+          - (vault_backup_s3_access_key | default('')) | length > 0
+          - (vault_backup_s3_secret_key | default('')) | length > 0
+        fail_msg: >-
+          A production secret is missing (or VAULT_AGE_RECIPIENT is not an
+          age1... public key). phone/README.md, "The box", lists every one; a
+          repo admin adds it under Settings > Environments > production, then
+          runs this again.
+
+    - name: Refuse the placeholder host address
+      assert:
+        that: ansible_host is match('^\d{1,3}(\.\d{1,3}){3}$')
+        fail_msg: ansible_host in inventories/production.yml is '{{ ansible_host }}', not an IPv4 address.
+  roles:
+    - base
+    - kit
+    - backup

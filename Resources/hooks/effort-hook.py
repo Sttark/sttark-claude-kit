@@ -39,7 +39,7 @@ import kit_env  # no API key or auth token reaches a claude call (kit_env.py)
 from contextlib import contextmanager
 
 LOG = os.environ.get('STTARK_KIT_LOG') or os.path.expanduser('~/Library/Logs/sttark-claude-kit.log')
-HERE = os.path.dirname(os.path.abspath(__file__))
+HERE = os.path.dirname(os.path.realpath(__file__))  # claude-effort-range is a link to this file
 STATE = os.path.join(os.environ.get('STTARK_KIT_DIR') or os.path.expanduser('~/Library/Application Support/SttarkClaudeKit'), 'state.json')
 CLAUDE_LOG = os.path.expanduser('~/Library/Logs/Claude/main.log')  # the Claude app's log: which session is open in it
 FRONT = os.path.join(os.path.dirname(STATE), 'claude-front.json')  # when the Claude app was in front, from the menu bar app
@@ -119,9 +119,11 @@ BROWSER_RULE = ("Browser rule from Sttark Claude Kit: when you need the person's
                 "window, claude-window gets one by itself and goes on. For localhost and public pages, the built-in "
                 "browser pane (mcp__Claude_Browser__* tools) is fine. The Kit blocks Claude in Chrome "
                 "(mcp__claude-in-chrome__*), Control Chrome (mcp__Control_Chrome__*), open -a Chrome, open <url> and "
-                "osascript to Chrome, for this session and its agents. Tell any agent you start that needs a browser "
-                "to use claude-window too. Only the person can allow Claude in Chrome for a session: they ask for it "
-                "by name in a message (for example \"use Claude in Chrome\").")
+                "osascript to Chrome, for this session and its agents. On a sign-in page, sign in yourself with the "
+                "password manager's fill; when it does not fill, find out why and fix it. Read a sign-in code from mail "
+                "or messages when you can, and ask the person only for a code you cannot read. Tell any agent you start "
+                "that needs a browser to use claude-window and to sign in itself too. Only the person can allow Claude "
+                "in Chrome for a session: they ask for it by name in a message (for example \"use Claude in Chrome\").")
 
 # How a session gives the person a file. Every prompt carries it. A file in the session's folders is a Markdown link
 # that the Claude app's file pane opens; any other file gets the link that claude-show prints (show-file.py copies it into
@@ -301,39 +303,65 @@ def model():
     return peek().get('model') or DEFAULT_MODEL
 
 
-RANGE_LOGGED = []  # an effort_range that is not a range of levels: logged once in each run of the hook
+RANGE_LOGGED = []  # an effort_range that is not a range of levels: logged once in each run of the hook, for each key
 
 
-def level_range(st=None):
-    """The levels Auto effort may pick: (lo, hi), from `effort_range` in the state file ({"min", "max"}, the app's
-    Settings row "Levels Claude can pick"). No key, a field missing, a word that is not a level, or a min over the
-    max: every level, low to max. It limits only the Kit's own picks (at a prompt, at 10, 25 and 50 steps, for an
-    agent, for a prompt the Kit types in); a level the person picks can still be any level."""
-    st = peek() if st is None else st
-    r = st.get('effort_range')
+def range_value(r):
+    """(lo, hi) of an effort_range value {"min", "max"}, or None when it is not a range of levels: a field missing, a
+    word that is not a level, or a min over the max."""
     if isinstance(r, dict) and r.get('min') in LEVELS and r.get('max') in LEVELS \
             and LEVELS.index(r['min']) <= LEVELS.index(r['max']):
         return r['min'], r['max']
-    if r is not None and not RANGE_LOGGED:
-        RANGE_LOGGED.append(r)
+    return None
+
+
+def range_of(st=None, sid=None):
+    """The levels Auto effort may pick for this session, and whose they are: (lo, hi, own). own is True for the
+    session's own range (`effort_range` in its record in the state file, set in the window's session detail or with
+    claude-effort-range), which replaces the Settings range for the session and for every agent it starts. Else the
+    Settings range: `effort_range` at the top of the state file (the Settings row "Levels Claude can pick"). No key:
+    the next one; a value that is not a range of levels is logged once and the next one is used; at the end every
+    level, low to max. It limits only the Kit's own picks (at a prompt, at 10, 25 and 50 steps, for an agent, for a
+    prompt the Kit types in); a level the person picks can still be any level."""
+    st = peek() if st is None else st
+    if sid:
+        r = ((st.get('sessions') or {}).get(sid) or {}).get('effort_range')
+        v = range_value(r)
+        if v:
+            return v + (True,)
+        if r is not None and sid not in RANGE_LOGGED:
+            RANGE_LOGGED.append(sid)
+            log(f'error  {sid} Levels Claude can pick: the session\'s effort_range {json.dumps(r)[:120]} is not a range '
+                f'of levels, so Auto effort uses the range in Settings')
+    r = st.get('effort_range')
+    v = range_value(r)
+    if v:
+        return v + (False,)
+    if r is not None and '' not in RANGE_LOGGED:
+        RANGE_LOGGED.append('')
         log(f'error  Levels Claude can pick: effort_range {json.dumps(r)[:120]} is not a range of levels, '
             f'so Auto effort uses every level')
-    return LEVELS[0], LEVELS[-1]
+    return LEVELS[0], LEVELS[-1], False
 
 
-def clamp(level, st=None):
-    """An Auto pick moved into the person's range (level_range()): under it, the lowest level of the range; over
+def level_range(st=None, sid=None):
+    """The levels Auto effort may pick for this session: (lo, hi). See range_of()."""
+    return range_of(st, sid)[:2]
+
+
+def clamp(level, st=None, sid=None):
+    """An Auto pick moved into the session's range (level_range()): under it, the lowest level of the range; over
     it, the highest. A word that is not a level stays as it is."""
     if level not in LEVELS:
         return level
-    lo, hi = level_range(st)
+    lo, hi = level_range(st, sid)
     return LEVELS[min(max(LEVELS.index(level), LEVELS.index(lo)), LEVELS.index(hi))]
 
 
-def ranged_rules(system, st=None):
+def ranged_rules(system, st=None, sid=None):
     """The model's instructions for an effort pick (RULES, RECHECK): the same text at the full range, so the model
     test still holds; with a narrower range, one more line that names the levels it may pick."""
-    lo, hi = level_range(st)
+    lo, hi = level_range(st, sid)
     if (lo, hi) == (LEVELS[0], LEVELS[-1]):
         return system
     allowed = LEVELS[LEVELS.index(lo):LEVELS.index(hi) + 1]
@@ -341,16 +369,17 @@ def ranged_rules(system, st=None):
                      f'Never answer with a level that is not in this list.')
 
 
-def ranged(level, answer, st=None):
-    """The model's pick and its answer, moved into the person's range (clamp()). When the range changed the pick,
-    the answer's reason says from which level, e.g. 'medium - Simple lookup [low->medium (range medium-xhigh)]',
-    so the stored reason and the log line show both. (level, answer)."""
-    to = clamp(level, st)
+def ranged(level, answer, st=None, sid=None):
+    """The model's pick and its answer, moved into the session's range (clamp()). When the range changed the pick,
+    the answer's reason says from which level and whose range it was, e.g. 'medium - Simple lookup [low->medium
+    (range medium-xhigh)]', or '(session range medium-xhigh)' for the session's own, so the stored reason and the
+    log line show both. (level, answer)."""
+    to = clamp(level, st, sid)
     if to == level:
         return level, answer
-    lo, hi = level_range(st)
+    lo, hi, own = range_of(st, sid)
     why = answer.split(' - ', 1)[1].strip() if ' - ' in answer else ''
-    return to, f'{to} - {why + " " if why else ""}[{level}->{to} (range {lo}-{hi})]'
+    return to, f'{to} - {why + " " if why else ""}[{level}->{to} ({"session range" if own else "range"} {lo}-{hi})]'
 
 
 def list_models():
@@ -2543,7 +2572,7 @@ def on_prompt(data, sid):
         context = recent(data.get('transcript_path', ''), prompt)
         level, answer = judge(f'Recent conversation:\n{context or "(none)"}\n\n'
                               f'Current effort: {current or "unknown"}\n\n'
-                              f'Latest user message:\n{prompt[:4000]}\n\nEffort level?', ranged_rules(RULES, st))
+                              f'Latest user message:\n{prompt[:4000]}\n\nEffort level?', ranged_rules(RULES, st, sid))
     except Exception as e:  # never block the prompt
         log(f'error  {sid} judge failed: {e!r} | {snippet}')
         return
@@ -2554,7 +2583,7 @@ def on_prompt(data, sid):
     if not level:
         log(f'error  {sid} unreadable answer {answer!r} | {snippet}')
         return
-    level, answer = ranged(level, answer, st)  # into the person's range before the compare, so a session out of it moves in
+    level, answer = ranged(level, answer, st, sid)  # into the session's range before the compare, so a session out of it moves in
     reason = answer.split(' - ', 1)[-1]
     if level == current:
         remember(sid, level=level, reason=reason)
@@ -2618,13 +2647,13 @@ def on_tool(data, sid):
     if typed_waits(sid):  # no change can go out now, so no check
         log(f'steady {sid} {current or "?"} at {calls} steps - not checked now: {HOLD_WHY} | {snippet}')
         return
-    st = peek()  # the person's range (level_range())
+    st = peek()  # the session's range (level_range())
     t0 = time.time()
     try:
         level, answer = judge(f'User request:\n{prompt[:3000]}\n\n'
                               f'Work so far ({calls} tool calls, {errors} failed):\n{work}\n\n'
                               f'Current effort: {current or "unknown"}\n\nEffort level for the rest?',
-                              ranged_rules(RECHECK, st))
+                              ranged_rules(RECHECK, st, sid))
     except Exception as e:
         log(f'error  {sid} recheck at {calls} failed: {e!r} | {snippet}')
         return
@@ -2634,7 +2663,7 @@ def on_tool(data, sid):
     if not level:
         log(f'error  {sid} recheck unreadable {answer!r} | {snippet}')
         return
-    level, answer = ranged(level, answer, st)  # into the person's range before the compare, so a session out of it moves in
+    level, answer = ranged(level, answer, st, sid)  # into the session's range before the compare, so a session out of it moves in
     reason = answer.split(' - ', 1)[-1]
     if level == current:
         remember(sid, reason=reason)
@@ -3016,7 +3045,7 @@ def on_agent(data, sid):
     t0 = time.time()
     try:
         level, answer = judge(AGENT_ASK.format(typ=typ, desc=desc or '(none)', brief=(ti.get('prompt') or '')[:4000]),
-                              ranged_rules(RULES, st))
+                              ranged_rules(RULES, st, sid))
     except Exception as e:  # never block the agent
         log(f'error  {who} agent judge failed: {e!r} | {desc}')
         entry(start, 'session', 'The check of the Kit failed.')
@@ -3028,7 +3057,7 @@ def on_agent(data, sid):
         entry(start, 'session', 'Not checked at the usage limit.' if answer == AT_LIMIT
               else 'The Kit could not read the answer of its check.')
         return None
-    level, answer = ranged(level, answer, st)  # into the person's range
+    level, answer = ranged(level, answer, st, sid)  # into the range of the session that starts it
     reason = answer.split(' - ', 1)[-1]
     if own:
         log(f'agent  {who} {typ} replaced {own} ({src}) with {level} ({secs:.1f}s) {level} - {reason} | {desc}')
@@ -3059,7 +3088,104 @@ def set_level(sid, level, by='window'):
     return 1
 
 
+# ---- claude-effort-range -------------------------------------------------------------------------------------------
+
+RANGE_USAGE = """usage: claude-effort-range [<session>] [<lowest> <highest> | follow]
+       claude-effort-range --list
+
+Sets the levels Auto effort can pick for one Claude Code session and for each agent it starts (Sttark Claude Kit):
+  <lowest> <highest>   its own range, for example medium xhigh (levels: low, medium, high, xhigh or extra, max)
+  follow               the range in Settings, "Levels Claude can pick" (the default)
+With no range, prints the session's range. Its own range replaces the range in Settings for this session. A level
+that you pick yourself can still be any level. <session>: left out or "." for this session, a session id, a cse_ or
+session_ id, a unique start of one (6 or more characters), or a session's full name."""
+
+RANGE_WORDS = {'extra': 'xhigh'}  # the window's name for xhigh
+
+
+def set_range(sid, lo=None, hi=None, by='command'):
+    """A session's own range (lo, hi), or the range in Settings again (no lo): effort_range in its record. Logged as
+    'range  <cse> medium-xhigh, its own (command)' or 'range  <cse> same as Settings (window)'. True when it changed."""
+    with state() as s:
+        x = s['sessions'].setdefault(sid, {})
+        before = range_value(x.get('effort_range'))
+        if lo is None:
+            x.pop('effort_range', None)
+        else:
+            x['effort_range'] = {'min': lo, 'max': hi, 'by': by, 'set_at': time.time()}
+    after = (lo, hi) if lo is not None else None
+    if after == before:
+        return False
+    log(f'range  {sid} {f"{lo}-{hi}, its own" if after else "same as Settings"} ({by})')
+    return True
+
+
+def range_main(args):
+    """claude-effort-range: read or change a session's own range. Returns the exit code: 0, or 2 for a session this
+    Mac does not know, a session with no Remote Control id, or a bad range."""
+    if args and args[0] in ('-h', '--help', 'help'):
+        print(RANGE_USAGE)
+        return 0
+    lim = hook('limit-hook')  # the same ways to name a session as claude-limit-mode
+    s = peek()
+    sessions = s.get('sessions') or {}
+    settings = range_value(s.get('effort_range')) or (LEVELS[0], LEVELS[-1])
+    if args[:1] == ['--list']:
+        rows = sorted(((x['effort_range'].get('set_at') or 0, k, x) for k, x in sessions.items()
+                       if isinstance(x, dict) and range_value(x.get('effort_range'))), key=lambda r: r[0])
+        if not rows:
+            print(f'No session has its own range: every session uses the range in Settings '
+                  f'({settings[0]} to {settings[1]}).')
+        for at, k, x in rows:
+            r = x['effort_range']
+            when = time.strftime('%b %d %I:%M %p', time.localtime(at)) if at else '?'
+            print(f'{(x.get("title") or "Session").strip()} ({lim.short("", k)}): {r["min"]} to {r["max"]}, '
+                  f'its own range (set by {r.get("by") or "?"}, {when})')
+        return 0
+    words = [RANGE_WORDS.get(a.lower(), a.lower()) for a in args]
+    if words and (words[0] == 'follow' or words[0] in LEVELS):
+        who_, rest = '.', words
+    elif args:
+        who_, rest = args[0], words[1:]
+    else:
+        who_, rest = '.', []
+    try:
+        sid, c = lim.resolve(who_, s)
+        if not c:
+            raise lim.Bad(f'session {lim.short(sid, c)} has no Remote Control id: Auto effort sets levels only in '
+                          f'Remote Control sessions')
+        new = None
+        if rest == ['follow']:
+            new = ()
+        elif rest:
+            if len(rest) != 2:
+                raise lim.Bad('give two levels, the lowest and the highest (for example medium xhigh), or follow')
+            for w in rest:
+                if w not in LEVELS:
+                    raise lim.Bad(f'unknown level "{w}": use {", ".join(LEVELS)}')
+            if LEVELS.index(rest[0]) > LEVELS.index(rest[1]):
+                raise lim.Bad(f'the lowest level ({rest[0]}) is above the highest ({rest[1]})')
+            new = tuple(rest)
+    except lim.Bad as e:
+        print(f'claude-effort-range: {e}', file=sys.stderr)
+        return 2
+    if new is not None:
+        set_range(c, *(new or (None, None)), by='command')
+        s = peek()
+        sessions = s.get('sessions') or {}
+    x = sessions.get(c) or {}
+    own = range_value(x.get('effort_range'))
+    name = (x.get('title') or lim.name_of(s, sid, c)).strip()
+    print(f'{name} ({lim.short(sid, c)}): ' + (f'{own[0]} to {own[1]}, its own range' if own
+                                               else f'same as Settings ({settings[0]} to {settings[1]})'))
+    return 0
+
+
 def main():
+    if os.path.basename(sys.argv[0]) == 'claude-effort-range':  # the link in ~/.local/bin
+        sys.exit(range_main(sys.argv[1:]))
+    if sys.argv[1:2] == ['--range']:  # effort-hook.py --range [<session>] [<lowest> <highest> | follow] | --list
+        sys.exit(range_main(sys.argv[2:]))
     if sys.argv[1:2] == ['--set']:  # effort-hook.py --set <cse_id> <level> [--by window|phone]
         rest, by = sys.argv[2:], 'window'
         if '--by' in rest:

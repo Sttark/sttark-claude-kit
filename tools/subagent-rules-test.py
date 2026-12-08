@@ -66,11 +66,13 @@ t = text_of(out)
 check('output form: SubagentStart additionalContext',
       out is not None and out['hookSpecificOutput']['hookEventName'] == 'SubagentStart' and t)
 WORKER = ["Don't know it? Search. Don't guess.", 'Repo work: read the project docs before you change anything. Do not pull, switch branches or reset unless your brief says so.', 'treat it as one instance of a pattern. Fix every instance',
-          'UI and layout: function over form', 'Asana tasks: give the full URL', 'No em-dashes or double hyphens in text a person reads']
+          'UI and layout: function over form', 'Asana tasks: give the full URL', 'No em-dashes or double hyphens in text a person reads',
+          'read a task, all its comments and the related work before you comment or suggest a change', 'Look at the real thing before a claim',
+          'Write what others read so that it stands without this chat']
 for w in WORKER:
     check('worker rule present: ' + w[:40], w in t)
 check('repo-work rule: no pull-latest wording', 'pull latest' not in t)
-check('6 rule lines', len([l for l in t.splitlines() if l.startswith('- ')]) == 6)
+check('8 rule lines', len([l for l in t.splitlines() if l.startswith('- ')]) == 8)
 for p in ['Simplified Technical English', 'asks table', 'number the asks', 'two lines plus a step count', 'Answer the person',
           'Shortest reply', 'End of turn', 'Work like a manager', 'Visuals are better', 'A question is not an instruction',
           'OPEN.md', 'claude-open', 'table of asks']:   # the open items rules are for the person's chat, not for a subagent
@@ -102,7 +104,7 @@ wm = importlib.util.module_from_spec(work)
 work.loader.exec_module(wm)
 cut = '\n'.join(l for l in wm.RULES.splitlines() if not l.startswith('- Asana tasks:'))
 lines = mod.worker_rules(cut)
-check('missing rule: skipped, 5 left', len(lines) == 5 and not any('Asana' in l for l in lines))
+check('missing rule: skipped, 7 left', len(lines) == 7 and not any('Asana' in l for l in lines))
 check('missing rule: logged', any('missing rule, skipped: - Asana tasks:' in l for l in open(LOG)))
 check('missing rule: hook builds without failing', 'Sttark context: present.' in mod.build(plain, cut)[0])
 

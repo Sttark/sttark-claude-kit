@@ -196,6 +196,12 @@ import Foundation
         check("usage reached: the limit and until when", obj(usage["reached"])["name"] as? String == "5-hour limit" && int(obj(usage["reached"])["until"]) == now + 7200)
         check("reach: the names of the ways only, in the Kit's order", snap["reach"] as? [String] == ["email", "chat", "text", "mac"])
         check("flags", obj(snap["flags"])["paused"] as? Bool == false && obj(snap["flags"])["credits_all"] as? Bool == false)
+        check("flags: Levels Claude can pick in Settings", NSDictionary(dictionary: obj(obj(snap["flags"])["effort_range"])).isEqual(to: ["min": "medium", "max": "xhigh"]))
+        let rangeRows = list(snap["rows"]).filter { $0["session"] is [String: Any] }
+        check("a session's own levels go up as min and max only, Same as Settings as null",
+              NSDictionary(dictionary: obj(obj(rangeRows.first { $0["cse"] as? String == "cse_01PhoneKitDesign" }?["session"])["effort_range"]))
+                .isEqual(to: ["min": "high", "max": "max"])
+              && obj(rangeRows.first { $0["cse"] as? String == "cse_01PhoneNozzle" }?["session"])["effort_range"] is NSNull)
         check("this Mac", obj(snap["mac"])["name"] as? String == "MacBook Pro" && obj(snap["mac"])["kit"] as? String == "1.150"
               && obj(snap["mac"])["tz"] as? String == "America/New_York" && obj(snap["mac"])["account"] as? String == Phone.account("name@sttark.com"))
         check("at: the time it was built", int(snap["at"]) == now)
@@ -471,13 +477,17 @@ import Foundation
             return got
         }
         let by: [String: Any] = ["email": "kip.valve@sttark.com", "name": "Kip Valve"]
-        let refused = [("an act that is not one of the seven", ["id": "t1", "act": "rm_rf", "args": ["cse": "cse_x"], "by": by]),
+        let refused = [("an act that is not one of the eight", ["id": "t1", "act": "rm_rf", "args": ["cse": "cse_x"], "by": by]),
                        ("Auto as a number, not true or false", ["id": "t2", "act": "set_auto", "args": ["cse": "cse_x", "on": 1], "by": by]),
                        ("alerts with Auto's on, not alerts", ["id": "t7", "act": "set_alerts", "args": ["cse": "cse_x", "on": false], "by": by]),
                        ("alerts as a number", ["id": "t8", "act": "set_alerts", "args": ["cse": "cse_x", "alerts": 0], "by": by]),
                        ("Stop waiting with 21 waits", ["id": "t3", "act": "stop_waits", "args": ["waits": (0..<21).map { "w\($0)" }], "by": by]),
                        ("a hold with no percent", ["id": "t4", "act": "set_limit", "args": ["cse": "cse_x", "sid": NSNull(), "mode": "hold", "at": NSNull()], "by": by]),
                        ("a level that does not exist", ["id": "t5", "act": "set_level", "args": ["cse": "cse_x", "level": "huge"], "by": by]),
+                       ("levels with the lowest over the highest", ["id": "t9", "act": "set_range", "args": ["cse": "cse_x", "range": ["min": "max", "max": "low"]], "by": by]),
+                       ("levels as text", ["id": "t10", "act": "set_range", "args": ["cse": "cse_x", "range": "high"], "by": by]),
+                       ("levels with no range", ["id": "t11", "act": "set_range", "args": ["cse": "cse_x"], "by": by]),
+                       ("levels with a third key", ["id": "t12", "act": "set_range", "args": ["cse": "cse_x", "range": ["min": "low", "max": "high", "by": "x"]], "by": by]),
                        ("an id with a slash", ["id": "t6", "act": "unarchive", "args": ["cse": "../cse_x"], "by": by])] as [(String, [String: Any])]
         for (what, p) in refused {
             let r = act(p), pl = r?["payload"] as? [String: Any] ?? [:]
@@ -807,7 +817,7 @@ enum Sample {
         let planted: [String: Any] = ["prompt": "PROMPTMARK what the person typed", "last_reply": "REPLYMARK what Claude said",
                                       "cwd": "/Users/sample/PATHMARK/src", "output": "OUTPUTMARK"]
         func session(_ cse: String, sid: String, _ title: String, _ level: String, ago: Int, reason: String = "", manual: Bool = false,
-                     app: [String: Any] = [:], turn: Int? = nil, agents: [[String: Any]] = []) -> (String, [String: Any]) {
+                     app: [String: Any] = [:], turn: Int? = nil, agents: [[String: Any]] = [], range: [String: Any]? = nil) -> (String, [String: Any]) {
             var a: [String: Any] = ["url": "https://claude.ai/code/session_" + cse.dropFirst(4), "working": false, "archived": false,
                                     "checked": now - 2, "unread": false, "seen": true]
             a.merge(app) { $1 }
@@ -816,6 +826,7 @@ enum Sample {
             x.merge(planted) { a, _ in a }
             if let turn { x["turn_at"] = now - turn }
             if !agents.isEmpty { x["agents"] = agents }
+            if let range { x["effort_range"] = range.merging(["by": "window", "set_at": now - 600]) { a, _ in a } }
             return (cse, x)
         }
         // one entry of a session's `agents` list, as the hooks write it; times are seconds ago
@@ -830,7 +841,7 @@ enum Sample {
             session("cse_01PhoneNozzle", sid: "6c1d3e5f-2e8b-4d22-8f3c-4b7a9e1d2f32", "Nozzle check page", "medium", ago: 180, reason: "Page edits",
                     app: ["needs": true, "why": "it asks which head to test first", "last_event_at": iso(now - 180)]),
             session("cse_01PhoneKitDesign", sid: "7d2e4f6a-3f9c-4e33-9a4d-5c8b0f2e3a43", "Sttark Claude Kit", "xhigh", ago: 30,
-                    reason: "Design question on a full app window", app: ["working": true], turn: 360),
+                    reason: "Design question on a full app window", app: ["working": true], turn: 360, range: ["min": "high", "max": "max"]),
             session("cse_01PhoneHvac", sid: "8e3f5a7b-4a0d-4f44-8b5e-6d9c1a3f4b54", "HVAC updates", "medium", ago: 60, reason: "Reads photos and compares them",
                     app: ["background": ["agents": 2, "bash": 0, "what": "Photos of the B unit heads", "since": now - 540]],
                     agents: [agent("toolu_01PhoneHvacA", "general-purpose", "Photos of the A unit heads", "medium", started: 900),
@@ -947,7 +958,7 @@ enum Sample {
         var waits: [String: Any] = [:]
         for (k, v) in waitList { waits[k] = v }
         let state: [String: Any] = [
-            "paused": false, "limit_credits_all": false, "sessions": sessions, "app_list": appList, "limit_pauses": pauses, "limit_modes": modes,
+            "paused": false, "limit_credits_all": false, "effort_range": ["min": "medium", "max": "xhigh"], "sessions": sessions, "app_list": appList, "limit_pauses": pauses, "limit_modes": modes,
             "waits": waits,
             // each session's alerts start off: the person turned on the three the reminder and message tests use, and
             // turned one off by hand; every other session has no choice, so its alerts are off
@@ -1387,6 +1398,8 @@ enum E2E {
             ("Auto on", "set_auto", ["cse": "cse_01PhonePressColor", "on": true], "ok"),
             ("At the usage limit: hold at 70%", "set_limit", ["cse": "cse_01PhoneNozzle", "sid": NSNull(), "mode": "hold", "at": 70], "ok"),
             ("Alerts off", "set_alerts", ["cse": "cse_01PhoneNozzle", "alerts": false], "ok"),
+            ("Levels Claude can pick: its own", "set_range", ["cse": "cse_01PhoneNozzle", "range": ["min": "low", "max": "high"]], "ok"),
+            ("Levels Claude can pick: Same as Settings", "set_range", ["cse": "cse_01PhoneKitDesign", "range": NSNull()], "ok"),
             ("Stop, one wait", "stop_waits", ["waits": ["d4e5f6"]], "ok"),
             ("Bring it back now", "bring_back", ["wait": "b8c9d0"], "ok"),
             ("Bring it back, from Archived", "unarchive", ["cse": "cse_01PhoneWeeklyPlan"], "ok"),
@@ -1415,6 +1428,16 @@ enum E2E {
               !Alerts.on("cse_01PhoneNozzle") && wait(10) {
                   (page.lastSnapshot(mac)?["rows"] as? [[String: Any]])?.first { $0["cse"] as? String == "cse_01PhoneNozzle" }?["alerts"] as? Bool == false
               })
+        check("levels from the phone: kept in the session's record, and its row on the phone says so",
+              State.sessionEffortRange("cse_01PhoneNozzle").map { $0.min == "low" && $0.max == "high" } == true
+              && State.sessionEffortRange("cse_01PhoneKitDesign") == nil && wait(10) {
+                  let rows = page.lastSnapshot(mac)?["rows"] as? [[String: Any]] ?? []
+                  let n = (rows.first { $0["cse"] as? String == "cse_01PhoneNozzle" }?["session"] as? [String: Any])?["effort_range"] as? [String: Any]
+                  let k = (rows.first { $0["cse"] as? String == "cse_01PhoneKitDesign" }?["session"] as? [String: Any])?["effort_range"]
+                  return n?["min"] as? String == "low" && n?["max"] as? String == "high" && k is NSNull
+              })
+        check("levels from the phone: the record's words", page.payloads("record").contains {
+            $0["act"] as? String == "set_range" && $0["words"] as? String == "Set Levels Claude can pick to Low to High from the phone." })
         check("after the actions the Kit is still connected", PhoneLink.status.connected)
 
         // ---- Needs you reminders: where they go, end to end ----

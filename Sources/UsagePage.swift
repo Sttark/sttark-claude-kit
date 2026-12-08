@@ -41,7 +41,7 @@ struct UsagePage: View {
                 .padding(.horizontal, 16)
                 .padding(.bottom, 16)
             }
-            Rectangle().fill(K.hair).frame(width: 1)
+            DetailEdge()
             Group {
                 if let l = r.lines.first(where: { $0.id == model.usageSelected }) {
                     UsageDetail(model: model, line: l, report: r).id(l.id + r.from + r.to)
@@ -49,7 +49,7 @@ struct UsagePage: View {
                     Text(r.lines.isEmpty ? "" : "Pick a session to see it here.").foregroundColor(K.steel).frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
             }
-            .frame(width: min(K.z(340), 420))
+            .detailWidth()
             .background(K.panel)
         }
     }

@@ -63,9 +63,10 @@ KEEP = 8 * 86400       # seconds a record with no timer stays in the file
 NOTE_FRESH = 1200      # seconds the Kit's own progress note on the work counts as news for the session
 AGENT_TOOLS = ('Agent', 'Task')
 LIST_MAX = 6           # pieces of work named at most in the context
+STUCK = 20 * 60        # seconds an agent may run with no file changed in its folder before the check-in names it
 
-PROMPT = (MARK + ' Tell me in one or two lines how your work in the background goes. Use no tools and start no new '
-          'work. When none of it still runs, delete this timer with CronDelete.')  # short: the person sees it each time
+PROMPT = (MARK + ' Tell me in one or two lines how your work in the background goes. Use no tool but CronDelete, and '
+          'start no new work. When none of it still runs, delete this timer with CronDelete.')  # short: the person sees it each time
 REPLY = ('Reply with only one or two short lines on the progress, in the person\'s terms, with no status table. Use no '
          'tools but CronDelete, send no claude-notify, ask nothing, and start no new work.')
 
@@ -349,10 +350,42 @@ def unsure(work):
     return 'Each agent and background command you started has ended, so'
 
 
+def changes(cwd, start):
+    """(files, lines) changed in the git folder an agent works in since it started, committed or not, read from git
+    itself and not from the agent's record; None when the folder is no git work tree or git fails."""
+    if not cwd or not start:
+        return None
+    def git(*args):
+        r = subprocess.run(['git', '-C', cwd] + list(args), capture_output=True, text=True, timeout=5)
+        if r.returncode:
+            raise OSError(r.stderr.strip())
+        return r.stdout
+    try:
+        base = git('rev-list', '-1', '--before=%d' % int(start), 'HEAD').strip() or 'HEAD'
+        files = lines = 0
+        for row in git('diff', '--numstat', base).splitlines():
+            parts = row.split('\t')
+            if len(parts) == 3:
+                files += 1
+                lines += sum(int(n) for n in parts[:2] if n.isdigit())
+        new = [f for f in git('ls-files', '--others', '--exclude-standard').splitlines() if f]
+        return files + len(new), lines
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return None
+
+
 def work_lines(work, now):
     lines = []
+    stuck = []
     for a in work['agents'][:LIST_MAX]:
-        line = '- Agent "%s" (%s), %s' % (one_line(a.get('what') or 'unnamed', 80), a.get('id'), words(now - (a.get('start') or now)))
+        age = now - (a.get('start') or now)
+        line = '- Agent "%s" (%s), %s' % (one_line(a.get('what') or 'unnamed', 80), a.get('id'), words(age))
+        ch = changes(a.get('cwd'), a.get('start'))
+        if ch is not None:
+            line += '; %d file%s, %d line%s changed in its folder (from git)' % (
+                ch[0], '' if ch[0] == 1 else 's', ch[1], '' if ch[1] == 1 else 's')
+            if not ch[0] and age >= STUCK:
+                stuck.append(a.get('id'))
         if a.get('last'):
             line += '; its last step: %s' % one_line(a['last'], 120)
         lines.append(line)
@@ -363,6 +396,12 @@ def work_lines(work, now):
     more = len(work['agents']) + len(work['commands']) - len(lines)
     if more > 0:
         lines.append('- and %d more' % more)
+    if stuck:
+        lines.append('%s %s ran %d minutes or more and changed no file. If %s job is to change files, you may stop %s '
+                     'with TaskStop and start a new agent with a tighter brief (the exact files, lines and values). That '
+                     'is the one exception to "no tools and no new work" in a check-in. Say in your line that you did.' % (
+                         'Agent' if len(stuck) == 1 else 'Agents', ', '.join(stuck),
+                         STUCK // 60, 'its' if len(stuck) == 1 else 'their', 'it' if len(stuck) == 1 else 'them'))
     return lines
 
 

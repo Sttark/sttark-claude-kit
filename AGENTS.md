@@ -4,6 +4,16 @@ Read README.md before you change anything. It says what each part does, and how 
 
 - Test on copies (`STTARK_KIT_DIR`, `STTARK_KIT_LOG` and the other test variables in the README), never against live sessions or the live server. Never bring an app to the front or send keystrokes.
 
+## How the Kit treats people
+
+The Kit sets up every Mac the way Sttark works with Claude, with a way to work differently. Every feature follows these rules:
+
+- **On by default, with an off switch.** A new feature is on for each person who never chose. When a person turns it off, the Kit records that and never turns it on again. A Mac that updates gets a new default once, with one notice that says what came on.
+- **The Kit does each step itself.** It fixes blockers, answers hidden prompts and sets app settings. A notice only says what the Kit did: never count on a person to read a notice, a Settings hint or the README and then act. A person does only a step that no program can do (a sign-in in the browser), and the Kit opens that step for them.
+- **Undo for money.** A choice that spends money, such as usage credits, has a visible undo.
+- **General ways of working only.** Never copy one person's own items into the defaults: their profile text, their memory, their repos or their LaunchAgents.
+- **Rules for Claude.** A rule for every prompt goes in `Resources/hooks/working-rules-hook.py` and stays short. A rule for one kind of work goes in a Sttark skill, `Resources/skills/<name>/SKILL.md`, with a description that says when to load it.
+
 ## What's new notes
 
 Every pull request that changes what a person sees, or how they work with Claude sessions, adds a What's new note in the same pull request. The Kit shows each note once to each person, after the update that brings it. Bug fixes and internal changes get no note.

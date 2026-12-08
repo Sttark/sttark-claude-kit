@@ -118,6 +118,8 @@ enum Inbox {
         var reach = Reach.Settings(ways: [], email: "", phone: "", chat: "")
         var creditsAll = false
         var paused = false
+        /// Levels Claude can pick in Settings: the range of each session with no range of its own.
+        var effortRange: (min: String, max: String) = ("low", "max")
         /// The sessions whose alerts the person turned on, by Remote Control id (Alerts); every other session's are off.
         var alertsOn: Set<String> = []
         func rows(_ g: Group) -> [Row] { rows.filter { $0.group == g } }
@@ -150,6 +152,7 @@ enum Inbox {
         snap.reach = Reach.settings(state)
         snap.creditsAll = state["limit_credits_all"] as? Bool ?? false
         snap.paused = state["paused"] as? Bool ?? false
+        snap.effortRange = State.effortRange(state["effort_range"]) ?? ("low", "max")
         snap.alertsOn = Alerts.turnedOn(state)
         let raw = state["sessions"] as? [String: [String: Any]] ?? [:]
         let sessions = State.sessions(hours: 24)

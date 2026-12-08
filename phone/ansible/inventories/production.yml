@@ -1,0 +1,17 @@
+# The Kit's box, the Linode sttark-kit (created by playbooks/provision.yml).
+# The group is `sttark_kit`; the host is `kit`. They differ on purpose: a
+# host and a group with the same name make ansible warn on every run and
+# make `hosts:` lines ambiguous.
+all:
+  children:
+    sttark_kit:
+      hosts:
+        kit:
+          # The IP provision.yml prints. site.yml refuses to run while this
+          # is not an IPv4 address.
+          ansible_host: 45.79.200.65
+          ansible_user: root
+          # The key ansible offers from an operator's computer; the
+          # workflows pass their own (SSH_PRIVATE_KEY). Who may log in is
+          # decided on the box: root_authorized_keys (group_vars).
+          ansible_ssh_private_key_file: ~/.ssh/sttark-docs

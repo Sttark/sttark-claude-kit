@@ -66,5 +66,22 @@
       },
       "basis": 1794587400
     }
+  },
+  {
+    "event": "action",
+    "success": true,
+    "payload": {
+      "id": "act-0011",
+      "mac": "mac_7Hq2Lx9Kp4",
+      "act": "set_range",
+      "args": {
+        "cse": "session_01SampleKitDesign",
+        "range": {
+          "min": "high",
+          "max": "max"
+        }
+      },
+      "basis": 1794587400
+    }
   }
 ]

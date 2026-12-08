@@ -32,8 +32,12 @@ MARKER = 'Sttark context: present.'
 WORKER = [
     ("- Don't know it?", None),
     ('- Repo work:', '- Repo work: read the project docs before you change anything. Do not pull, switch '
-                     'branches or reset unless your brief says so.'),
+                     'branches or reset unless your brief says so. The projects have history, and so do plans and '
+                     'tasks: read a task, all its comments and the related work before you comment or suggest a '
+                     'change, and post only what is new.'),
     ('- When the person gives an example', None),
+    ('- Look at the real thing before a claim', None),
+    ('- Write what others read so that it stands', None),
     ('- UI and layout:', None),
     ('- Asana tasks:', None),
     ('- No em-dashes', '- No em-dashes or double hyphens in text a person reads (reports, comments, commit '

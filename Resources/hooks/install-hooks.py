@@ -11,7 +11,9 @@ profile instructions" switch), and --bypass on|off the bypass hook (the "Bypass 
 server sessions" switch) and leaves the effort hook alone. The app rules hook
 (app-rules-hook.py, no switch) goes in with the effort hook, and so do the working rules
 hooks (working-rules-hook.py, the "Sttark working rules" switch, on by default) unless
---working off was run, which leaves a marker in the app's folder; --working on removes it.
+--working off was run, which leaves a marker in the app's folder; --working on removes it. The same switch puts the
+Sttark skills (skills/<name>/SKILL.md beside this folder, Resources/skills in the app) in ~/.claude/skills, and takes
+out only the ones with the Kit's mark (set_skills).
 The usage limit hook (limit-hook.py) also goes in with the effort hook, with a second PreToolUse and
 UserPromptSubmit entry (--hold, 8-day limit) for sessions that hold at their own percentage, and the claude-limit-wait and
 claude-limit-mode links in ~/.local/bin; the menu's "Use credits at the usage limit" switch and each
@@ -20,7 +22,8 @@ The browser guard (browser-guard.py) also goes in with the effort hook, always: 
 Claude in Chrome and Control Chrome tools, and a UserPromptSubmit entry for the person's opt-in. It reads the
 "Claude window in Chrome" switch itself on each call, since a session keeps the hooks it started with.
 --orchestrator on|off sets the "Orchestrator" switch (off by default, kept as "orchestrator" in the
-app's state.json) and copies the orchestrator skills and agents into ~/.claude/skills and ~/.claude/agents,
+app's state.json) and copies the orchestrator skills (the folders in skills/ without the Kit's mark: the Sttark
+skills above belong to the working rules switch) and agents into ~/.claude/skills and ~/.claude/agents,
 or takes them out. Every run without a switch brings the copies in line with the switch; --remove takes
 them out. Only copies this script made are replaced or removed (listed in orchestrator-installed.json);
 a skill or agent of the same name that someone put there by hand is left alone.
@@ -135,6 +138,85 @@ def is_working(cmd):
     return 'working-rules-hook.py' in cmd
 
 
+SKILLS_SRC = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'skills')  # beside hooks/
+SKILLS_DIR = os.path.expanduser('~/.claude/skills')
+SKILL_MARK = '<!-- sttark-claude-kit-skill'  # in every SKILL.md the Kit installs: how it knows its own
+
+
+def is_kit_skill(folder):
+    try:
+        with open(os.path.join(folder, 'SKILL.md')) as f:
+            return SKILL_MARK in f.read()
+    except (OSError, UnicodeDecodeError):
+        return False
+
+
+def tree(folder):
+    """{relative path: bytes} of every file in a folder."""
+    out = {}
+    for root, _, files in os.walk(folder):
+        for n in files:
+            p = os.path.join(root, n)
+            with open(p, 'rb') as f:
+                out[os.path.relpath(p, folder)] = f.read()
+    return out
+
+
+def sttark_skill_names():
+    """The Sttark skills in the Kit's folder: those with the Kit's mark. The orchestrator's skills in the same
+    folder have none; sync_orchestrator copies those, and only while the Orchestrator switch is on."""
+    try:
+        return [n for n in sorted(os.listdir(SKILLS_SRC))
+                if os.path.isfile(os.path.join(SKILLS_SRC, n, 'SKILL.md')) and is_kit_skill(os.path.join(SKILLS_SRC, n))]
+    except OSError:
+        return []
+
+
+def set_skills(on):
+    """The Sttark skills, part of the "Sttark working rules" switch: rules for one kind of work (purchases, drafts,
+    docs pages, drawings, UI reviews, suppliers) that Claude Code loads only when that work starts, so the rules in
+    front of every prompt stay short. On: each skills/<name>/ folder in the Kit's folder (Resources/skills in the app),
+    whole with its subfolders (references/, scripts/), goes to ~/.claude/skills/<name>/ when it differs, so each Kit update brings the new text; a folder there with the Kit's
+    mark that the Kit no longer has is removed. Off: every folder with the Kit's mark is removed. A folder without
+    the mark (the person's own skills, the profile sync's) is never touched, also when its name is the same.
+    Returns the changes, such as ['sttark-purchases', '-sttark-old']."""
+    want = {}
+    if on and os.path.isdir(SKILLS_SRC):
+        for name in sorted(os.listdir(SKILLS_SRC)):
+            src = os.path.join(SKILLS_SRC, name)
+            if os.path.isfile(os.path.join(src, 'SKILL.md')) and is_kit_skill(src):   # the orchestrator's skills have no mark
+                want[name] = tree(src)
+    changed = []
+    try:
+        there = sorted(os.listdir(SKILLS_DIR))
+    except OSError:
+        there = []
+    for name in there:
+        p = os.path.join(SKILLS_DIR, name)
+        if name not in want and not os.path.islink(p) and os.path.isdir(p) and is_kit_skill(p):
+            shutil.rmtree(p, ignore_errors=True)
+            changed.append('-' + name)
+    for name, files in want.items():
+        p = os.path.join(SKILLS_DIR, name)
+        if os.path.islink(p) or os.path.isfile(p) or (os.path.isdir(p) and os.listdir(p) and not is_kit_skill(p)):
+            continue  # not the Kit's: left as it is
+        try:
+            if os.path.isdir(p) and tree(p) == files:
+                continue
+            tmp = os.path.join(SKILLS_DIR, '.' + name + '.kit-new')  # a dot folder: Claude Code lists no skill there
+            shutil.rmtree(tmp, ignore_errors=True)
+            for rel, data in files.items():
+                os.makedirs(os.path.dirname(os.path.join(tmp, rel)), exist_ok=True)
+                with open(os.path.join(tmp, rel), 'wb') as f:
+                    f.write(data)
+            shutil.rmtree(p, ignore_errors=True)
+            os.replace(tmp, p)
+            changed.append(name)
+        except OSError:
+            pass
+    return changed
+
+
 def set_working(hooks, on):
     """The rules in front of every prompt, right after the person's own instructions when the profile hook
     is on, and the STE check when a reply ends."""
@@ -169,7 +251,7 @@ SHOW = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'show-file.py')
 # commands in ~/.local/bin, next to claude, and the script each points at
 LINKS = {'claude-limit-wait': LIMIT, 'claude-limit-mode': LIMIT, 'claude-notify': NOTIFY, 'claude-wait': WAIT,
          'claude-migrate': MIGRATE, 'claude-mail': MAIL, 'claude-open': OPEN,
-         'claude-show': SHOW}
+         'claude-show': SHOW, 'claude-effort-range': HOOK}
 
 
 def is_limit(cmd):
@@ -242,6 +324,8 @@ def sync_orchestrator(on):
                     continue
                 if kind == 'agents' and not name.endswith('.md'):
                     continue
+                if kind == 'skills' and is_kit_skill(os.path.join(src, name)):
+                    continue   # a Sttark skill: set_skills owns it, with the working rules switch
                 dest = os.path.join(ORCH_DEST[kind], name)
                 if os.path.lexists(dest) and dest not in made:
                     skipped.append(dest)
@@ -732,8 +816,9 @@ def set_ste(hooks, on):
 
 def set_links(on):
     """claude-limit-wait and claude-limit-mode (links to limit-hook.py), claude-notify (notify.py), claude-wait (wait.py),
-    claude-migrate (migrate.py), claude-mail (mail.py), claude-open (open-items.py) and claude-show (show-file.py) in ~/.local/bin, next to claude.
-    Removed on --remove, only when they point at this kit's copy."""
+    claude-migrate (migrate.py), claude-mail (mail.py), claude-open (open-items.py), claude-show (show-file.py) and
+    claude-effort-range (effort-hook.py) in ~/.local/bin, next to claude. Removed on --remove, only when they point at
+    this kit's copy."""
     home_bin = os.path.expanduser('~/.local/bin')
     for name, script in LINKS.items():
         target = os.path.realpath(script)
@@ -877,6 +962,8 @@ def main():
                           'names': has(s, 'UserPromptSubmit', is_names),
                           'rules': has(s, 'UserPromptSubmit', is_rules),
                           'working': has(s, 'UserPromptSubmit', is_working) and has(s, 'Stop', is_working),
+                          'skills': bool(sttark_skill_names()) and all(
+                              is_kit_skill(os.path.join(SKILLS_DIR, n)) for n in sttark_skill_names()),
                           'limit': has(s, 'PreToolUse', is_limit),
                           'guard': has(s, 'PreToolUse', is_guard) and has(s, 'UserPromptSubmit', is_guard),
                           'orchestrator': orchestrator_on(),
@@ -987,7 +1074,7 @@ def main():
             os.makedirs(os.path.dirname(WORKING_OFF), exist_ok=True)
             open(WORKING_OFF, 'w').close()
         set_working(hooks, on)
-        return save(s, before, 'working ' + ('on' if on else 'off'))
+        return save(s, before, 'working ' + ('on' if on else 'off'), skills_note(set_skills(on)))
     if remove:
         set_bypass(hooks, False)
         set_profile(hooks, False)
@@ -1013,6 +1100,7 @@ def main():
     set_secret_scan(hooks, not remove)
     set_links(not remove)
     set_working(hooks, not remove and not os.path.exists(WORKING_OFF))
+    skills = skills_note(set_skills(not remove and not os.path.exists(WORKING_OFF)))
     set_rc_startup(s, not remove)
     set_no_archive(s, not remove)
     for event in ('UserPromptSubmit', 'PostToolUse', 'PreToolUse') + AGENT_EVENTS:
@@ -1029,17 +1117,23 @@ def main():
             hooks[event] = groups
         else:
             hooks.pop(event, None)
-    save(s, before, 'removed' if remove else 'installed')
+    save(s, before, 'removed' if remove else 'installed', skills)
 
 
-def save(s, before, what):
-    """Writes the settings when they changed and prints what (or 'unchanged'); prints nothing when what
-    is None. True when it wrote."""
+def skills_note(changed):
+    """The skills set_skills changed, for the one line this prints: 'skills sttark-purchases, -sttark-old'."""
+    return 'skills ' + ', '.join(changed) if changed else ''
+
+
+def save(s, before, what, extra=''):
+    """Writes the settings when they changed and prints one line: what was done, the skills changed after it
+    ("installed; skills ..."), the skills alone when the settings did not change, or "unchanged". Prints nothing
+    when what is None. True when it wrote."""
     if not s.get('hooks'):
         s.pop('hooks', None)
     if json.dumps(s, sort_keys=True) == before:
         if what is not None:
-            print('unchanged')
+            print(extra or 'unchanged')
         return False
     os.makedirs(os.path.dirname(SETTINGS), exist_ok=True)
     if os.path.exists(SETTINGS):
@@ -1054,7 +1148,7 @@ def save(s, before, what):
         f.write('\n')
     os.replace(tmp, SETTINGS)
     if what is not None:
-        print(what)
+        print(what + ('; ' + extra if extra else ''))
     return True
 
 

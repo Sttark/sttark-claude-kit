@@ -11,7 +11,7 @@ The contract is in this folder and is the source of truth for every message: `as
 | Question | Answer |
 |---|---|
 | Repo | Sttark/sttark-claude-kit, new folder `phone/` (server and pages), next to the Mac code it mirrors |
-| Host | The sttark-building Linode (2 GB, 45.33.102.173), as its own app, like HVAC |
+| Host | Its own Linode, sttark-kit (Nanode 1 GB, Atlanta), set up from `phone/ansible` |
 | URL | `https://kit.sttark.com`, its own origin (it started at `building.sttark.com/kit`) |
 | Phone sign-in | Google, verified @sttark.com, checked on the server, on the Workrouter roster |
 | Mac sign-in | Each Mac makes its own key. One browser sign-in links it to the person. No typed secret |
@@ -19,13 +19,13 @@ The contract is in this folder and is the source of truth for every message: `as
 | Server to phone | WebSocket `/live` while the app is open; Web Push when it is closed |
 | Same code as the window | A new `KitActions` that both the window's buttons and the phone call |
 | Storage | One SQLite file, the same as Building |
-| Cost | None now |
+| Cost | The Linode, $5 a month |
 
 ## 1. Where the server lives
 
 **Repo.** A new `phone/` folder in Sttark/sttark-claude-kit. The phone shows what the window shows, so one pull request changes both sides of the contract. The release workflow builds the Mac app only from `Sources`, `Resources`, `Helpers`, `Info.plist`, `build.sh` and `whats-new`, so a change in `phone/` makes no Mac release. The repo is public. That is fine: no secret is in code, the server's secrets are in the repo's GitHub `production` environment (admits only `main`), and the deploy key can only run one deploy script.
 
-**Host.** The sttark-building Linode. It already runs nginx, certbot, Node 24, SQLite apps and a second app from another repo (HVAC, on its own ports, with its own deploy key). The Kit server is small: about 60 to 100 MB of memory, no build on the box.
+**Host.** Its own Linode, `sttark-kit`: a Nanode (1 GB, 1 CPU) in Atlanta (`us-southeast`), on Ubuntu 24.04, behind a Linode Cloud Firewall that lets in 22, 80 and 443 only. Each Sttark app has a Linode of its own, so a restart, an upgrade or a fault on one never reaches another. The Kit server is small: about 60 to 100 MB of memory, no build on the box.
 
 **URL.** `https://kit.sttark.com`: its own origin, with an A record to the box and its own nginx site and certificate. The site passes every path to the Kit as it came, so the Kit is built with an empty `BASE_PATH` and runs with `APP_ORIGIN=https://kit.sttark.com`. A Home Screen app, its service worker, its push permission and its sign-in cookie belong to an origin, so on its own origin they are the Kit's alone, with no work: its manifest's `id`, `start_url` and `scope` are `/`, its service worker is `/sw.js` with the scope `/`, and its cookie has the path `/`.
 
@@ -35,14 +35,15 @@ The contract is in this folder and is the source of truth for every message: `as
 - The redirect URI `https://kit.sttark.com/auth/callback` (and the origin `https://kit.sttark.com`) on the shared Workspace sign-in client (Google Cloud project `frontier-account`, the client docs.sttark.com and www.sttark.com use). Its id and secret then go into the Kit repo's production environment.
 - The A record `kit.sttark.com` to the box (DNSimple, account 89129).
 - A Workrouter org-sync key (`sk_org_...`) for the Kit, from Workrouter's admin API keys page.
-- No new box and no money. If Building, HVAC and the Kit together run the 2 GB box short, a resize to 4 GB is about $12 a month more.
+- A Linode token for one `phone-provision` run, which makes the box, its firewall, its backup bucket and the bucket's key; the token is revoked after (`phone/README.md`, "The box").
 
-**Set up on the box by Building's ansible** (Sttark/building, flag `kit_on_this_box: true`, as `hvac_on_this_box` works; its `ansible/README.md`, "Kit on this box"):
+**Set up on the box by `phone/ansible`** (the `phone-site` workflow; `phone/README.md`, "The box"):
+- SSH by key only, fail2ban, unattended security upgrades, Node 24, nginx and certbot;
 - user `kit`; `/srv/claude-kit` (code) and `/srv/claude-kit-data/kit.db` (data);
 - systemd unit `claude-kit` on `127.0.0.1:4350`, with `EnvironmentFile=/srv/claude-kit/env`;
 - its own nginx site for `kit.sttark.com`: every path to 4350 as it came, `/mac` and `/live` with the Upgrade headers and `proxy_read_timeout 3600s`; its own certificate;
 - `/usr/local/bin/kit-deploy` (owned by root), the `kit` user's `authorized_keys` line with `command="/usr/local/bin/kit-deploy"`, and one sudoers line for `systemctl restart claude-kit`;
-- the nightly backup also writes `kit-<time>.db.age`, as it does for HVAC.
+- a nightly backup of `kit.db` alone, `kit-<time>.db.age`, encrypted to an age key, into the private bucket `sttark-kit-backups`; `RESTORE.md` beside the files on the box is how to restore.
 
 **Deploy.** `.github/workflows/phone-deploy.yml` in the Kit repo, on a push to `main` under `phone/` and by hand. The runner tests, copies in the fonts from Sttark/sttark-docs (`npm run fonts`), builds with an empty `BASE_PATH`, packs the built app and its production modules, and writes the env file from the secrets without printing it. It sends the pack over SSH to the forced command. `kit-deploy` refuses a pack built for a path, unpacks to `releases/<sha>`, writes the env file (mode 600, with the box's own `NODE_ENV`, `HOST`, `PORT`, `KIT_DB` and `APP_ORIGIN`), moves the `current` link, restarts, checks `/healthz`, and goes back to the last release when the check fails. Then the workflow asks the public `https://kit.sttark.com/healthz` for its commit.
 
@@ -51,7 +52,7 @@ The contract is in this folder and is the source of truth for every message: `as
 - `*.eng.sttark.com` (the Machine Broker's proxy): its Google sign-in gate blocks the Mac's socket and the phone's cookie-less icon and manifest fetches.
 - The Machine Broker as the Mac's transport: one shared key for all devices, which a public app cannot carry. It is made for plant machines.
 - docs.sttark.com's box: a document platform on MariaDB; nothing to share.
-- A new Linode: money and one more box to run.
+- A place on another app's Linode, such as Building's: a restart, an upgrade or a fault on one app would reach the other, and the Kit's box setup would live in another app's repo.
 
 ## 2. How a Mac proves who it is
 
@@ -92,6 +93,7 @@ The contract is in this folder and is the source of truth for every message: `as
 | `mac.name`, `mac.kit`, `mac.tz` | Mac name, Kit version, time zone | |
 | `mac.account` | Short hash of the Claude Code login, to merge usage across Macs | `Reach.loginEmail` (`~/.claude.json`) |
 | `flags.paused`, `flags.credits_all` | Auto effort off; Use credits at the usage limit | `Inbox.Snapshot.paused`, `.creditsAll` (`paused`, `limit_credits_all`) |
+| `flags.effort_range` (`min`, `max`) | Levels Claude can pick in Settings: the range of each session with no range of its own. Optional: a Kit from before it sends none, which reads as Low to Max | `Inbox.Snapshot.effortRange` (`effort_range`) |
 | `flags.alerts_off` | Sent, as true, only while Alerts are off in Reach me by: nothing alerts outside the Kit, and each message is kept in it. Absent: on | Reach me by's Alerts switch |
 | `reach` | The names of the Reach me by ways only | `Reach.summary()` (`reach.ways`) |
 | `usage.at`, `usage.bars[]` (`kind`, `name`, `percent`, `resets`) | The 5-hour and weekly bars | `Usage.read()` (`usage.json`) |
@@ -101,6 +103,7 @@ The contract is in this folder and is the source of truth for every message: `as
 | `rows[].time_at` | What the time column counts from or to | `waitingSince`, turn or background start, `wait.by`, `hold.until` |
 | `rows[].url` | The claude.ai link that Open in Claude uses | `Inbox.Row.url` |
 | `rows[].session` (`level`, `manual`, `reason`, `needs_you`, `why`, `waiting_since`, `turn_at`) | Effort and why it needs you | `State.sessions()` (`sessions[cse]`, `.app`, `app_list`) |
+| `rows[].session.effort_range` (`min`, `max`) | The session's own Levels Claude can pick, which replaces the range in Settings for it and each agent it starts; `null`: Same as Settings. Optional: a Kit from before it sends no key, and the phone shows no control for that session | `State.sessionEffortRange(cse)` (`sessions[cse].effort_range`) |
 | `rows[].background` (`agents`, `bash`, `what`, `since`) | What still runs after the turn | `Inbox.background()` |
 | `rows[].checkin` (`note`, `at`) | Optional. The last progress check-in of the work that runs (Claude working only): the Kit's 2 or 3 sentences, cut to 400 characters, and when it wrote them. Null when there is none, and when the work ends; a Kit from before it sends none | `Checkins.latest()` (`checkins.json`, which `checkin.py` writes) |
 | `rows[].waits[]` (`id`, `kind`, `what`, `from`, `why`, `by`, `checks`, `failing`, `failing_since`, `replied`) | Each wait, its deadline and how the Kit checks it. `replied`, optional, on an email reply: when the person replied in its thread themselves (the wait goes on: it still waits for the other person); the page says "You replied" and the time, on the wait and first on its row. Never the thread or what they wrote | `Waits.list()` (`state.waits`, `replied` from the reply watch), `Inbox.checks()` |
@@ -133,13 +136,14 @@ A kept message's subject and text do go up (the last 24 hours, at most 3 per ses
 | Stop (one wait) | `stop_waits {waits: [id]}` | `stopWaits(_:origin:)` with one id | `wait.py --cancel <id> --by <origin>` |
 | Effort level | `set_level {cse, level}` | `setLevel(cse:level:origin:)` | `effort-hook.py --set <cse> <level> --by <origin>`: Manual, then `apply_flag_settings` |
 | Auto | `set_auto {cse, on}` | `setAuto(cse:on:origin:)` | `State.setManual`: `sessions[cse].manual` |
+| Levels Claude can pick | `set_range {cse, range}`: `range` is `{min, max}` (its own levels) or `null` (Same as Settings); the Mac answers `bad` for a `min` above the `max` | `setRange(cse:range:origin:)` | `State.setSessionEffortRange`: `sessions[cse].effort_range`, which the effort hook reads |
 | At the usage limit | `set_limit {cse, sid, mode, at}` | `setLimit(cse:sid:mode:origin:)` | `Limit.setMode`: `limit_modes` |
 | Alerts | `set_alerts {cse, alerts}` | `setAlerts(cse:on:origin:)` | `Alerts.set`: `alerts[cse]`, `{on, at, by, title}`, which `notify.py` and `Waiting.notifyDue` read |
 | Unarchive (Archived, and an archived session that waits) | `unarchive {cse}` | `unarchive(cse:origin:)` (section 13) | `wait.py --unarchive <cse> --by <origin>`, then the existing `bring_back(w, None)` |
 | Open in Claude | none | `Waiting.open` | The phone opens the claude.ai link. Nothing runs on the Mac |
 | Use credits at the usage limit | none | `Menu.toggleCredits` | Read only on the phone: "Change it in Settings on your Mac" |
 
-No other action exists. The server sends no free text, no command and no prompt. A server that someone broke into can do only these eight things, and only to linked Macs, and each one is in the Mac's log.
+No other action exists. The server sends no free text, no command and no prompt. A server that someone broke into can do only these nine things, and only to linked Macs, and each one is in the Mac's log.
 
 **The flow.**
 1. The phone sends `action` with an id, the Mac, the action and the snapshot time it saw. The button says "Sending...".
@@ -218,7 +222,7 @@ In memory only: the open sockets, which phone pages are visible, actions waiting
 
 | Secret | What | Made by |
 |---|---|---|
-| `DEPLOY_SSH_KEY` | Forced-command key for the `kit` user; it runs only `kit-deploy`. Its public half goes in Building's group vars | A repo admin: `ssh-keygen` piped into `gh secret set`, then deleted |
+| `DEPLOY_SSH_KEY` | Forced-command key for the `kit` user; it runs only `kit-deploy`. Its public half is `kit_deploy_keys` in `phone/ansible` | A repo admin: `ssh-keygen` piped into `gh secret set`, then deleted |
 | `VAULT_GOOGLE_CLIENT_ID`, `VAULT_GOOGLE_CLIENT_SECRET` | The shared Workspace sign-in client | A frontier-account project owner |
 | `VAULT_ORG_SYNC_TOKEN` | The Kit's own read-only org-sync key | A Workrouter admin |
 | `VAULT_VAPID_PUBLIC_KEY`, `VAULT_VAPID_PRIVATE_KEY` | Web Push key pair. A new one breaks every phone's subscription, so it also gets a break-glass copy in Google Secret Manager (frontier-account) | A repo admin, made and set without showing it |
@@ -290,7 +294,7 @@ Sizes: S is about half a day, M about one day, L two to three days.
 | 3 | Kit: `KitActions`, the window calls it, origin words in Swift and the two hooks, `STTARK_EFFORT_DRY`. The window works as before | S | | B |
 | 4 | Kit: snapshot builder and `tools/phone-test.swift` (marker test, fixture) | S | 1 | C |
 | 5 | Server base in `phone/`: Astro SSR, Google sign-in and sessions and roster sync (copied from Building), the SQLite schema with append-only records, `/healthz`, the shared style file, page check and app review | M | 1 | D |
-| 6 | Hosting: Building pull request `kit_on_this_box`, `phone-deploy.yml`, a blank `/healthz` live at building.sttark.com/kit | S to M | | E |
+| 6 | Hosting: the box from `phone/ansible`, `phone-deploy.yml`, a blank `/healthz` live at kit.sttark.com | S to M | | E |
 | 7a | Server: link pages, the signed challenge, removal, the Macs page | M | 5 | D |
 | 7b | Kit: the key, the link notice, the Settings box, the socket, reconnect, `bye`, `watching` | M | 3, 4 | B |
 | 8 | Phone pages: Sessions, Archived, One session, Usage, Menu and Macs, Macs away; first from the fixture and a fake Mac script, then live | L | 2, 4, 5 | A |
@@ -307,16 +311,15 @@ Sizes: S is about half a day, M about one day, L two to three days.
 1. A frontier-account Google Cloud project owner: add `https://kit.sttark.com/auth/callback` to the shared Workspace sign-in client, and give its id and secret to the Kit repo's production environment.
 2. A Workrouter admin: an org-sync key for the Kit.
 3. A Kit repo admin: make the `production` environment, set `DEPLOY_SSH_KEY` and the VAPID keys, and put the VAPID break-glass copy in Secret Manager.
-4. Building's owners: review the `kit_on_this_box` pull request and run `site.yml`.
+4. A Linode admin: a short-lived Linode token for one `phone-provision` run, revoked after.
 5. sttark-docs: the Kit's icon in the icon script, and the row in the guide's App icons table. A candidate is Lucide `inbox`.
 
-Money: none now.
+Money: the Linode, $5 a month.
 
 ## 11. Test these first
 
 - Google sign-in inside an iPhone Home Screen web app. Its storage is separate from Safari, so the sign-in must finish inside the installed app. Try it on a blank page in step 6.
 - Turning notices on in the installed app, and a push arriving with the app closed, on iPhone and Android.
-- Memory on the 2 GB box during a Building or HVAC build.
 - A Secure Enclave key that keeps working across Kit updates (the same certificate signs each release).
 - The socket on plant Wi-Fi, a hotel network and cell data, and the reconnect after sleep.
 - Whether the session list gives an archive time, and whether it accepts `statuses=archived`. The code already sends `statuses=active&statuses=paused` (`open_chats()`), so `statuses=archived` is likely to work. No code reads an archive time today, only `last_event_at`, so `archived_at` falls back to `last_event_at` until a response shows a better field.

@@ -1,0 +1,55 @@
+# Puts the backup's decryption key on the Kit's box for a restore, and takes
+# it off afterwards (phone/ansible/playbooks/backup-key.yml). The key is the
+# VAULT_AGE_IDENTITY secret, which GitHub never shows anyone, so this is how
+# a restore gets it. The runbook is RESTORE.md in the backup folder on the
+# box (phone/ansible/roles/backup/templates/RESTORE.md).
+# Changes here never make a Mac release (release.yml builds only from the Mac app's files).
+#
+#   gh workflow run phone-backup-key.yml -R Sttark/sttark-claude-kit -f action=install
+#   gh workflow run phone-backup-key.yml -R Sttark/sttark-claude-kit -f action=remove
+name: phone-backup-key
+
+on:
+  workflow_dispatch:
+    inputs:
+      action:
+        description: 'install before a restore, remove after it'
+        type: choice
+        options: [remove, install]
+        default: remove
+
+concurrency:
+  group: phone-box
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  backup-key:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: production
+    defaults:
+      run:
+        working-directory: phone/ansible
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/ansible
+        with:
+          ssh-key: ${{ secrets.SSH_PRIVATE_KEY }}
+        # The secret backup-key.yml reads, and no others.
+        env:
+          VAULT_AGE_IDENTITY: ${{ secrets.VAULT_AGE_IDENTITY }}
+      - name: ansible-playbook playbooks/backup-key.yml
+        env:
+          ACTION: ${{ inputs.action }}
+        run: |
+          ansible-playbook playbooks/backup-key.yml \
+            -e "@$RUNNER_TEMP/ansible/secrets.json" \
+            -e "ansible_ssh_private_key_file=$RUNNER_TEMP/ansible/ssh_key" \
+            -e "backup_key=$ACTION"
+      - name: Remove secrets from the runner
+        if: always()
+        run: rm -rf "$RUNNER_TEMP/ansible"

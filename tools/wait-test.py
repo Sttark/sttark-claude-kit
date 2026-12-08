@@ -16,6 +16,7 @@ def run(*a):
     return r.returncode, r.stdout + r.stderr
 
 
+os.environ.update(STTARK_KIT_DIR=d, STTARK_KIT_LOG=os.path.join(d, 'log'))  # the module in this process too
 spec = importlib.util.spec_from_file_location('w', HOOK)
 w = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(w)
@@ -41,6 +42,9 @@ code, out = run('--check')
 assert 'was merged' in out, out
 assert 'The time you set came' in out, out
 assert 'The deadline came' in out, out
+p = w.prompt_for(dict(s['waits'][late], cse=''), 'The deadline came', True)
+assert 'ask for the go in your claude-notify message' in p and 'ask in one line' not in p and w.NOTIFY in p, \
+    'a late wait asks for the go in its one claude-notify message, not in a second line: ' + p
 for k, v in json.load(open(os.path.join(d, 'state.json')))['waits'].items():
     if v['why'] == 'closed one':
         assert run('--cancel', k)[0] == 0

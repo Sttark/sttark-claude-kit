@@ -1,8 +1,8 @@
 import Foundation
 
 /// Every action the window runs on a session, in one place, so the phone runs the same code (phone/DESIGN.md,
-/// section 4, and the actions in phone/asyncapi.yaml): bring_back, stop_waits, set_level, set_auto, set_limit,
-/// set_alerts and unarchive. Each one:
+/// section 4, and the actions in phone/asyncapi.yaml): bring_back, stop_waits, set_level, set_auto, set_range,
+/// set_limit, set_alerts and unarchive. Each one:
 /// - reads the state again at the moment it runs, never the caller's copy, so a wait that ended or a session that left
 ///   since the caller looked is refused with nothing changed;
 /// - runs off the main thread, and calls `done` on the main thread;
@@ -26,10 +26,19 @@ enum KitActions {
         static let bad = "This change is not possible for this session. Nothing was changed."
     }
 
+    /// A session's Levels Claude can pick: the range in Settings, or its own range (lowest, highest).
+    enum Range: Equatable {
+        case settings, own(String, String)
+
+        init(_ r: (min: String, max: String)?) { self = r.map { .own($0.min, $0.max) } ?? .settings }
+        var pair: (min: String, max: String)? { if case .own(let a, let b) = self { return (a, b) }; return nil }
+    }
+
     /// The part of a session an action changed, before or after it. Only the fields that apply are set.
     struct Values: Equatable {
         var level: String? = nil
         var manual: Bool? = nil
+        var range: Range? = nil
         var limitMode: Limit.Mode? = nil
         var waits: [String]? = nil
         var archived: Bool? = nil
@@ -40,6 +49,7 @@ enum KitActions {
             var j: [String: Any] = [:]
             if let level { j["level"] = level }
             if let manual { j["manual"] = manual }
+            if let range { j["effort_range"] = range.pair.map { ["min": $0.min, "max": $0.max] as Any } ?? NSNull() }
             if let m = limitMode {
                 switch m {
                 case .follow: j["limit_mode"] = ["mode": "follow", "at": NSNull()]
@@ -144,6 +154,36 @@ enum KitActions {
             return Result(reason: .ok, words: on ? "Auto is on. Claude sets the effort for each task."
                                                  : "Auto is off. " + (name.map { "The effort stays at \($0)." } ?? "You set the effort."),
                           before: before, after: after)
+        }
+    }
+
+    /// The session's Levels Claude can pick: Same as Settings, or its own range, which replaces the range in Settings for
+    /// the session and each agent it starts. A session that waits on someone else can get it too: it counts at its next
+    /// check, as a range never moves a level by itself.
+    static func setRange(cse: String, range: Range, origin: Origin, done: @escaping (Result) -> Void = { _ in }) {
+        run(done) {
+            let what = "set the levels Claude can pick for \(cse)"
+            if let p = range.pair {
+                guard let a = levels.firstIndex(of: p.min), let b = levels.firstIndex(of: p.max), a <= b else {
+                    return refused(what, origin, Result(reason: .bad, words: Words.bad))
+                }
+            }
+            guard cse.hasPrefix("cse_"), row(cse: cse) != nil else {
+                return refused(what, origin, Result(reason: .gone, words: Words.sessionGone))
+            }
+            let before = Values(range: Range(State.sessionEffortRange(cse)))
+            State.setSessionEffortRange(cse, range.pair, by: origin)
+            let after = Values(range: Range(State.sessionEffortRange(cse)))
+            let words: String
+            if let p = range.pair {
+                let lo = levelNames[p.min] ?? p.min, hi = levelNames[p.max] ?? p.max
+                words = "Claude picks only \(p.min == p.max ? lo : lo + " to " + hi) for this session and its agents now."
+            } else {
+                let s = State.effortRange
+                let lo = levelNames[s.min] ?? s.min, hi = levelNames[s.max] ?? s.max
+                words = "It uses the levels in Settings now: \(s.min == s.max ? lo + " only" : lo + " to " + hi)."
+            }
+            return Result(reason: .ok, words: words, before: before, after: after)
         }
     }
 

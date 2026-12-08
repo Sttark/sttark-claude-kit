@@ -18,7 +18,7 @@ servers:
   production:
     host: kit.sttark.com
     protocol: wss
-    description: On the sttark-building Linode, behind its own nginx site with TLS, which passes every path to it.
+    description: On its own Linode, sttark-kit, behind nginx with TLS, which passes every path to it.
   local:
     host: localhost:4350
     protocol: ws
@@ -158,7 +158,7 @@ components:
       payload: { $ref: './schema/messages.v1.json#/$defs/server_to_mac.want_usage' }
     server_to_mac.action:
       name: action
-      summary: One of seven actions, with who asked. The Mac checks its own state when it runs it and answers with result.
+      summary: One of eight actions, with who asked. The Mac checks its own state when it runs it and answers with result.
       payload: { $ref: './schema/messages.v1.json#/$defs/server_to_mac.action' }
     server_to_mac.error:
       name: error

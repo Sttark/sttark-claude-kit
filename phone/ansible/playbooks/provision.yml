@@ -1,0 +1,209 @@
+# Creates what the Kit's box is on Linode: the instance sttark-kit, its Cloud
+# Firewall, one private Object Storage bucket for its backups, and one access
+# key limited to that bucket.
+#
+# STRICTLY CREATE-ONLY, the same contract as Sttark/building's and
+# Sttark/sttark-fabrica' provision.yml: each resource is looked up by its
+# label and adopted (its id is reported), or created. Nothing is modified,
+# resized, rebooted or deleted, so a re-run is always safe.
+#
+# Runs from the phone-provision workflow, or on an operator's computer:
+#
+#   LINODE_TOKEN=... ansible-playbook playbooks/provision.yml -e vault_age_recipient=age1...
+#
+# LINODE_TOKEN is never kept: an admin adds it to the production environment
+# for the run and deletes it after (or sets it in the shell for one run), and
+# revokes the token in Cloud Manager.
+#
+# The bucket key's secret is shown by Linode once, when it is made. It is
+# never printed in the clear: it is encrypted to VAULT_AGE_RECIPIENT and the
+# run shows only that ciphertext. Whoever holds the age identity decrypts it
+# (age -d -i identity) and a repo admin saves the two values as
+# VAULT_BACKUP_S3_ACCESS_KEY and VAULT_BACKUP_S3_SECRET_KEY.
+- hosts: localhost
+  connection: local
+  gather_facts: false
+  vars:
+    api: https://api.linode.com/v4
+    token: "{{ lookup('env', 'LINODE_TOKEN') }}"
+    headers:
+      Authorization: 'Bearer {{ token }}'
+      Content-Type: application/json
+    # Linode needs a root password whenever an image is given. Nobody logs in
+    # with it (roles/base lets root in with a key only), so it is random and
+    # never stored. If the web console (Lish) is ever needed, reset it from
+    # Cloud Manager.
+    root_pass: "{{ lookup('ansible.builtin.password', '/dev/null', length=40, chars=['ascii_letters', 'digits']) }}"
+  tasks:
+    - name: Refuse to run without a token
+      assert:
+        that: token | length > 0
+        fail_msg: LINODE_TOKEN is not set. An admin adds it to the production environment for this run, then deletes it.
+
+    - name: Refuse to run without the age recipient
+      assert:
+        that: (vault_age_recipient | default('')) is match('^age1')
+        fail_msg: VAULT_AGE_RECIPIENT (an age1... public key) is not set in the production environment.
+
+    - name: Refuse to run without root keys
+      assert:
+        that: root_authorized_keys | default([]) | length > 0
+        fail_msg: root_authorized_keys (group_vars) is empty, so nobody could log in to the new box.
+
+    # ------------------------------------------------------------- instance
+    - name: Look for the instance
+      uri:
+        url: '{{ api }}/linode/instances?page_size=500'
+        headers: '{{ headers }}'
+      register: instances
+
+    - name: Create the instance (only when absent)
+      when: instances.json.data | selectattr('label', 'equalto', linode_label) | list | length == 0
+      uri:
+        url: '{{ api }}/linode/instances'
+        method: POST
+        headers: '{{ headers }}'
+        body_format: json
+        body:
+          label: '{{ linode_label }}'
+          region: '{{ linode_region }}'
+          type: '{{ linode_type }}'
+          image: '{{ linode_image }}'
+          root_pass: '{{ root_pass }}'
+          authorized_keys: '{{ root_authorized_keys }}'
+          booted: true
+          tags: ['{{ linode_tag }}']
+        status_code: 200
+      # No no_log, on purpose: when creation fails, Linode's error is what
+      # you need to see. The only secret in the body is the random root
+      # password, which nothing uses.
+
+    - name: Re-read the instance
+      uri:
+        url: '{{ api }}/linode/instances?page_size=500'
+        headers: '{{ headers }}'
+      register: instances
+
+    - name: Instance facts
+      set_fact:
+        instance: "{{ instances.json.data | selectattr('label', 'equalto', linode_label) | first }}"
+
+    # ------------------------------------------------------------- firewall
+    # The network boundary: ssh, http (certbot's HTTP-01 challenge and the
+    # redirect to https), https. Everything else inbound is dropped before it
+    # reaches the box.
+    - name: Look for the firewall
+      uri:
+        url: '{{ api }}/networking/firewalls?page_size=500'
+        headers: '{{ headers }}'
+      register: firewalls
+
+    - name: Create the firewall on the instance (only when absent)
+      when: firewalls.json.data | selectattr('label', 'equalto', firewall_label) | list | length == 0
+      uri:
+        url: '{{ api }}/networking/firewalls'
+        method: POST
+        headers: '{{ headers }}'
+        body_format: json
+        body:
+          label: '{{ firewall_label }}'
+          devices: { linodes: ['{{ instance.id }}'] }
+          tags: ['{{ linode_tag }}']
+          rules:
+            inbound_policy: DROP
+            outbound_policy: ACCEPT
+            inbound:
+              - label: ssh
+                action: ACCEPT
+                protocol: TCP
+                ports: '22'
+                addresses: { ipv4: ['0.0.0.0/0'], ipv6: ['::/0'] }
+              - label: http
+                action: ACCEPT
+                protocol: TCP
+                ports: '80'
+                addresses: { ipv4: ['0.0.0.0/0'], ipv6: ['::/0'] }
+              - label: https
+                action: ACCEPT
+                protocol: TCP
+                ports: '443'
+                addresses: { ipv4: ['0.0.0.0/0'], ipv6: ['::/0'] }
+            outbound: []
+        status_code: 200
+
+    # --------------------------------------------------------------- bucket
+    # Where the nightly backup goes once it leaves the box. Private: the
+    # files are age-encrypted anyway, but nothing here is for the public.
+    - name: Look for the bucket
+      uri:
+        url: '{{ api }}/object-storage/buckets?page_size=500'
+        headers: '{{ headers }}'
+      register: buckets
+
+    - name: Create the private backup bucket (only when absent)
+      when: buckets.json.data | selectattr('label', 'equalto', backup_bucket) | list | length == 0
+      uri:
+        url: '{{ api }}/object-storage/buckets'
+        method: POST
+        headers: '{{ headers }}'
+        body_format: json
+        body:
+          label: '{{ backup_bucket }}'
+          region: '{{ linode_region }}'
+          acl: private
+          cors_enabled: false
+        status_code: 200
+
+    # ------------------------------------------------------------ bucket key
+    # Limited to this one bucket, so the key on the box cannot touch any
+    # other bucket on the account.
+    - name: Look for the bucket key
+      uri:
+        url: '{{ api }}/object-storage/keys?page_size=500'
+        headers: '{{ headers }}'
+      register: keys
+
+    - name: Create the bucket-limited key (only when absent)
+      when: keys.json.data | selectattr('label', 'equalto', backup_bucket) | list | length == 0
+      uri:
+        url: '{{ api }}/object-storage/keys'
+        method: POST
+        headers: '{{ headers }}'
+        body_format: json
+        body:
+          label: '{{ backup_bucket }}'
+          bucket_access:
+            - bucket_name: '{{ backup_bucket }}'
+              region: '{{ linode_region }}'
+              permissions: read_write
+        status_code: 200
+      register: new_key
+      # The response is the only time Linode returns the secret.
+      no_log: true
+
+    - name: Encrypt the new key to the age recipient
+      when: new_key is not skipped
+      shell: age -a -r "$RECIPIENT"
+      args:
+        stdin: "{{ {'VAULT_BACKUP_S3_ACCESS_KEY': new_key.json.access_key, 'VAULT_BACKUP_S3_SECRET_KEY': new_key.json.secret_key} | to_nice_json }}"
+      environment:
+        RECIPIENT: '{{ vault_age_recipient }}'
+      register: sealed
+      no_log: true
+
+    - name: What to do next
+      debug:
+        msg:
+          - >-
+            Instance {{ linode_label }} id={{ instance.id }} ip={{ instance.ipv4 | first }}
+            region={{ instance.region }} type={{ instance.type }}. Set ansible_host in
+            inventories/production.yml, and DEPLOY_HOST and DEPLOY_HOST_KEY in
+            .github/workflows/phone-deploy.yml (the box's
+            /etc/ssh/ssh_host_ed25519_key.pub, checked against ssh-keyscan).
+          - "Bucket {{ backup_bucket }} in {{ linode_region }} (endpoint {{ backup_s3_endpoint }})."
+          - >-
+            {{ ('New bucket key, encrypted to VAULT_AGE_RECIPIENT. Decrypt with the age identity
+            (age -d -i identity) and save the two values as production secrets:\n' ~ sealed.stdout)
+            if new_key is not skipped else
+            ('Key ' ~ backup_bucket ~ ' already existed, so no secret was shown. If the production
+            environment lacks it, revoke that key in Cloud Manager and run this again.') }}
