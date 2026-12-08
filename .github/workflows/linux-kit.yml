@@ -21,3 +21,19 @@ jobs:
           for f in Resources/hooks/*.sh; do bash -n "$f" || zsh -n "$f"; done
       - name: Linux tests
         run: if [ -x tools/linux-test.sh ]; then tools/linux-test.sh; else echo "no tools/linux-test.sh yet"; fi
+      - name: Probe the runner (Chrome, xvfb, user systemd, memory)
+        run: |
+          free -h; nproc
+          for b in google-chrome google-chrome-stable chromium chromium-browser xvfb-run Xvfb systemd-run; do printf '%s: ' "$b"; command -v "$b" || echo missing; done
+          google-chrome --version || true
+          sysctl kernel.apparmor_restrict_unprivileged_userns || true
+          id; echo "XDG_RUNTIME_DIR=${XDG_RUNTIME_DIR:-}"; loginctl list-users || true
+          sudo loginctl enable-linger "$USER" || true
+          for i in $(seq 1 20); do [ -S /run/user/$(id -u)/bus ] && break; sleep 0.5; done
+          export XDG_RUNTIME_DIR=/run/user/$(id -u) DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$(id -u)/bus
+          ls -la "$XDG_RUNTIME_DIR" || true
+          cat /sys/fs/cgroup/user.slice/user-$(id -u).slice/user@$(id -u).service/cgroup.controllers || true
+          systemd-run --user --scope --quiet -p MemoryMax=50M -p MemorySwapMax=0 true && echo "user scope works" || echo "user scope FAILED"
+          systemd-run --user --scope --quiet -p MemoryMax=50M -p MemorySwapMax=0 python3 -c 'b=bytearray(300*1024*1024)
+          for i in range(0,len(b),4096): b[i]=1
+          print("survived")'; echo "hog exit $?"
