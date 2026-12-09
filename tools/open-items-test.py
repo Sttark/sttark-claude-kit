@@ -674,9 +674,14 @@ rc, out, err = oi('link', cwd=WTX)
 check('Links to files on, from a worktree: the same path of the copy in the worktree, never a web link',
       (rc, out) == (0, '[Open items: 2 questions, 1 for you](%s)' % lk(WTX)) and 'http' not in out and '8732' not in out, (rc, out, err))
 check('...and from the main folder the main file', oi('link', cwd=WTM)[1] == '[Open items: 2 questions, 1 for you](%s)' % lk(WTM))
-# A Remote Control session gets the same file link on stdout as any session, never a web link, and nothing on stderr. A session is
-# a Remote Control session when Claude Code gives its commands CLAUDE_CODE_ENVIRONMENT_KIND=bridge (the child of a `claude rc`
-# server), or its Claude Code process runs with --session-id cse_..., --sdk-url .../v1/code/sessions/... or --remote-control.
+# Every session gets the same file link on stdout, never a web link. The phone opens that link only for a file that is on the phone,
+# and SendUserFile (the file card) puts it there, so stderr holds one hint in every session, the same one: send OPEN.md with
+# SendUserFile first when the session has that tool (Claude Code has it only while a Remote Control client is connected). The hint
+# does not depend on the kind of session: a stand-in for each kind gets the same stdout and the same hint.
+def hint(top):
+    return 'claude-open: if SendUserFile is in this session, send OPEN.md with it just before your reply: %s' % os.path.join(os.path.realpath(top), 'OPEN.md')
+
+
 STANDINS = []
 atexit.register(lambda: [p_.kill() for p_ in STANDINS])
 
@@ -708,16 +713,16 @@ RC_CASES = (('CLAUDE_CODE_ENVIRONMENT_KIND=bridge', dict(ENV, CLAUDE_CODE_ENVIRO
 for label, env_ in RC_CASES:
     for top_, cwd_ in ((RCR, RCR), (RCX, RCX)):
         rc, out, err = oi('link', cwd=cwd_, env=env_)
-        check('Remote Control session (%s), %s: stdout is the file link only, and nothing on stderr' % (label, 'main folder' if top_ == RCR else 'worktree'),
-              (rc, out, err) == (0, '[Open items: 1 question](%s)' % lk(top_), '') and 'http' not in out, (rc, out, err))
+        check('Remote Control session (%s), %s: stdout is the file link only, and stderr is the SendUserFile hint with the path the link names' % (label, 'main folder' if top_ == RCR else 'worktree'),
+              (rc, out, err) == (0, '[Open items: 1 question](%s)' % lk(top_), hint(top_)) and 'http' not in out, (rc, out, err))
 for label, env_ in (('a normal session', ENV),
                     ('a desktop app session on This computer', stand_in('--output-format', 'stream-json', '--verbose', '--resume', UUID, '--permission-mode', 'auto',
                                                                           CLAUDE_CODE_ENTRYPOINT='claude-desktop')),
                     ('a Terminal session', stand_in('--resume', UUID, '--permission-mode', 'bypassPermissions', CLAUDE_CODE_ENTRYPOINT='cli')),
                     ('a flag that only starts like --remote-control', stand_in('--remote-control-session-name-prefix', 'press'))):
     rc, out, err = oi('link', cwd=RCR, env=env_)
-    check('not a Remote Control session (%s): the file link and nothing on stderr' % label,
-          (rc, out, err) == (0, '[Open items: 1 question](%s)' % lk(RCR), ''), (rc, out, err))
+    check('not a Remote Control session (%s): the same file link and the same hint' % label,
+          (rc, out, err) == (0, '[Open items: 1 question](%s)' % lk(RCR), hint(RCR)), (rc, out, err))
 check('no data holds a web link, and claude-open never reads or makes a link folder (no urls kept)',
       not os.path.exists(os.path.join(KIT, 'links')) and not data('rclink').get('urls') and not any('link server' in l for l in log()), (data('rclink').get('urls'), [l for l in log() if 'link server' in l]))
 state(file_links=False)
@@ -1534,6 +1539,11 @@ out = post('SendUserFile', {'files': [chart, sheet], 'caption': 'Press 3 downtim
 check('SendUserFile: each file is an F entry with the caption, no output', out is None and rcs[n_rc:] == [0]
       and [(i['target'], i['text']) for i in made()] == [(chart, 'Press 3 downtime chart'), (sheet, 'Press 3 downtime chart')], made())
 check('...and OPEN.md lists them in the repo', 'chart.png' in md(HK) and 'sheet.pdf' in md(HK))
+# OPEN.md sent as a file card (the phone opens the link only for a file it has) is not a thing made for the person
+open(os.path.join(mfdir, 'OPEN.md'), 'w').write('# Open items: x\n')
+n_made = len(made())
+post('SendUserFile', {'files': [os.path.join(mfdir, 'OPEN.md')], 'caption': 'Open items'}, 'sent')
+check('SendUserFile of an OPEN.md adds no entry in Made for you', len(made()) == n_made and not any('OPEN.md' in i['target'] for i in made()), made())
 post('SendUserFile', {'files': [chart], 'caption': 'Press 3 downtime chart, week 49'}, 'sent')
 check('SendUserFile with the same file again updates the entry', len(made()) == 2
       and any(i['text'] == 'Press 3 downtime chart, week 49' for i in made()), made())

@@ -176,7 +176,9 @@ most of them by itself. Put the ID with each question in your \
 message. For a decision, give each option in the question and a link to a picture of them. The item is the \
 reminder: after the second time, do not ask its question again in prose. The person answers with a line that starts with the ID, for example "Q14: 30 days". Never print a table \
 of asks. End each message with the line that claude-open link prints. Do not change the line: its link is the full \
-path of OPEN.md. Never send OPEN.md as a file card: the link line is the only way to show it.""",
+path of OPEN.md. A phone opens that link only for a file that is on the phone. When the SendUserFile tool is in \
+your session, send OPEN.md with it just before your last message, in every reply (the file the link names), and \
+still end the message with the link line.""",
 }
 
 

@@ -73,14 +73,17 @@ Commands (exit 0; an error goes to stderr with exit 1):
   claude-open link                                           the line to end a message with, for example
         [Open items: 2 questions, 1 for you, 3 in progress](/Users/ann/Desktop/GitHub/plant/OPEN.md)
       The link is the full path of the OPEN.md in the session's own top folder, because the Claude app's side panel opens
-      only a file inside the session's folders, and this line is the only way to show OPEN.md. In the main checkout it is
+      only a file inside the session's folders, and this line is how OPEN.md shows on the Mac. In the main checkout it is
       the main file. In a worktree it is a real copy at the top of the worktree (not a symbolic link) that every write of
       OPEN.md keeps up to date; the data stays the one source, so an item changes in the data and the copy is output only. `link` makes the copy again when it is gone or its text
       is old, makes the main OPEN.md first, and adds /OPEN.md to the common info/exclude once. A worktree that tracks its
       own OPEN.md keeps it (no copy, logged "skip ... tracked") and the link then names the main file. Outside a repo, or
       when the git folder is somewhere else (foo.git), it is the OPEN.md in the working folder's top folder. It prints only
       this link, never a web address of the Mac: the "Links to files" switch does not change the line. It is the same line
-      in every session, Remote Control or not, and it writes nothing on stderr.
+      in every session. On a phone (the Claude app connected by Remote Control) a tap on the link opens only a file that
+      is on the phone, and a file card (the SendUserFile tool, which a session has only while such a client is connected)
+      puts it there. So stderr holds one hint in every session: if SendUserFile is in the session, send the file that the
+      link names with it, just before the reply. stdout stays the line alone.
 
 Hooks (functions daylog.py calls with the hook input; each logs its own error and returns, never raises out):
   hook_prompt    UserPromptSubmit: a line of the prompt that starts with the ID of an open Q or A item (after a list
@@ -1100,6 +1103,11 @@ def cmd_link(a):
         named = tx.top if copy and own_file(tx.top) else top   # no copy (a tracked OPEN.md): the main file
         line = link_line(tx.d, named)
     print(line)
+    # on stderr, so stdout stays the line to end the message with: the phone opens the link only for a file that is on the phone,
+    # and a file card (SendUserFile) puts it there. The same hint in every session: Claude Code has that tool only while a Remote
+    # Control client is connected, and the session knows whether it has it.
+    print('claude-open: if SendUserFile is in this session, send OPEN.md with it just before your reply: %s'
+          % os.path.join(named, MD), file=sys.stderr)
 
 
 class Parser(argparse.ArgumentParser):
@@ -1625,7 +1633,7 @@ def made_by(data):
         for f in files if isinstance(files, list) else []:
             if isinstance(f, str) and f.strip():
                 p = full_path(f.strip(), cwd)
-                if os.path.isfile(p):
+                if os.path.isfile(p) and os.path.basename(p) != MD:   # OPEN.md goes as a card so the phone can open its link: not a made file
                     out.append((p, clean(ti.get('caption')) or describe_file(p), ''))
     elif tool.startswith(ARTIFACT_TOOLS):
         url = first_url(resp, ('url', 'view_url', 'artifact_url', 'link', 'share_url'))
