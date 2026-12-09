@@ -324,10 +324,12 @@ enum Server {
     enum AutoStep: Equatable { case skip(String), start(String), ask }
 
     /// What autoStart() does, from plain facts, so tools/server-auto-test.swift can test it with made-up ones.
-    /// `folder` runs only when everything else allows a start.
-    static func decide(installed: Bool, elsewhere: Bool, turnedOff: Bool, claudeFound: Bool, signedIn: Bool,
-                       folder: () -> String?) -> AutoStep {
+    /// `folder` runs only when everything else allows a start. `sessionsElsewhere`: the person's sessions run on
+    /// another computer (Elsewhere), so this Mac starts no server and asks for no sign-in or install.
+    static func decide(installed: Bool, sessionsElsewhere: Bool, elsewhere: Bool, turnedOff: Bool, claudeFound: Bool,
+                       signedIn: Bool, folder: () -> String?) -> AutoStep {
         if installed { return .skip("already on") }
+        if sessionsElsewhere { return .skip(Elsewhere.reason) }
         if elsewhere { return .skip("a server set up another way runs") }
         if turnedOff { return .skip("turned off in Settings") }
         if !claudeFound { return .skip("Claude Code isn't installed") }
@@ -351,12 +353,15 @@ enum Server {
     /// At launch and every hour: sets the server up for a person who never turned it off, so sessions they start from
     /// the Claude app run on this Mac without finding the switch. Tells them once, with a notice.
     static func autoStart() {
+        // sessions run on another computer: the same skip as decide() gives, without reading the login or every process
+        if Elsewhere.on && !installed { lastSkip = Elsewhere.reason; return }
         let home = FileManager.default.homeDirectoryForCurrentUser
-        let step = decide(installed: installed, elsewhere: otherRunning, turnedOff: turnedOff, claudeFound: Setup.claudeFound,
-                          signedIn: Login.read()?.signedIn == true, folder: { srcFolder(home: home) })
+        let step = decide(installed: installed, sessionsElsewhere: Elsewhere.on, elsewhere: otherRunning, turnedOff: turnedOff,
+                          claudeFound: Setup.claudeFound, signedIn: Login.read()?.signedIn == true, folder: { srcFolder(home: home) })
         switch step {
         case .skip(let why):
-            if why != lastSkip && why != "already on" { logLine("server", "not started: \(why)") }
+            // the switch logs its own line; "not started: …" is a problem on the Events page, and this is a choice
+            if why != lastSkip && why != "already on" && why != Elsewhere.reason { logLine("server", "not started: \(why)") }
             lastSkip = why
             if why == "Claude Code isn't signed in" { Fix.signIn() }
             if why == "Claude Code isn't installed" { Fix.installClaude() }

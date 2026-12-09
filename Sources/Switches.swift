@@ -299,3 +299,70 @@ enum FileLinks {
         note("Links to files \(on ? "on" : "off")")
     }
 }
+
+/// "Sessions run on another computer": the person's sessions run on a server somewhere else (`claude rc` on a Linux
+/// server with its own Kit), so this Mac is not where they start. Off by default and not in KitDefaults: it is one
+/// person's choice of where their sessions live, not a way Sttark works for everyone. While it is on:
+/// - DesktopDefault does not put this Mac's server first in the Claude desktop app (DesktopDefault.skip).
+/// - Server.autoStart does not start this Mac's server (Server.decide). Turning the switch on stops the server the Kit
+///   set up, never one set up another way, and keeps its folder; turning it off starts it again in that folder. The
+///   "server" turned-off record is not touched, so the server comes back when the switch goes off.
+/// - The usage limit: limit-hook.py runs inside each session, so this Mac holds only sessions that run on it. Sessions
+///   on the other computer follow that computer's Kit and its own Use credits setting; nothing here holds them, and
+///   "limit_credits_all" is not changed.
+/// The window, the usage display and the waits of sessions on this Mac stay as they are. The hooks read
+/// "sessions_elsewhere" in the state file, which the app writes at launch and at each change.
+enum Elsewhere {
+    static let key = "sessionsElsewhere"
+    static let stateKey = "sessions_elsewhere"
+    /// The folder of the Kit's server that the switch stopped, so the switch can start it there again.
+    static let stoppedKey = "sessionsElsewhereStopped"
+    /// Server.decide's skip reason, which Settings and the log do not show as a problem.
+    static let reason = "sessions run on another computer"
+
+    static var on: Bool { UserDefaults.standard.bool(forKey: key) }
+    static var stoppedFolder: String? { UserDefaults.standard.string(forKey: stoppedKey) }
+
+    static func tellHooks() {
+        let v = on
+        if State.read()[stateKey] as? Bool != v { State.change { $0[stateKey] = v } }
+    }
+
+    /// The line under "Start sessions from the Claude app" in Settings while the switch is on and this Mac's server is off.
+    static func serverWords(stoppedIn folder: String?) -> String {
+        guard let folder else { return "Off: your sessions run on another computer." }
+        let shown = folder.replacingOccurrences(of: FileManager.default.homeDirectoryForCurrentUser.path, with: "~")
+        return "Stopped by the Kit: your sessions run on another computer. It starts again in \(shown) when you turn that off."
+    }
+
+    static func set(_ on: Bool) {
+        let d = UserDefaults.standard
+        d.set(on, forKey: key)
+        tellHooks()
+        let home = FileManager.default.homeDirectoryForCurrentUser.path
+        if on {
+            var what = "this Mac's server was not running"
+            if Server.installed {
+                let folder = Server.folder ?? Server.srcFolder(home: FileManager.default.homeDirectoryForCurrentUser)
+                Server.stop()
+                d.set(folder, forKey: stoppedKey)
+                what = "stopped this Mac's server in " + folder.replacingOccurrences(of: home, with: "~")
+            } else if Server.otherRunning {
+                what = "a server set up another way runs, so it is left as it is"
+            }
+            logLine("server", "sessions elsewhere on: \(what)")
+            return
+        }
+        let folder = stoppedFolder
+        d.removeObject(forKey: stoppedKey)
+        logLine("server", "sessions elsewhere off: this Mac starts sessions again")
+        if let folder, !Server.installed, !Server.turnedOff, !Server.otherRunning {
+            if KitDefaults.test { logLine("server", "would start again in \(folder)") }
+            else if let err = Server.start(folder: folder, quiet: true) { logLine("server", "not started: couldn't start: \(err)") }
+            else { logLine("server", "started again in " + folder.replacingOccurrences(of: home, with: "~")) }
+        } else {
+            Server.autoStart()
+        }
+        DesktopDefault.now()
+    }
+}
