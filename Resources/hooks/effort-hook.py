@@ -33,7 +33,7 @@ Every decision is logged to ~/Library/Logs/sttark-claude-kit.log.
 STTARK_KIT_DIR and STTARK_KIT_LOG point it at a test folder and log. STTARK_EFFORT_DRY=1 sends no effort change
 to any session: --set still writes Manual and the level, and logs.
 """
-import calendar, fcntl, glob, importlib.util, json, os, re, shlex, signal, subprocess, sys, time, uuid
+import calendar, fcntl, glob, importlib.util, json, os, re, shlex, shutil, signal, subprocess, sys, time, uuid
 from contextlib import contextmanager
 
 LOG = os.environ.get('STTARK_KIT_LOG') or os.path.expanduser('~/Library/Logs/sttark-claude-kit.log')
@@ -1524,6 +1524,46 @@ def trust_folder(cwd):
                 return True
     except Exception:
         pass  # read again below, under the lock, which logs why it fails
+    return edit_claude_json(lambda d: _trust(d, cwd),
+                            f'trust  {cwd} trusted in Claude Code, so a chat that ran there starts without its safety question',
+                            f'trust  {cwd} could not be marked trusted in Claude Code: ')
+
+
+def _trust(d, cwd):
+    p = d.setdefault('projects', {}).setdefault(cwd, {})
+    if p.get('hasTrustDialogAccepted') is True:
+        return False
+    p['hasTrustDialogAccepted'] = True
+    return True
+
+
+def onboard():
+    """Mark Claude Code's first-run questions answered in ~/.claude.json (hasCompletedOnboarding, and a text style
+    when none is set, which is its first question). A chat the Kit starts runs in a screen nobody can answer, in a
+    clean environment: with the key missing Claude Code showed "Choose the text style" there and never read the first
+    message, so a session brought back by a wait did nothing (the wake fired, the email came, no work). Like
+    trust_folder(): under Claude Code's lock, every other key as it was. Never raises. True when it is set now."""
+    def edit(d):
+        if d.get('hasCompletedOnboarding') is True and d.get('theme'):
+            return False
+        d['hasCompletedOnboarding'] = True
+        d.setdefault('theme', 'dark')
+        return True
+    try:  # most starts: set already, so no lock and no write
+        with open(CLAUDE_JSON) as f:
+            d = json.load(f)
+        if d.get('hasCompletedOnboarding') is True and d.get('theme'):
+            return True
+    except Exception:
+        pass
+    return edit_claude_json(edit, 'trust  Claude Code\'s first-run questions marked answered, so a chat the Kit starts reads its '
+                                  'first message', 'trust  Claude Code\'s first-run questions could not be marked answered: ')
+
+
+def edit_claude_json(edit, done, failed):
+    """`edit(d)` changes ~/.claude.json's content and says whether it did, under Claude Code's own lock, through a
+    temp file that replaces the file, never without the lock (False, logged). Keeps a one-time copy of the file
+    (.kit-backup). True when the file is right now; logs `done` when it wrote, `failed` + why."""
     lock, held, end = CLAUDE_JSON + '.lock', False, time.time() + TRUST_LOCK_WAIT
     while True:
         try:
@@ -1536,29 +1576,33 @@ def trust_folder(cwd):
             except OSError:
                 stale = False  # let go just now: try again
             if stale or time.time() > end:
-                break
+                break  # not ours: no write below
             time.sleep(0.05)
         except OSError:
             break
+    if not held:  # a file Claude Code may be writing: never written without its lock; the next start tries again
+        log((failed + 'Claude Code\'s lock on the file is held or was left behind; the next start tries again')[:300])
+        return False
     target = os.path.realpath(CLAUDE_JSON)  # a link to the file stays a link
     tmp = f'{target}.kit-{os.getpid()}.tmp'
     try:
         with open(target) as f:
             d = json.load(f)
-        p = d.setdefault('projects', {}).setdefault(cwd, {})
-        if p.get('hasTrustDialogAccepted') is True:
+        if not edit(d):
             return True
-        p['hasTrustDialogAccepted'] = True
         with open(tmp, 'w') as f:
             json.dump(d, f, indent=2, ensure_ascii=False)
             f.flush()
             os.fsync(f.fileno())
         os.chmod(tmp, os.stat(target).st_mode & 0o777)
+        backup = target + '.kit-backup'  # once, from before the Kit's first edit
+        if not os.path.exists(backup):
+            shutil.copy2(target, backup)
         os.replace(tmp, target)
-        log(f'trust  {cwd} trusted in Claude Code, so a chat that ran there starts without its safety question')
+        log(done)
         return True
     except Exception as e:
-        log(f'trust  {cwd} could not be marked trusted in Claude Code: {e!r}'[:300])
+        log((failed + repr(e))[:300])
         return False
     finally:
         if os.path.exists(tmp):
@@ -1591,7 +1635,7 @@ def start_screen(cid, cwd, model='', first='', effort=''):
     """Start saved conversation `cid` with Remote Control in a screen named kit-<first 8 of cid>, so it needs no
     Terminal window: the one way the Kit starts a chat by itself (start_alone() here, migrate.py, and wait.py's
     bring_back()). In its folder `cwd` (the home folder when that is gone), which trust_folder() marks trusted
-    first, and in a clean environment, so nothing from the app or a Claude session leaks in (that turns transcript
+    first (and onboard() marks Claude Code's first-run questions answered), and in a clean environment, so nothing from the app or a Claude session leaks in (that turns transcript
     saving off). Its first turn waits for Claude's connectors (connector_hold()). A screen of the same name that
     still runs is quit first, so the chat runs in one copy.
     `model`: the model it ran on, for a chat the server never ran. `first`: a file whose text is its first message.
@@ -1614,6 +1658,7 @@ def start_screen(cid, cwd, model='', first='', effort=''):
     quit_screen(name)  # every copy: `screen -S <name>` acts on none when two have the name
     if folder == cwd:
         trust_folder(cwd)
+    onboard()
     subprocess.run(['/usr/bin/screen', '-dmS', name, '/bin/zsh', '-lc', cmd], env=env, stdin=subprocess.DEVNULL,
                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)  # the app reads its callers' output to the end
     return name

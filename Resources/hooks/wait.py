@@ -46,6 +46,8 @@ FALLBACK = 900      # seconds after bringing a session back with no claude-notif
                     # (kept in the Kit app instead when alerts are off: notify.py held())
 MAIL_EVERY = 300    # seconds between reads of a mailbox the Kit reads directly (claude-mail): free, at any hour
 STARTING = 120      # seconds after the Kit starts a session in which it is not started again: its first prompt runs
+STARTED_CHECK = 240  # seconds after a bring-back in which its first prompt should show in the conversation (a turn began)
+BACK_TRIES = 3      # brought back this many times with no turn started: then the Kit tells the person
 HOLD_MAX = 7200     # seconds a bring-back waits at most for a session's agents, background commands and Monitors
                     # (DESIGN-DECISIONS.md): longer than 95% of background agents ran in one Mac's records
 
@@ -543,7 +545,7 @@ CHECKS = {'pr': check_pr, 'email-reply': check_email_reply, 'check-prompt': chec
 
 def prompt_for(w, what, late):
     lines = ['[Sttark Claude Kit] A wait you handed to the Kit has ended. ' + what + '.',
-             'The wait: %s. Set %s; deadline %s. Your note: %s' % (describe(w), clock(w['set_at']),
+             'The wait: %s (id %s). Set %s; deadline %s. Your note: %s' % (describe(w), w['id'], clock(w['set_at']),
                                                                    clock(w['by']) if w.get('by') else 'none', w.get('why', ''))]
     if late:
         lines.append('The deadline came and it has not happened. Find out first whether it happened some other way '
@@ -1009,6 +1011,29 @@ def notified_since(w, since):
     return any(l[:19] >= stamp and (' notify ' + name + ' ') in l for l in lines)
 
 
+def at_limit(w):
+    """Whether the wait's session (or the account) is held at the usage limit now: a session brought back then gets
+    its prompt in, but its turn waits for the reset and the person hears nothing, so the Kit holds the wake instead."""
+    try:
+        return bool(load('limit-hook').held(w.get('sid') or None, w.get('transcript') or None))
+    except Exception:
+        return False
+
+
+def started_turn(w):
+    """Whether the prompt that brought the session back is in its conversation: Claude Code writes it when the turn
+    begins. A copy that sat at a question (the first-run theme picker, a trust question) or was ended never writes it.
+    The wait's id is in the prompt (prompt_for()). None when the conversation can't be read."""
+    try:
+        with open(w['transcript'], 'rb') as f:
+            f.seek(0, 2)
+            f.seek(max(0, f.tell() - 1500000))
+            text = f.read().decode('utf-8', 'replace')
+    except (OSError, KeyError):
+        return None
+    return any('A wait you handed to the Kit has ended' in l and '(id %s)' % w['id'] in l for l in text.splitlines())
+
+
 def live(waits, state=None):
     """The waits, each with its session's name as it is now: a wait keeps the name from when it was set, and the
     session may be renamed since (by the person, or by the name hook)."""
@@ -1043,6 +1068,34 @@ def check(only=None, by=None):
                 x.update(upd)
                 for k in drop:
                     x.pop(k, None)
+        if w.get('stage') == 'back' and not w.get('started') and not DRY and now - w.get('back_at', 0) > STARTED_CHECK:
+            if started_turn(w) is False:  # nothing typed in reached the session: try again, then tell the person
+                tries = w.get('back_tries', 1)
+                if tries < BACK_TRIES:
+                    log('%s %s "%s" did not start a turn after coming back (try %d of %d); bringing it back again' % (
+                        wid, w.get('cse', '')[:12], w.get('title', ''), tries, BACK_TRIES))
+
+                    def again(s, wid=wid, tries=tries):
+                        x = (s.get('waits') or {}).get(wid)
+                        if x is not None:
+                            x.pop('stage', None)
+                            x.pop('tried_at', None)
+                            x['back_tries'] = tries + 1
+                            # the same wake again at once, with no new check (an email already told is left out of it)
+                            x['ready'] = {'what': x.get('what', ''), 'late': x.get('late', False),
+                                          'found': x.get('back_found') or {}, 'found_ids': x.get('back_found_ids') or []}
+                    change(again)
+                    continue
+                res = fallback(dict(w, stage='out'), '%s. The Kit brought the session back %d times, but it did not start a '
+                               'turn' % (w.get('what', 'A wait ended'), tries), w.get('late', False))
+                log('%s %s "%s" did not start a turn after %d tries; the Kit %s' % (wid, w.get('cse', '')[:12], w.get('title', ''),
+                                                                                  tries, sent_words(res)))
+                change(lambda s: (s.get('waits') or {}).pop(wid, None))
+                result = 'back'
+                continue
+            if started_turn(w):
+                change(lambda s: (s.get('waits') or {}).get(wid, {}).update(started=True))
+                w['started'] = True
         if w.get('stage') == 'back':  # brought back: the session should have told the person
             if now - w.get('back_at', 0) > FALLBACK:
                 if not notified_since(w, w['back_at']) and not DRY:
@@ -1094,6 +1147,13 @@ def check(only=None, by=None):
             if upd or drop:
                 change(save)
             continue
+        if not only and not DRY and at_limit(w):  # at the usage limit: kept, and delivered the minute it is over
+            if not w.get('ready'):
+                log('%s %s "%s" %s, but the session is at the usage limit; the Kit brings it back after the reset' % (
+                    wid, w.get('cse', '')[:12], w.get('title', ''), what))
+            upd['ready'] = {'what': what, 'late': late, 'found': w.get('found') or {}, 'found_ids': w.get('found_ids') or []}
+            change(save)
+            continue
         log('%s %s "%s" %s%s%s' % (wid, w.get('cse', '')[:12], w.get('title', ''), what, ' (deadline)' if late else '',
                                    ' (%s)' % by if only and by else ''))
         if DRY:
@@ -1126,7 +1186,8 @@ def check(only=None, by=None):
             log('%s could not bring it back: %s: %s' % (wid, type(e).__name__, str(e)[:160]))
         if ok:
             log('%s brought "%s" back on its own link with what happened' % (wid, w.get('title', '')))
-            upd.update(stage='back', back_at=time.time(), what=what, late=late)
+            upd.update(stage='back', back_at=time.time(), what=what, late=late, back_found=w.get('found') or {},
+                       back_found_ids=w.get('found_ids') or [])
             change(save)
             result = 'brought'
             try:  # its thread, if it has one: a message the session keeps now is about it, and the person's reply counts
