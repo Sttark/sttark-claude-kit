@@ -4,6 +4,8 @@
 
 **Kind:** New
 
+**Needs:** orchestrator
+
 You can now choose if the orchestrator needs your approval to push to main or to merge.
 
 - Turn on **Orchestrator** in Settings, and the switch **Production guard** shows under it, set to on.

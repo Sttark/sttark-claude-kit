@@ -448,7 +448,7 @@ final class Controller: NSObject, NSMenuDelegate {
     @objc func toggleFileLinks() { let on = !FileLinks.on; FileLinks.set(on); KitDefaults.chose("fileLinks", on: on) }
     @objc func toggleNames() { let on = !Names.on; Names.set(on); KitDefaults.chose("names", on: on) }
     @objc func toggleWorkingRules() { WorkingRules.set(!WorkingRules.on) }
-    @objc func toggleOrchestrator() { Orchestrator.set(!Orchestrator.on) }
+    @objc func toggleOrchestrator() { Orchestrator.set(!Orchestrator.on); refreshIcon() }   // the notes for the switch come or go
     @objc func toggleProdGuard() { ProdGuard.set(!ProdGuard.on) }
     @objc func toggleCheckins() { Checkins.set(!Checkins.on) }
     @objc func toggleCheckinsChat() { Checkins.setChat(!Checkins.chatOn) }

@@ -4,6 +4,8 @@
 
 **Kind:** New
 
+**Needs:** orchestrator
+
 Each file, page or artifact that a session makes for you now goes in OPEN.md.
 
 - With **Orchestrator** on, the Kit adds most of them by itself, under Made for you.

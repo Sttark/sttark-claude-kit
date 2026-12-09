@@ -12,6 +12,9 @@ picture for dark mode as whats-new/<slug>-dark.gif; the app shows the one for th
 
     **Replaces:** other-slug, another-slug   (only when this change makes those notes wrong; they never show again)
 
+    **Needs:** orchestrator   (only for a note about a part that a switch turns on: the app shows it only while that
+    switch, now the Orchestrator switch, is on, and shows it as a new note when the person turns the switch on)
+
     One sentence of at most 20 words: what changes for the person. The sheet and the page both show it.
 
     - Two or three points, one sentence each, at most 20 words.
@@ -49,6 +52,8 @@ PICTURE = re.compile(r'^!\[([^\]]*)\]\(([^)\s]+)\)$')
 ICON = '**Icon:**'
 KIND = '**Kind:**'
 REPLACES = '**Replaces:**'
+NEEDS = '**Needs:**'
+NEEDS_VALUES = ('orchestrator',)
 KINDS = ('New', 'Better')
 MAX_PX = (880, 560)
 SYMBOL = re.compile(r'^[a-z0-9]+(\.[a-z0-9]+)*$')
@@ -83,7 +88,7 @@ def parse(path):
     paras = [p.strip() for p in re.split(r'\n\s*\n', text.strip()) if p.strip()]
     if not paras or not paras[0].startswith('# ') or '\n' in paras[0]:
         raise ValueError('the first line must be "# Title", alone in its paragraph')
-    note = {'id': slug, 'title': paras[0][2:].strip(), 'lead': '', 'points': [], 'picture': '', 'alt': '', 'icon': '', 'kind': '', 'replaces': []}
+    note = {'id': slug, 'title': paras[0][2:].strip(), 'lead': '', 'points': [], 'picture': '', 'alt': '', 'icon': '', 'kind': '', 'replaces': [], 'needs': []}
     for p in paras[1:]:
         m = PICTURE.match(p)
         if m:
@@ -96,6 +101,8 @@ def parse(path):
             note['kind'] = p[len(KIND):].strip()
         elif p.startswith(REPLACES):
             note['replaces'] = [x.strip() for x in p[len(REPLACES):].split(',') if x.strip()]
+        elif p.startswith(NEEDS):
+            note['needs'] = [x.strip() for x in p[len(NEEDS):].split(',') if x.strip()]
         elif p.startswith('- '):
             if note['points']:
                 raise ValueError('one list of points only')
@@ -156,6 +163,9 @@ def problems(path):
         out.append('no "%s" line with an SF Symbol name, such as macwindow' % ICON)
     if n['kind'] not in KINDS:
         out.append('no "%s" line: New or Better' % KIND)
+    for x in n['needs']:
+        if x not in NEEDS_VALUES:
+            out.append('"%s" names %s, which is not a switch a note can need (%s)' % (NEEDS, x, ', '.join(NEEDS_VALUES)))
     body = ' '.join([n['lead']] + n['points'])
     if not n['picture']:
         out.append('no picture: one line "![what it shows](%s.gif)"' % slug)

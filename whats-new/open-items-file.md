@@ -4,6 +4,8 @@
 
 **Kind:** New
 
+**Needs:** orchestrator
+
 Each session keeps its open questions in one file, and each message ends with a link to it.
 
 - Open the link at the end of a message to read each open question and what Claude suggests.

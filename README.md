@@ -100,6 +100,7 @@ When an update brings a change you'd notice, a short note explains it. Nothing o
 - What you have seen is `whats_new_seen` in the state file. A new install starts with every note seen.
 - A note stays on the page for 7 days after its update arrives on your Mac. A note you have not seen stays until you see it. A note that a later change made wrong is removed.
 - Notes are `whats-new/*.md` in this repo, one per change, written in the same pull request as the change. See `AGENTS.md`.
+- A note with the line `**Needs:** orchestrator` is for a part that the **Orchestrator** switch turns on. While the switch is off, the dot, the badge, the sheet and the page do not have it. When you turn the switch on, it comes as a new note (`WhatsNew.all` in `Sources/WhatsNew.swift`). A new install does not mark it seen while the switch is off.
 - **The STE check of a note runs by itself.** When a session writes `whats-new/<slug>.md` in this repo, a hook checks the note's words with Haiku. It tells the session what to fix, or that the check passed. It never blocks an edit, and it never acts on another file. `python3 tools/whats-new.py ste whats-new/<slug>.md` stays for a run by hand. See item 45 of [How it works](#how-it-works).
 
 ## Using it
