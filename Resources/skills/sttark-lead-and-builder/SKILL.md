@@ -19,7 +19,7 @@ A large build uses two sessions. The person talks to the lead, and the lead is a
 
 ## The builder
 
-- **Does:** the specs from the lead, in the order they come. It follows the Agents rule: a script for the repeated part, one agent for each group of connected parts, all groups that can run at the same time in one message. It merges, deploys and checks the live result.
+- **Does:** the specs from the lead, in the order they come. It follows the `sttark-agents` skill: a script for the repeated part, one agent for each group of connected parts, all groups that can run at the same time in one message. It merges, deploys and checks the live result.
 - **Small fixes ride together:** put the small specs that wait (text fixes, one value) into one pull request, so that one CI run covers them all.
 - **Reports:** when a spec is live, or when it is blocked, send the lead one short `send_message`: what is live, with the link, or what blocks it. The builder does not decide what to build. A question about what to build goes to the lead.
 

@@ -13,7 +13,9 @@ server sessions" switch) and leaves the effort hook alone. The app rules hook
 hooks (working-rules-hook.py, the "Sttark working rules" switch, on by default) unless
 --working off was run, which leaves a marker in the app's folder; --working on removes it. The same switch puts the
 Sttark skills (skills/<name>/SKILL.md beside this folder, Resources/skills in the app) in ~/.claude/skills, and takes
-out only the ones with the Kit's mark (set_skills).
+out only the ones with the Kit's mark (set_skills), and adds the skill trigger hook (skill-trigger-hook.py: a
+PreToolUse entry that loads a skill at the call that starts its work and runs the memory guard, and a SessionStart
+entry for a compact).
 The usage limit hook (limit-hook.py) also goes in with the effort hook, with a second PreToolUse and
 UserPromptSubmit entry (--hold, 8-day limit) for sessions that hold at their own percentage, and the claude-limit-wait and
 claude-limit-mode links in ~/.local/bin; the menu's "Use credits at the usage limit" switch and each
@@ -112,6 +114,15 @@ def is_working(cmd):
     return 'working-rules-hook.py' in cmd
 
 
+TRIGGER = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'skill-trigger-hook.py')
+TRIGGER_MATCHER = ('Bash|Agent|Task|mcp__.*__(gmail_create_draft|create_draft|send_message|reply|forward'
+                   '|gchat_send_message|asana_add_comment)')  # skill-trigger-hook.py's TRIGGER_MATCHER
+
+
+def is_trigger(cmd):
+    return 'skill-trigger-hook.py' in cmd
+
+
 SKILLS_SRC = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'skills')  # beside hooks/
 SKILLS_DIR = os.path.expanduser('~/.claude/skills')
 SKILL_MARK = '<!-- sttark-claude-kit-skill'  # in every SKILL.md the Kit installs: how it knows its own
@@ -183,12 +194,21 @@ def set_skills(on):
 
 def set_working(hooks, on):
     """The rules in front of every prompt, right after the person's own instructions when the profile hook
-    is on, and the STE check when a reply ends."""
-    for event in ('UserPromptSubmit', 'Stop'):
+    is on, and the STE check when a reply ends. And the skill trigger hook (skill-trigger-hook.py): before an Agent
+    start, some Bash calls and the tools that send or draft a message, it loads the Sttark skill for that work and
+    runs the memory guard; after a compact (SessionStart, matcher compact) it clears the session's record."""
+    for event in ('UserPromptSubmit', 'Stop', 'PreToolUse', 'SessionStart'):
         groups = hooks.get(event, [])
         for g in groups:
-            g['hooks'] = [h for h in g.get('hooks', []) if not is_working(h.get('command', ''))]
+            g['hooks'] = [h for h in g.get('hooks', []) if not is_working(h.get('command', ''))
+                          and not is_trigger(h.get('command', ''))]
         groups = [g for g in groups if g.get('hooks')]
+        if on and event == 'PreToolUse':
+            groups.append({'matcher': TRIGGER_MATCHER,
+                           'hooks': [{'type': 'command', 'command': f'"{TRIGGER}"', 'timeout': 10}]})
+        if on and event == 'SessionStart':
+            groups.append({'matcher': 'compact',
+                           'hooks': [{'type': 'command', 'command': f'"{TRIGGER}"', 'timeout': 10}]})
         if on and event == 'UserPromptSubmit':
             after = [i for i, g in enumerate(groups) if any(is_profile(h.get('command', '')) for h in g['hooks'])]
             groups.insert(after[0] + 1 if after else 0,
@@ -533,6 +553,7 @@ def main():
                           'names': has(s, 'UserPromptSubmit', is_names),
                           'rules': has(s, 'UserPromptSubmit', is_rules),
                           'working': has(s, 'UserPromptSubmit', is_working) and has(s, 'Stop', is_working),
+                          'skill_trigger': has(s, 'PreToolUse', is_trigger) and has(s, 'SessionStart', is_trigger),
                           'skills': bool(os.path.isdir(SKILLS_SRC) and os.listdir(SKILLS_SRC)) and all(
                               is_kit_skill(os.path.join(SKILLS_DIR, n)) for n in os.listdir(SKILLS_SRC)
                               if os.path.isfile(os.path.join(SKILLS_SRC, n, 'SKILL.md'))),

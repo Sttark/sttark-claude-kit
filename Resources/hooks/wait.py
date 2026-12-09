@@ -5,8 +5,8 @@ it hasn't, brings the session back: it unarchives it on the same link with a pro
 session goes on and tells the person through Reach me by (claude-notify).
 
 The commands and how a session uses them: USAGE below, which claude-wait --help (or no arguments) prints. The
-working rules say when to set a wait, and to read USAGE before the first one, so the syntax costs no room in front
-of every prompt.
+sttark-waits skill says when to set a wait, and to read USAGE before the first one, so the syntax costs no room in
+front of every prompt.
 
 Waits are "waits" in the shared state file, keyed by a short id, with the session's link (cse_...), its saved
 conversation and its folder, so they outlast archiving, a Mac restart and an app restart.
@@ -53,7 +53,7 @@ BACK_TRIES = 3      # brought back this many times with no turn started: then th
 HOLD_MAX = 7200     # seconds a bring-back waits at most for a session's agents, background commands and Monitors
                     # (DESIGN-DECISIONS.md): longer than 95% of background agents ran in one Mac's records
 
-# What claude-wait --help prints: the forms, and which one to use on each channel. The working rules keep only when
+# What claude-wait --help prints: the forms, and which one to use on each channel. The sttark-waits skill keeps only when
 # to set a wait and tell the session to read this before its first one.
 USAGE = '''\
 claude-wait: hand a wait on someone or something outside this session to Sttark Claude Kit, so the person can

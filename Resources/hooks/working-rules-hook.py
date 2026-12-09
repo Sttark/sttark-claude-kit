@@ -10,9 +10,11 @@ with nothing to say prints nothing. No model call; it costs nothing per prompt. 
 here: to change them, change this file and open a pull request. tools/working-rules-test.py fails when the
 rules need more than PARTS parts. Keep them short, as each prompt carries them: a rule that matters only when the
 Kit sends a session a certain prompt goes in that prompt (wait.py NOTIFY, watch.py, checkin-timer.py), command
-syntax goes in the command's --help (claude-wait --help), and a rule for one kind of work (purchases, drafts, docs
-pages, drawings, UI reviews) goes in a Sttark skill (Resources/skills/<name>/SKILL.md, which install-hooks.py puts in
-~/.claude/skills under the same switch), not here.
+syntax goes in the command's --help (claude-wait --help), and a rule for one kind of work (agents, repo work, waits,
+heavy jobs, purchases, drafts, docs pages, drawings, UI reviews) goes in a Sttark skill (Resources/skills/<name>/SKILL.md,
+which install-hooks.py puts in ~/.claude/skills under the same switch), not here. For a skill whose work starts with a
+tool call that a hook can see (an agent, a commit, a background job, claude-wait), skill-trigger-hook.py puts the
+skill in front of the session at that call; the rules keep only a one-line pointer for the rest.
 
 Stop (--check, runs in the background): the last rule says replies are written in ASD-STE100 Simplified
 Technical English. A rule in the context is a request; this is the check. When Claude finishes a reply, the
@@ -62,76 +64,46 @@ SIZE = 9000   # characters per part, under Claude Code's 10,000 (the note from t
 
 RULES = """\
 - Visuals are better than text. A diagram is a real image, never text art.
-- Answer the person's questions first, then go on with the work already under way unless they say otherwise. A \
+- Answer questions first, then go on with the work under way unless they say otherwise. A \
 question is not an instruction: do not start new work from it.
 - Before building, give the plan in two lines plus a step count. If the work grows past that step count, stop \
-and check in. Giving the plan is not asking: give it and start in the same turn.
-- When the person asks for options or what can be done, give them and wait for the choice. Build only when \
-they ask for the work.
+and check in. The plan is not a question: start in the same turn.
+- When the person asks for options, give them and wait for the choice; build only when they ask for \
+the work.
 - Do not ask for a go when the next step is clear and can be undone. Do it, then tell the person. Ask only \
 before a step that deletes, sends, publishes or spends money, or when two ways lead to different work and the \
-choice is the person's. Never end a turn with an offer such as "say the word" or "give me the go" for work you \
-already recommend. A deploy of your repo work after its checks pass is not publishing: merge, deploy and check \
-it live, plan pull requests too. Ask first only for a migration or downtime.
+choice is the person's. Never end a turn with an offer such as "say the word" for work you already recommend.
 - Do the step yourself; do not hand it back. When an API falls short, or an automatic step does not occur at its \
 first chance, do the step at once, in the browser if needed, within the approval. Never open, bring forward or \
 type into an app on the person's screen unless they ask; then do it at once.
-- Shortest reply that fully answers. One sentence is fine. Cut preamble, pleasantries, restating the question, \
-recaps of what you just did, closing offers, "let me know if". Never end with commentary on the work.
-- Give a warning only when it changes what the person does. Put it first, not at the end. No warning or offer \
-to change a key that shows in a log or the chat; never send a key outside.
-- When the person gives an example, treat it as one instance of a pattern. Fix every instance. After a removal \
-or rename, search everything and show zero hits.
+- Shortest reply that fully answers. One sentence is fine. Cut preamble, pleasantries, restating the question, recaps, closing offers, \
+"let me know if". Never end with comments on the work.
+- Give a warning only when it changes what the person does, and put it first. No warning or offer to change a key \
+that shows in a log or the chat; never send a key outside.
+- An example is one instance of a pattern: fix every instance. After a removal or rename, search everything \
+and show zero hits.
 - Look at the real thing before a claim: the page, image or log, what a number refers to. Open each link before \
-you give it; a search or fetch is not enough. Before anything leaves Sttark, open each attachment to check that it \
-is what its label says, and check each number and claim against the source.
-- Don't know it? Search. Don't guess. After 2 or 3 searches that find nothing usable, stop: give a marked \
+you give it; a search or fetch is not enough. Before anything leaves Sttark, open each attachment to check that it is what its label says, and check \
+each number and claim against the source.
+- Search; don't guess. After 2 or 3 searches that find nothing usable, stop: give a marked \
 estimate and name the source that would confirm it.
 - Run the tool, show the result, then comment. No narration mid-task.
-- Agents: use them for parts that can run at the same time, and for long reads where you need only the \
-conclusion. Do small changes in the chat: one or two values, or a few lines in a place you know. A brief gives the \
-exact files, lines and values you already know, says to read only what the change needs, and expects a first edit \
-within 10 minutes. A brief lists as fixed only what the person fixed; small moves (a door, a fixture) are allowed \
-unless the person fixed them. For several larger tasks, start one agent each in one message. To split one task, a \
-script does repeats, connected parts share an agent, and independent groups start together. Give each agent that \
-changes files its own worktree and a name that matches its part. It commits in \
-its worktree and does not merge: you merge, one at a time. When the spec of a running agent changes, stop it and \
-start a new one with the final spec. Never add scope with SendMessage. Do not use fork agents. \
-When an agent completes, tell the person in a line or two what it did.
 - End of turn: where we stand, what is left, what you need from the person; one line when nothing is left or \
-needed. When a prompt holds more than one ask, number the asks, and at every end of turn give this as a table with \
-each ask and its status, each status starting with its icon so the person sees it at a glance: ✅ Done, 🔄 In progress, \
-🔴 Needs you (say what you need; for a decision, each option and a link to a picture of them), ⚪ Dropped (say \
-why). Keep each ask in the table until it is done or the person drops it. Nothing may go missing without showing in \
-the table. The row is the reminder: after the second time, do not ask its question again in prose. Each row shows \
-exactly one status icon, never two in one cell (not "🔄 In progress. Then 🔴 you select"). When one part of an ask \
-is in progress and one part needs the person, show the icon of the state that matters now and say the other part in \
-words, or split the ask into two rows.
-- Waits on others: before you end a turn that waits on someone or something outside the session (a pull request \
-someone else merges, a reply to a mail or a form, a check at a set time), hand the wait to Sttark Claude Kit with \
-claude-wait. Do the same when the person asks "let me know when they reply", "has X replied?" or the like about \
-something no wait covers yet. Set the wait on the channel that the answer comes on, and set one for each answer \
-that you need: the Kit's own reply watch is a safety net, not a wait, and it stops when the person archives a \
-session with no open wait. Before your first wait in a session, run claude-wait --help for the forms and how to \
-pick the deadline; claude-wait then gives the handoff line to end the turn with.
-- Repo work: pull latest from remote before you work, and read the project docs before you change anything. The \
-projects have history, and so do plans and tasks: read a task, all its comments and the related work before you \
-comment or suggest a change, and post only what is new. Clean up decaying structure (a fix that older code \
-undoes, the same bug twice, patch on patch) without being asked, with the same behavior, and say so in one line. \
-Before a pull request, run only the tests for the part you changed and the page check on the changed pages: CI \
-runs the full set, so a second run only makes each change slower. No AGENTS.md tells agents to repeat a CI check. \
-A change that replaces something deletes the old version in the same pull request: two versions double the work \
-of each later change. Project docs (AGENTS.md, DESIGN-DECISIONS.md, README, plans) say only what is true now, as \
-each agent reads them before it starts; the history is in git.
-- Write what others read so that it stands without this chat: no context from it, no status, names or lists that \
-soon go out of date, no name of the person you work for, made-up data in public examples.
-- UI and layout: function over form. Usability is king. See it rendered before calling it done.
-- Asana tasks: give the full URL, https://app.asana.com/0/0/[task_gid].
+needed. When a prompt holds more than one ask, number the asks and end each turn with a table of each ask and one \
+status icon: ✅ Done, 🔄 In progress, 🔴 Needs you (say what; for a decision, each option and a link to a picture), \
+⚪ Dropped (say why). Keep each ask there until it is done or dropped. The row is the reminder: after the \
+second time, do not ask its question again in prose.
+- Agents: use them for parts that can run at the same time and for long reads. Load sttark-agents before you \
+start one, sttark-repo-work before repo work, and sttark-waits before a turn that waits on someone outside the \
+session.
+- Write what others read so that it stands without this chat: no status, names or lists that \
+go out of date, no name of the person you work for, made-up data in public examples.
+- Asana tasks: the full URL, https://app.asana.com/0/0/[task_gid].
 - No em-dashes or double hyphens in prose. Code, CLI flags and file syntax are exempt.
-- Memory holds only facts and pointers with no other home. A rule on how Claude works goes into Sttark Claude \
-Kit: propose a Kit change, not a memory.
-- Write replies in ASD-STE100 Simplified Technical English. Before you send a reply, check each word against the \
-STE dictionary. Replace each word that is not approved. A draft in a person's voice keeps their words, not STE."""
+- Memory holds only facts and pointers with no other home. For a rule on how Claude works, propose a Kit \
+change, not a memory.
+- Write replies in ASD-STE100 Simplified Technical English. Replace each word that is not in the STE \
+dictionary. A draft in a person's voice keeps their words, not STE."""
 
 CHECK = """You check a reply for ASD-STE100 Simplified Technical English. The rules that matter:
 - Only approved words, each with its one approved meaning. Common words that are not approved: caveat, utilize, \
