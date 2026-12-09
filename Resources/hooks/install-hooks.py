@@ -45,6 +45,12 @@ before any change.
 """
 import json, os, shutil, sys, time
 
+import importlib.util as _ilu
+_spec = _ilu.spec_from_file_location('kitplatform', os.path.join(os.path.dirname(os.path.realpath(__file__)),
+                                                                 'kitplatform.py'))
+kp = _ilu.module_from_spec(_spec)
+_spec.loader.exec_module(kp)  # macOS or Linux: the Kit's folders and programs
+
 SETTINGS = os.path.expanduser('~/.claude/settings.json')
 HOOK = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'effort-hook.py')
 COMMAND = f'"{HOOK}"'
@@ -100,7 +106,7 @@ def set_rules(hooks, on):
 
 
 WORKING = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'working-rules-hook.py')
-WORKING_OFF = os.path.expanduser('~/Library/Application Support/SttarkClaudeKit/working-rules.off')
+WORKING_OFF = os.path.join(kp.kit_dir(), 'working-rules.off')
 WORKING_PARTS = 3  # working-rules-hook.py's PARTS: one UserPromptSubmit entry per part
 
 
@@ -338,11 +344,11 @@ def set_links(on):
             pass
 
 
-KIT_DIR = os.environ.get('STTARK_KIT_DIR') or os.path.expanduser('~/Library/Application Support/SttarkClaudeKit')
+KIT_DIR = kp.kit_dir()
 PUSH_KEYS = ('inputNeededNotifEnabled', 'agentPushNotifEnabled')
 
 
-RC_SET = os.path.expanduser('~/Library/Application Support/SttarkClaudeKit/remote-control-at-startup.kit')
+RC_SET = os.path.join(kp.kit_dir(), 'remote-control-at-startup.kit')
 
 
 def set_rc_startup(s, on):
@@ -453,7 +459,47 @@ def set_names(hooks, on):
         hooks.pop('UserPromptSubmit', None)
 
 
+MAC_ONLY = ('stable-claude.sh',)  # never copied on Linux: it drives launchd and a Mac's Claude Code
+
+
+def copy_to_kit():
+    """Linux only, where no app copies the hooks: copy this folder's hooks to <Kit folder>/hooks and the skills
+    beside them, as the Mac app does at launch (State.install). Leaves out MAC_ONLY.
+    Returns the copy of this script, or '' when this already is the Kit's copy."""
+    here = os.path.dirname(os.path.realpath(__file__))
+    dest = os.path.join(kp.kit_dir(), 'hooks')
+    if os.path.realpath(dest) == here:
+        return ''
+    os.makedirs(dest, exist_ok=True)
+    for name in sorted(os.listdir(here)):
+        if not name.endswith(('.py', '.sh', '.js', '.pem')) or name in MAC_ONLY:
+            continue
+        src, to = os.path.join(here, name), os.path.join(dest, name)
+        try:
+            with open(src, 'rb') as a, open(to, 'rb') as b:
+                if a.read() == b.read():
+                    continue
+        except OSError:
+            pass
+        shutil.copyfile(src, to + '.new')
+        os.chmod(to + '.new', 0o755)
+        os.replace(to + '.new', to)
+    for name in MAC_ONLY:  # one left by an older copy
+        if os.path.exists(os.path.join(dest, name)):
+            os.remove(os.path.join(dest, name))
+    skills = os.path.join(os.path.dirname(here), 'skills')
+    if os.path.isdir(skills):
+        to = os.path.join(kp.kit_dir(), 'skills')
+        shutil.rmtree(to, ignore_errors=True)
+        shutil.copytree(skills, to)
+    return os.path.join(dest, 'install-hooks.py')
+
+
 def main():
+    if not kp.MAC and '--status' not in sys.argv and '--remove' not in sys.argv:
+        copy = copy_to_kit()
+        if copy:  # run the copy, so settings.json names the Kit's folder
+            os.execv(sys.executable, [sys.executable, copy] + sys.argv[1:])
     s = load()
     if '--status' in sys.argv:
         print(json.dumps({'effort': has(s, 'UserPromptSubmit', ours),
