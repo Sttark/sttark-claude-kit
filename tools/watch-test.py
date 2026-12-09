@@ -33,7 +33,12 @@ made-up sessions and transcripts, a JSON file for the Keychain (STTARK_MAIL_KEYS
   once; the person sends the session's draft and its next turn is about other work: told, with the wait to set; a reply
   the session read itself, or a mail it sent itself with claude-window, is not told; Chat (in the thread of its post
   with no check, else checked) and Asana (the person's own comment, never the session's own or someone else's) go in
-  one note.
+  one note;
+- the person's voice, with a voice file in the test folder (STTARK_VOICE_FILE) and a stand-in for its Haiku check: a
+  Gmail draft the person sent with a softer opening (one line learned, the file made from the drafts skill's text),
+  one with only a date changed (NONE, nothing written), each message once, nothing with the working rules switch off;
+  drafts shown in the chat after their label lines, one sent in Chat with changes (a second line) and one sent in
+  Asana as it was (no call); a call that fails is tried once more; an answer that is not one plain line is not written.
 Run from the repo root: /usr/bin/python3 tools/watch-test.py"""
 import base64, contextlib, importlib.util, io, json, os, re, stat, sys, tempfile, threading, time, urllib.parse
 from http.server import BaseHTTPRequestHandler, HTTPServer
@@ -141,7 +146,8 @@ KIT = os.path.join(d, 'kit')
 os.makedirs(KIT)
 KEYS = os.path.join(d, 'keys.json')
 os.environ.update(STTARK_KIT_DIR=KIT, STTARK_KIT_LOG=os.path.join(d, 'log'), STTARK_MAIL_KEYS=KEYS,
-                  STTARK_MAIL_GOOGLE='http://127.0.0.1:%d' % server.server_address[1], STTARK_WAIT_DRY='1')
+                  STTARK_MAIL_GOOGLE='http://127.0.0.1:%d' % server.server_address[1], STTARK_WAIT_DRY='1',
+                  STTARK_VOICE_FILE=os.path.join(d, 'skills', 'my-voice', 'SKILL.md'))
 
 
 def load(name):
@@ -178,11 +184,22 @@ wait.CLAUDE = fake
 os.environ['FAKE_DIR'] = d
 json.dump({}, open(os.path.join(d, 'answers.json'), 'w'))
 # a stand-in for the Haiku check of a broad match: each rule [session name, words in the new message, answer], the
-# first that fits; YES when none does. FAIL exits 1, as a call that fails.
+# first that fits; YES when none does. FAIL exits 1, as a call that fails. The voice check (a question that starts with
+# the lines already learned) has its own rules [words in the sent message, answer], NONE when none fits.
 judge = os.path.join(d, 'judge')
 open(judge, 'w').write('''#!/usr/bin/python3
 import json, os, sys
 q = sys.stdin.read()
+if q.startswith('Lines already learned:'):
+    open(os.environ['FAKE_DIR'] + '/voiceasked', 'a').write(q + '\\n=====\\n')
+    for words, answer in json.load(open(os.environ['FAKE_DIR'] + '/voice.json')):
+        if words in q.split('The message the person sent')[-1]:
+            if answer == 'FAIL':
+                sys.exit(1)
+            print(answer)
+            sys.exit(0)
+    print('NONE')
+    sys.exit(0)
 open(os.environ['FAKE_DIR'] + '/asked', 'a').write(q + '\\n=====\\n')
 name = q.split('\\n')[0]
 new = q.split('The new message.')[-1]
@@ -197,6 +214,7 @@ print('YES - it answers the session')
 os.chmod(judge, os.stat(judge).st_mode | stat.S_IEXEC)
 watch.STUB = judge
 json.dump([], open(os.path.join(d, 'judge.json'), 'w'))
+json.dump([], open(os.path.join(d, 'voice.json'), 'w'))
 
 def fresh():
     """A watch with no state yet, as on the first check after an update."""
@@ -1001,6 +1019,179 @@ check('the log: a line for each that counts, and a skip line for the post about 
       logged.count('watch  replied %s' % CG[:12]) == 3 and 'in the thread of its Chat post' in logged
       and 'in a Chat space it posted in' in logged and 'on its Asana task 1300000000000077' in logged
       and 'skip %s "Laminator and die" you in Chat: not about this session\'s work: Lunch at noon?' % CG[:12] in logged)
+
+# --- the person's voice: learned from their edits of a session's drafts, sent in Gmail, Chat and Asana --------------
+# A mailbox this Mac reads (no model): two Gmail drafts the person sent. One with a softer opening (a line is learned,
+# and the voice file is made from the drafts skill's text), one with only a date changed (the check answers NONE).
+VFILE = os.environ['STTARK_VOICE_FILE']
+
+
+def _raises(f, x):
+    try:
+        f(x)
+    except Exception:
+        return True
+    return False
+
+VASKED = os.path.join(d, 'voiceasked')
+
+
+def voice_rules(rules):
+    json.dump(rules, open(os.path.join(d, 'voice.json'), 'w'))
+
+
+def vasked():
+    return open(VASKED).read().count('=====') if os.path.exists(VASKED) else 0
+
+
+SKILL = open(os.path.join(ROOT, 'Resources', 'skills', 'sttark-message-drafts', 'SKILL.md')).read()
+TEMPLATE = re.search(r'^```\n(---\nname: my-voice\n.*?)^```', SKILL, re.M | re.S).group(1)
+json.dump({ME: '1//rt'}, open(KEYS, 'w'))
+wait._direct.clear()
+fresh()
+MAIL[:] = []
+json.dump({}, open(os.path.join(d, 'answers.json'), 'w'))
+VT = time.time()
+TPV1, TPV2 = os.path.join(PROJ, 'voice-ink.jsonl'), os.path.join(PROJ, 'voice-proof.jsonl')
+write(TPV1, person('Ask the supplier for the white ink', VT - 4000)
+      + use(WR + 'gmail_create_draft', {'to': 'Lee <lee@inksample.example>', 'subject': 'White ink',
+                                        'body': 'Send the 4 cases of white ink by Friday. We need them for the press run '
+                                                'on Monday.'}, VT - 3900,
+            json.dumps({'draft_id': 'r-v1', 'thread_id': 'thrvink01', 'to': 'Lee <lee@inksample.example>',
+                        'subject': 'White ink'})))
+write(TPV2, person('Tell the customer when the proof goes out', VT - 4000)
+      + use(WR + 'gmail_create_draft', {'to': 'Sam <sam@custsample.example>', 'subject': 'Proof for job 5120',
+                                        'body': 'The proof for job 5120 goes out on Tuesday at 10 AM. Tell me if the '
+                                                'colors look right.'}, VT - 3800,
+            json.dumps({'draft_id': 'r-v2', 'thread_id': 'thrvproof01', 'to': 'Sam <sam@custsample.example>',
+                        'subject': 'Proof for job 5120'})))
+CV1, CV2 = 'cse_01VoiceInk00000001', 'cse_01VoiceProof000002'
+json.dump({'sessions': {CV1: {'transcript': TPV1, 'title': 'White ink'}, CV2: {'transcript': TPV2, 'title': 'Proof date'}},
+           'waits': {'vw0001': {'id': 'vw0001', 'kind': 'at', 'at': VT + 86400, 'cse': CV1, 'transcript': TPV1,
+                                'set_at': VT - 5000, 'title': 'White ink', 'why': 'Fri: ask again'},
+                     'vw0002': {'id': 'vw0002', 'kind': 'at', 'at': VT + 86400, 'cse': CV2, 'transcript': TPV2,
+                                'set_at': VT - 5000, 'title': 'Proof date', 'why': 'Tue: check the proof'}}},
+          open(os.path.join(KIT, 'state.json'), 'w'))
+mail('m-vink', 'thrvink01', 'Person Sample <%s>' % ME, 'Re: White ink', VT - 100,
+     'Hi Lee, could you send the 4 cases of white ink by Friday? We need them for the press run on Monday. Thanks!',
+     to='Lee <lee@inksample.example>')
+mail('m-vproof', 'thrvproof01', 'Person Sample <%s>' % ME, 'Proof for job 5120', VT - 90,
+     'The proof for job 5120 goes out on Wednesday at 10 AM. Tell me if the colors look right.',
+     to='Sam <sam@custsample.example>')
+LINE1 = 'Opened with a short greeting and asked instead of told; open with the name and phrase asks as questions'
+voice_rules([['Hi Lee', LINE1], ['Wednesday', 'NONE - only the day changed']])
+logpos = os.path.getsize(os.environ['STTARK_KIT_LOG'])
+watch.check(wait, VT)
+logged = open(os.environ['STTARK_KIT_LOG']).read()[logpos:]
+asked = open(VASKED).read() if os.path.exists(VASKED) else ''
+day = time.strftime('%-m/%-d/%Y', time.localtime(VT))
+check('voice: a Gmail draft the person sent with a softer opening: one Haiku call with the draft (no subject in front) '
+      'and what was sent, and one line under Learned from edits in a voice file made from the drafts skill\'s text',
+      os.path.exists(VFILE) and open(VFILE).read() == TEMPLATE + '- %s (%s)\n' % (LINE1, day)
+      and 'The draft (only its start' in asked and '\nSend the 4 cases of white ink by Friday.' in asked
+      and 'White ink: Send' not in asked and 'Hi Lee, could you send' in asked and 'Lines already learned:\n(none)' in asked)
+check('voice: the log says what it learned, where, and that it made the file',
+      'watch  voice %s "White ink" in the email thread "White ink": learned: %s | added to %s, made from the drafts '
+      'skill' % (CV1[:12], LINE1, VFILE) in logged)
+check('voice: only a fact changed (the day): the check answers NONE, nothing is written, and the log says so',
+      vasked() == 2 and open(VFILE).read().count('\n- ') == 1
+      and 'watch  voice %s "Proof date" in the email thread "Proof for job 5120": no change in how it sounds | The proof '
+          'for job 5120 goes out on Wednesday' % CV2[:12] in logged)
+check('voice: the own-reply path still tells the session of the reply',
+      'watch  replied %s "White ink" in the email thread "White ink"' % CV1[:12] in logged)
+watch.check(wait, VT + 310)  # the next read looks back past the last one, and gets both mails again
+logged = open(os.environ['STTARK_KIT_LOG']).read()[logpos:]
+check('voice: a message handled once is not judged again', vasked() == 2 and logged.count('watch  voice') == 2
+      and 'm-vink' in watch.peek()['sessions'][CV1].get('voiced', []))
+# the "Sttark working rules" switch off: nothing is learned, and no call is made
+open(os.path.join(KIT, 'working-rules.off'), 'w').close()
+mail('m-vink2', 'thrvink01', 'Person Sample <%s>' % ME, 'Re: White ink', VT + 400,
+     'Hi Lee, could you also send the 4 cases of cyan by Friday? We need them for the press run on Monday. Thanks!',
+     to='Lee <lee@inksample.example>')
+before = open(VFILE).read()
+watch.check(wait, VT + 700)
+logged = open(os.environ['STTARK_KIT_LOG']).read()[logpos:]
+check('voice: with the working rules switch off, nothing is compared or learned', vasked() == 2
+      and logged.count('watch  voice') == 2 and open(VFILE).read() == before
+      and 'm-vink2' not in watch.peek()['sessions'][CV1].get('voiced', []))
+os.remove(os.path.join(KIT, 'working-rules.off'))
+
+# Through the Workrouter run: a session showed two drafts in its chat, each after a label line, for the person to
+# paste. The person posts the Chat one with changes (its start is the same, so the own-reply path takes it for the
+# session's own post) and the Asana one as it was.
+lt = time.localtime(NOW)
+TV = time.mktime((lt.tm_year, lt.tm_mon, lt.tm_mday + 3, 12, 0, 0, 0, 0, -1))  # noon in 3 days
+VSP, VTASK = 'spaces/ROOMvoice1', '1400000000000044'
+DCHAT = 'The die for job 4417 is ready for the press run. Run it at 9 AM tomorrow and send me the first proof.'
+DASANA = 'The die for job 4417 passed the check.\n\nClose this task when the first proof is approved.'
+TPV3 = os.path.join(PROJ, 'voice-die.jsonl')
+write(TPV3, person('Get the press team going on job 4417', TV - 6000)
+      + use('mcp__claude_ai_Google_Chat__send_message', {'conversationId': VSP, 'messageText':
+            'Is anyone free to check the die for job 4417 this week?'}, TV - 5000,
+            json.dumps({'messageId': VSP + '/messages/v1.v1', 'threadId': VSP + '/threads/v1'}))
+      + use(WR + 'asana_add_comment', {'task_gid': VTASK, 'text': 'Starting the die check for job 4417 now.'}, TV - 4990,
+            '{"comment_added":true}')
+      + [{'type': 'assistant', 'timestamp': iso(TV - 4000), 'message': {'content': [{'type': 'text', 'text':
+          'Two drafts for you to paste.\n\n**Draft for the Chat reply to the press team:**\n\n' + DCHAT
+          + '\n\nDraft for the Asana comment:\n\n' + DASANA + '\n\n---\n\nTell me when they are posted.'}]}}])
+CV3 = 'cse_01VoiceDie000000003'
+json.dump({'sessions': {CV3: {'transcript': TPV3, 'title': 'Die for job 4417'}},
+           'waits': {'vw0003': {'id': 'vw0003', 'kind': 'at', 'at': TV + 86400, 'cse': CV3, 'transcript': TPV3,
+                                'set_at': TV - 7000, 'title': 'Die for job 4417', 'why': 'Fri: ask again'}}},
+          open(os.path.join(KIT, 'state.json'), 'w'))
+json.dump({}, open(KEYS, 'w'))
+wait._direct.clear()
+fresh()
+MAIL[:] = []
+SENT = ('The die for job 4417 is ready for the press run. Could you run it at 9 AM tomorrow and send me the first '
+        'proof? Thanks!')
+json.dump({VSP: {'messages': [
+    post(VSP, 'v1.v1', 'Person Sample', 'Is anyone free to check the die for job 4417 this week?', TV - 5000),
+    post(VSP, 'v1.v2', 'Person Sample', SENT, TV - 1000)]},
+    VTASK: {'comments': [
+        {'comment_id': 'cv2', 'author': 'Person Sample', 'text': DASANA, 'created_at': iso(TV - 900)},
+        {'comment_id': 'cv1', 'author': 'Person Sample', 'text': 'Starting the die check for job 4417 now.',
+         'created_at': iso(TV - 4990)}]},
+    (WR + 'asana_whoami')[:40]: {'gid': '1', 'name': 'Person Sample'}}, open(os.path.join(d, 'answers.json'), 'w'))
+os.environ['FAKE_SKIP'] = ''
+LINE2 = 'Asked the team as a question and added thanks; phrase requests to the team as questions and close with thanks'
+voice_rules([['Could you run it', LINE2]])
+open(VASKED, 'w').close()
+logpos = os.path.getsize(os.environ['STTARK_KIT_LOG'])
+watch.check(wait, TV)
+logged = open(os.environ['STTARK_KIT_LOG']).read()[logpos:]
+asked = open(VASKED).read()
+shown = watch.peek()['sessions'][CV3].get('shown') or []
+check('voice: the drafts a session showed in the chat, found by their label lines, each up to the next label or a rule',
+      [x['label'] for x in shown] == ['Draft for the Chat reply to the press team:', 'Draft for the Asana comment:']
+      and [x['text'] for x in shown] == [DCHAT, DASANA])
+check('voice: a pasted Chat draft sent with changes: one call with the whole draft, the whole post and the line already '
+      'learned, and a second line at the end of Learned from edits', vasked() == 1
+      and '\n' + DCHAT + '\n' in asked and '\n' + SENT + '\n' in asked and 'only its start' not in asked
+      and '- %s (%s)' % (LINE1, day) in asked
+      and open(VFILE).read() == TEMPLATE + '- %s (%s)\n- %s (%s)\n' % (
+          LINE1, day, LINE2, time.strftime('%-m/%-d/%Y', time.localtime(TV)))
+      and 'watch  voice %s "Die for job 4417" in a Chat space it posted in: learned: %s' % (CV3[:12], LINE2) in logged)
+check('voice: an Asana comment sent the same as the draft: no call, and the log says so',
+      'Close this task' not in asked and 'watch  voice %s "Die for job 4417" on its Asana task %s: same as the draft, '
+      'nothing to learn | The die for job 4417 passed the check. Close this task' % (CV3[:12], VTASK) in logged)
+check('voice: the session\'s own post and comment from before its drafts match no draft',
+      logged.count('watch  voice') == 2)
+# a call that fails is tried once more on a later minute, then dropped
+ev = {'title': 'Ink order', 'voice_jobs': [{'id': 'm-x', 'where': 'in the email thread "Ink"', 'draft': 'Send the ink.',
+                                             'sent': 'Please send the ink, thanks.', 'part': False, 'tries': 0}]}
+voice_rules([['Please send the ink', 'FAIL']])
+for minute in (1, 2):
+    watch.BUDGET[0] = watch.CHECKS_A_MINUTE
+    watch.learn_voice(wait, 'cse_01VoiceFail00000004', ev, TV + 60 * minute)
+logged = open(os.environ['STTARK_KIT_LOG']).read()[logpos:]
+check('voice: a call that fails is tried once more on a later minute, then not again',
+      'watch  voice cse_01VoiceF "Ink order" in the email thread "Ink": check failed (RuntimeError: exit 1: ); tried '
+      'again on a later minute' in logged and '; not tried again' in logged and ev['voice_jobs'] == [] and vasked() == 3)
+check('voice: an answer that is more than one plain line is not written',
+      watch.voice_line('NONE - only the date') is None and watch.voice_line('- Opens with the ask; open with the ask.')
+      == 'Opens with the ask; open with the ask' and all(_raises(watch.voice_line, x) for x in (
+          'Line one\nLine two', '**Opens** with the ask, always', 'Use `this` in drafts from now on')))
 
 # --- archived sessions: one the person archived with no open wait is not watched; one with a wait is ----------------
 TX = time.time() + 3 * 86400

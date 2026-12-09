@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="880" height="560" viewBox="0 0 440 280">
+<rect width="440" height="280" fill="#f8f5f2"/>
+<rect x="16" y="16" width="408" height="248" rx="6" fill="#ffffff" stroke="#e6e1da"/>
+<text x="32" y="44" font-family='Helvetica Neue, Arial, sans-serif' font-size="13" font-weight="600" fill="#5b6570">Pull request: New press job page</text>
+<text x="32" y="76" font-family='Helvetica Neue, Arial, sans-serif' font-size="13" font-weight="600" fill="#000000">Tests before the pull request</text>
+<text x="32" y="96" font-family='Helvetica Neue, Arial, sans-serif' font-size="13" fill="#000000">Only its own tests and the page check on its pages.</text>
+<text x="32" y="114" font-family='Helvetica Neue, Arial, sans-serif' font-size="12" fill="#5b6570">CI runs the full set once.</text>
+<line x1="32" y1="128" x2="408" y2="128" stroke="#e6e1da"/>
+<text x="32" y="152" font-family='Helvetica Neue, Arial, sans-serif' font-size="13" font-weight="600" fill="#000000">The old job page</text>
+<rect x="32" y="162" width="172" height="22" rx="11" fill="#fdecea"/>
+<text x="44" y="177" font-family='Helvetica Neue, Arial, sans-serif' font-size="12" font-weight="600" fill="#b42318">Deleted in this pull request</text>
+<line x1="32" y1="198" x2="408" y2="198" stroke="#e6e1da"/>
+<text x="32" y="222" font-family='Helvetica Neue, Arial, sans-serif' font-size="13" font-weight="600" fill="#000000">DESIGN-DECISIONS.md</text>
+<text x="32" y="242" font-family='Helvetica Neue, Arial, sans-serif' font-size="13" fill="#000000">Only the decisions that are true now. History is in git.</text>
+</svg>
