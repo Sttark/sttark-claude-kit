@@ -6,7 +6,8 @@ when the session set no wait for it. wait.py --check runs it every minute; there
 What it watches comes from facts in the session's own records (its transcript and its agents'), with no model: the
 addresses and domains it emailed or drafted to, the Gmail threads it drafted or read in, the domains of web forms
 it sent through claude-window, the platform of a supplier messenger it sent on, the Asana tasks it commented on or
-made, the Chat spaces it posted in, and what its email reply waits name. Only a claude-window or claude-wait that the
+made, the Chat spaces it posted in or read through Workrouter (gchat_search_messages: counted as a read thread is,
+READ_DAYS), and what its email reply waits name. Only a claude-window or claude-wait that the
 shell runs counts, never text that names one (runs()). A session is watched while it has an open wait, and for
 WATCH_DAYS after its last turn; a contact older than KEY_DAYS is not watched. A session the person archived that has
 no open wait (on the Archived page) is not watched: the watch reads nothing for it and never brings it back
@@ -38,8 +39,12 @@ and one question: does this need action?
 
 THE PERSON'S OWN REPLIES. The same reads also bring the person's own messages (from their address, or their account in
 Chat and Asana) in the places a session watches or waits on: an email thread it used, an email reply wait's thread, a
-thread the Kit brought it back for (`back`, note_back()); the Chat thread or space it posted in; an Asana task it
-commented on or made. A mailbox gets one more search of the same read for them (from the person, by those threads'
+thread the Kit brought it back for (`back`, note_back()); the Chat thread or space it posted in or read; an Asana
+task it commented on or made. A message of the person's whose words match a session's draft (shown in the chat, or a
+Gmail draft: voice_match(), the drafts voice_sent() compares) belongs to that session alone, in any place a read finds
+it (draft_owner()): it is told as below, with no check, it watches that place from then on (draft_key()), and no other
+session gets or checks it; a Chat post or Asana comment whose id is in its records it posted itself, so it hears
+nothing. A mailbox gets one more search of the same read for them (from the person, by those threads'
 subjects, never a draft); Chat posts are in the read already; an Asana task's comments come in the Workrouter run
 when it runs (asana_get_task_stories; Asana mails no one about their own comment). A reply in the thread is a match
 with no model call; a post elsewhere in a Chat space is checked first, with the same Haiku call as a broad match. For
@@ -334,7 +339,7 @@ def mail_keys(a, at, box, how, own, who=''):
 # --- facts from a session's records -------------------------------------------------------------------------------
 
 MARKS = (b'gmail_create_draft', b'gmail_update_draft', b'gmail_read_message', b'asana_add_comment',
-         b'asana_create_task', b'claude-window', b'claude-wait', b'Google_Chat__send_message')
+         b'asana_create_task', b'claude-window', b'claude-wait', b'Google_Chat__send_message', b'gchat_search_messages')
 CWD = re.compile(rb'"cwd":\s*"((?:[^"\\]|\\.)*)"')
 USER = re.compile(rb'"type":\s*"user"')
 CLICK = re.compile(r'\.click\(|requestSubmit|\.submit\(|dispatchEvent\(\s*new\s+(?:Mouse|Pointer|Keyboard)Event')
@@ -358,7 +363,7 @@ def interesting(b):
         return 'claude-window' in c or 'claude-wait' in c
     tool = name.split('__')[-1]
     return tool in ('gmail_create_draft', 'gmail_update_draft', 'gmail_read_message', 'asana_add_comment',
-                    'asana_create_task') or (tool == 'send_message' and 'Google_Chat' in name)
+                    'asana_create_task', 'gchat_search_messages') or (tool == 'send_message' and 'Google_Chat' in name)
 
 
 def keep_input(name, inp):
@@ -370,7 +375,7 @@ def keep_input(name, inp):
         return {'space': ' '.join(re.findall(r'spaces/[A-Za-z0-9_-]+', raw)),
                 'threads': re.findall(r'spaces/[A-Za-z0-9_-]+/threads/([A-Za-z0-9_-]+)', raw),
                 'text': str(inp.get('messageText') or inp.get('text') or '')[:SAID]}
-    out = {k: inp[k] for k in ('to', 'cc', 'bcc', 'task_gid', 'subject') if k in inp}
+    out = {k: inp[k] for k in ('to', 'cc', 'bcc', 'task_gid', 'subject', 'space_id') if k in inp}
     if inp.get('body'):
         out['body'] = str(inp['body'])[:SAID]
     return out
@@ -519,6 +524,17 @@ def facts(name, inp, text, err, at, st, me_, own):
         if r.get('thread_id') and (not sent or at - sent < 14 * 86400):  # an old message is research, not a talk
             return [key('thread', r['thread_id'], at, me_, 'read', subject=r.get('subject', ''), who=r.get('from', ''))]
         return []
+    if tool == 'gchat_search_messages':
+        # a read of a Chat space or direct message through Workrouter: watched as a read thread is (READ_DAYS), and a
+        # read never weakens a post's key (merge()). Only old posts in the result: research, not a talk.
+        s = str(inp.get('space_id') or '').strip()
+        s = s if s.startswith('spaces/') else 'spaces/' + s
+        r = loads(text)
+        times = [stamp(m.get('createTime')) for m in r.get('messages') or [] if isinstance(m, dict)]
+        if not re.fullmatch(r'spaces/[A-Za-z0-9_-]{6,}', s) or r.get('error') or 'messages' not in r or (
+                times and all(t and at - t >= 14 * 86400 for t in times)):
+            return []
+        return [key('chat', s, at, '', 'read')]
     if tool == 'asana_add_comment':
         g = str(inp.get('task_gid') or '')
         return [key('asana', g, at, me_, 'comment')] if g.isdigit() and 'comment_added' in text else []
@@ -1234,7 +1250,8 @@ def why_of(k):
             ('thread', 'draft'): 'it is in a thread you drafted in', ('thread', 'read'): 'it is in a thread you read',
             ('thread', 'wait'): 'it is in the thread of your email reply wait',
             ('asana', 'comment'): 'you commented on this Asana task', ('asana', 'task'): 'you made this Asana task',
-            ('chat', 'post'): 'you posted in this Chat space'}.get((k['k'], k['how']), 'you contacted %s' % k['v'])
+            ('chat', 'post'): 'you posted in this Chat space',
+            ('chat', 'read'): 'you read this Chat space'}.get((k['k'], k['how']), 'you contacted %s' % k['v'])
 
 
 # --- the person's own replies -------------------------------------------------------------------------------------
@@ -1249,7 +1266,7 @@ def watch_places(e, waits, me_):
     """The places a session watches or waits on, where the person's own reply counts: (mail {(mailbox, thread id):
     subject}, chat {space: the threads of its posts}, asana {task gid}). Its email threads (drafted in, read, an email
     reply wait's), the threads the Kit brought it back for (`back`, add_back()) and the threads of its open email reply
-    waits; the Chat spaces it posted in; the Asana tasks it commented on or made."""
+    waits; the Chat spaces it posted in or read; the Asana tasks it commented on or made."""
     mail, chat, asana = {}, {}, set()
     for k in e.get('keys') or []:
         if k['k'] == 'thread' and k.get('box') not in (None, '', '*'):
@@ -1398,10 +1415,17 @@ def own_places(box, m, sess, places):
             out.append((cse, 'mail:%s:%s' % (box, m['thread_id']),
                         'in the email thread "%s"' % short(mail[(box, m['thread_id'])] or m.get('subject'))))
         elif m['kind'] == 'chat' and m.get('space') in chat:
-            out.append((cse, 'chat:' + m['space'], 'in a Chat space it posted in'))
+            out.append((cse, 'chat:' + m['space'], 'in a Chat space it %s' % (
+                'read' if chat_key(e, m['space'])['how'] == 'read' else 'posted in')))
         elif m['kind'] == 'asana' and m.get('task') in asana:
             out.append((cse, 'asana:' + m['task'], 'on its Asana task %s' % m['task']))
     return out
+
+
+def chat_key(e, space):
+    """The session's key for a Chat space: the one from a post before one from a read, then the newest."""
+    return max((k for k in e['keys'] if k['k'] == 'chat' and k['v'] == space),
+               key=lambda k: (k['how'] != 'read', k['at']), default={'k': 'chat', 'v': space, 'how': 'post'})
 
 
 def own_mail(m, box, sess, places):
@@ -1420,10 +1444,10 @@ def own_chat(m, sess, places):
         if done_own(e, m['id']):
             continue
         narrow = reply and thread in places[cse][1][m['space']]
-        one = dict(m, own=True, place=place, why='you posted in this Chat space',
-                   where='in the thread of its Chat post' if narrow else where)
+        k = chat_key(e, m['space'])
+        one = dict(m, own=True, place=place, why=why_of(k), where='in the thread of its Chat post' if narrow else where)
         if not narrow:
-            one.update(broad=True, said=next((k.get('said', '') for k in e['keys'] if k['k'] == 'chat' and k['v'] == m['space']), ''))
+            one.update(broad=True, said=k.get('said', ''))
         out.append((cse, one))
     return out
 
@@ -1433,6 +1457,63 @@ def own_asana(m, sess, places):
     or made it."""
     return [(cse, dict(m, own=True, place=place, where=where))
             for cse, place, where in own_places('', m, sess, places) if not done_own(sess[cse], m['id'])]
+
+
+def post_id(m):
+    """What a session's records hold of a Chat post's or an Asana comment's id: a post's name ends in T.M, which a
+    tool's result can write with escaped slashes. Empty when it is too short to tell."""
+    i = (m.get('id') or '').rsplit('/', 1)[-1]
+    return i.encode() if len(i) >= 6 else b''
+
+
+def draft_owner(box, m, sess, places, cache):
+    """The session whose draft the person's own message is: (cse, place, where), or None. Its words match a draft that
+    a watched session showed in the chat or made in Gmail (voice_match(), the drafts voice_sent() compares), from before
+    the message and newer than that session's watch; the best match counts. The message belongs to that session alone,
+    in any place the reads find it: no other session gets it or checks it. place is None when the session's records
+    hold the id of the Chat post or Asana comment: it posted the draft itself, as the person (through Workrouter or the
+    Chat connector), or read the post already, so it has nothing to hear."""
+    text, part = sent_of(m)
+    best = None
+    for cse, e in sess.items():
+        if m['at'] <= e.get('floor', 0):
+            continue
+        got = voice_match(e, text, part, m['at'])
+        if got and (best is None or got[0] > best[0]):
+            best = (got[0], cse)
+    if best is None:
+        return None
+    cse = best[1]
+    e = sess[cse]
+    if m['kind'] != 'mail' and post_id(m) and found_in(e, [post_id(m)], cache):
+        return cse, None, None
+    for _, place, where in own_places(box, m, {cse: e}, places):
+        if where != 'in a Chat space it read':
+            return cse, place, where
+    if m['kind'] == 'chat':
+        return cse, 'chat:' + m['space'], 'in the Chat space it wrote the draft for'
+    if m['kind'] == 'mail':
+        return cse, 'mail:%s:%s' % (box, m.get('thread_id') or ''), 'in the email thread "%s"' % short(m.get('subject'))
+    return cse, 'asana:' + m['task'], 'on the Asana task %s' % m['task']
+
+
+def draft_key(e, box, m):
+    """The place where the person sent the session's draft is the session's from then on, as if it had sent it there:
+    the email thread (as a draft's), the Chat space with the post's thread (as a post's, so a reply in that thread is
+    narrow), the Asana task (as a comment's). A key the session has there already, not from a read, stays as it is."""
+    if m['kind'] == 'mail':
+        if not m.get('thread_id'):
+            return
+        k = key('thread', m['thread_id'], m['at'], box, 'draft', subject=m.get('subject', ''), who=m.get('to', ''))
+    elif m['kind'] == 'chat':
+        thread, _ = chat_thread(m.get('id'))
+        k = key('chat', m['space'], m['at'], '', 'post', said=said_of('', m.get('text') or ''),
+                threads=[thread] if thread else [])
+    else:
+        k = key('asana', m['task'], m['at'], '', 'comment')
+    if not any(x['k'] == k['k'] and x['v'] == k['v'] and x.get('box') == k['box'] and x['how'] != 'read'
+               for x in e['keys']):
+        merge(e['keys'], k)
 
 
 def person_sent(m, me_, chat, asana):
@@ -1575,8 +1656,8 @@ def own_line(m):
                else " (to read it: Workrouter's gmail_read_message, message_id %s)" % m['id'])
     elif m['kind'] == 'asana':
         how = ' (the task: https://app.asana.com/0/0/%s)' % m['task']
-    did = {'mail': 'the person sent your draft' if m.get('draft') else 'the person sent it',
-           'chat': 'the person posted it'}.get(m['kind'], 'the person wrote it')
+    did = 'the person sent your draft' if m.get('draft') else {
+        'mail': 'the person sent it', 'chat': 'the person posted it'}.get(m['kind'], 'the person wrote it')
     return '- %s, %s, %s: "%s"%s' % (m['where'][0].upper() + m['where'][1:],
                                      time.strftime('%a %b %-d %-I:%M %p', time.localtime(m['at'])), did,
                                      own_words(m) or '(no words)', how)
@@ -1663,7 +1744,8 @@ def prepare_own(wm, cse, e, mine):
             known = {}
             log('%s could not read its records for your reply: %s: %s' % (cse[:12], type(x).__name__, str(x)[:160]))
         tell = not known.get('seen')
-        m.update(done=True, kept=kept, waits=waits, tell=tell, seen=known.get('seen'), draft=known.get('draft'),
+        m.update(done=True, kept=kept, waits=waits, tell=tell, seen=known.get('seen'),
+                 draft=bool(known.get('draft') or m.get('drafted')),
                  wake=tell and m['at'] > end and bool(kept or any(first for _, first in waits)),
                  why_wake='a message kept in the Kit depends on it' if kept else 'its email reply wait depends on it')
 
@@ -1882,8 +1964,9 @@ def check(wm=None, now=None):
     posts = set()  # a session's own posts: their sender is the person in Chat, whose other posts are their own replies
     for box, m in found:
         if m['kind'] == 'chat' and m.get('id'):
-            mine = [e for e in sess.values() if any(k['k'] == 'chat' and k['v'] == m['space'] for k in e['keys'])
-                    and own_post(e, m, cache)]
+            # only a session that posted there: one that only read the space has others' posts in its records too
+            mine = [e for e in sess.values() if any(k['k'] == 'chat' and k['v'] == m['space'] and k['how'] != 'read'
+                                                    for k in e['keys']) and own_post(e, m, cache)]
             for e in mine:
                 learn_post(e, m)
             if mine:
@@ -1902,6 +1985,16 @@ def check(wm=None, now=None):
                 if any(k['k'] == 'asana' and k['v'] == m['task'] for k in e['keys'])):
             return own_asana(m, sess, places)  # not a comment a session made, as the person, through Workrouter
         return []
+    owners = {}  # the person's own messages that are a session's draft: {id: (cse, place, where)} (draft_owner())
+    for box, m in found:
+        try:
+            if m.get('id') and m.get('at') and m['id'] not in owners and person_sent(m, me_, chat, asana):
+                o = draft_owner(box, m, sess, places, cache)
+                if o:
+                    owners[m['id']] = o
+        except Exception as x:  # one odd message never stops the others
+            log('could not compare a message with the drafts (%s): %s: %s' % (m.get('id', '?'), type(x).__name__,
+                                                                             str(x)[:160]))
     voiced = {i for x in (W.get('sessions') or {}).values() for i in x.get('voiced') or []}
     for box, m in found:  # the person's own messages where a session wrote or showed a draft: learn from their edits
         try:
@@ -1909,7 +2002,8 @@ def check(wm=None, now=None):
                 # a mail of which the read has only the start: read whole before the Haiku call (voice_whole())
                 how = m['kind'] == 'mail' and ('mail' if wm.direct(box) else 'model' if box == me_ else '')
                 read = {'read': how, 'box': box, 'since': now} if how else None
-                for cse, place, where in own_places(box, m, sess, places):
+                o = owners.get(m['id'])  # a session's draft: its session's alone; none when the session posted it itself
+                for cse, place, where in ([o] if o[1] else []) if o else own_places(box, m, sess, places):
                     if voice_sent(cse, sess[cse], m['kind'], place, where, *sent_of(m), m['at'], m['id'], read):
                         break  # the draft of one session: one judgment for each message
                 voiced.add(m['id'])
@@ -1928,7 +2022,16 @@ def check(wm=None, now=None):
     for box, m in found:
         m.pop('whole', None)
         try:
-            if not m.get('id') or not m.get('at') or m['id'] in posts:
+            if not m.get('id') or not m.get('at'):
+                continue
+            if m['id'] in owners:  # the person sent a session's draft: to that session alone, with no check
+                cse, place, where = owners[m['id']]
+                draft_key(sess[cse], box, m)
+                if place and not done_own(sess[cse], m['id']):
+                    own_picked.setdefault(cse, {})[m['id']] = dict(m, box=box if m['kind'] == 'mail' else '',
+                                                                   own=True, place=place, where=where, drafted=True)
+                continue
+            if m['id'] in posts:
                 continue  # a session's own post
             mine = own_of(box, m)
             if mine is not None:  # the person's own: to each session that watches the place, and to no one else
@@ -2316,10 +2419,10 @@ def cut(draft, n):
     return draft if len(w) <= n else draft[:w[n - 1].end()]
 
 
-def voice_best(e, text, part, at):
-    """The draft of the session's from before a message that the person edited into it, or None: the one most of
-    whose distinct words are in the message (VOICE_MATCH; the best one counts). With a part of the message, the start
-    of each draft is compared with it."""
+def voice_match(e, text, part, at):
+    """(share, draft) of the session's draft from before a message that the person edited into it, or None: the one
+    most of whose distinct words are in the message (VOICE_MATCH; the best one counts). With a part of the message, the
+    start of each draft is compared with it."""
     sent = set(words(text))
     best = None
     for d in drafts_of(e, at):
@@ -2328,6 +2431,12 @@ def voice_best(e, text, part, at):
         share = len(dw & sent) / len(dw) if len(dw) >= VOICE_WORDS else 0
         if share >= VOICE_MATCH and (best is None or share > best[0]):
             best = (share, d)
+    return best
+
+
+def voice_best(e, text, part, at):
+    """The draft of the session's that the person edited into a message, or None (voice_match())."""
+    best = voice_match(e, text, part, at)
     return best[1] if best else None
 
 
