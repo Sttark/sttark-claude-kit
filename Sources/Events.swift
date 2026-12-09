@@ -776,6 +776,28 @@ enum Events {
             }
             if rest.hasPrefix("replied ") {   // the person's own reply where the session watches or waits
                 ownReply(rest, &e)
+            } else if rest.hasPrefix("voice ") {   // the person sent a session's draft with changes (watch.py learn_voice())
+                e.kind = .check
+                if let r = rest.range(of: ": learned: ") {
+                    var line = String(rest[r.upperBound...]), file = ""
+                    if let b = line.range(of: " | added to ") { file = String(line[b.upperBound...]); line = String(line[..<b.lowerBound]) }
+                    let made = file.hasSuffix(", made from the drafts skill")
+                    if made { file = String(file.dropLast(", made from the drafts skill".count)) }
+                    e.text = "Learned from your edit of its draft"
+                    e.detail.append("Learned: " + line.prefix(200))
+                    e.detail.append((made ? "The Kit made your voice file and added this line to it" : "Added to your voice file")
+                                    + (file.isEmpty ? "." : ": " + file + "."))
+                } else if rest.contains(": same as the draft") {
+                    e.routine = true; e.text = "You sent its draft with no change: nothing to learn"
+                } else if rest.contains(": no change in how it sounds") {
+                    e.routine = true; e.text = "Your edit of its draft changed facts, not how it sounds"
+                } else if rest.contains(": would learn (dry)") {
+                    e.routine = true; e.text = "Would learn from your edit of its draft (test run)"
+                } else {
+                    e.kind = .problem; e.level = .warn
+                    e.text = "The Kit could not learn from your edit of its draft"
+                    e.detail.append(String(rest.prefix(300)))
+                }
             } else if rest.hasPrefix("told ") && rest.contains(" of your reply ") {
                 e.routine = true
                 let inMessage = rest.hasSuffix(", in the Kit's message")
