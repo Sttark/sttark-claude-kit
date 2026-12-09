@@ -791,7 +791,9 @@ for event in ('PreToolUse', 'UserPromptSubmit'):
           and plain[0]['hooks'][0]['timeout'] == 60, json.dumps(groups)[:400])
 for name in ('claude-limit-wait', 'claude-limit-mode'):
     p_ = os.path.join(HOME, '.local/bin', name)
-    check(f'install: ~/.local/bin/{name} points at limit-hook.py', os.path.islink(p_) and os.path.realpath(p_) == os.path.realpath(HOOK))
+    # on Linux install-hooks.py runs its copy in the Kit folder, so the link names that copy
+    want = [os.path.realpath(HOOK), os.path.realpath(os.path.join(KIT, 'hooks', 'limit-hook.py'))]
+    check(f'install: ~/.local/bin/{name} points at limit-hook.py', os.path.islink(p_) and os.path.realpath(p_) in want)
 r2 = subprocess.run(['/usr/bin/python3', INSTALL], capture_output=True, text=True, env=os.environ)
 check('install again: unchanged', r2.stdout.strip() == 'unchanged', r2.stdout)
 r3 = subprocess.run(['/usr/bin/python3', INSTALL, '--status'], capture_output=True, text=True, env=os.environ)

@@ -24,6 +24,7 @@ ok() { echo "ok   $*"; }
 bad() { echo "FAIL $*"; FAILS=$((FAILS + 1)); }
 check() { local what=$1; shift; if "$@" >/dev/null 2>&1; then ok "$what"; else bad "$what"; fi; }
 contains() { case "$1" in *"$2"*) return 0 ;; esac; return 1; }
+lacks() { ! contains "$@"; }
 # a clean environment for each run: the temp HOME, no Kit variables of the runner's own
 clean() { env -u STTARK_KIT_DIR -u STTARK_KIT_LOG -u XDG_DATA_HOME -u XDG_STATE_HOME -u XDG_CONFIG_HOME \
   -u CLAUDE_CONFIG_DIR HOME="$1" "${@:2}"; }
@@ -194,7 +195,7 @@ printf '#!/bin/sh\necho ran >> "%s"\n' "$T/p/synced" > "$T/p/kit/venv/bin/python
 printf 'x\n<!-- profile-sync:begin -->\nAlways measure twice.\n<!-- profile-sync:end -->\n' > "$H/.claude/CLAUDE.md"
 out=$(echo '{}' | clean "$H" env STTARK_KIT_DIR="$T/p/kit" STTARK_KIT_LOG="$T/p/log/kit.log" bash "$HOOKS/profile-hook.sh" 2>&1)
 check "profile hook: the block in front of the prompt" contains "$out" "Always measure twice"
-check "profile hook: no stat or arithmetic error" sh -c "! grep -qi 'error' <<< \"\$1\"" _ "$out"
+check "profile hook: no stat or arithmetic error" lacks "$out" "rror"
 sleep 1; check "profile hook: started the sync in the background" test -f "$T/p/synced"
 out=$(clean "$H" env STTARK_KIT_DIR="$T/p/kit" "$PY" "$HOOKS/profile-sync.py" 2>&1); rc=$?
 check "profile-sync.py: exit 0 on Linux" test "$rc" -eq 0
@@ -208,15 +209,16 @@ assert m.check_script({'script': '$T/check.sh', 'cwd': '$T'}) == (True, 'it happ
 echo "== 5. hook tests in tools/ (no Mac, no network)"
 # Left out: limit-mode-claude-test.py and limit-claude-test.sh (a real Claude Code), claude-window-test.sh (Chrome
 # on a Mac), rc-startup-test.sh (zsh with Mac paths), the Swift tests (the Mac app), wait-test.py (reads the
-# runner's own Claude Code account).
+# runner's own Claude Code account), checkin-test.py (sets a file's birth time, which only macOS keeps; the hooks
+# fall back to the change time there).
 LINUX_TESTS=${LINUX_TESTS:-"agent-effort-test agent-finished-test agent-stopped-test alerts-test archived-test
-  browser-guard-test checkin-test checkin-timer-test desktop-default-test effort-range-test handover-test keep-test
+  browser-guard-test checkin-timer-test desktop-default-test effort-range-test handover-test keep-test
   limit-429-test limit-backoff-test limit-mode-test limit-reload-test mail-test manager-check-test migrate-test
   notify-test same-work-test trust-test usage-scan-test wait-email-test watch-test work-test working-rules-test"}
 for t in $LINUX_TESTS; do
   log=$T/$t.log
   if (cd "$ROOT" && clean "$T/h-$t" timeout 900 "$PY" "tools/$t.py") >"$log" 2>&1; then ok "tools/$t.py"
-  else bad "tools/$t.py"; tail -25 "$log" | sed 's/^/     | /'; fi
+  else bad "tools/$t.py"; { grep -E 'FAIL|Error|error' "$log" | head -20; tail -15 "$log"; } | sed 's/^/     | /'; fi
 done
 
 echo "== 6. Mac paths"
