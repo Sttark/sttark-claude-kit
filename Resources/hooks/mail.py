@@ -18,7 +18,7 @@ a shared one that you can sign in to, such as a team address. claude-wait email-
 Read only: the sign-in asks Google for gmail.readonly, through the Kit's own OAuth client (a Desktop app client in
 Sttark's Google Cloud project sttark-claude-kit, whose audience is Internal, so only accounts of the organization can
 sign in to it). Its refresh token goes in the login Keychain, as the generic password "Sttark Claude Kit mail" with
-the mailbox's address as its account; mail.json in the Kit's folder lists the mailboxes, with no secret in it. The
+the mailbox's address as its account (on Linux: mail-keys.json in the Kit's folder, readable by its owner only); mail.json in the Kit's folder lists the mailboxes, with no secret in it. The
 link sends Google's answer to http://127.0.0.1:<port>/ on this Mac, where a background copy of this command waits
 for 30 minutes.
 Logged with lines starting "mail". STTARK_KIT_DIR and STTARK_KIT_LOG point it at a test folder and log;
@@ -28,10 +28,16 @@ address) for Google's sign-in, token and Gmail addresses.
 import base64, hashlib, html, json, os, re, secrets, subprocess, sys, time, urllib.error, urllib.parse, urllib.request
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
-KIT = os.environ.get('STTARK_KIT_DIR') or os.path.expanduser('~/Library/Application Support/SttarkClaudeKit')
-LOG = os.environ.get('STTARK_KIT_LOG') or os.path.expanduser('~/Library/Logs/sttark-claude-kit.log')
+import importlib.util as _ilu
+_spec = _ilu.spec_from_file_location('kitplatform', os.path.join(os.path.dirname(os.path.realpath(__file__)),
+                                                                 'kitplatform.py'))
+kp = _ilu.module_from_spec(_spec)
+_spec.loader.exec_module(kp)  # macOS or Linux: the Kit's folders and programs
+
+KIT = kp.kit_dir()
+LOG = kp.kit_log()
 INDEX = os.path.join(KIT, 'mail.json')
-KEYS = os.environ.get('STTARK_MAIL_KEYS')
+KEYS = os.environ.get('STTARK_MAIL_KEYS') or (None if kp.MAC else os.path.join(KIT, 'mail-keys.json'))
 GOOGLE = (os.environ.get('STTARK_MAIL_GOOGLE') or '').rstrip('/')
 AUTH_URL = (GOOGLE or 'https://accounts.google.com') + '/o/oauth2/v2/auth'
 TOKEN_URL = (GOOGLE or 'https://oauth2.googleapis.com') + '/token'
@@ -88,6 +94,17 @@ def _keys():
         return {}
 
 
+def write_keys(k):
+    """The key file, mode 0600 (owner only), written to a new file and renamed over the old one."""
+    os.makedirs(os.path.dirname(os.path.abspath(KEYS)), exist_ok=True)
+    tmp = KEYS + '.new'
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, 'w') as f:
+        os.fchmod(f.fileno(), 0o600)
+        json.dump(k, f)
+    os.replace(tmp, KEYS)
+
+
 def token(box):
     """The mailbox's refresh token, or ''."""
     if KEYS:
@@ -106,8 +123,7 @@ def save_token(box, value):
     if KEYS:
         k = _keys()
         k[box] = value
-        with open(KEYS, 'w') as f:
-            json.dump(k, f)
+        write_keys(k)
     else:
         # through standard input (security -i), so the token is never on a command line that ps shows
         cmd = 'add-generic-password -U -s "%s" -a "%s" -l "%s" -w "%s"\n' % (SERVICE, box, SERVICE, value)
@@ -121,8 +137,7 @@ def drop_token(box):
     if KEYS:
         k = _keys()
         k.pop(box, None)
-        with open(KEYS, 'w') as f:
-            json.dump(k, f)
+        write_keys(k)
     else:
         subprocess.run(['/usr/bin/security', 'delete-generic-password', '-s', SERVICE, '-a', box],
                        capture_output=True, text=True, timeout=10)
