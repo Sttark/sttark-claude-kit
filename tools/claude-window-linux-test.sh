@@ -1,0 +1,131 @@
+#!/bin/bash
+# Tests claude-window on Linux (claude-window.sh -> claude-window-cdp.py) against a real Chrome, on copies: a temp Kit
+# folder and log (STTARK_KIT_DIR, STTARK_KIT_LOG), so the Kit's Chrome it starts has a throwaway profile, and a small
+# web server on 127.0.0.1 for the pages. Runs in the Linux Kit workflow; never run it on a Mac. With no DISPLAY it
+# starts Xvfb on :99. STTARK_CHROME and STTARK_CHROME_ARGS pass through (a runner may need --no-sandbox).
+#
+# It checks: two sessions get two windows (page targets) of their own; go, url, text and js work and print what the
+# Mac prints; an agent of a session gets its own window; a second session cannot move or read the first one's page;
+# done gives the window back blank, and the next session takes it with no new window; agent-done gives back only that
+# agent's window; cleanup gives back the window of a session whose process ended; a tab closed under its owner is
+# replaced with a note; close-window closes them all.
+# Prints each case; exits 1 if any fails.
+set -u
+HERE=$(cd "$(dirname "$0")" && pwd)
+CW="$HERE/../Resources/hooks/claude-window.sh"
+T=$(mktemp -d)
+export STTARK_KIT_DIR="$T/kit" STTARK_KIT_LOG="$T/log"
+unset CLAUDE_CODE_SESSION_ID CLAUDE_PID CLAUDE_WINDOW_AGENT STTARK_WINDOW_DRY
+mkdir -p "$T/www" "$STTARK_KIT_DIR"
+failed=0
+check() {  # check <name> <ok: 0 or 1> [detail]
+  if [ "$2" = 0 ]; then echo "ok    $1"; else echo "FAIL  $1  -- ${3:-}"; failed=$((failed + 1)); fi
+}
+is() { [ "$1" = "$2" ] && echo 0 || echo 1; }
+has() { case $1 in *"$2"*) echo 0 ;; *) echo 1 ;; esac; }
+
+XVFB=""
+if [ -z "${DISPLAY:-}" ]; then
+  Xvfb :99 -screen 0 1280x800x24 >/dev/null 2>&1 & XVFB=$!
+  export DISPLAY=:99
+  sleep 1
+fi
+for p in a b c d; do
+  P=$(echo $p | tr a-z A-Z)
+  printf '<!doctype html><title>Page %s</title><body><p>%s body text</p></body>\n' "$P" "$p" > "$T/www/$p.html"
+done
+PORT=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])')
+python3 -m http.server "$PORT" --bind 127.0.0.1 --directory "$T/www" >/dev/null 2>&1 & WEB=$!
+sleep 0.5
+U="http://127.0.0.1:$PORT"
+finish() {
+  CLAUDE_CODE_SESSION_ID=x zsh "$CW" close-window >/dev/null 2>&1
+  pkill -f -- "--user-data-dir=$STTARK_KIT_DIR/claude-window-chrome" 2>/dev/null
+  kill $WEB 2>/dev/null; [ -n "$XVFB" ] && kill $XVFB 2>/dev/null
+  rm -rf "$T"
+}
+trap finish EXIT
+
+as() {  # as <session> <agent or -> <pid or -> claude-window args...
+  local s=$1 a=$2 p=$3; shift 3
+  env CLAUDE_CODE_SESSION_ID="$s" ${a:+CLAUDE_WINDOW_AGENT=$a} ${p:+CLAUDE_PID=$p} zsh "$CW" "$@"
+}
+pages() {  # the page targets the Kit's Chrome has open (a test may read DevTools; the guard stops sessions)
+  local port; port=$(head -1 "$STTARK_KIT_DIR/claude-window-chrome/DevToolsActivePort")
+  curl -s "http://127.0.0.1:$port/json/list" | python3 -c 'import json,sys; print(sum(1 for t in json.load(sys.stdin) if t["type"]=="page"))'
+}
+rec() { cat "$STTARK_KIT_DIR/claude-window-tabs/$1" 2>/dev/null | cut -d' ' -f1; }
+ME=$$
+
+out=$(as sessA "" $ME go "$U/a.html" 2>&1)
+check 'session A: go prints the title and the address' "$(is "$out" "Page A
+$U/a.html")" "$out"
+check "the Kit's Chrome started with its profile in the Kit folder" "$(test -s "$STTARK_KIT_DIR/claude-window-chrome/DevToolsActivePort"; echo $?)"
+check 'the first window was the spare one Chrome opened with: one page' "$(is "$(pages)" 1)" "$(pages)"
+out=$(as sessB "" $ME go "$U/b.html" 2>&1)
+check 'session B: go' "$(is "$out" "Page B
+$U/b.html")" "$out"
+check 'two sessions, two windows' "$(is "$(pages)" 2)" "$(pages)"
+check 'two records, two targets' "$( [ -n "$(rec sessA)" ] && [ -n "$(rec sessB)" ] && [ "$(rec sessA)" != "$(rec sessB)" ]; echo $?)"
+check 'session A: url is still its own page' "$(is "$(as sessA "" $ME url)" "Page A
+$U/a.html")"
+check 'session A: text' "$(has "$(as sessA "" $ME text)" 'a body text')"
+check 'session A: text 3' "$(is "$(as sessA "" $ME text 3)" 'a b')"
+check 'js: a number' "$(is "$(as sessA "" $ME js '1+1')" 2)"
+check 'js: a list, as the Mac prints it' "$(is "$(as sessA "" $ME js '[1,"x",true]')" '1, x, true')"
+check 'js: nothing is missing value' "$(is "$(as sessA "" $ME js 'undefined')" 'missing value')"
+check 'js: a promise is awaited' "$(is "$(as sessA "" $ME js 'Promise.resolve(document.title)')" 'Page A')"
+out=$(as sessA "" $ME js 'throw new Error("boom")' 2>&1); rc=$?
+check 'js: an error fails with its message' "$( [ $rc = 1 ] && [ "$(has "$out" boom)" = 0 ]; echo $?)" "$rc $out"
+as sessA "" $ME js >/dev/null 2>&1; rc=$?
+check 'js with no code: usage, exit 2' "$(is $rc 2)"
+
+out=$(as sessA ag1 $ME go "$U/c.html" 2>&1)
+check "an agent of session A: its own window" "$( [ "$out" = "Page C
+$U/c.html" ] && [ "$(pages)" = 3 ] && [ -n "$(rec sessA.ag1)" ]; echo $?)" "$out $(pages)"
+check 'session A still has its page' "$(is "$(as sessA "" $ME url)" "Page A
+$U/a.html")"
+
+as sessB "" $ME go "$U/d.html" >/dev/null 2>&1
+check 'session B moves only its own page' "$( [ "$(as sessB "" $ME url)" = "Page D
+$U/d.html" ] && [ "$(as sessA "" $ME url)" = "Page A
+$U/a.html" ]; echo $?)"
+check "session B's js never runs in A's page" "$(is "$(as sessB "" $ME js 'document.title')" 'Page D')"
+
+A=$(rec sessA)
+out=$(as sessA "" $ME done)
+check 'done: says so' "$(is "$out" "Closed this session's tab.")" "$out"
+check 'done: its record is gone, its window is a spare one' "$( [ ! -e "$STTARK_KIT_DIR/claude-window-tabs/sessA" ] && [ -e "$STTARK_KIT_DIR/claude-window-spare/$A" ]; echo $?)"
+check 'done: the window stays open, blank' "$(is "$(pages)" 3)"
+check 'done: the agent keeps its window' "$(is "$(as sessA ag1 $ME url)" "Page C
+$U/c.html")"
+out=$(as sessC "" $ME go "$U/b.html" 2>&1)
+check 'the next session takes the spare window: no new window' "$( [ "$(rec sessC)" = "$A" ] && [ "$(pages)" = 3 ]; echo $?)" "$(rec sessC) $A $(pages)"
+check 'and gets no page of the last one' "$(is "$(as sessC "" $ME js 'history.length')" 2)" "$(as sessC "" $ME js 'history.length')"
+check 'the log says it was taken' "$(has "$(cat "$STTARK_KIT_LOG")" 'taken by a session from the spare ones')"
+
+as x "" "" agent-done ag1
+check 'agent-done: the agent window goes back' "$( [ ! -e "$STTARK_KIT_DIR/claude-window-tabs/sessA.ag1" ] && [ -n "$(rec sessB)" ] && [ -n "$(rec sessC)" ]; echo $?)"
+
+sleep 30 & DEAD=$!; kill $DEAD; wait $DEAD 2>/dev/null
+as sessD "" $DEAD go "$U/a.html" >/dev/null 2>&1
+check 'session D got a window' "$( [ -n "$(rec sessD)" ]; echo $?)"
+as x "" "" cleanup
+check "cleanup: the window of a session whose process ended goes back" "$( [ -z "$(rec sessD)" ] && [ -n "$(rec sessB)" ]; echo $?)"
+
+B=$(rec sessB)
+port=$(head -1 "$STTARK_KIT_DIR/claude-window-chrome/DevToolsActivePort")
+curl -s "http://127.0.0.1:$port/json/close/$B" >/dev/null
+out=$(as sessB "" $ME url 2>&1)
+check 'a window closed under its owner: a new one, with a note' "$( [ "$(has "$out" 'had been closed')" = 0 ] && [ "$(rec sessB)" != "$B" ]; echo $?)" "$out"
+
+out=$(as sessE "" $ME url 2>&1)
+check 'no tab yet: a blank one, with a note' "$(has "$out" 'had no tab')" "$out"
+check 'exists: true' "$(is "$(as x "" "" exists)" true)"
+as x "" "" close-window
+check 'close-window: no records left' "$( [ -z "$(ls "$STTARK_KIT_DIR/claude-window-tabs" "$STTARK_KIT_DIR/claude-window-spare")" ]; echo $?)"
+check 'unknown command: exit 2' "$(as x "" "" nope >/dev/null 2>&1; is $? 2)"
+
+echo
+[ $failed = 0 ] && echo "all passed (0 failed)" || echo "FAILED ($failed failed)"
+[ $failed = 0 ]

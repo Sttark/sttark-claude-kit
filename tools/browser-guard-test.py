@@ -188,8 +188,9 @@ for label, cmd in BLOCK:
 for name in MCP:
     expect(f'linux main: {name}', tool(name, {}), 'deny')
 del os.environ['STTARK_GUARD_OS']
-for label, cmd in BLOCK_LINUX[:2]:
-    expect(f'on the Mac, the Linux rules stay off: {label}', tool('Bash', {'command': cmd}), 'allow')
+if sys.platform == 'darwin':
+    for label, cmd in BLOCK_LINUX[:2]:
+        expect(f'on the Mac, the Linux rules stay off: {label}', tool('Bash', {'command': cmd}), 'allow')
 
 # --- the fast path: a Bash command with nothing to look at answers quickly ---
 _, _, secs = run(tool('Bash', {'command': 'ls -la'}))
