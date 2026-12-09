@@ -21,6 +21,9 @@ session's own setting are settings it reads, not hook changes.
 The browser guard (browser-guard.py) also goes in with the effort hook, always: a PreToolUse entry for Bash and the
 Claude in Chrome and Control Chrome tools, and a UserPromptSubmit entry for the person's opt-in. It reads the
 "Claude window in Chrome" switch itself on each call, since a session keeps the hooks it started with.
+The secret scan (secret-scan.py) also goes in with the effort hook, always: a PreToolUse entry for Bash and MCP tools
+(matcher ^(Bash|mcp__.*)$) and a UserPromptSubmit entry (`approve push`), each with a 10-second limit. It has no
+switch: it stops a push that sends a key, a token or a secret file (--status calls it "secret_scan").
 The same work check (same-work.py) also goes in with the effort hook, always: a UserPromptSubmit entry (it looks only
 at a session's first prompt) and a PostToolUse entry for AskUserQuestion (the answer to its question). It reads the
 "One session for the same work" switch itself on each call, for the same reason.
@@ -264,6 +267,33 @@ def set_guard(hooks, on):
             hooks.pop(event, None)
 
 
+SECRET = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'secret-scan.py')
+SECRET_MATCH = '^(Bash|mcp__.*)$'   # the secret scan reads pushes: Bash and MCP tools only
+
+
+def is_secret(cmd):
+    return 'secret-scan.py' in cmd
+
+
+def set_secret_scan(hooks, on):
+    """The secret scan: PreToolUse (Bash and MCP tools) and UserPromptSubmit (`approve push`). No switch of its own:
+    it is in whenever the Kit's hooks are."""
+    for event in ('PreToolUse', 'UserPromptSubmit'):
+        groups = hooks.get(event, [])
+        for g in groups:
+            g['hooks'] = [h for h in g.get('hooks', []) if not is_secret(h.get('command', ''))]
+        groups = [g for g in groups if g.get('hooks')]
+        if on:
+            group = {'hooks': [{'type': 'command', 'command': f'"{SECRET}"', 'timeout': 10}]}
+            if event == 'PreToolUse':
+                group = {'matcher': SECRET_MATCH, **group}
+            groups.append(group)
+        if groups:
+            hooks[event] = groups
+        else:
+            hooks.pop(event, None)
+
+
 SAME = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'same-work.py')
 SAME_ASK = 30      # seconds: a first prompt's check, one short Haiku call beside the effort check
 SAME_ANSWER = 90   # seconds: the answer "Send to", which starts the other session with the prompt (wait.py bring_back())
@@ -469,6 +499,7 @@ def main():
                               if os.path.isfile(os.path.join(SKILLS_SRC, n, 'SKILL.md'))),
                           'limit': has(s, 'PreToolUse', is_limit),
                           'guard': has(s, 'PreToolUse', is_guard) and has(s, 'UserPromptSubmit', is_guard),
+                          'secret_scan': has(s, 'PreToolUse', is_secret) and has(s, 'UserPromptSubmit', is_secret),
                           'same_work': has(s, 'UserPromptSubmit', is_same) and has(s, 'PostToolUse', is_same),
                           'checkin_timer': has(s, 'UserPromptSubmit', is_timer) and has(s, 'PostToolUse', is_timer),
                           'remote_control_at_startup': s.get('remoteControlAtStartup'),
@@ -543,6 +574,7 @@ def main():
     set_rules(hooks, not remove)
     set_limit(hooks, not remove)
     set_guard(hooks, not remove)
+    set_secret_scan(hooks, not remove)
     set_same(hooks, not remove)
     set_timer(hooks, not remove)
     set_links(not remove)
