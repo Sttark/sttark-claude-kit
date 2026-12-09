@@ -42,7 +42,12 @@ made-up sessions and transcripts, a JSON file for the Keychain (STTARK_MAIL_KEYS
   quote compared with the whole draft, and no other mail read whole; a whole read that fails, or no run in a day: the
   start, as before; drafts shown in the chat after their label lines, one sent in Chat with changes (a second line) and
   one sent in Asana as it was (no call); a call that fails is tried once more; an answer that is not one plain line is
-  not written.
+  not written;
+- the person sends a session's draft in a Chat space the session only read (the case that asked for it, with made-up
+  names): a Workrouter read of a space is a key for 3 days (not one with only old posts, never one that weakens a
+  post's); the message goes to that session alone, with no check, as its own reply with a note that says the person
+  sent its draft, and its voice check; the session watches the space from then on; a draft it posted itself through
+  Workrouter is not told; a message of the person's that is no draft is checked for each session as before.
 Run from the repo root: /usr/bin/python3 tools/watch-test.py"""
 import base64, contextlib, importlib.util, io, json, os, re, stat, sys, tempfile, threading, time, urllib.parse
 from http.server import BaseHTTPRequestHandler, HTTPServer
@@ -1337,6 +1342,116 @@ check('voice: a mail that no Workrouter run reads waits for a day, then its star
       waited and vasked() == 3 and ev['voice_jobs'] == [] and 'watch  voice cse_01VoiceC "Core order" in the email '
       'thread "Cores": could not read the whole message (no Workrouter run read it in 24 hours); compared its start'
       in logged)
+
+# --- the person sends a session's draft in a Chat space the session only read ------------------------------------------
+# The case that asked for it, with made-up names: session K read a direct message with Jo through Workrouter
+# (gchat_search_messages) and showed a draft reply after a label line; the person pasted it with a small change and
+# sent it. Session P posted in the same direct message earlier with the Chat connector, so the watch reads it for P too.
+lt = time.localtime(NOW)
+TK = time.mktime((lt.tm_year, lt.tm_mon, lt.tm_mday + 5, 12, 0, 0, 0, 0, -1))  # noon in 5 days
+KDM, KLEE, KOLD = 'spaces/DMdraft001', 'spaces/DMdraft002', 'spaces/ROOMold001'
+DK = ('The proof for job 5230 looks right to me. Print the first 500 labels on press 2 and keep the rest of the run '
+      'for Monday.')
+SK = ('The proof for job 5230 looks right to me. Please print the first 500 labels on press 2 and keep the rest of the '
+      'run for Monday.')
+DL = 'The die for job 5231 came in today. It is on the rack by press 3, with the job ticket taped to it.'
+
+
+def found_msgs(space, *ms):
+    return json.dumps({'messages': [post(space, *x) for x in ms]})
+
+
+TPK = os.path.join(PROJ, 'draft-owner.jsonl')
+write(TPK, person('Answer Jo about the proof for job 5230, and tell Lee the die is in', TK - 6500)
+      + use(WR + 'gchat_search_messages', {'space_id': KDM, 'filter': 'createTime > "x"'}, TK - 6000,
+            found_msgs(KDM, ('jo1abc.jo1abc', 'Jo Sample', 'Is the proof for job 5230 good to print?', TK - 9500)))
+      + use(WR + 'gchat_search_messages', {'space_id': KLEE.split('/')[1]}, TK - 5990, '{"messages":[]}')
+      + use(WR + 'gchat_search_messages', {'space_id': KOLD}, TK - 5980,
+            found_msgs(KOLD, ('old1abc.old1abc', 'Lee Sample', 'The old die order.', TK - 40 * 86400)))
+      + use(WR + 'gchat_search_messages', {'query': 'proof 5230'}, TK - 5970, '{"messages":[]}')
+      + [{'type': 'assistant', 'timestamp': iso(TK - 5000), 'message': {'content': [{'type': 'text', 'text':
+          '**Draft for the Chat reply to Jo:**\n\n' + DK + '\n\nDraft for the Chat message to Lee:\n\n' + DL}]}}]
+      + use(WR + 'gchat_send_message', {'to_email': 'lee@sample.example', 'text': DL}, TK - 3000,
+            json.dumps({'sent': True, 'message_id': KLEE + '/messages/lee1abc.lee1abc', 'space_id': KLEE})))
+TPP = os.path.join(PROJ, 'draft-other.jsonl')
+write(TPP, person('Send Jo the ink guide', TK - 9200)
+      + use('mcp__claude_ai_Google_Chat__send_message', {'conversationId': KDM, 'messageText':
+            'Here is the ink guide for the new press, with the white ink steps.'}, TK - 9000,
+            json.dumps({'messageId': KDM + '/messages/p1abcd.p1abcd'}))
+      + use(WR + 'gchat_search_messages', {'space_id': KDM}, TK - 8000, '{"messages":[]}'))
+CK, CP2 = 'cse_01DraftOwner0000007', 'cse_01DraftOther0000008'
+own = watch.own_sites(ME)
+ek = {'files': {}, 'keys': []}
+watch.refresh(ek, TPK, TK - 4000, ME, own)
+kk = {(k['k'], k['v']): k for k in ek['keys']}
+check('a Workrouter read of a Chat space (gchat_search_messages, by its space_id, with or without "spaces/"): a chat '
+      'key "read"; a read with only old posts, or a search with no space, is none',
+      kk.get(('chat', KDM), {}).get('how') == 'read' and kk.get(('chat', KLEE), {}).get('how') == 'read'
+      and ('chat', KOLD) not in kk and len([k for k in ek['keys'] if k['k'] == 'chat']) == 2)
+ek2 = {'files': {}, 'keys': []}
+watch.refresh(ek2, TPK, TK - 6000 + 4 * 86400, ME, own)
+ep = {'files': {}, 'keys': []}
+watch.refresh(ep, TPP, TK - 4000, ME, own)
+check('a Chat read counts as long as a read thread (3 days), and a read after a post never weakens the post',
+      not [k for k in ek2['keys'] if k['k'] == 'chat']
+      and [(k['how'], k['at']) for k in ep['keys'] if k['k'] == 'chat'] == [('post', TK - 8000)])
+json.dump({'sessions': {CK: {'transcript': TPK, 'title': 'Proof for job 5230'}, CP2: {'transcript': TPP, 'title': 'Ink guide'}},
+           'waits': {'kw%d' % i: {'id': 'kw%d' % i, 'kind': 'at', 'at': TK + 86400, 'cse': c, 'transcript': tp,
+                                  'set_at': TK - 9300, 'title': t, 'why': 'Fri: ask again'}
+                     for i, (c, tp, t) in enumerate(((CK, TPK, 'Proof for job 5230'), (CP2, TPP, 'Ink guide')))}},
+          open(os.path.join(KIT, 'state.json'), 'w'))
+json.dump({}, open(KEYS, 'w'))
+wait._direct.clear()
+fresh()
+watch.save({'chat': {'me': 'Person Sample'}})  # the person's account in Chat, learned from an earlier read
+MAIL[:] = []
+json.dump({KDM: {'messages': [
+    post(KDM, 'jo1abc.jo1abc', 'Jo Sample', 'Is the proof for job 5230 good to print?', TK - 9500),
+    post(KDM, 'kd2abc.kd2abc', 'Person Sample', SK, TK - 1000),
+    post(KDM, 'kd3abc.kd3abc', 'Person Sample', 'Lunch at noon on Friday?', TK - 900)]},
+    KLEE: {'messages': [post(KLEE, 'lee1abc.lee1abc', 'Person Sample', DL, TK - 3000)]}},
+    open(os.path.join(d, 'answers.json'), 'w'))
+os.environ['FAKE_SKIP'] = ''
+json.dump([['', 'Lunch at noon', 'NO - lunch, not this work']], open(os.path.join(d, 'judge.json'), 'w'))
+voice_rules([])
+open(os.path.join(d, 'asked'), 'w').close()
+open(VASKED, 'w').close()
+logpos = os.path.getsize(os.environ['STTARK_KIT_LOG'])
+del brought[:]
+watch.check(wait, TK)
+logged = open(os.environ['STTARK_KIT_LOG']).read()[logpos:]
+asked = open(os.path.join(d, 'asked')).read()
+W = watch.peek()
+note = (json.load(open(os.path.join(KIT, 'state.json')))['sessions'].get(CK) or {}).get('replied') or []
+check('the watch reads a Chat space a session only read', 'gchat_search_messages {"space_id": "%s"' % KLEE
+      in open(os.path.join(d, 'prompts')).read())
+check('the person\'s message that is a session\'s draft goes to that session alone, as its own reply, with no check: '
+      'one note that says the person sent its draft, and nothing that brings it back',
+      brought == [] and len(note) == 1 and 'the person sent your draft: "The proof for job 5230 looks right to me. '
+      'Please print' in note[0]['text'] and 'In the Chat space it wrote the draft for' in note[0]['text']
+      and 'that item is done' in note[0]['text'] and 'do not ask the person about it' in note[0]['text']
+      and 'Lunch' not in note[0]['text'] and 'works for):\n' + SK not in asked
+      and 'kd2abc.kd2abc' not in json.dumps(W['sessions'][CP2].get('own') or []))
+check('the log: one replied line for that session, and no skip line for the other session',
+      'watch  replied %s "Proof for job 5230" in the Chat space it wrote the draft for' % CK[:12] in logged
+      and 'skip %s "Ink guide" you in Chat: not about this session\'s work: The proof' % CP2[:12] not in logged)
+check('the session watches that space from then on as if it posted there, with the thread of the sent draft',
+      [(k['how'], k.get('threads')) for k in W['sessions'][CK]['keys'] if k['k'] == 'chat' and k['v'] == KDM]
+      == [('post', ['kd2abc'])])
+check('the person\'s edit of the draft goes to the voice check of that session',
+      'watch  voice %s "Proof for job 5230" in the Chat space it wrote the draft for' % CK[:12] in logged
+      and 'Please print the first 500 labels' in open(VASKED).read())
+check('a draft the session posted itself through Workrouter (its id is in its records): not told, not checked',
+      'Lee' not in note[0]['text'] and 'works for):\n' + DL not in asked and 'on the rack' not in logged)
+check('a message of the person\'s that matches no draft: routed as before, to each session whose place has it, checked',
+      'skip %s "Ink guide" you in Chat: not about this session\'s work: Lunch at noon' % CP2[:12] in logged
+      and 'skip %s "Proof for job 5230" you in Chat: not about this session\'s work: Lunch at noon' % CK[:12] in logged)
+del brought[:]
+logpos = os.path.getsize(os.environ['STTARK_KIT_LOG'])
+watch.check(wait, TK + 900)
+logged = open(os.environ['STTARK_KIT_LOG']).read()[logpos:]
+check('the next read gets the same posts: nothing more', brought == [] and 'watch  replied' not in logged
+      and len((json.load(open(os.path.join(KIT, 'state.json')))['sessions'].get(CK) or {}).get('replied') or []) == 1)
 
 # --- archived sessions: one the person archived with no open wait is not watched; one with a wait is ----------------
 TX = time.time() + 3 * 86400
