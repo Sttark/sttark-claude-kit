@@ -94,7 +94,7 @@ print("survived")' 2>&1); rc=$?
   out=$(job wait hog); rc=$?
   check 'hog: killed (exit 137)' "$( [ $rc = 137 ]; echo $?)" "$rc $out"
   check 'hog: wait says it went over its limit' "$(has "$out" 'went over its memory limit of 200 MB')" "$out"
-  check 'hog: it never printed survived' "$( [ "$(has "$out" survived)" = 1 ]; echo $?)" "$out"
+  check 'hog: it never printed survived' "$(grep -qx survived "$STTARK_KIT_DIR/claude-jobs/hog.log"; [ $? = 1 ]; echo $?)"
   check 'hog: the machine and other processes survive' "$(kill -0 $CANARY 2>/dev/null; echo $?)"
   check 'hog: its scope is gone' "$(systemctl --user is-active --quiet claude-job-hog.scope; [ $? != 0 ]; echo $?)"
   kill $CANARY

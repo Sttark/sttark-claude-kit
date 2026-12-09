@@ -353,7 +353,8 @@ def supervise(name):
     cmd = list(j['cmd'])
     if LINUX:
         subprocess.run(['systemctl', '--user', 'reset-failed', unit(name)], capture_output=True)
-        cmd = ['systemd-run', '--user', '--scope', '--quiet', '--collect', f'--unit={unit(name)}',
+        # no --collect: a scope the OOM killer ended stays, failed, with Result=oom-kill, until it is read below
+        cmd = ['systemd-run', '--user', '--scope', '--quiet', f'--unit={unit(name)}',
                '-p', f'MemoryMax={j["mem"]}', '-p', 'MemorySwapMax=0', '--'] + cmd
     stopped = {'n': 0}
 
@@ -373,6 +374,7 @@ def supervise(name):
     update(name, state='running', pid=p.pid)
     peak = oom = 0
     cg = ''
+    t0 = time.time()
     while p.poll() is None:
         if LINUX:
             cg = cg or cgroup(name)
@@ -386,10 +388,15 @@ def supervise(name):
         else:
             peak = max(peak, used({'name': name, 'pid': p.pid}))
         try:
-            p.wait(timeout=1)
+            p.wait(timeout=0.2 if time.time() - t0 < 10 else 1)
         except subprocess.TimeoutExpired:
             pass
     rc = p.returncode
+    if LINUX:
+        r = subprocess.run(['systemctl', '--user', 'show', '-p', 'Result', '--value', unit(name)],
+                           capture_output=True, text=True).stdout.strip()
+        oom = oom or r == 'oom-kill'
+        subprocess.run(['systemctl', '--user', 'reset-failed', unit(name)], capture_output=True)
     cur = load(name) or {}
     j = update(name, state='ended', end=time.time(), rc=rc, peak=peak,
                oom=bool(oom or (LINUX and rc == -9 and peak >= 0.9 * j['mem'] and not cur.get('stopped'))))
