@@ -355,6 +355,7 @@ enum Elsewhere {
         }
         let folder = stoppedFolder
         d.removeObject(forKey: stoppedKey)
+        if Server.lastSkip == reason { Server.lastSkip = "" }   // else Settings would show it as why the server didn't start
         logLine("server", "sessions elsewhere off: this Mac starts sessions again")
         if let folder, !Server.installed, !Server.turnedOff, !Server.otherRunning {
             if KitDefaults.test { logLine("server", "would start again in \(folder)") }
