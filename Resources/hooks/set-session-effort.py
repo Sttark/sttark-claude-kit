@@ -1,20 +1,21 @@
 #!/usr/bin/python3
 """Send an effort change to a Claude Code Remote Control session, the same
 message the Claude app's effort picker sends. Signs in with the Claude Code
-login saved in this Mac's Keychain.
+login: this Mac's Keychain, or ~/.claude/.credentials.json on Linux.
 
 usage: set-session-effort.py <cse_... session id> <low|medium|high|xhigh|max>
 """
-import json, os, subprocess, sys, urllib.request, uuid
+import importlib.util, json, os, subprocess, sys, urllib.request, uuid
 
 API = 'https://api.anthropic.com/v1/code/sessions/'
+_spec = importlib.util.spec_from_file_location(
+    'kitplatform', os.path.join(os.path.dirname(os.path.realpath(__file__)), 'kitplatform.py'))
+kp = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(kp)  # macOS or Linux: the Claude Code login
 
 
 def token():
-    raw = subprocess.run(['security', 'find-generic-password', '-s',
-                          'Claude Code-credentials', '-w'],
-                         capture_output=True, text=True, check=True).stdout
-    return json.loads(raw)['claudeAiOauth']['accessToken']
+    return kp.access_token()
 
 
 def org():

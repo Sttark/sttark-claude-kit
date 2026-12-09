@@ -41,20 +41,29 @@ watches the session's transcript and events for these phrases and acts on them a
 The other Kit hooks call held() before their own side calls to Claude, so they spend nothing while the
 session (or, with no session, the account) must wait.
 
-Every hold, wait, resume and change is logged to ~/Library/Logs/sttark-claude-kit.log with the tag limit.
+Every hold, wait, resume and change is logged to the Kit log (kitplatform.kit_log()) with the tag limit.
 """
-import atexit, collections, datetime, glob, fcntl, json, os, re, signal, subprocess, sys, time, urllib.error, urllib.request
+import atexit, collections, datetime, glob, fcntl, importlib.util, json, os, re, signal, subprocess, sys, time, urllib.error, urllib.request
 from contextlib import contextmanager
+
+_kpf = os.path.join(os.path.dirname(os.path.realpath(__file__)), 'kitplatform.py')
+for _ in range(100):  # a wait that reloads (reexec()) may start while the app still copies the update's files
+    if os.path.exists(_kpf):
+        break
+    time.sleep(0.1)
+_spec = importlib.util.spec_from_file_location('kitplatform', _kpf)
+kp = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(kp)  # macOS or Linux: the Kit's folders, the login, ps
 
 # STTARK_KIT_DIR and STTARK_LIMIT_TEST are for tests: a copy of the state folder, and a file that stands
 # in for the usage read, so a test never touches the real state or the account. With STTARK_LIMIT_TEST the
 # shared usage cache is never read or written, so a test session can't show its fake usage to real sessions.
-DIR = os.environ.get('STTARK_KIT_DIR') or os.path.expanduser('~/Library/Application Support/SttarkClaudeKit')
+DIR = kp.kit_dir()
 STATE = os.path.join(DIR, 'state.json')
 USAGE = os.path.join(DIR, 'usage.json')
 HOLDS = os.path.join(DIR, 'holds')   # --hold's claim files, and one lock per session for the server check
 TEST = os.environ.get('STTARK_LIMIT_TEST')
-LOG = os.environ.get('STTARK_KIT_LOG') or os.path.expanduser('~/Library/Logs/sttark-claude-kit.log')
+LOG = kp.kit_log()
 URL = os.environ.get('STTARK_LIMIT_URL') or 'https://api.anthropic.com/api/oauth/usage'   # tests: a stand-in server
 FRESH = 120      # seconds a usage read is good for (Claude Code reads the same usage endpoint with the same
                  # login in every session, so the Kit's own reads stay few)
@@ -132,9 +141,7 @@ def peek():
 
 
 def token():
-    raw = subprocess.run(['security', 'find-generic-password', '-s', 'Claude Code-credentials', '-w'],
-                         capture_output=True, text=True, check=True, timeout=RUN_TIMEOUT).stdout
-    return json.loads(raw)['claudeAiOauth']['accessToken']
+    return kp.access_token(timeout=RUN_TIMEOUT)  # the Keychain on macOS, ~/.claude/.credentials.json on Linux
 
 
 def fetch():
@@ -528,8 +535,7 @@ def cse():
     pid = os.environ.get('CLAUDE_PID', '')
     if pid:
         try:
-            args = subprocess.run(['ps', '-ww', '-o', 'args=', '-p', pid], capture_output=True, text=True,
-                                  timeout=RUN_TIMEOUT).stdout
+            args = kp.args(pid, timeout=RUN_TIMEOUT)
         except (OSError, subprocess.TimeoutExpired):
             return ''
         m = re.search(r'--session-id[= ](cse_\w+)', args)
