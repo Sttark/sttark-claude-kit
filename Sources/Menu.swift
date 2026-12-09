@@ -62,7 +62,7 @@ struct MenuFacts {
         f.serverInstalled = Server.installed
         f.serverFolder = Server.folder
         f.serverState = Server.installed ? ServerHealth.settingsText
-            : (Server.lastSkip.isEmpty || Server.lastSkip == "already on" || Server.lastSkip == "turned off in Settings" || Server.lastSkip.hasPrefix("a server set up")) ? nil
+            : (Server.lastSkip.isEmpty || Server.lastSkip == "already on" || Server.lastSkip == "turned off in Settings" || (Server.turnedOff && Server.lastSkip == "Claude Code isn't installed") || Server.lastSkip.hasPrefix("a server set up")) ? nil
             : ("Not started: " + Server.lastSkip + ". The Kit tries again by itself.", true)
         f.bypass = Bypass.on
         f.chromeApprover = ChromeApprover.on

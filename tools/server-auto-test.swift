@@ -27,8 +27,26 @@ import Foundation
         check("a server set up another way: left alone", d(elsewhere: true) == .skip("a server set up another way runs") && !looked)
         check("turned off in Settings: never again", d(off: true) == .skip("turned off in Settings") && !looked)
         check("no Claude Code: waits", d(claude: false) == .skip("Claude Code isn't installed") && !looked)
+        check("turned off and no Claude Code: still installs it (the step autoStart installs on)",
+              d(off: true, claude: false) == .skip("Claude Code isn't installed") && !looked)
+        check("turned off, Claude Code there, signed out: stays off, no sign-in", d(off: true, signedIn: false) == .skip("turned off in Settings") && !looked)
         check("signed out, or only a setup-token: waits", d(signedIn: false) == .skip("Claude Code isn't signed in") && !looked)
         
+        // Fix.link(): a dangling link or a file that can't run at ~/.local/bin/claude no longer blocks the link
+        let h2 = dir.appendingPathComponent("h2")
+        let real = h2.appendingPathComponent("real-claude")
+        try? fm.createDirectory(at: h2, withIntermediateDirectories: true)
+        fm.createFile(atPath: real.path, contents: Data("#!/bin/sh\n".utf8), attributes: [.posixPermissions: 0o755])
+        let bin2 = h2.appendingPathComponent("bin")
+        try? fm.createDirectory(at: bin2, withIntermediateDirectories: true)
+        try? fm.createSymbolicLink(atPath: bin2.appendingPathComponent("claude").path, withDestinationPath: "/nonexistent/claude")
+        check("a dangling link is replaced, so the link works", Server.Fix.link(real.path, in: bin2))
+        try? fm.removeItem(atPath: bin2.appendingPathComponent("claude").path)
+        fm.createFile(atPath: bin2.appendingPathComponent("claude").path, contents: Data("x".utf8), attributes: [.posixPermissions: 0o644])
+        check("a file that can't run is replaced", Server.Fix.link(real.path, in: bin2))
+        check("a missing link is made", Server.Fix.link(real.path, in: h2.appendingPathComponent("bin2")))
+        check("a copy that can't run is not counted as linked", !Server.Fix.link(h2.appendingPathComponent("nope").path, in: h2.appendingPathComponent("bin3")))
+
         // srcFolder(): ~/src on every Mac, made when missing
         let h1 = dir.appendingPathComponent("h1")
         try? fm.createDirectory(at: h1, withIntermediateDirectories: true)
