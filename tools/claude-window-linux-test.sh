@@ -130,7 +130,7 @@ curl -s "http://127.0.0.1:$port/json/close/$B" >/dev/null
 out=$(as sessB "" $ME url 2>&1)
 check 'a window closed under its owner: a new one, with a note' "$( [ "$(has "$out" 'had been closed')" = 0 ] && [ "$(rec sessB)" != "$B" ]; echo $?)" "$out"
 
-CPID=$(ps -eo pid=,args= | grep -F -- "--user-data-dir=$STTARK_KIT_DIR/claude-window-chrome" | grep -v -- '--type=' | awk '$2 ~ /\/chrome$/ {print $1}' | head -1)
+CPID=$(ss -ltnpH "sport = :$DTP" | grep -o 'pid=[0-9]*' | head -1 | cut -d= -f2)   # the browser process: it listens
 check "the Kit's Chrome main process found" "$( [ -n "$CPID" ]; echo $?)"
 C=$(rec sessC)
 kill -STOP "$CPID"
@@ -140,7 +140,7 @@ check 'Chrome that does not answer: records and the port file kept' "$( [ "$(rec
 kill -CONT "$CPID"
 check 'Chrome answers again: the same page' "$(is "$(as sessC "" $ME url)" "Page B
 $U/b.html")"
-check 'and no second Chrome was started' "$(is "$(ps -eo args= | grep -F -- "--user-data-dir=$STTARK_KIT_DIR/claude-window-chrome" | grep -v -- '--type=' | grep -c '/chrome ')" 1)"
+check 'and no second Chrome was started' "$(is "$(ps -eo args= | grep -F -- "--user-data-dir=$STTARK_KIT_DIR/claude-window-chrome" | grep -v -- '--type=' | grep -vc crashpad)" 1)"
 
 out=$(as sessE "" $ME url 2>&1)
 check 'no tab yet: a blank one, with a note' "$(has "$out" 'had no tab')" "$out"
