@@ -275,6 +275,20 @@ import Foundation
         check(voiceSame?.routine == true && voiceSame?.text == "You sent its draft with no change: nothing to learn"
               && voiceFail?.kind == .problem && voiceFail?.text == "The Kit could not learn from your edit of its draft",
               "a draft sent with no change is routine; a voice check that failed is a problem")
+        // A mail whose start matched a draft is read whole first: a whole mail that matches no draft, and a whole read
+        // that failed (the start is compared), are routine rows, not problems.
+        let voiceNone = Events.kitLine(f.string(from: Date()) + " watch  voice cse_01AAAtes \"Press color\" in the email thread \"Ink quote\": the whole message matches no draft, nothing to learn | Hi Lee, a new plan", names)
+        let voiceStart = Events.kitLine(f.string(from: Date()) + " watch  voice cse_01AAAtes \"Press color\" in the email thread \"Ink quote\": could not read the whole message (Gmail answered 404: message not found); compared its start", names)
+        check(voiceNone?.routine == true && voiceNone?.kind == .check
+              && voiceNone?.text == "Your whole mail is not an edit of its draft: nothing to learn"
+              && voiceStart?.routine == true && voiceStart?.kind == .check
+              && voiceStart?.text == "Compared only the start of your mail with its draft"
+              && voiceStart?.detail.last == "The Kit could not read the whole mail: Gmail answered 404: message not found",
+              "a whole mail that matches no draft, and a whole read that failed: routine rows that say so")
+        let voiceRewrote = Events.kitLine(f.string(from: Date()) + " watch  voice cse_01AAAtes \"Press color\" in the email thread \"Ink quote\": rewrote most of the draft; learned from the whole message", names)
+        check(voiceRewrote?.routine == true && voiceRewrote?.kind == .check
+              && voiceRewrote?.text == "You rewrote most of its draft: learning from your whole mail",
+              "a draft the person rewrote most of: a routine row that says the Kit learns from the whole mail")
         let ownOld = Events.kitLine(f.string(from: Date()) + " watch  replied cse_01AAAtes \"Press color\" in a Chat space it posted in, Nov 18 4:10 PM: ok | not told: it had a turn since your reply", names)
         check(ownOld?.detail.last == "Not told: it had a turn since your reply.", "an older log line still reads")
         let ownTold = Events.kitLine(f.string(from: Date()) + " watch  replied cse_01AAAtes \"Press color\" in the email thread \"Ink quote\", 2:30 PM: Tuesday works | noted for its next prompt: its records do not show your reply", names)

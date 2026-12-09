@@ -791,6 +791,17 @@ enum Events {
                     e.routine = true; e.text = "You sent its draft with no change: nothing to learn"
                 } else if rest.contains(": no change in how it sounds") {
                     e.routine = true; e.text = "Your edit of its draft changed facts, not how it sounds"
+                } else if rest.contains(": rewrote most of the draft") {
+                    e.routine = true; e.text = "You rewrote most of its draft: learning from your whole mail"
+                } else if rest.contains(": the whole message matches no draft") {
+                    e.routine = true; e.text = "Your whole mail is not an edit of its draft: nothing to learn"
+                } else if let r = rest.range(of: ": could not read the whole message ") {
+                    // the whole read of a mail failed: the Kit compares its start, as the search gave it
+                    e.routine = true; e.text = "Compared only the start of your mail with its draft"
+                    var why = String(rest[r.upperBound...])
+                    if why.hasSuffix("; compared its start") { why = String(why.dropLast("; compared its start".count)) }
+                    if why.hasPrefix("(") && why.hasSuffix(")") { why = String(why.dropFirst().dropLast()) }
+                    if !why.isEmpty { e.detail.append("The Kit could not read the whole mail: " + why.prefix(200)) }
                 } else if rest.contains(": would learn (dry)") {
                     e.routine = true; e.text = "Would learn from your edit of its draft (test run)"
                 } else {
