@@ -855,7 +855,7 @@ Rules for one kind of work are not in front of every prompt: they are Claude Cod
 | `sttark-docs-pages` | it writes, changes, proposes or publishes a page on docs.sttark.com, and when a task points to an old Google Doc |
 | `sttark-drawings-and-cad` | it draws a diagram, plan or layout, changes or reviews a CAD model, works from photos or a map, writes a build guide for a first unit, runs a design round, or hands off an idea it drew |
 | `sttark-ui-review` | it runs or briefs a usability review or UI check of a Sttark web app, and before it says that UI work on such an app is done |
-| `sttark-lead-and-builder` | a large build runs in two sessions, a lead that the person talks to and a builder that does the repo work with agents, and before each step of either one |
+| `sttark-lead-and-builder` | it plans or starts work that needs more than one pull request or a wait on CI (then it stays the lead and starts a builder session for the repo work), and before each step as the lead or the builder |
 | `sttark-suppliers` | it writes to a supplier or drafts or translates a message for one, asks for a quote, a PI, CAD or manuals, reads a supplier chat, checks a supplier order before it is paid, or answers a supplier payment or bank question |
 
 - Each skill is a folder `Resources/skills/<name>/` in this repo: its `SKILL.md`, with a description that tells Claude when to load it, and for a long skill a `references/` folder with the longer texts and a `scripts/` folder, which `SKILL.md` names and says when to read or run. The Kit installs the whole folder. To change a skill for everyone, change it there and open a pull request.
