@@ -1,12 +1,14 @@
 #!/usr/bin/python3
 """Tests the skill trigger hook (Resources/hooks/skill-trigger-hook.py) on copies: a temporary Kit folder, log and home
-folder, and stubbed memory readings (STTARK_MEMORY_READING). Each trigger loads its skill as additionalContext, once per
-session and once per agent, again after a compact; calls that only look like a trigger load nothing; the memory guard
+folder, and stubbed memory readings (STTARK_MEMORY_READING). Each trigger denies its call once, with the skill as the
+reason, and lets the same call through next; skills too long for one deny go in as additionalContext; once per session
+and once per agent, again after a compact; a file edit loads repo work only inside a git work tree; calls that only look
+like a trigger load nothing; the memory guard
 denies an Agent start or a heavy Bash call near the memory limit (Mac and Linux readings), lets it through below the
 thresholds, with its switch off and with the working rules off, and never denies another call; and install-hooks.py
 adds and removes the hook entries with the working rules switch. No model calls.
 Run: /usr/bin/python3 tools/skill-trigger-test.py"""
-import importlib.util, json, os, re, subprocess, sys, tempfile, time
+import contextlib, importlib.util, io, json, os, re, subprocess, sys, tempfile, time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 HOOK = os.path.join(ROOT, 'Resources/hooks/skill-trigger-hook.py')
@@ -48,7 +50,16 @@ def bash(cmd, sid='sess-1', **extra):
 
 
 def loaded(out):
-    return re.findall(r'Sttark skill (sttark-[a-z-]+), loaded', out.get('additionalContext', ''))
+    return re.findall(r'Sttark skill (sttark-[a-z-]+), loaded',
+                      out.get('additionalContext', '') + out.get('permissionDecisionReason', ''))
+
+
+def denied_once(out):
+    """A deny that loads skills: the skill text first, then the line that says to send the call again."""
+    r = out.get('permissionDecisionReason', '')
+    return (out.get('permissionDecision') == 'deny' and r.startswith('Sttark skill ') and r.endswith(
+        'Sttark Claude Kit loaded this rule for this step. Read it, then send the same call again, changed if the rule '
+        'changes it.') and 'additionalContext' not in out)
 
 
 def reset():
@@ -62,10 +73,39 @@ def reset():
 h = load(HOOK, 'trigger')
 inst = load(INSTALL, 'install')
 
-# Each trigger loads its skill, as context for the model, with no permission decision.
+# Git work trees for the file edit triggers: a checkout (a .git folder) and a linked worktree (a .git file).
+REPO_DIR = os.path.join(tmp, 'src', 'press-app')
+os.makedirs(os.path.join(REPO_DIR, '.git'))
+os.makedirs(os.path.join(REPO_DIR, 'pages', 'jobs'))
+WT_DIR = os.path.join(tmp, 'src', 'press-app-wt')
+os.makedirs(WT_DIR)
+open(os.path.join(WT_DIR, '.git'), 'w').write('gitdir: %s/.git/worktrees/press-app-wt\n' % REPO_DIR)
+PLAIN = os.path.join(tmp, 'notes')
+os.makedirs(PLAIN)
+REPO_LEAD = ['sttark-repo-work', 'sttark-lead-and-builder']
+
+
+def edit(tool, path, **extra):
+    key = 'notebook_path' if tool == 'NotebookEdit' else 'file_path'
+    return dict({'tool_name': tool, 'tool_input': {key: path}}, **extra)
+
+
+# Each trigger denies its call once, with the skill as the reason; the same call sent again goes through.
 CASES = [
-    ('an Agent start', {'tool_name': 'Agent', 'tool_input': {'prompt': 'x'}}, ['sttark-agents']),
-    ('a Task start (the older name)', {'tool_name': 'Task', 'tool_input': {'prompt': 'x'}}, ['sttark-agents']),
+    ('an Agent start', {'tool_name': 'Agent', 'tool_input': {'prompt': 'x'}}, ['sttark-agents', 'sttark-lead-and-builder']),
+    ('a Task start (the older name)', {'tool_name': 'Task', 'tool_input': {'prompt': 'x'}},
+     ['sttark-agents', 'sttark-lead-and-builder']),
+    ('an Edit inside a git work tree', edit('Edit', os.path.join(REPO_DIR, 'pages', 'jobs', 'list.js')), REPO_LEAD),
+    ('a Write of a new file in a new folder of a git work tree',
+     edit('Write', os.path.join(REPO_DIR, 'pages', 'new', 'cut.js')), REPO_LEAD),
+    ('an Edit in a linked worktree (.git is a file)', edit('Edit', os.path.join(WT_DIR, 'README.md')), REPO_LEAD),
+    ('a NotebookEdit inside a git work tree', edit('NotebookEdit', os.path.join(REPO_DIR, 'ink.ipynb')), REPO_LEAD),
+    ('a relative path, read against the call\'s cwd', edit('Edit', 'pages/jobs/list.js', cwd=REPO_DIR), REPO_LEAD),
+    ('git worktree add', bash('git worktree add ../press-app-wt -b label-count'), REPO_LEAD),
+    ('git checkout -b', bash('cd /src/app && git checkout -b label-count'), REPO_LEAD),
+    ('git -C <dir> checkout -q -B', bash('git -C /src/app checkout -q -B label-count origin/main'), REPO_LEAD),
+    ('git switch -c', bash('git switch -c label-count'), REPO_LEAD),
+    ('git switch --create', bash('git switch --create label-count'), REPO_LEAD),
     ('git commit', bash('git commit -m "Fix the label count"'), ['sttark-repo-work']),
     ('git -C <dir> push', bash('git -C /src/app push origin main'), ['sttark-repo-work']),
     ('gh pr create', bash('gh pr create --title "Press job list"'), ['sttark-repo-work']),
@@ -86,13 +126,61 @@ CASES = [
 for what, data, want in CASES:
     reset()
     out = run(data)
-    check('%s loads %s' % (what, ', '.join(want)), loaded(out) == want and 'permissionDecision' not in out
-          and out.get('hookEventName') == 'PreToolUse', out)
+    again = run(data)
+    check('%s: denied once, loads %s; the same call again goes through' % (what, ', '.join(want)),
+          loaded(out) == want and denied_once(out) and out.get('hookEventName') == 'PreToolUse' and again == {},
+          (out.get('permissionDecision'), loaded(out), again))
 reset()
-both = run(bash('git push', ti={'run_in_background': True})).get('additionalContext', '')
-check('two skills in one answer stay under 8,000 characters (%d)' % len(both), 0 < len(both) < 8000)
+both = run(bash('git push', ti={'run_in_background': True})).get('permissionDecisionReason', '')
+check('two skills in one deny stay under 7,500 characters (%d)' % len(both), 0 < len(both) <= h.MAX_CONTEXT)
 check('the text is the skill without its front matter and the Kit\'s mark',
       'name: sttark-repo-work' not in both and 'sttark-claude-kit-skill' not in both and '# Repo work' in both)
+reset()
+most = run(bash('git checkout -b cut && git push', ti={'run_in_background': True}))
+check('the most skills one real call loads (repo work, lead and builder, heavy jobs) fit in one deny (%d)'
+      % len(most.get('permissionDecisionReason', '')),
+      denied_once(most) and loaded(most) == ['sttark-repo-work', 'sttark-lead-and-builder', 'sttark-heavy-jobs'], most)
+reset()
+first = run(edit('Edit', os.path.join(REPO_DIR, 'a.js')))
+later = [run(d) for d in (edit('Write', os.path.join(REPO_DIR, 'b.js')), bash('git checkout -b b'),
+                          bash('git commit -m "Cut list"'))]
+check('after the first trigger, later repo calls in the session go through', denied_once(first) and later == [{}, {}, {}],
+      later)
+reset()
+check('an Agent after an Edit in a repo loads only the agents skill (lead and builder is in already)',
+      loaded(run(edit('Edit', os.path.join(REPO_DIR, 'a.js')))) == REPO_LEAD
+      and loaded(run({'tool_name': 'Agent', 'tool_input': {}})) == ['sttark-agents'])
+
+# Skills too long for one deny: the call goes through and the skills go in as context, as many as fit.
+reset()
+
+
+def in_process(data, limit):
+    h.MAX_CONTEXT = limit
+    buf = io.StringIO()
+    try:
+        with contextlib.redirect_stdout(buf):
+            h.on_tool(dict({'hook_event_name': 'PreToolUse', 'session_id': 'sess-big'}, **data))
+    finally:
+        h.MAX_CONTEXT = 7500
+    out = buf.getvalue().strip()
+    return json.loads(out)['hookSpecificOutput'] if out else {}
+
+
+block = len('Sttark skill sttark-repo-work, loaded by Sttark Claude Kit for this step (follow it from now on in this '
+            'session):\n\n' + h.skill_text('sttark-repo-work'))
+os.environ['STTARK_MEMORY_READING'] = json.dumps(NORMAL)
+out = in_process(bash('git push'), block + 10)
+check('a skill that fits as context but not with the deny line: no deny, additionalContext',
+      'permissionDecision' not in out and loaded(out) == ['sttark-repo-work'], out)
+check('and it is marked as given', in_process(bash('git push'), block + 10) == {})
+reset()
+out = in_process(bash('git checkout -b cut'), block + 10)
+check('two skills over the limit: the one that fits goes in as context, the other is not marked',
+      'permissionDecision' not in out and loaded(out) == ['sttark-repo-work'], out)
+nxt = in_process(bash('git switch -c cut2'), 7500)
+check('so it loads at its next trigger, as a deny', denied_once(nxt) and loaded(nxt) == ['sttark-lead-and-builder'], nxt)
+del os.environ['STTARK_MEMORY_READING']
 
 # Calls that only look like a trigger load nothing.
 NOT = [
@@ -105,6 +193,15 @@ NOT = [
     ('python -m pytest', bash('python3 -m pytest tests')),
     ('a session message (not outside)', {'tool_name': 'mcp__ccd_session_mgmt__send_message', 'tool_input': {}}),
     ('a Read', {'tool_name': 'Read', 'tool_input': {'file_path': '/x'}}),
+    ('a Read inside a git work tree', {'tool_name': 'Read', 'tool_input': {'file_path': os.path.join(REPO_DIR, 'a.js')}}),
+    ('an Edit outside a git work tree', edit('Edit', os.path.join(PLAIN, 'list.md'))),
+    ('a Write outside a git work tree', edit('Write', os.path.join(PLAIN, 'new', 'list.md'))),
+    ('an Edit with no path', {'tool_name': 'Edit', 'tool_input': {}}),
+    ('git checkout of a branch', bash('git checkout main')),
+    ('git switch to a branch', bash('git switch main')),
+    ('git checkout -- a file', bash('git checkout -- pages/a.js')),
+    ('git worktree list', bash('git worktree list')),
+    ('a heredoc body with git checkout -b', bash("cat > steps.txt <<'EOF'\ngit checkout -b cut\nEOF\nwc -l steps.txt")),
 ]
 for what, data in NOT:
     reset()
@@ -128,6 +225,12 @@ check('after a compact the session gets the skill again, its agents too',
       and loaded(run(bash('git push', agent_id='agent-a1'))) == ['sttark-repo-work'])
 check('a compact of one session leaves the others', loaded(run(bash('git push', sid='sess-2'))) == [])
 check('no session id: nothing loaded, nothing recorded', loaded(run(bash('git push'), session_id='')) == [])
+reset()
+a1 = run(edit('Edit', os.path.join(REPO_DIR, 'a.js'), agent_id='agent-c3'))
+a2 = run(edit('Edit', os.path.join(REPO_DIR, 'a.js'), agent_id='agent-c3'))
+s1 = run(edit('Edit', os.path.join(REPO_DIR, 'a.js')))
+check('an agent\'s first Edit in a repo is denied once, then the same call goes through; the session\'s own record is '
+      'apart', denied_once(a1) and loaded(a1) == REPO_LEAD and a2 == {} and denied_once(s1), (a1, a2, s1))
 log = open(LOG).read()
 check('each load is logged with the tag "skills"', re.search(r'skills sess-1 loaded sttark-repo-work \(git push\)', log), log[-300:])
 
@@ -163,14 +266,20 @@ check('a heavy Bash call near the limit is denied', out.get('permissionDecision'
 out = run(bash('./sim &', agent_id='agent-b2'), reading=LOW)
 check('an agent\'s background job near the limit is denied', out.get('permissionDecision') == 'deny', out)
 out = run(bash('git push'), reading=CRIT)
-check('a call that is not heavy is never denied (git push loads its skill)', 'permissionDecision' not in out
-      and loaded(out) == ['sttark-repo-work'], out)
+check('the guard never stops a call that is not heavy (git push gets only its skill deny)', denied_once(out)
+      and loaded(out) == ['sttark-repo-work'] and 'memory limit' not in out['permissionDecisionReason'], out)
+out = run({'tool_name': 'Agent', 'tool_input': {}}, reading=CRIT)
+check('a guard deny wins over a skill deny: it checks first and gives no skill',
+      out.get('permissionDecision') == 'deny' and 'memory limit' in out.get('permissionDecisionReason', '')
+      and loaded(out) == [], out)
 check('a denied call records no skill, so the skill goes in at the next start that runs',
-      loaded(run({'tool_name': 'Agent', 'tool_input': {}})) == ['sttark-agents'])
+      loaded(run({'tool_name': 'Agent', 'tool_input': {}})) == ['sttark-agents', 'sttark-lead-and-builder'])
 check('each deny is logged with the tag "memory"',
       re.search(r'memory sess-1 stopped Agent: memory pressure critical', open(LOG).read()), open(LOG).read()[-300:])
 json.dump({'memory_guard': False}, open(os.path.join(tmp, 'state.json'), 'w'))
-check('with the Memory guard switch off, nothing is denied', 'permissionDecision' not in run(bash('make'), reading=CRIT))
+out = run(bash('make'), reading=CRIT)
+check('with the Memory guard switch off, the guard denies nothing (make gets only its skill deny)',
+      denied_once(out) and 'memory limit' not in out['permissionDecisionReason'], out)
 reset()
 open(os.path.join(tmp, 'working-rules.off'), 'w').close()
 check('with the working rules off, the hook does nothing (no skill, no deny)',
@@ -196,8 +305,9 @@ if sys.platform == 'darwin':
 check('install-hooks.py uses the hook\'s own matcher', inst.TRIGGER_MATCHER == h.TRIGGER_MATCHER)
 m = re.compile('^(%s)$' % h.TRIGGER_MATCHER)
 check('the matcher takes each trigger tool and no other tool',
-      all(m.match(t) for t in ('Bash', 'Agent', 'Task', 'mcp__abc__gchat_send_message', 'mcp__abc__create_draft'))
-      and not any(m.match(t) for t in ('Read', 'Edit', 'WebFetch', 'mcp__abc__gmail_search')))
+      all(m.match(t) for t in ('Bash', 'Agent', 'Task', 'Edit', 'Write', 'NotebookEdit', 'mcp__abc__gchat_send_message',
+                               'mcp__abc__create_draft'))
+      and not any(m.match(t) for t in ('Read', 'Grep', 'WebFetch', 'mcp__abc__gmail_search')))
 
 
 def install(*args):

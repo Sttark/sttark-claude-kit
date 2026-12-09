@@ -115,7 +115,8 @@ def is_working(cmd):
 
 
 TRIGGER = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'skill-trigger-hook.py')
-TRIGGER_MATCHER = ('Bash|Agent|Task|mcp__.*__(gmail_create_draft|create_draft|send_message|reply|forward'
+TRIGGER_MATCHER = ('Bash|Agent|Task|Edit|Write|NotebookEdit'
+                   '|mcp__.*__(gmail_create_draft|create_draft|send_message|reply|forward'
                    '|gchat_send_message|asana_add_comment)')  # skill-trigger-hook.py's TRIGGER_MATCHER
 
 
@@ -195,8 +196,8 @@ def set_skills(on):
 def set_working(hooks, on):
     """The rules in front of every prompt, right after the person's own instructions when the profile hook
     is on, and the STE check when a reply ends. And the skill trigger hook (skill-trigger-hook.py): before an Agent
-    start, some Bash calls and the tools that send or draft a message, it loads the Sttark skill for that work and
-    runs the memory guard; after a compact (SessionStart, matcher compact) it clears the session's record."""
+    start, a file edit in a git work tree, some Bash calls and the tools that send or draft a message, it loads the
+    Sttark skill for that work (a deny the first time, with the skill as the reason) and runs the memory guard; after a compact (SessionStart, matcher compact) it clears the session's record."""
     for event in ('UserPromptSubmit', 'Stop', 'PreToolUse', 'SessionStart'):
         groups = hooks.get(event, [])
         for g in groups:

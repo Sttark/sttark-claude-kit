@@ -91,6 +91,16 @@ check('several tasks get an agent each only when they are larger than a small ch
 check('the rules keep when to use an agent and point to the skills for agents, repo work and waits',
       'parts that can run at the same time and for long reads' in w.RULES
       and all('Load ' + n in w.RULES or n + ' before' in w.RULES for n in ('sttark-agents', 'sttark-repo-work', 'sttark-waits')))
+GO_RULE = next((r for r in rules if r.startswith('- Do not ask for a go')), '')
+check('the go rule says a deploy of your own checked repo work is not publishing, so a session merges and deploys it',
+      'A deploy of your own repo work after its checks pass is not publishing: merge, deploy and check it live. Ask first '
+      'only for a migration or downtime.' in GO_RULE, GO_RULE)
+check('the rules say to pull and read the docs before repo work, and to read a task or plan and its history before a '
+      'comment', '- Before repo work, pull and read the project docs. Before you comment on a task or a plan, read it, '
+      'all its comments and the related work.' in rules)
+check('the pointer line says to load sttark-lead-and-builder before work that needs a pull request',
+      any(r.startswith('- Load sttark-agents') and 'sttark-lead-and-builder before work that needs a pull request' in r
+          for r in rules))
 check('the waits skill says when and points at claude-wait --help for the forms and the deadline, which are not in it '
       'or in the rules',
       all(s in WAITS_SKILL for s in ('claude-wait --help', 'channel that the answer comes on', 'safety net', 'handoff line'))
