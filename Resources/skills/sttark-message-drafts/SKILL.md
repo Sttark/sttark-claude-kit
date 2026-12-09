@@ -57,7 +57,7 @@ This: "Hi Lisa, your order 512 will be two days late. Our laminator was down thi
 ## The person's own voice
 
 - Before a draft in the voice of the person you work for, read `~/.claude/skills/my-voice/SKILL.md` when it exists. It is about that one person, and where it differs from the Sttark voice, it wins. The rules in "What a draft says" still decide what a draft says.
-- When the person changes a draft in the chat in a way that is about how it sounds, not what it says (a word they cut, a softer ask, a shorter opening), add one line to the "Learned from edits" part at the end of their `my-voice` file, with the date: what they changed and what to do in later drafts. Add no line for a change of fact. When there is no `my-voice` file, make it first, with the text below. Tell the person in one line what you added.
+- When the person changes a draft in the chat in a way that is about how it sounds, not what it says (a word they cut, a softer ask, a shorter opening), add one line to the "Learned from edits" part at the end of their `my-voice` file, with the date: what they changed and what to do in later drafts. Add no line for a change of fact, and learn nothing from what they left as it was: people often send a draft that they do not like. When there is no `my-voice` file, make it first, with the text below. Tell the person in one line what you added.
 - When the person changes your draft where they send it (a Gmail draft, or a draft they paste into Chat or Asana), the Kit compares what they sent with your draft and adds the line itself. Do not add a line for those edits.
 
 ```

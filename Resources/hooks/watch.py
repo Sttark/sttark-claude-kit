@@ -140,7 +140,8 @@ in how the message sounds, not in what it says: the greeting, the opening, the c
 is, how formal it is, word choice, sentence length.
 
 Answer NONE when the only changes are facts (names, numbers, dates, prices, points added or taken out), spelling, \
-format or a signature, or when one of the lines already learned covers the change.
+format or a signature, or when one of the lines already learned covers the change. Words the person left as they \
+were are not approval: people often send a draft they do not like, so learn only from what they changed.
 Else answer with exactly one line of plain text, under 25 words, with no markup: what the person changed and what \
 to do in later drafts. Example: Cut the thanks at the start and opened with the ask; open with the ask."""
 VOICE_HEAD = '## Learned from edits'
