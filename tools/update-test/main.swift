@@ -13,7 +13,9 @@ func note(_ s: String) {
     else { try? line.write(to: logFile, atomically: true, encoding: .utf8) }
 }
 enum Login { static func signIn() {} }
-enum Waiting { static func open(_ url: String) {} }
+enum Waiting { static func open(_ url: String, id: String = "") {} }
+enum Reach { static var alertsOn: Bool { true } }
+enum Server { static func setUp() {} }
 
 let app = NSApplication.shared
 app.setActivationPolicy(.prohibited)

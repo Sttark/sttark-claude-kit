@@ -2226,7 +2226,7 @@ struct SettingsPage: View {
             toggle("Sttark working rules", "Rules in front of every prompt; a Simplified Technical English check on every reply.",
                    f.workingRules, help: "Also puts the Sttark skills in ~/.claude/skills: rules for purchases, message drafts, docs.sttark.com pages, drawings and CAD, UI reviews and supplier work, which Claude loads when that work starts. Off takes them out.") { c?.toggleWorkingRules() }
             Hairline()
-            toggle("Orchestrator", "Adds the orchestrator skills and agents to Claude Code, so sessions plan, ask, hand work to agents and check it. Test branch only.",
+            toggle("Orchestrator", "Off until you turn it on. Adds the orchestrator skills and agents to Claude Code, so sessions plan, ask, hand work to agents and check it.",
                    f.orchestrator) { c?.toggleOrchestrator() }
             if f.orchestrator {
                 Hairline()
@@ -2277,7 +2277,7 @@ struct SettingsPage: View {
             SettingRow(title: "Sttark Claude Kit \(f.version)", desc: updateWords) {
                 if f.installing { EmptyView() }
                 else if let v = f.available { Button("Update to \(v)") { c?.update() } }
-                else if Updater.enabled { Button("Check for updates") { c?.checkUpdates(); model.changed() } }
+                else { Button("Check for updates") { c?.checkUpdates(); model.changed() } }
             }
             Hairline()
             SettingRow(title: "Claude Code login", desc: loginWords, warn: !f.signedIn || (f.loginEnds.map { $0.timeIntervalSinceNow < 3 * 86400 } ?? false)) {
@@ -2289,7 +2289,6 @@ struct SettingsPage: View {
     }
 
     var updateWords: String {
-        if !Updater.enabled { return "Orchestrator branch: updates off." }
         if f.installing { return "Updating…" }
         if let v = f.available { return "Version \(v) is ready." }
         return "Up to date." + (f.lastCheck.map { " Checked \(Limit.clock($0))." } ?? "")

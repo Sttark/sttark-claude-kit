@@ -9,9 +9,8 @@ import UserNotifications
 final class Updater: NSObject, UNUserNotificationCenterDelegate {
     static let repo = "Sttark/sttark-claude-kit"
     static let asset = "SttarkClaudeKit.zip"
-    /// Off on the `orchestrator` branch, so the official release does not replace this test build.
-    /// Turn it back on before the branch goes to `main`.
-    static let enabled = false
+    /// On: the Kit updates itself from the official release, as it always has on `main`.
+    static let enabled = true
     /// Where the latest release is read; tools/update-test.sh points it at a fake release.
     static var feed = URL(string: "https://api.github.com/repos/\(repo)/releases/latest")!
     static var firstCheck: TimeInterval = 20

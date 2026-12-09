@@ -249,6 +249,68 @@ check('STE hook: --remove leaves the person\'s own hook', own_post_kept())
 check('STE hook: --status says ste_note is off after --remove', json.loads(install('--status')).get('ste_note') is False)
 check('STE hook: no empty hook groups left', all(g.get('hooks') for gs in raw()['hooks'].values() for g in gs))
 
+# The Orchestrator switch is off until the person turns it on, and an update keeps the person's own value.
+# A Mac that never had the switch has no "orchestrator" key in state.json (or no state.json at all); the install that
+# every launch and update runs must not turn it on, and must put in none of the orchestrator's hooks or agents.
+STATE = os.path.join(ikit, 'state.json')
+ORCH_HOOKS = ('inline', 'subrules', 'uicheck', 'parallel', 'daylog', 'prod')
+AGENTS_DIR = os.path.join(home, '.claude', 'agents')
+for kind in ('agents', 'skills'):   # the app copies these beside hooks/ at launch
+    shutil.copytree(os.path.join(REPO, 'Resources', kind), os.path.join(ikit, kind), dirs_exist_ok=True)
+
+
+def status():
+    return json.loads(install('--status'))
+
+
+def orch_hooks_on():
+    st = status()
+    return [k for k in ORCH_HOOKS if st.get(k)]
+
+
+def state_value():
+    try:
+        return json.load(open(STATE)).get('orchestrator')
+    except (OSError, ValueError):
+        return 'unreadable'
+
+
+def agents_made():
+    return sorted(os.listdir(AGENTS_DIR)) if os.path.isdir(AGENTS_DIR) else []
+
+
+install('--remove')
+for label, content in (('no state.json', None), ('a state.json with no orchestrator key', {'checkins': True})):
+    try:
+        os.remove(STATE)
+    except OSError:
+        pass
+    if content is not None:
+        json.dump(content, open(STATE, 'w'))
+    install()
+    check('default off (%s): --status says orchestrator is off' % label, status().get('orchestrator') is False, status())
+    check('default off (%s): none of the orchestrator hooks is installed' % label, orch_hooks_on() == [], orch_hooks_on())
+    check('default off (%s): the install does not write the switch on' % label, state_value() is not True, state_value())
+    check('default off (%s): no orchestrator agent in ~/.claude/agents' % label, agents_made() == [], agents_made())
+    check('default off (%s): a second install is unchanged' % label, install() == 'unchanged')
+
+# The person turns it on: an update (a plain install), a reinstall (--remove, then a plain install) and a Kit that
+# starts again all keep that value, and the orchestrator's hooks come back with it.
+install('--orchestrator', 'on')
+check('stored on: the switch is true in state.json', state_value() is True)
+json.dump(dict(json.load(open(STATE)), checkins=True), open(STATE, 'w'))   # the app writes other keys into the same file
+install()
+check('stored on: stays on after an update (a plain install)', state_value() is True and status().get('orchestrator') is True, state_value())
+check('stored on: its hooks and agents are installed after the update', orch_hooks_on() == list(ORCH_HOOKS) and agents_made() != [], (orch_hooks_on(), agents_made()))
+install('--remove')
+check('stored on: --remove takes the hooks out but keeps the switch value', state_value() is True and orch_hooks_on() == [], (state_value(), orch_hooks_on()))
+install()
+check('stored on: stays on after a reinstall, and the hooks come back',
+      state_value() is True and status().get('orchestrator') is True and orch_hooks_on() == list(ORCH_HOOKS), (state_value(), orch_hooks_on()))
+install('--orchestrator', 'off')
+install()
+check('stored off: stays off after an update', state_value() is False and orch_hooks_on() == [], (state_value(), orch_hooks_on()))
+
 shutil.rmtree(tmp, ignore_errors=True)
 print(f'\n{len(passed)} passed, {len(failed)} failed')
 sys.exit(1 if failed else 0)

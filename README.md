@@ -87,8 +87,6 @@ After an update that brings something you'd notice, the Kit shows it once in a s
 
 You see a notice only when an update fails to install. Click it, or choose **Update to …** at the top of the menu, to try again; the app also tries again by itself after 6 hours. **Check for updates** in Settings checks right away and installs a new version at once.
 
-A build of the `orchestrator` branch does not update itself, so a release does not replace it. The menu says **Orchestrator branch: updates off**, and so does the window's Settings.
-
 ### What's new
 
 When an update brings a change you'd notice, a short note explains it. Nothing opens by itself.
@@ -914,6 +912,8 @@ Rules for one kind of work are not in front of every prompt: they are Claude Cod
 
 ## Orchestrator mode: what it adds and why
 
+**The switch is off until you turn it on.** A Mac that never had the switch has it off: no `orchestrator` key in `state.json` means off (`Orchestrator.on` in `Sources/Switches.swift`, `orchestrator_on()` in `install-hooks.py` and the hooks, which read `"orchestrator": true`). Nothing in the app, in an update or in `install-hooks.py` turns it on. An update keeps the value you set: the key stays in `state.json` and each launch installs to match it. The Production guard switch shows only while Orchestrator is on.
+
 One main agent takes any task. It asks questions where the task is unclear, gives the work to agents and checks what they did. Orchestrator mode adds these parts:
 
 - The **Orchestrator** switch adds skills and named agents. The Kit installs these agents:
@@ -952,7 +952,7 @@ Three other changes from main need no switch. They work with Orchestrator off:
 
 The points below say how it is set up and how each part works.
 
-- Turn it on in the window's Settings. The app copies the orchestrator skills to `~/.claude/skills/` and its agents to `~/.claude/agents/`, so every Claude Code session has them. Turn it off and the app takes out the copies it made.
+- It is off until you turn it on in the window's Settings. The app copies the orchestrator skills to `~/.claude/skills/` and its agents to `~/.claude/agents/`, so every Claude Code session has them. Turn it off and the app takes out the copies it made.
 - A skill or agent of the same name that you put there yourself is left alone, and the log says so, once. It says so again only when the list of skipped names changes.
 - The org skills (`mt-*`, `bom-folder-check`) come from the Claude app as `anthropic-skills:<name>`. Specialty routing to them works only in Code tab sessions, not in a `claude` session started in Terminal.
 - **Specialty routing.** The orchestrator has a Route step between Decompose and Delegate. For each unit it matches the skill descriptions in its session and picks, in order: a named specialist agent, the general `specialist` agent with the skill name in the brief, or a core agent. Org skills work only in Code tab sessions. In Terminal they are skipped.

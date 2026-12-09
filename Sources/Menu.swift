@@ -274,7 +274,6 @@ final class Controller: NSObject, NSMenuDelegate {
         menu.addItem(news)
         menu.addItem(.separator())
         menu.addItem(caption("Sttark Claude Kit \(f.version)" + (f.installing ? " · updating…" : "")))
-        if !Updater.enabled { menu.addItem(caption("Orchestrator branch: updates off")) }
         menu.addItem(action("Quit", #selector(quit), key: "q"))
     }
 
