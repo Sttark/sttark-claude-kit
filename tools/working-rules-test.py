@@ -197,15 +197,21 @@ check('Orchestrator on: the rule writes a command in single quotes, --steps \'$ 
 check('Orchestrator on: the rule says the link of claude-open link is the full path of OPEN.md and is not changed',
       len(open_rule) == 1 and 'full path of OPEN.md' in open_rule[0] and 'Do not change the line' in open_rule[0], open_rule)
 open_flat = ' '.join(open_rule[0].split()) if open_rule else ''
-CARD_SENTENCE = ('When the SendUserFile tool is in your session (Claude Code has it only while the Claude app is connected by Remote '
-                 'Control), send OPEN.md with it at the end of the turn, in every reply, and print no link line: the card is the pointer to OPEN.md.')
-LINK_SENTENCE = ('When SendUserFile is not in your session, end each message with the line that claude-open link prints, and never send '
-                 'OPEN.md as a file card.')
+CARD_SENTENCE = ('If your session has the SendUserFile tool, send OPEN.md with it at the end of every turn. Print no link line then: '
+                 'the card is the pointer to OPEN.md.')
+LINK_SENTENCE = ('If your session has no SendUserFile tool, end each message with the line that claude-open link prints. '
+                 'Never send OPEN.md as a file card then.')
 ONE_WAY = 'Give OPEN.md in one way, never both.'
 check('Orchestrator on: the rule gives one choice: a session with SendUserFile sends OPEN.md as a file card at the end of the turn and prints no link line',
       len(open_rule) == 1 and ONE_WAY in open_flat and CARD_SENTENCE in open_flat, open_flat)
 check('Orchestrator on: a session without SendUserFile ends with the link line and never sends a card',
       len(open_rule) == 1 and LINK_SENTENCE in open_flat, open_flat)
+# ASD-STE100: at most 20 words a sentence, in the sentences of this choice (the rule, the skill, the Stop reasons and the hint are tested the same way)
+def too_long(text):
+    return [x for x in re.split(r'(?<=[.])\s+', text) if len(x.split()) > 20]
+CHOICE = open_flat[open_flat.index(ONE_WAY):open_flat.index('Do not change the line')] if ONE_WAY in open_flat else ''
+check('Orchestrator on: each sentence of the one choice is at most 20 words, and none is passive ("is connected")',
+      CHOICE and not too_long(CHOICE) and 'is connected' not in CHOICE and 'is in your session' not in CHOICE, too_long(CHOICE))
 check('Orchestrator on: the rule has no web link and no "only in a turn that changes OPEN.md", and no card AND link sentence',
       'web link' not in open_flat and 'only in a turn' not in open_flat and 'In other turns' not in open_flat
       and 'still end the message with the link line' not in open_flat and 'Never send OPEN.md as a file card:' not in open_flat, open_flat)
@@ -266,6 +272,9 @@ check('orchestrate skill: the main session never uses cd in Bash', CD_RULE in fl
 check('orchestrate skill: a command is written in single quotes, --steps \'$ <command>\'',
       "--steps '$ <command>'" in flat and 'in single quotes' in flat and '"$ <command>"' not in flat and '--steps "$' not in flat)
 check('orchestrate skill: the link line is the full path of OPEN.md and is not changed', 'full path of OPEN.md' in flat and 'Do not change the line' in flat)
+SKILL_CHOICE = flat[flat.index(ONE_WAY):flat.index('Do not change the line')] if ONE_WAY in flat else ''
+check('orchestrate skill: each sentence of the one choice is at most 20 words, and none is passive', SKILL_CHOICE and not too_long(SKILL_CHOICE)
+      and 'is connected' not in SKILL_CHOICE, too_long(SKILL_CHOICE))
 check('orchestrate skill: the same one choice (a card with SendUserFile and no link line, else the link line and no card); no web link',
       ONE_WAY in flat and CARD_SENTENCE in flat and LINK_SENTENCE in flat and 'web link' not in flat and 'only in a turn that changes' not in flat
       and 'still end the message with the link line' not in flat)

@@ -95,7 +95,7 @@ Hooks (functions daylog.py calls with the hook input; each logs its own error an
                  closed, with the way to undo it: claude-open reopen <ID>.
   hook_stop      Stop (main agent, never when stop_hook_active): the reason to block once when the last reply asks a
                  question and names no open Q ID, or when data exists and the reply does not end with a link to
-                 OPEN.md and this turn sent no SendUserFile of an OPEN.md in its place (card_sent), or when this session has open W items whose status did not change in this turn (the
+                 OPEN.md and this turn sent no SendUserFile of this repo's OPEN.md in its place, or it has both (card_sent), or when this session has open W items whose status did not change in this turn (the
                  change time is `changed`, the session `cc`, the Claude Code id of the session that made or last
                  edited it; an older item counts from `added` and `session`) and no agent or background command
                  of the session runs (checkin-timer.py running(); an agent that went quiet for 15 minutes counts as
@@ -164,10 +164,11 @@ CLOSED_ANSWER_MAX = 160    # characters of an answer in the Closed list of OPEN.
 TRACKED_WAIT = 2           # seconds git may take to say whether it tracks an OPEN.md (tracked()); no answer means not tracked
 GIT_WAIT = 5               # seconds git may take to say which repo a folder is in (only when no .git is found above it)
 CUT_TEXT, CUT_WHY, CUT_REC = 300, 400, 200   # characters of an item in the restore at session start
-CARD_OR_LINK = ('the line from claude-open link, or, when SendUserFile is in this session, send OPEN.md with SendUserFile and '
-                'print no link line. Never both.')
-ASK_REASON = 'Put each question in OPEN.md with claude-open ask (question, --why, --rec), then end the message with ' + CARD_OR_LINK
-LINK_REASON = 'End the message with ' + CARD_OR_LINK + ' The line is the link to OPEN.md.'
+CARD_OR_LINK = ('End the message with the line from claude-open link. If this session has SendUserFile, send OPEN.md with it '
+                'instead and print no link line. Never give both.')
+ASK_REASON = 'Put each question in OPEN.md with claude-open ask (question, --why, --rec). Then ' + CARD_OR_LINK[0].lower() + CARD_OR_LINK[1:]
+LINK_REASON = CARD_OR_LINK
+BOTH_REASON = 'Give OPEN.md one way only: the card or the link, never both.'
 UNDO = 'If this was not an answer, run claude-open reopen %s.'
 # An answer in a prompt: a line that starts (after a list number or a bullet) with the ID of a Q or A item, then `:`, `)`,
 # `.` (not before a digit: Q1.5) or ` -`, then the answer, the rest of the line. A later ID in the line is part of it.
@@ -1109,8 +1110,9 @@ def cmd_link(a):
     # (SendUserFile) puts it there. Claude Code has that tool only while a Remote Control client is connected, and the session
     # knows whether it has it, so the Kit does not look at the kind of session: with the tool the card is the pointer to OPEN.md
     # (no link line), without it the link line is (no card). The same hint in every session.
-    print('claude-open: if SendUserFile is in this session, send OPEN.md with it at the end of the turn and print no link line '
-          '(the file: %s). If it is not, end the message with the link line and send no card.' % os.path.join(named, MD), file=sys.stderr)
+    print('claude-open: if this session has SendUserFile, send OPEN.md with it at the end of the turn. Print no link line then. '
+          'The file: %s. Without SendUserFile, end the message with the link line and send no card.' % os.path.join(named, MD),
+          file=sys.stderr)
 
 
 class Parser(argparse.ArgumentParser):
@@ -1238,7 +1240,8 @@ def typed_entry(e, daylog):
     Claude Code or the Kit writes as a user message (a Kit check-in, a Stop hook's feedback, the summary after a
     compaction, a caveat for a local command, an interrupt)."""
     msg = e.get('message') if isinstance(e, dict) else None
-    if not isinstance(msg, dict) or e.get('isSidechain') or e.get('isMeta') or e.get('isCompactSummary') or msg.get('role') != 'user':
+    if not isinstance(msg, dict) or e.get('isSidechain') or e.get('isMeta') or e.get('isCompactSummary') or msg.get('role') != 'user' \
+            or e.get('type') == 'api-request-blob':   # a copy of a request to the API (it can start with a hook's system-reminder), no prompt
         return False
     text = daylog.user_text(msg)
     return text is not None and not text.lstrip().startswith(MACHINE_STARTS)
@@ -1417,9 +1420,9 @@ def stale_note(i):
     return ' (no change for %d day%s)' % (n, '' if n == 1 else 's') if age > STALE_SECONDS and n >= 1 else ''
 
 
-def card_sent(tp):
-    """True when this turn holds a SendUserFile of an OPEN.md: a session that has that tool (Remote Control connected) gives
-    OPEN.md as a file card, in place of the link line. This turn is what follows the last message the person typed
+def card_sent(tp, files_, cwd):
+    """True when this turn holds a SendUserFile of this repo's OPEN.md (`files_`: its real paths, the ones claude-open link names): a
+    session that has that tool (Remote Control connected) gives OPEN.md as a file card, in place of the link line. This turn is what follows the last message the person typed
     (typed_entry()). Read from the end of the file, in growing pieces. False when it cannot be read: the link is then asked for."""
     try:
         daylog = load_module('daylog')
@@ -1446,8 +1449,8 @@ def card_sent(tp):
                     msg = e.get('message') if isinstance(e, dict) else None
                     blocks = msg.get('content') if isinstance(msg, dict) else None
                     for b in blocks if isinstance(blocks, list) else []:
-                        files = (b.get('input') or {}).get('files') if isinstance(b, dict) and b.get('name') == 'SendUserFile' else None
-                        if any(isinstance(x, str) and os.path.basename(x.strip()) == MD for x in (files if isinstance(files, list) else [])):
+                        fs = (b.get('input') or {}).get('files') if isinstance(b, dict) and b.get('name') == 'SendUserFile' else None
+                        if any(isinstance(x, str) and x.strip() and full_path(x.strip(), cwd) in files_ for x in (fs if isinstance(fs, list) else [])):
                             return True
             if chunk >= size:
                 return False
@@ -1458,8 +1461,9 @@ def card_sent(tp):
 
 def hook_stop(data, reply, question):
     """The reason to block this Stop once ('' for none): `question` (the question text of the reply, '' for none) has no
-    ID of an open Q item in the reply, or the repo has open items data and the reply does not end with the OPEN.md link
-    and this turn sent no OPEN.md file card (SendUserFile) in its place, or this session has open work that did not change in this turn and no agent or background command at work
+    ID of an open Q item in the reply, or the repo has open items data and the reply gives OPEN.md in no way (it does not
+    end with the OPEN.md link and this turn sent no SendUserFile of this repo's OPEN.md) or in both ways (the link and the
+    card), or this session has open work that did not change in this turn and no agent or background command at work
     (stale_work). The reasons come in one block, and stop_hook_active ends it: one block for each turn."""
     try:
         if data.get('stop_hook_active') or data.get('agent_id') or not isinstance(reply, str) or not reply.strip():
@@ -1474,9 +1478,15 @@ def hook_stop(data, reply, question):
                 reason = ASK_REASON
         if not reason and exists:
             last = next((l for l in reversed(reply.splitlines()) if l.strip()), '')
-            if not LINK_END_RE.search(last) and not (isinstance(data.get('transcript_path'), str) and card_sent(data['transcript_path'])):
-                reason = LINK_REASON   # the link line, or a card of OPEN.md in this turn: either one is the pointer, never both asked for
-        why = ['a question with no open Q ID' if reason == ASK_REASON else 'no OPEN.md link at the end and no card'] if reason else []
+            tp = data.get('transcript_path')
+            card = isinstance(tp, str) and bool(tp) and card_sent(
+                tp, {os.path.realpath(os.path.join(t, MD)) for t in (main_top(where), where.top)}, data.get('cwd'))
+            if LINK_END_RE.search(last):
+                if card:
+                    reason = BOTH_REASON   # one pointer to OPEN.md, not two
+            elif not card:
+                reason = LINK_REASON   # the link line, or a card of OPEN.md in this turn: either one is the pointer
+        why = ['a question with no open Q ID' if reason == ASK_REASON else ('a card and the link line' if reason == BOTH_REASON else 'no OPEN.md link at the end and no card')] if reason else []
         try:   # first of the stale parts: the agent is stopped, then the work is judged
             agents_text, agent_ids = stale_agent_text(data)
         except Exception as e:

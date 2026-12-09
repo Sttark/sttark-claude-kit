@@ -19,6 +19,7 @@
 //   whats-new/production-guard-switch.png a still: the Production guard switch on (summary, then approve push-main) and off
 //   whats-new/open-items-file.png     a still: the link at the end of a message, the OPEN.md it opens, the answer in the chat
 //   whats-new/file-cards-and-links.png a still: a file in the session's folders as a link, any other file as a file card
+//   whats-new/open-items-card-on-phone.png a still: the Mac only ends with the link; with the phone connected, OPEN.md is a file card
 //   whats-new/open-items-steps.png    a still: an action for the person in OPEN.md: why it is needed, the command, the step
 //   whats-new/show-files-from-other-folders.png a still: a file an agent wrote in its own worktree, claude-show, the link that opens
 //   whats-new/open-items-made-for-you.png a still: the Made for you part of OPEN.md: three entries, each a link, one line and a date
@@ -794,6 +795,32 @@ func fileCardsPicture() -> NSBitmapImageRep {
     }
 }
 
+/// A still: how a session gives OPEN.md. With only the Mac, the message ends with the link line. With the phone connected
+/// (Remote Control), the session sends OPEN.md as a file card and prints no link line. Made-up plant work.
+func openItemsCardPicture() -> NSBitmapImageRep {
+    let cx: CGFloat = 16, cw = W - 32
+    return frame(236) {
+        // 1. the Mac only: the link line
+        text("Only the Mac: the message ends with a link", cx, 12, size: 12, color: C.steel)
+        let m = NSRect(x: cx, y: 32, width: cw, height: 44)
+        card(m, radius: 8)
+        let link = "Open items: 1 question, 1 for you"
+        text(link, m.minX + 14, m.minY + 13, size: 13.5, bold: true, color: C.infoText)
+        C.infoText.setFill()
+        NSRect(x: m.minX + 14, y: m.minY + 13 + 18, width: width(link, size: 13.5, bold: true), height: 1).fill()
+        // 2. the phone connected: a file card, and no link
+        text("Phone connected: a file card, and no link", cx, 100, size: 12, color: C.steel)
+        let f = NSRect(x: cx, y: 120, width: cw, height: 64)
+        card(f, radius: 8)
+        let icon = NSRect(x: f.minX + 14, y: f.minY + 10, width: 34, height: 44)
+        card(icon, fill: C.paper, border: C.infoBorder, radius: 4)
+        text("MD", icon.minX + 8, icon.minY + 15, size: 11, bold: true, color: C.infoText)
+        text("OPEN.md", icon.maxX + 14, f.minY + 12, size: 13.5, bold: true)
+        text("Open items: 1 question, 1 for you", icon.maxX + 14, f.minY + 34, size: 12.5, color: C.steel)
+        text("It opens on your phone", cx, 194, size: 12, color: C.steel)
+    }
+}
+
 /// A still: one action for the person in OPEN.md, as open-items.py writes it: the title, under it the why in one short
 /// sentence, the command in its own box, and a step that is not a command in a numbered list. Made-up plant work.
 func openItemsStepsPicture() -> NSBitmapImageRep {
@@ -978,6 +1005,7 @@ for dark in [false, true] {
     if wanted("file-cards-and-links") { png(fileCardsPicture(), to: "whats-new/file-cards-and-links" + (dark ? "-dark.png" : ".png")) }
     if wanted("show-files-from-other-folders") { png(showFilesPicture(), to: "whats-new/show-files-from-other-folders" + (dark ? "-dark.png" : ".png")) }
     if wanted("open-items-made-for-you") { png(madeForYouPicture(), to: "whats-new/open-items-made-for-you" + (dark ? "-dark.png" : ".png")) }
+    if wanted("open-items-card-on-phone") { png(openItemsCardPicture(), to: "whats-new/open-items-card-on-phone" + (dark ? "-dark.png" : ".png")) }
     if wanted("open-items-steps") { png(openItemsStepsPicture(), to: "whats-new/open-items-steps" + (dark ? "-dark.png" : ".png")) }
     if wanted("stale-agents-stop") { png(staleAgentsPicture(), to: "whats-new/stale-agents-stop" + (dark ? "-dark.png" : ".png")) }
     if wanted("open-items-stale-work") { png(staleWorkPicture(), to: "whats-new/open-items-stale-work" + (dark ? "-dark.png" : ".png")) }

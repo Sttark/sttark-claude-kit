@@ -68,7 +68,7 @@ check('build gives a note with no Needs line an empty list', json.load(open(os.p
 
 # The notes in this repo: the ones about the Orchestrator's parts say so, the others have no Needs line.
 wn.NOTES = os.path.join(REPO, 'whats-new')
-ORCHESTRATOR_ONLY = ('open-items-file', 'open-items-made-for-you', 'open-items-stale-work', 'open-items-steps',
+ORCHESTRATOR_ONLY = ('open-items-card-on-phone', 'open-items-file', 'open-items-made-for-you', 'open-items-stale-work', 'open-items-steps',
                      'production-guard-switch', 'stale-agents-stop')
 got = {os.path.basename(f)[:-3]: wn.parse(f)['needs'] for f in wn.note_files()}
 check('each note about an Orchestrator part has Needs: orchestrator',

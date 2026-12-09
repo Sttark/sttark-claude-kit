@@ -679,8 +679,8 @@ check('...and from the main folder the main file', oi('link', cwd=WTM)[1] == '[O
 # client is connected) gives OPEN.md as a card and prints no link line, and one without it prints the line and sends no card: stderr
 # holds one hint that says so, the same in every session. A stand-in for each kind of session gets the same stdout and the same hint.
 def hint(top):
-    return ('claude-open: if SendUserFile is in this session, send OPEN.md with it at the end of the turn and print no link line (the file: %s). '
-            'If it is not, end the message with the link line and send no card.' % os.path.join(os.path.realpath(top), 'OPEN.md'))
+    return ('claude-open: if this session has SendUserFile, send OPEN.md with it at the end of the turn. Print no link line then. '
+            'The file: %s. Without SendUserFile, end the message with the link line and send no card.' % os.path.join(os.path.realpath(top), 'OPEN.md'))
 
 
 STANDINS = []
@@ -893,10 +893,17 @@ STOPR = repo('stopper')
 ask('Should the filter round down?', cwd=STOPR)
 ask('Is the old form still used?', cwd=STOPR)
 oi('close', 'Q2', cwd=STOPR)
-CARD_OR_LINK = ('the line from claude-open link, or, when SendUserFile is in this session, send OPEN.md with SendUserFile and print no link line. '
-                'Never both.')
-ASK_REASON = 'Put each question in OPEN.md with claude-open ask (question, --why, --rec), then end the message with ' + CARD_OR_LINK
-LINK_REASON = 'End the message with ' + CARD_OR_LINK + ' The line is the link to OPEN.md.'
+STOPW = repo('stopwt', commit=True)   # a repo with a worktree: the card of the main OPEN.md or of the copy in the worktree counts
+STOPX = os.path.join(STOPW, '.claude', 'worktrees', 'agent-s')
+git('worktree', 'add', '-q', '-b', 'agent-s', STOPX, cwd=STOPW)
+ask('Should the filter round down?', cwd=STOPX)
+oi('link', cwd=STOPX)
+CARD_OR_LINK = ('End the message with the line from claude-open link. If this session has SendUserFile, send OPEN.md with it instead '
+                'and print no link line. Never give both.')
+ASK_REASON = 'Put each question in OPEN.md with claude-open ask (question, --why, --rec). Then end the message with the line from claude-open link. ' \
+             'If this session has SendUserFile, send OPEN.md with it instead and print no link line. Never give both.'
+LINK_REASON = CARD_OR_LINK
+BOTH_REASON = 'Give OPEN.md one way only: the card or the link, never both.'
 LINK = '[Open items: 1 question](OPEN.md)'
 out = stop('I built the filter.\nShould the filter round down?\n\n' + LINK, cwd=STOPR)
 check('a reply that asks a question and has no open Q ID is blocked, with the reason', out == {'decision': 'block', 'reason': ASK_REASON}, out)
@@ -918,7 +925,7 @@ for reply, why_ in (('Built the filter.\n\n' + LINK, 'the link at the end'), ('B
     check('not blocked: %s' % why_, stop(reply, cwd=STOPR) is None)
 # A session with SendUserFile (Remote Control connected) gives OPEN.md as a file card, in place of the link line: the Stop check
 # reads this turn's tool calls in the transcript, accepts the card, and never asks for the card and the link together.
-def card_tp(name, files, earlier=None):
+def card_tp(name, files, earlier=None, blob=False):
     """A transcript: a typed prompt (with a SendUserFile of `earlier` files before it, if any), a typed prompt that starts the
     turn, a SendUserFile of `files` in this turn (none when empty), and a reply."""
     p = os.path.join(tmp, 'card-' + name + '.jsonl')
@@ -934,6 +941,9 @@ def card_tp(name, files, earlier=None):
         rows.append(call(files))
         rows.append({'type': 'user', 'timestamp': '2026-12-09T15:01:00.000Z', 'message': {'role': 'user', 'content': [
             {'type': 'tool_result', 'tool_use_id': 'toolu_c', 'content': 'sent'}]}})
+        if blob:   # Claude Code copies a request to the API after a card; it can start with a hook's system-reminder
+            rows.append({'type': 'api-request-blob', 'timestamp': '2026-12-09T15:02:00.000Z', 'message': {'role': 'user', 'content': [
+                {'type': 'text', 'text': '<system-reminder>\nHook output: Open items (saved automatically).\n</system-reminder>'}]}})
     rows.append({'type': 'assistant', 'message': {'role': 'assistant', 'content': [{'type': 'text', 'text': 'Built the filter.'}]}})
     with open(p, 'w') as f:
         f.write(''.join(json.dumps(r) + '\n' for r in rows))
@@ -941,16 +951,30 @@ def card_tp(name, files, earlier=None):
 
 
 OPEN_MD = os.path.join(STOPR, 'OPEN.md')
-check('the reasons say: the link line, or a card when SendUserFile is in the session, never both',
-      all('SendUserFile' in r_ and 'Never both' in r_ and 'claude-open link' in r_ for r_ in (ASK_REASON, LINK_REASON)), (ASK_REASON, LINK_REASON))
-check('a SendUserFile of OPEN.md in this turn takes the place of the link: no link at the end, not blocked',
+def long_ones(text):   # ASD-STE100: at most 20 words a sentence
+    return [x for x in re.split(r'(?<=[.)])\s+(?=[A-Z])', text) if len(x.split()) > 20]
+check('the reasons say: the link line, or a card when the session has SendUserFile, never both; each sentence at most 20 words',
+      all('SendUserFile' in r_ and 'Never give both' in r_ and 'claude-open link' in r_ and not long_ones(r_) for r_ in (ASK_REASON, LINK_REASON)), (ASK_REASON, LINK_REASON))
+check('the hint on stderr: each sentence at most 20 words', not long_ones(hint(BINS)), long_ones(hint(BINS)))
+check('a SendUserFile of this repo\'s OPEN.md in this turn takes the place of the link: no link at the end, not blocked',
       stop('Built the filter.', cwd=STOPR, transcript_path=card_tp('a', [OPEN_MD])) is None)
-check('...the card of a worktree copy of OPEN.md counts too (any OPEN.md)',
-      stop('Built the filter.', cwd=STOPR, transcript_path=card_tp('a2', [os.path.join(STOPR, '.claude', 'worktrees', 'w1', 'OPEN.md')])) is None)
+check('...a card of OPEN.md named with a relative path counts (the same file)',
+      stop('Built the filter.', cwd=STOPR, transcript_path=card_tp('a1', ['OPEN.md'])) is None)
+check('...in a worktree, the card of the copy in the worktree counts, and the main file counts too',
+      stop('Built the filter.', cwd=STOPX, transcript_path=card_tp('a2', [os.path.join(STOPX, 'OPEN.md')])) is None
+      and stop('Built the filter.', cwd=STOPX, transcript_path=card_tp('a2m', [os.path.join(STOPW, 'OPEN.md')])) is None)
 check('...a card with other files too counts',
       stop('Built the filter.', cwd=STOPR, transcript_path=card_tp('a3', [os.path.join(tmp, 'chart.png'), OPEN_MD])) is None)
-check('a card and the link together are not blocked either (the hook never asks for both, and never forbids by a block)',
-      stop('Built the filter.\n\n' + LINK, cwd=STOPR, transcript_path=card_tp('b', [OPEN_MD])) is None)
+check('a card of another repo\'s OPEN.md, or of another worktree\'s, is not this repo\'s: the link is demanded',
+      stop('Built the filter.', cwd=STOPR, transcript_path=card_tp('a4', [os.path.join(BINS, 'OPEN.md')])) == {'decision': 'block', 'reason': LINK_REASON}
+      and stop('Built the filter.', cwd=STOPR, transcript_path=card_tp('a5', [os.path.join(STOPR, '.claude', 'worktrees', 'other', 'OPEN.md')])) == {'decision': 'block', 'reason': LINK_REASON})
+check('a hook-output copy of a request (api-request-blob, a user line) after the card is no typed prompt: the card still counts',
+      stop('Built the filter.', cwd=STOPR, transcript_path=card_tp('blob', [OPEN_MD], blob=True)) is None)
+check('a card and the link together: one block with the short reason (never both)',
+      stop('Built the filter.\n\n' + LINK, cwd=STOPR, transcript_path=card_tp('b', [OPEN_MD])) == {'decision': 'block', 'reason': BOTH_REASON})
+check('...never when stop_hook_active is set (one block for each turn)',
+      stop('Built the filter.\n\n' + LINK, cwd=STOPR, transcript_path=card_tp('b2', [OPEN_MD]), active=True) is None)
+check('the link and no card is not blocked (a Mac-only session)', stop('Built the filter.\n\n' + LINK, cwd=STOPR, transcript_path=card_tp('b3', [])) is None)
 check('a SendUserFile of OPEN.md in an earlier turn is not this turn: the link is demanded',
       stop('Built the filter.', cwd=STOPR, transcript_path=card_tp('c', [], earlier=[OPEN_MD])) == {'decision': 'block', 'reason': LINK_REASON})
 check('a card of another file is no card of OPEN.md: the link is demanded',
@@ -1850,6 +1874,12 @@ check('Stop: a missing link and stale work come in one block', out and out['deci
       and out['reason'] == LINK_REASON + '\n' + stale_reason(W1_LINE), out)
 oi('edit', 'W1', '--status', 'quote page built, tests running', cwd=STALE, env=at('13:02', CLAUDE_CODE_SESSION_ID=SA))
 check('Stop: work whose status changed in this turn is not blocked', stop(BODY, cwd=STALE, sid=SA, transcript_path=TPA) is None)
+TPB2 = turn_tp('stale-blob', SA)
+with open(TPB2, 'a') as f_:   # a copy of a request to the API (api-request-blob) after the prompt: no typed prompt, the turn starts where it did
+    f_.write(json.dumps({'type': 'api-request-blob', 'timestamp': local_utc('13:30'), 'message': {'role': 'user', 'content': [
+        {'type': 'text', 'text': '<system-reminder>\nHook output: Open items.\n</system-reminder>'}]}}) + '\n')
+check('Stop: an api-request-blob line is no typed prompt, so it does not move the start of the turn (work changed in the turn is not blocked)',
+      stop(BODY, cwd=STALE, sid=SA, transcript_path=TPB2) is None)
 check('Stop: in the next turn (no change in it) it is blocked again',
       (stop(BODY, cwd=STALE, sid=SA, transcript_path=turn_tp('stale-a2', SA, turn_at='14:00')) or {}).get('reason') == stale_reason(W1_LINE))
 oi('edit', 'W1', '--status', 'quote page built', cwd=STALE, env=at('10:00', CLAUDE_CODE_SESSION_ID=SA))
