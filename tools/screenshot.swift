@@ -256,6 +256,25 @@ import SwiftUI
             // the effort-range note's picture: the Effort box, with Levels Claude can pick narrowed to Medium to Extra
             Shot.crop(folder + "/window-settings.png", NSRect(x: 245, y: 64, width: 440, height: 262),
                       to: "whats-new/effort-range" + (look ? "-dark" : "") + ".png")
+            // the sessions-elsewhere note's picture: the Sessions box with Sessions run on another computer on, the server
+            // the Kit stopped in ~/src, and New sessions start on this Mac's server paused
+            var away = facts
+            away.sessionsElsewhere = true
+            away.serverInstalled = false
+            away.serverStoppedIn = away.serverFolder
+            away.serverState = (Elsewhere.serverWords(stoppedIn: away.serverStoppedIn), false)
+            away.desktopDefault = true
+            model.fixedFacts = away
+            model.reloadFacts()
+            ShotWindow.key = true
+            Shot.redraw(w)
+            let awayShot = "/tmp/kit-shot-\(getpid())-elsewhere\(look ? "-dark" : "").png"
+            Shot.capture(w, to: awayShot)
+            ShotWindow.key = false
+            Shot.crop(awayShot, NSRect(x: 701, y: 64, width: 440, height: 210),
+                      to: "whats-new/sessions-elsewhere" + (look ? "-dark" : "") + ".png")
+            model.fixedFacts = facts
+            model.reloadFacts()
             model.page = .news
             Shot.redraw(w)
             Shot.capture(w, to: folder + "/window-news.png")
