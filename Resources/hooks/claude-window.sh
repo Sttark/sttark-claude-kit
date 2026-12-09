@@ -32,6 +32,8 @@
 # windows another name than Claude (so a test never touches a session's windows), and STTARK_WINDOW_DRY=1 keeps it
 # from making a window or starting Chrome (a command that needs a new window then fails).
 set -uo pipefail
+# On Linux the same commands drive the Kit's own Chrome through the DevTools Protocol: claude-window-cdp.py.
+[[ $OSTYPE == linux* ]] && exec python3 "${0:A:h}/claude-window-cdp.py" "$@"
 cmd=${1:-}
 [[ -n $cmd ]] || { sed -n '2,24p' "$0" | sed 's/^# \{0,1\}//'; exit 2; }
 
