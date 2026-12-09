@@ -21,7 +21,7 @@ stand-in for Claude Code) point it at copies, STTARK_CLAUDE_DIR at a test ~/.cla
 conversation is), STTARK_BUILDER_WAIT sets the seconds it waits for the link, and STTARK_SAME_DRY=1 sends no
 message. tools/builder-test.py uses them.
 """
-import importlib.util, json, os, re, subprocess, sys, time, uuid
+import fcntl, glob, importlib.util, json, os, re, sys, time, uuid
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 import kit_env  # no API key or auth token reaches a claude call (kit_env.py)
 
@@ -100,7 +100,7 @@ def session(who):
     x = (s.get('sessions') or {}).get(cse) or {} if cse else {}
     tp = x.get('transcript') or ''
     if not tp and sid:
-        tp = next(iter(sorted(__import__('glob').glob(os.path.join(CLAUDE_DIR, 'projects', '*', sid + '.jsonl')))), '')
+        tp = next(iter(sorted(glob.glob(os.path.join(CLAUDE_DIR, 'projects', '*', sid + '.jsonl')))), '')
     if cse and not x.get('title'):  # a builder whose link came up moments ago: its record has the title too
         for b in (s.get('builders') or {}).values():
             if b.get('cse') == cse:
@@ -217,7 +217,7 @@ def first_prompt(lead, spec):
 
 
 def conversation(cid):
-    hits = __import__('glob').glob(os.path.join(CLAUDE_DIR, 'projects', '*', cid + '.jsonl'))
+    hits = glob.glob(os.path.join(CLAUDE_DIR, 'projects', '*', cid + '.jsonl'))
     return hits[0] if hits else ''
 
 
@@ -232,7 +232,7 @@ def links(tp):
 def record_link(cid):
     """The link in Claude Code's own record of the running session (~/.claude/sessions/<pid>.json,
     bridgeSessionId), '' when none has it yet."""
-    for p in __import__('glob').glob(os.path.join(CLAUDE_DIR, 'sessions', '*.json')):
+    for p in glob.glob(os.path.join(CLAUDE_DIR, 'sessions', '*.json')):
         try:
             with open(p) as f:
                 d = json.load(f)
@@ -252,7 +252,7 @@ def register(rec, cse, tp, prompt):
         cse = 'cse_' + cse.split('_', 1)[1]
     now = time.time()
     with open(os.path.join(KIT, 'keep.lock'), 'w') as lock:  # keep() writes `keep` whole when it's done; wait for it
-        __import__('fcntl').flock(lock, __import__('fcntl').LOCK_EX)
+        fcntl.flock(lock, fcntl.LOCK_EX)
         with e.state() as s:
             s.setdefault('keep', {}).setdefault('alone', {})[cse] = {'transcript': tp, 'title': title, 'at': now,
                                                                     'own': True, 'model': rec.get('model') or ''}
@@ -276,8 +276,8 @@ def register(rec, cse, tp, prompt):
 
 
 def builders(folder=''):
-    """The builders the Kit started, not archived, newest first: [(cid, record, runs)]. With `folder`, only those
-    in its repository (or in the folder itself when it is in none)."""
+    """The builders the Kit started, not archived, newest first: [(cid, record, what runs)]. With `folder`, only
+    those in its repository (or in the folder itself when it is in none)."""
     s = e.peek()
     sessions = s.get('sessions') or {}
     want = (repo_of(folder) or os.path.realpath(folder)) if folder else ''
@@ -300,7 +300,10 @@ def builders(folder=''):
             continue
         if want and (b.get('repo') or b.get('folder')) != want:
             continue
-        out.append((cid, dict(b, title=x.get('title') or b.get('title') or ''), runs(cid, b.get('cse') or '')))
+        on = runs(cid, b.get('cse') or '')
+        kept = (b.get('cse') or '') in ((s.get('keep') or {}).get('alone') or {})
+        out.append((cid, dict(b, title=x.get('title') or b.get('title') or ''),
+                    'runs' if on else 'stopped, the Kit starts it again' if kept else 'stopped'))
     return sorted(out, key=lambda r: -r[1].get('at', 0))
 
 
@@ -320,7 +323,7 @@ def list_main(args):
         return 0
     for cid, b, on in found:
         print('%s  %s  %s  %s\n    folder %s, lead %s, started %s' % (
-            b.get('cse') or '(no link yet)', b['title'], 'runs' if on else 'stopped, the Kit starts it again',
+            b.get('cse') or '(no link yet)', b['title'], on,
             url_of(b['cse']) if b.get('cse') else 'screen kit-' + cid[:8], b.get('folder') or '',
             b.get('lead_title') or b.get('lead') or 'none',
             time.strftime('%a %-d %b %-I:%M %p', time.localtime(b.get('at', 0)))))
