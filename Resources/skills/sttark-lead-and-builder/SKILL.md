@@ -1,6 +1,6 @@
 ---
 name: sttark-lead-and-builder
-description: Sttark rules for a large build that uses two sessions, a lead that the person talks to and a builder that does the repo work with agents. Load before you act as the lead or the builder, when the person asks for a lead, a builder, a second session for the work or a session that stays free to talk while the work goes on, and when a message makes this session the lead or the builder.
+description: Sttark rules for work that runs in two sessions, a lead that the person talks to and a builder that does the repo work with agents. Load before you plan or start work that needs more than one pull request or a wait on CI, before you act as the lead or the builder, and when a message makes this session the builder.
 ---
 <!-- sttark-claude-kit-skill: Sttark Claude Kit installs this file and replaces it at each update. Change it in Sttark/sttark-claude-kit, Resources/skills. -->
 
@@ -25,6 +25,8 @@ A large build uses two sessions. The person talks to the lead, and the lead is a
 
 ## Starting
 
-- **Work already under way:** the session that does the work now becomes the builder. The lead sends it this skill's name and the first spec with `send_message`.
-- **New work:** the lead starts the builder with `create_session`, in the same environment and repo, with a prompt that says "You are the builder. Load the sttark-lead-and-builder skill." and the first spec. If `create_session` cannot start it, ask the person to open a new session in the repo and send its link.
-- Give both sessions a title with the project name, `Lead` or `Builder`, and the same tag.
+- **The person starts nothing.** When your plan needs more than one pull request or a wait on CI, you are the lead. Start the builder yourself with `create_session` (it starts in the same environment, on the person's Mac), with a prompt that says "You are the builder. Load the sttark-lead-and-builder skill.", the repo, and the first spec. Then tell the person in one line that a builder does the work and that you stay free to talk.
+- **Work already under way in this session:** let the agents that run now finish and merge here. Send each new spec to the builder.
+- **One builder for each repo.** Before you start one, look for a session of the same project with `Builder` in its title (`list_sessions` with `mine`). Use it when it is there.
+- If `create_session` cannot start the builder, do the work in this session as before, and tell the person why in one line.
+- Give the builder a title with the project name and `Builder`, and the same tag as the lead.
