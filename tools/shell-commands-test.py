@@ -383,7 +383,7 @@ check("redos: x=$'a' x24 and x64 are read in under 0.5 s CPU each", all((lambda 
 import ast, re, signal
 _HOOKS = os.path.join(REPO, 'Resources', 'hooks')
 _mods = []
-for _f in ('shell_commands.py', 'inline-guard.py', 'prod-guard.py'):
+for _f in ('shell_commands.py', 'inline-guard.py', 'prod-guard.py', 'secret-scan.py'):
     _sp = importlib.util.spec_from_file_location('redos_' + _f[:-3].replace('-', '_'), os.path.join(_HOOKS, _f))
     _m = importlib.util.module_from_spec(_sp)
     _sp.loader.exec_module(_m)
@@ -431,6 +431,6 @@ for _f, _pats in _mods:
                             _worst = max(_worst, _d)
                             if _d >= 0.5 and len(_slow) < 5:
                                 _slow.append((_f, _p.pattern[:40], _u, _n))
-check('redos: %d patterns of the 3 hooks, %d adversarial inputs, the worst is %.3f s CPU (under 0.5 s)%s' % (sum(len(p) for f, p in _mods), _calls, _worst, ' ' + repr(_slow) if _slow else ''), not _slow)
+check('redos: %d patterns of the 4 files, %d adversarial inputs, the worst is %.3f s CPU (under 0.5 s)%s' % (sum(len(p) for f, p in _mods), _calls, _worst, ' ' + repr(_slow) if _slow else ''), not _slow)
 print(f'\n{len(passed)} passed, {len(failed)} failed')
 sys.exit(1 if failed else 0)

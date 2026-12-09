@@ -1,12 +1,11 @@
 #!/usr/bin/python3
-"""Claude Code hook: the secret scan. Installed by the Sttark Claude Kit app with the other always-on hooks, and
-it is always on: it runs with the Orchestrator and the Production guard on or off. It applies to the main thread and to
-every subagent. It makes no model calls and no network calls.
+"""Claude Code hook: the secret scan. Installed by the Sttark Claude Kit app with its other hooks, always: it has no
+switch. It applies to the main thread and to every subagent. It makes no model calls and no network calls.
 
 PreToolUse, for a Bash `git push` (the matcher is Bash and MCP tools; a command with `git` or `push` in it is read, so a
-push through an alias or xargs is found too, see prod-guard.py's command_pushes()): it reads which commits the push sends,
-with prod-guard.py's push_plan() (each refspec's local ref against its remote-tracking ref; with no tracking ref, the commits
-that no remote-tracking ref has), and scans the lines those commits add (`git log -p -U0`, one commit after the other,
+push through an alias or xargs is found too, see command_pushes()): it reads which commits the push sends, with
+push_plan() (each refspec's local ref against its remote-tracking ref; with no tracking ref, the commits that no
+remote-tracking ref has), and scans the lines those commits add (`git log -p -U0`, one commit after the other,
 so a secret that is added and removed again inside one push is still found; a merge commit's own lines, such as a
 conflict fix, are not shown by git and so not read, but the commits it merges are) and the names of the files they add or
 change. For an MCP tool that writes files to GitHub (a name with push_files or create_or_update_file) it scans the
@@ -23,6 +22,14 @@ content in the tool input. What it looks for:
   - file names .env, .env.*, *.pem, *.p12, id_rsa, id_ed25519 (a deleted file does not count). The three templates
     .env.example, .env.sample and .env.template hold no values, so their names are not flagged; their contents are
     scanned like any file.
+How it finds a push: shell_commands.py, next to this file, splits the command line quote-aware, so a commit message that
+names `git push` is no push. It reads into `bash -c`, `eval`, `$( )`, a heredoc fed to a shell and `find -exec`, and past
+prefixes such as timeout, env, sudo and VAR=x. A `cd`, `pushd` or `popd` before the push, `git -C`, `--git-dir`, GIT_DIR
+and the variables the line sets (`x=git; $x push`) are followed. So is an alias for push: `git -c alias.p=push p`, an
+alias in git's config (`git config --get alias.<name>`, for a name that is no git command), an alias that the same line
+sets (`git config alias.p push && git p`) and a shell alias that runs git (`!git push ...`). `xargs git push` (and npx,
+bunx, pnpx, bundle exec, pnpm or yarn dlx and exec) is looked through; the input of xargs can name any branch, so that
+push is read as `git push --all`. A push in a script file, or in code of another language, is not read.
 When `gitleaks` is on PATH, it runs on the same commit range, and its hits are merged in (a hit on the same file and
 line counts once). Any gitleaks failure is logged and ignored.
 A hit denies the call (never "ask": the kit's Bypass hook approves ask prompts). The message gives file:line, what it is
@@ -33,10 +40,10 @@ time limit counts when it kills a git that hangs, when a git call times out or c
 past it. A scan that stopped after a hit denies as usual, and its message says that later changes were not scanned. A scan
 that stopped with no hit denies too, because it cannot say that the rest is clean: its message says that the scan did not
 read all of it, and `approve push` passes it once, as it does for a hit.
-An error while it scans a push (or an MCP file write) denies too, with a short reason that names the error's type and
-never its text, and `approve push` passes that call once. The approval is bound to the call itself (tool, folder and
-input), because the error may come before the commits are known. Bad hook input, and an error in any call that is not a
-push, still let the call through with no output.
+An error while it reads or scans a push (or an MCP file write) denies too, a shell_commands.py that cannot be loaded
+included, with a short reason that names the error's type and never its text, and `approve push` passes that call once.
+The approval is bound to the call itself (tool, folder and input), because the error may come before the commits are
+known. Bad hook input, and an error in any call that is not a push, still let the call through with no output.
 
 UserPromptSubmit: a prompt that is exactly `approve push` is the way past a false alarm. It records an approval for the
 session, bound to the repo and the commits of the push that was denied last in the session (a prompt in a session with no
@@ -44,11 +51,11 @@ denial binds it to HEAD of the folder it runs in), valid for 10 minutes. The nex
 goes through once without a scan. Another commit, another repo, another session or other content in an MCP call is not
 covered. Subagents share the session id, so the approval in the main thread covers an agent's push.
 
-State is kept per session in state.json under "secret_denied" and "secret_approved", under the shared lock. Any error
-is logged (lines start `secret`) and the call is let through. STTARK_KIT_DIR and STTARK_KIT_LOG point it at a test
-folder; STTARK_SECRET_NOW sets the clock, STTARK_SECRET_MAX_BYTES and STTARK_SECRET_BUDGET set the limits (tests use them).
+State is kept per session in state.json under "secret_denied" and "secret_approved", under the shared lock. Every error
+is logged (lines start `secret`). STTARK_KIT_DIR and STTARK_KIT_LOG point it at a test folder; STTARK_SECRET_NOW sets
+the clock, STTARK_SECRET_MAX_BYTES and STTARK_SECRET_BUDGET set the limits (tests use them).
 """
-import base64, fcntl, hashlib, importlib.util, json, math, os, re, shutil, subprocess, sys, tempfile, threading, time
+import base64, fcntl, hashlib, importlib.util, json, math, os, re, shlex, shutil, subprocess, sys, tempfile, threading, time
 from contextlib import contextmanager
 
 T_START = time.time()
@@ -510,15 +517,394 @@ def used(sid, key):
     return True
 
 
+# ---- the pushes in a Bash command ----
+
+UNKNOWN = '<unknown folder>'   # a folder that the command line does not tell: cd "$X", cd -, git -C "$X"
+GLOB = '*?['
+GIT_VALUE = {'-C', '-c', '--git-dir', '--work-tree', '--namespace', '--exec-path'}   # git options with a value in the next word
+PUSH_VALUE = {'-o', '--push-option', '--receive-pack', '--exec', '--repo'}          # the same, after `push`
+WRAPPERS = {'npx', 'bunx', 'pnpx'}
+XARGS_VALUE = {'-E', '-I', '-J', '-L', '-n', '-P', '-R', '-S', '-s', '-a', '-d',   # xargs options that take a value in the next word
+               '--arg-file', '--delimiter', '--max-args', '--max-chars', '--max-procs', '--process-slot-var'}
+GIT_BUILTINS = frozenset((   # git ignores an alias that has the name of one of its commands, so these are never looked up
+    'add am annotate apply archive bisect blame branch bundle cat-file check-attr check-ignore checkout cherry cherry-pick clean '
+    'clone commit commit-tree config count-objects describe diff diff-files diff-index diff-tree difftool fetch filter-branch '
+    'for-each-ref format-patch fsck gc gitk grep hash-object help init log ls-files ls-remote ls-tree maintenance merge '
+    'merge-base mergetool mv name-rev notes pack-objects prune pull push range-diff read-tree rebase reflog remote repack '
+    'replace request-pull reset restore rev-list rev-parse revert rm send-email shortlog show show-branch show-ref '
+    'sparse-checkout stash status submodule switch symbolic-ref tag update-index update-ref var verify-commit verify-tag '
+    'version whatchanged worktree write-tree').split())
+CD_PROGS = ('cd', 'pushd', 'popd')
+DECLARE = ('export', 'declare', 'local', 'readonly', 'typeset')
+ASSIGN_RE = re.compile(r'^([A-Za-z_]\w*)\+?=(.*)$', re.S)
+VAR_RE = re.compile(r'\$\{(\w+)\}|\$(\w+)')
+SC = None   # shell_commands.py, loaded at the first Bash call that may push
+
+
+def load_commands():
+    """shell_commands.py, next to this file. If it cannot be loaded, the error goes up to main(), which denies a push:
+    a push that cannot be read does not go through."""
+    global SC
+    if SC is None:
+        spec = importlib.util.spec_from_file_location('shell_commands', os.path.join(HERE, 'shell_commands.py'))
+        m = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(m)
+        SC = m
+    return SC
+
+
+def raw_words(part):
+    try:
+        return shlex.split(part)
+    except ValueError:
+        return part.split()
+
+
+def words_of(part):
+    try:
+        return SC.shsplit(SC.strip_prefix(part))
+    except ValueError:
+        return SC.strip_prefix(part).split()
+
+
+def dir_unknown(p):
+    """True for a folder name that the command line does not tell: a variable or a substitution that the line did not set,
+    a glob, `-` (the last folder) or `~user`."""
+    return (p == UNKNOWN or p == '-' or any(c in p for c in '$`' + GLOB)
+            or (p.startswith('~') and p != '~' and not p.startswith('~/')))
+
+
+def join_dir(base, rel):
+    """The folder that `rel` names for a command that runs in `base`. UNKNOWN when either one cannot be told. A base of
+    None says `rel` is meant to be joined later, so a relative `rel` stays as it is."""
+    if dir_unknown(rel):
+        return UNKNOWN
+    rel = os.path.expanduser(rel)
+    if os.path.isabs(rel) or base is None:
+        return rel
+    return UNKNOWN if dir_unknown(base) else os.path.join(base, rel)
+
+
+def subst(word, env):
+    """The word with the variables that the command line set (`x=git; $x push`) and $HOME put in. A variable that is
+    not known stays as it is."""
+    def one(m):
+        value = env.get(m.group(1) or m.group(2))
+        return m.group(0) if value is None else value
+    if word.startswith('~+') and env.get('PWD'):   # ~+ is the folder the command runs in
+        word = env['PWD'] + word[2:]
+    return VAR_RE.sub(one, word) if '$' in word else word
+
+
+def assignments(raw):
+    """[(name, value)] when the command is only assignments (`x=git`, `export A=1 B=2`), else None."""
+    toks = raw
+    if toks and toks[0] in DECLARE:
+        toks = [t for t in toks[1:] if not t.startswith('-')]
+    found = [ASSIGN_RE.match(t) for t in toks]
+    return [m.groups() for m in found] if toks and all(found) else None
+
+
+def prefix_env(raw):
+    """The NAME=value words in front of the command (`GIT_DIR=x git push`, `env GIT_DIR=x git push`) as a dict."""
+    out = {}
+    for t in raw:
+        m = ASSIGN_RE.match(t)
+        if m:
+            out[m.group(1)] = m.group(2)
+        elif t not in ('env', 'command', 'nohup', 'time', 'exec', 'sudo') and not t.startswith('-'):
+            break
+    return out
+
+
+def change_dir(prog, words, here, stack):
+    """The folder after `cd`, `pushd` or `popd`. pushd and popd keep a stack."""
+    args = [w for w in words[1:] if not re.match(r'^\d*[<>&]', w)]
+    if prog == 'popd':
+        return stack.pop() if stack else here
+    if prog == 'pushd':
+        if '-n' in args:
+            return here   # only the stack changes
+        arg = next((a for a in args if a == '-' or not a.startswith('-')), None)
+        if arg is None or re.match(r'^[+-]\d+$', arg):
+            return UNKNOWN   # a swap or a rotation of the stack
+        stack.append(here)
+        return join_dir(here, arg)
+    arg = next((a for a in args if a == '-' or not a.startswith('-')), None)
+    return os.path.expanduser('~') if arg is None else join_dir(here, arg)
+
+
+def walk(cmd, cwd):
+    """(words, folder, GIT_DIR) for each command in a Bash command line. words are the words of the command with its
+    prefixes taken off and the variables that the line set put in; folder is where it runs (a `cd`, `pushd` or `popd`
+    before it is followed; UNKNOWN when the line does not tell); GIT_DIR is the one that the command or the line sets."""
+    here = cwd or os.getcwd()
+    stack, env = [], {'HOME': os.path.expanduser('~')}
+    for part in SC.commands(cmd, log):
+        if dir_unknown(here):   # $PWD and ~+ are the folder the command runs in, when the line tells it
+            env.pop('PWD', None)
+        else:
+            env['PWD'] = here
+        raw = raw_words(part)
+        found = assignments(raw)
+        if found:
+            for name, value in found:
+                value = subst(value, env)
+                env[name] = None if any(c in value for c in '$`' + GLOB) else value
+            continue
+        own = prefix_env(raw)
+        words = [subst(w, env) for w in raw_words(SC.strip_prefix(part))]
+        if not words:
+            continue
+        prog = os.path.basename(words[0])
+        if prog in CD_PROGS:
+            here = change_dir(prog, words, here, stack)
+            continue
+        yield words, here, subst(own['GIT_DIR'], env) if own.get('GIT_DIR') else env.get('GIT_DIR')
+
+
+def unwrap(words):
+    """(the words of the command a wrapper runs, True when xargs hands that command more words from its input). The
+    wrappers: npx x, bunx x, bundle exec x, pnpm dlx|exec x, yarn dlx|exec x, xargs [options] x."""
+    fed = False
+    for _ in range(3):
+        if not words:
+            break
+        w0 = os.path.basename(words[0])
+        rest = words[1:]
+        if w0 == 'xargs':
+            while rest and rest[0].startswith('-') and rest[0] != '--':
+                rest = rest[2:] if rest[0] in XARGS_VALUE else rest[1:]
+            words, fed = (rest[1:] if rest[:1] == ['--'] else rest), True
+            continue
+        if w0 in WRAPPERS or (w0 in ('pnpm', 'yarn') and rest[:1] in (['dlx'], ['exec'])) or (w0 == 'bundle' and rest[:1] == ['exec']):
+            if w0 not in WRAPPERS:
+                rest = rest[1:]
+            while rest and rest[0].startswith('-'):
+                rest = rest[1:]
+            words = rest
+            continue
+        break
+    return words, fed
+
+
+def git_split(words, folder=None, aliases=None, depth=0, gitdir=None):
+    """(folder given with -C or None, subcommand, the words after it) for a git command line. A subcommand that is an
+    alias gives the command it stands for. The aliases come from `-c alias.x=...` in the line, from `aliases` (set earlier
+    in the same Bash command line, see line_aliases) and, for a name that is no git command, from git's config in `folder`
+    (with no folder, git's config is not read). A shell alias that runs git (`!git push ...`) gives that git command. The
+    folder is the one git works in: `-C` folders added up, and when `--git-dir` (or GIT_DIR, the `gitdir` argument) names the
+    repo, that repo's folder. `--work-tree` does not change the repo, so it is skipped."""
+    i, cwd, known, gd = 1, None, dict(aliases or {}), gitdir
+    while i < len(words):
+        w = words[i]
+        if w in GIT_VALUE and i + 1 < len(words):
+            if w == '-C':
+                cwd = join_dir(cwd, words[i + 1])
+            elif w == '--git-dir':
+                gd = words[i + 1]
+            elif w == '-c':
+                name, eq, value = words[i + 1].partition('=')
+                if eq and name.lower().startswith('alias.'):
+                    known[name[6:].lower()] = value
+            i += 2
+        elif w.startswith('--git-dir='):
+            gd, i = w[len('--git-dir='):], i + 1
+        elif w.startswith('-'):
+            i += 1
+        else:
+            if gd:   # the repo is the one git-dir names: its work tree's folder, or the folder of a bare repo
+                base = join_dir(cwd, gd)
+                cwd = base if base == UNKNOWN else (os.path.dirname(base) or '.') if os.path.basename(base.rstrip('/')) == '.git' else base
+            return follow_alias(cwd, w, words[i + 1:], known, folder, depth)
+    return cwd, '', []
+
+
+def follow_alias(cwd, sub, args, known, folder, depth):
+    """git_split's last step: (cwd, subcommand, args) after the aliases that `sub` stands for, up to 5 in a row."""
+    for _ in range(5):
+        if not sub or sub.lower() in GIT_BUILTINS:
+            break
+        value = known.get(sub.lower())
+        if value is None and folder is not None and not dir_unknown(folder) and not dir_unknown(cwd or ''):
+            value = git_out(join_dir(folder, cwd) if cwd else folder, 'config', '--get', 'alias.' + sub)
+        if not value:
+            break
+        if value.startswith('!'):   # a shell alias: its command, with the words after it
+            nested = words_of(value[1:]) + args
+            if depth < 3 and nested and os.path.basename(nested[0]) == 'git':
+                ncwd, sub, args = git_split(nested, folder, known, depth + 1)
+                return (join_dir(cwd, ncwd) if cwd and ncwd else ncwd or cwd), sub, args
+            return cwd, '', []
+        words = raw_words(value)
+        if not words:
+            break
+        sub, args = words[0], words[1:] + args
+    return cwd, sub, args
+
+
+def line_aliases(cmd, cwd):
+    """{name: value} for each `git config [options] alias.<name> <value>` in a Bash command line. The line runs it before
+    the commands after it, so a later `git <name>` is that alias, though git's config does not hold it yet."""
+    out = {}
+    if 'alias.' not in cmd.lower():
+        return out
+    for words, _, _ in walk(cmd, cwd):
+        words, _ = unwrap(words)
+        if not words or os.path.basename(words[0]) != 'git':
+            continue
+        _, sub, args = git_split(words)
+        if sub != 'config':
+            continue
+        pos, i = [], 0
+        while i < len(args):
+            if args[i] in ('-f', '--file', '--blob') and i + 1 < len(args):
+                i += 2
+            elif args[i].startswith('-'):
+                i += 1
+            else:
+                pos.append(args[i])
+                i += 1
+        if pos[:1] == ['set']:   # `git config set alias.x push`
+            pos = pos[1:]
+        if len(pos) >= 2 and pos[0].lower().startswith('alias.'):
+            out[pos[0][6:].lower()] = pos[1]
+    return out
+
+
+def command_pushes(cmd, cwd):
+    """(folder, the words after `push`) for each `git push` in a Bash command line. An alias for push is followed; a push
+    that xargs hands words to is read as `--all`, as its input can name any branch."""
+    load_commands()
+    cmd = cmd.replace('>|', '>')   # shell_commands.py cuts the line at |, so `> file` and `>| file` must read the same
+    aliases, out = line_aliases(cmd, cwd), []
+    for words, here, gitdir in walk(cmd, cwd):
+        inner, fed = unwrap(words)
+        if not inner:
+            continue
+        if inner != words:   # a wrapper was looked through: its command may start with a prefix again (xargs sudo git push)
+            inner = raw_words(SC.strip_prefix(shlex.join(inner))) or inner
+        if os.path.basename(inner[0]) != 'git':
+            continue
+        gcwd, sub, args = git_split(inner, here, aliases, 0, gitdir)
+        if sub == 'push':
+            folder = join_dir(here, gcwd) if gcwd else here
+            out.append((cwd or os.getcwd() if folder == UNKNOWN else folder, args + ['--all'] if fed else args))
+    return out
+
+
+def dry_run(words, short=False, values=()):
+    """True when the last of --dry-run and --no-dry-run in the words says a dry run (`--dry-run=false`, `=0`, `=no`, `=off`
+    and `=none` say it is not one). With short, `-n` is --dry-run too, alone or in a group such as `-fn` (a group stops at
+    `o`, which takes a value). The value of an option in `values` is not an option."""
+    dry, skip = False, False
+    for w in words:
+        if skip:
+            skip = False
+        elif w in values:
+            skip = True
+        elif w == '--dry-run':
+            dry = True
+        elif w == '--no-dry-run':
+            dry = False
+        elif w.startswith('--dry-run='):
+            dry = w.split('=', 1)[1].lower() not in ('false', '0', 'no', 'off', 'none')
+        elif short and re.match(r'^-[A-Za-z]+$', w):
+            for ch in w[1:]:
+                if ch == 'o':
+                    break
+                if ch == 'n':
+                    dry = True
+    return dry
+
+
+def has_flag(words, flags):
+    return any(w == f or w.startswith(f + '=') for w in words for f in flags)
+
+
+def push_args(args):
+    """(remote or None, the refspec words) of the words after `git push`."""
+    pos, i, repo = [], 0, None
+    while i < len(args):
+        w = args[i]
+        if w in PUSH_VALUE and i + 1 < len(args):
+            if w == '--repo':
+                repo = args[i + 1]
+            i += 2
+        elif w.startswith('--repo='):
+            repo = w[7:]
+            i += 1
+        elif w.startswith('-') and w != '-':
+            i += 1
+        else:
+            pos.append(w)
+            i += 1
+    if repo is None and pos:
+        repo, pos = pos[0], pos[1:]
+    return repo, pos
+
+
+def git_out(cwd, *args):
+    """Standard output of `git -C cwd <args>` with the end trimmed, or None when git fails."""
+    try:
+        r = subprocess.run(['git', '-C', cwd or os.getcwd()] + list(args), capture_output=True, text=True, timeout=5)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return r.stdout.strip() if r.returncode == 0 else None
+
+
+def commit_of(folder, name):
+    """The commit that a ref or rev name points at in the repo of folder, or ''."""
+    return git_out(folder, 'rev-parse', '--verify', '-q', name + '^{commit}') or ''
+
+
+def push_plan(args, cwd):
+    """What the `git push` with these words after `push` sends, read from the repo in cwd: {'repo': the repo's folder (or
+    cwd when it is no repo), 'refs': [ref, ...]}. A ref: {'dst': its name on the remote, 'head': the commit it sends or '',
+    'tracking': the remote-tracking ref or '', 'delete': bool}. A --dry-run, and a folder that is no repo, send nothing."""
+    folder = cwd or os.getcwd()
+    top = git_out(folder, 'rev-parse', '--show-toplevel')
+    plan = {'repo': os.path.realpath(top) if top else folder, 'refs': []}
+    if not top or dry_run(args, True, PUSH_VALUE):
+        return plan
+    remote, pos = push_args(args)
+    known = []
+
+    def branch():   # the branch checked out, read once, and only when the push needs it
+        if not known:
+            known.append(git_out(folder, 'symbolic-ref', '--short', '-q', 'HEAD') or '')
+        return known[0]
+    remote = remote or (git_out(folder, 'config', 'branch.%s.remote' % branch()) if branch() else None) or 'origin'
+    every, tags, delete = has_flag(args, ('--all', '--mirror')), has_flag(args, ('--tags', '--mirror')), has_flag(args, ('--delete', '-d'))
+    want = []   # (local name, name on the remote, is a delete)
+    if every:
+        want += [(b, b, False) for b in (git_out(folder, 'for-each-ref', '--format=%(refname:short)', 'refs/heads') or '').splitlines()]
+    if tags:
+        want += [('refs/tags/' + t, t, False) for t in (git_out(folder, 'for-each-ref', '--format=%(refname:short)', 'refs/tags') or '').splitlines()]
+    for ref in pos:
+        src, colon, dst = ref.lstrip('+').partition(':')
+        if delete or (colon and not src):
+            want.append(('', dst or src, True))
+            continue
+        dst = dst or src
+        dst = dst[len('refs/heads/'):] if dst.startswith('refs/heads/') else dst
+        want.append((src, branch() if dst == 'HEAD' else dst, False))
+    if not pos and not every and not has_flag(args, ('--tags',)) and branch():
+        want.append((branch(), branch(), False))
+    seen = set()
+    for local, dst, is_delete in want:
+        if not dst or (local, dst) in seen:
+            continue
+        seen.add((local, dst))
+        head = '' if is_delete else commit_of(folder, local)
+        tracking = 'refs/remotes/%s/%s' % (remote, dst)
+        if not head or not commit_of(folder, tracking):
+            tracking = ''
+        plan['refs'].append({'dst': dst, 'head': head, 'tracking': tracking, 'delete': is_delete})
+    return plan
+
+
 # ---- the hook ----
-
-def load_guard():
-    """prod-guard.py, next to this file, for its reading of a `git push`."""
-    spec = importlib.util.spec_from_file_location('prod_guard', os.path.join(HERE, 'prod-guard.py'))
-    m = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(m)
-    return m
-
 
 def iter_files(obj, depth=0):
     """(path, content) for each dict with a text `content`, anywhere in an MCP tool's input."""
@@ -550,10 +936,7 @@ def on_tool(data):
         cmd = ti.get('command')
         if not isinstance(cmd, str) or ('push' not in cmd and 'git' not in cmd):   # `git` too: an alias can stand for push
             return
-        pg = load_guard()
-        if pg.SC is None:
-            return log('error  shell_commands.py not loaded: %s' % pg.SC_ERR)
-        plans = [pg.push_plan(args, folder) for folder, args in pg.command_pushes(cmd, data.get('cwd'), log)]
+        plans = [push_plan(args, folder) for folder, args in command_pushes(cmd, data.get('cwd'))]
         plans = [p for p in plans if any(r['head'] and not r['delete'] for r in p['refs'])]
         if not plans:
             return
@@ -583,8 +966,7 @@ def on_tool(data):
 
 def folder_key(cwd):
     """(key, label) of HEAD in the repo of a folder, as a push of that commit would give them, or (None, None)."""
-    pg = load_guard()
-    top, head = pg.git_out(cwd, 'rev-parse', '--show-toplevel'), pg.commit_of(cwd, 'HEAD')
+    top, head = git_out(cwd, 'rev-parse', '--show-toplevel'), commit_of(cwd, 'HEAD')
     if not top or not head:
         return None, None
     return digest([(os.path.realpath(top), head)]), 'the push of ' + head[:7]

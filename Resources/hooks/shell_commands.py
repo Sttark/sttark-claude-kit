@@ -1,5 +1,5 @@
-"""Shared by the Orchestrator hooks inline-guard.py and prod-guard.py (no hook entry of its own).
-The app copies it next to them. Plain functions, Python 3.9, no third-party imports.
+"""Shared by the hooks secret-scan.py (always on) and, with the Orchestrator on, inline-guard.py and prod-guard.py
+(no hook entry of its own). The app copies it next to the hooks. Plain functions, Python 3.9, no third-party imports.
 
 commands(cmd): the commands in a Bash command line, split quote-aware.
 strip_prefix(part): one command without the words in front that only wrap it. The prefixes are

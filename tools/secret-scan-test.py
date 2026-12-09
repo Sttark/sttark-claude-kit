@@ -356,6 +356,16 @@ check('quoted text is not a push', allowed('echo "git push origin feat-two"', WO
       and allowed("grep -r 'git push' docs", WORK))
 out, _ = run(pre('git push origin feat-two && git push origin main', cwd=WORK))
 check('two pushes in one command: the one with the secret is found', denied(out) and 'two.txt:3' in reason(out))
+for c, where, what in (('x=git; $x push origin feat-two', WORK, 'a variable the line sets as the command name'),
+                       ('pushd %s && git push origin feat-two' % WORK, tmp, 'pushd before the push'),
+                       ('GIT_DIR=%s/.git git push origin feat-two' % WORK, tmp, 'GIT_DIR in front of the push'),
+                       ('git --git-dir=%s/.git push origin feat-two' % WORK, tmp, '--git-dir'),
+                       ("find . -maxdepth 0 -exec git push origin feat-two \\;", WORK, 'find -exec')):
+    out, _ = run(pre(c, cwd=where))
+    check('%s: the scan reads the push in that repo' % what, denied(out) and 'two.txt:3' in reason(out))
+check('a commit message in a heredoc that names a push is not a push',
+      allowed('git commit --allow-empty -m "$(cat <<\'EOF\'\nThen run git push origin feat-two\nEOF\n)"', WORK)
+      and allowed('git log --grep "git push origin feat-two"', WORK))
 g(WORK, 'checkout', '-q', 'main')
 
 # --all, --tags and --mirror (a repo of its own, so the other branches' secrets do not fill the list of hits)
@@ -581,7 +591,7 @@ check('approve: a subagent of the session is covered by the session approval',
       quiet(pre('git push origin feat-sess', cwd=WORK, sid='sA', agent='a1')))
 g(WORK, 'checkout', '-q', 'main')
 
-# ---- the hook runs with both switches off, and with no state file ----
+# ---- the hook runs with both switches off, with no state file, and for a subagent ----
 branch(WORK, 'feat-switches')
 commit(WORK, {'cfg.txt': filler(KINDS['google api key'][1] % KINDS['google api key'][0])}, 'secret, switches')
 set_state(orchestrator=False, prod_guard=False)
@@ -790,17 +800,22 @@ check('git hangs on log: `approve push` lets that push through once, and the nex
 g(WORK, 'checkout', '-q', 'main')
 
 # ---- an error while it scans: a push that was not scanned does not go through ----
-BROKEN = os.path.join(tmp, 'broken')    # a copy of the hook whose prod-guard.py cannot be loaded (a push cannot be read)
+BROKEN = os.path.join(tmp, 'broken')    # a copy of the hook whose shell_commands.py cannot be loaded (a push cannot be read)
 os.makedirs(BROKEN)
 shutil.copy(HOOK, os.path.join(BROKEN, 'secret-scan.py'))
-open(os.path.join(BROKEN, 'prod-guard.py'), 'w').write('raise RuntimeError("boom")\n')
+open(os.path.join(BROKEN, 'shell_commands.py'), 'w').write('raise RuntimeError("boom")\n')
 BHOOK = os.path.join(BROKEN, 'secret-scan.py')
+LONE = os.path.join(tmp, 'lone')        # a copy of the hook with no shell_commands.py next to it
+os.makedirs(LONE)
+shutil.copy(HOOK, os.path.join(LONE, 'secret-scan.py'))
+LHOOK = os.path.join(LONE, 'secret-scan.py')
 BROKEN2 = os.path.join(tmp, 'broken2')  # a copy whose scan of an MCP call fails
 os.makedirs(BROKEN2)
 src = open(HOOK).read().replace('def scan_files(files):', 'def scan_files(files):\n    raise RuntimeError("boom")', 1)
 open(os.path.join(BROKEN2, 'secret-scan.py'), 'w').write(src)
 BHOOK2 = os.path.join(BROKEN2, 'secret-scan.py')
-check('the broken copies are broken', 'raise RuntimeError("boom")' in src and 'boom' in open(os.path.join(BROKEN, 'prod-guard.py')).read())
+check('the broken copies are broken', 'raise RuntimeError("boom")' in src and 'boom' in open(os.path.join(BROKEN, 'shell_commands.py')).read()
+      and not os.path.exists(os.path.join(LONE, 'shell_commands.py')))
 
 branch(WORK, 'feat-err')
 commit(WORK, {'n.txt': filler()}, 'nothing')
@@ -823,6 +838,10 @@ check('an error while it scans: the approval is for that call, not for another p
       denied(run(pre('git push origin feat-err2', cwd=WORK), hook=BHOOK)[0]))
 check('an error while it scans: a command that is not a push is not stopped',
       quiet(pre('git status', cwd=WORK), hook=BHOOK) and quiet(pre('echo hello', cwd=WORK), hook=BHOOK))
+out, rc = run(pre('git push origin feat-err', cwd=WORK, sid='sL'), hook=LHOOK)   # its own session: no approval of the call above
+check('no shell_commands.py next to the hook: a push is denied with the error type, and git status passes',
+      denied(out) and rc == 0 and 'an error (FileNotFoundError) stopped the scan' in reason(out)
+      and quiet(pre('git status', cwd=WORK, sid='sL'), hook=LHOOK))
 check('an error: bad input that is not a push still exits 0 with no output',
       run(None, raw='not json{', hook=BHOOK) == (None, 0) and run(None, raw='[1,2]', hook=BHOOK) == (None, 0)
       and run(dict(hook_event_name='PreToolUse', session_id='s1', tool_name='Bash', tool_input={'command': 5}), hook=BHOOK) == (None, 0)
@@ -933,7 +952,7 @@ def both_events():
 
 install()
 pg, ug = groups('PreToolUse'), groups('UserPromptSubmit')
-check('plain install, Orchestrator off: the scan is in (PreToolUse and UserPromptSubmit, one entry each)', both_events() == [1, 1])
+check('plain install: the scan is in (PreToolUse and UserPromptSubmit, one entry each)', both_events() == [1, 1])
 check('PreToolUse: matcher covers Bash and MCP tools, quoted command, 10-second limit',
       pg and pg[0]['matcher'] == '^(Bash|mcp__.*)$' and pg[0]['hooks'][0]['command'].endswith('secret-scan.py"')
       and pg[0]['hooks'][0]['timeout'] == 10)
@@ -954,8 +973,11 @@ check('--prod off: the scan stays', both_events() == [1, 1])
 install('--prod', 'on')
 check('--prod on: the scan stays, one copy', both_events() == [1, 1])
 install('--bypass', 'on')
+install('--names', 'off')
 install('--working', 'off')
-check('other switches leave the scan alone', both_events() == [1, 1])
+check('the switches leave the scan alone', both_events() == [1, 1])
+install()
+check('a launch run after a switch: still one copy of each', both_events() == [1, 1])
 check('other hooks left alone', all(any(h.get('command') == 'other-%s.sh' % e for gr in json.load(open(SET))['hooks'][e] for h in gr['hooks'])
                                     for e in ('PreToolUse', 'UserPromptSubmit')))
 install('--remove')
