@@ -1363,9 +1363,9 @@ def found_msgs(space, *ms):
 
 TPK = os.path.join(PROJ, 'draft-owner.jsonl')
 write(TPK, person('Answer Jo about the proof for job 5230, and tell Lee the die is in', TK - 6500)
-      + use(WR + 'gchat_search_messages', {'space_id': KDM, 'filter': 'createTime > "x"'}, TK - 6000,
+      + use(WR + 'gchat_search_messages', {'space_id': KDM.split('/')[1], 'filter': 'createTime > "x"'}, TK - 6000,
             found_msgs(KDM, ('jo1abc.jo1abc', 'Jo Sample', 'Is the proof for job 5230 good to print?', TK - 9500)))
-      + use(WR + 'gchat_search_messages', {'space_id': KLEE.split('/')[1]}, TK - 5990, '{"messages":[]}')
+      + use(WR + 'gchat_search_messages', {'space_id': KLEE}, TK - 5990, '{"messages":[]}')
       + use(WR + 'gchat_search_messages', {'space_id': KOLD}, TK - 5980,
             found_msgs(KOLD, ('old1abc.old1abc', 'Lee Sample', 'The old die order.', TK - 40 * 86400)))
       + use(WR + 'gchat_search_messages', {'query': 'proof 5230'}, TK - 5970, '{"messages":[]}')
@@ -1386,14 +1386,18 @@ watch.refresh(ek, TPK, TK - 4000, ME, own)
 kk = {(k['k'], k['v']): k for k in ek['keys']}
 check('a Workrouter read of a Chat space (gchat_search_messages, by its space_id, with or without "spaces/"): a chat '
       'key "read"; a read with only old posts, or a search with no space, is none',
-      kk.get(('chat', KDM), {}).get('how') == 'read' and kk.get(('chat', KLEE), {}).get('how') == 'read'
-      and ('chat', KOLD) not in kk and len([k for k in ek['keys'] if k['k'] == 'chat']) == 2)
+      kk.get(('chat', KDM), {}).get('how') == 'read' and ('chat', KOLD) not in kk
+      and len([k for k in ek['keys'] if k['k'] == 'chat']) == 2)
+check('a Workrouter post to a person\'s email (gchat_send_message with to_email): a chat key "post" on the direct '
+      'message its result names, with the post\'s thread and its text, over the read before it',
+      (kk.get(('chat', KLEE)) or {}).get('how') == 'post' and kk[('chat', KLEE)].get('threads') == ['lee1abc']
+      and kk[('chat', KLEE)].get('said', '').startswith('The die for job 5231'))
 ek2 = {'files': {}, 'keys': []}
 watch.refresh(ek2, TPK, TK - 6000 + 4 * 86400, ME, own)
 ep = {'files': {}, 'keys': []}
 watch.refresh(ep, TPP, TK - 4000, ME, own)
 check('a Chat read counts as long as a read thread (3 days), and a read after a post never weakens the post',
-      not [k for k in ek2['keys'] if k['k'] == 'chat']
+      not [k for k in ek2['keys'] if k['k'] == 'chat' and k['how'] == 'read']
       and [(k['how'], k['at']) for k in ep['keys'] if k['k'] == 'chat'] == [('post', TK - 8000)])
 json.dump({'sessions': {CK: {'transcript': TPK, 'title': 'Proof for job 5230'}, CP2: {'transcript': TPP, 'title': 'Ink guide'}},
            'waits': {'kw%d' % i: {'id': 'kw%d' % i, 'kind': 'at', 'at': TK + 86400, 'cse': c, 'transcript': tp,
@@ -1452,6 +1456,34 @@ watch.check(wait, TK + 900)
 logged = open(os.environ['STTARK_KIT_LOG']).read()[logpos:]
 check('the next read gets the same posts: nothing more', brought == [] and 'watch  replied' not in logged
       and len((json.load(open(os.path.join(KIT, 'state.json')))['sessions'].get(CK) or {}).get('replied') or []) == 1)
+
+# --- a Workrouter post (gchat_send_message) in a space, as a reply in a thread: a key, and a reply in it is narrow --
+WSP = 'spaces/ROOMwr0001'
+TPW = os.path.join(PROJ, 'wr-post.jsonl')
+write(TPW, person('Tell the press room the new die is in', TK - 7000)
+      + use(WR + 'gchat_send_message', {'space_id': WSP.split('/')[1], 'thread': WSP + '/messages/th1abc.th1abc',
+                                        'text': 'The new die for job 5232 is on the rack by press 3.'}, TK - 6900,
+            json.dumps({'sent': True, 'message_id': WSP + '/messages/th1abc.wr2abc', 'space_id': WSP}))
+      + use(WR + 'gchat_send_message', {'space_id': 'spaces/ROOMwr0002', 'text': 'Not posted.'}, TK - 6800,
+            json.dumps({'error': 'The connection can read Chat but not post.'}))
+      + use(WR + 'gchat_send_message', {'space_id': 'spaces/ROOMwr0003', 'text': 'Not posted either.'}, TK - 6700,
+            'No approval received', err=True))
+ew = {'files': {}, 'keys': []}
+watch.refresh(ew, TPW, TK - 6000, ME, own)
+wk = [k for k in ew['keys'] if k['k'] == 'chat']
+check('a Workrouter post by space_id (with or without "spaces/") and thread: one chat key "post" with that thread and '
+      'its text; a post that failed is none',
+      [(k['v'], k['how'], k.get('threads')) for k in wk] == [(WSP, 'post', ['th1abc'])]
+      and wk[0].get('said', '').startswith('The new die for job 5232'))
+m_in = {'kind': 'chat', 'space': WSP, 'id': WSP + '/messages/th1abc.rp1abc', 'at': TK - 100, 'text': 'Thanks'}
+m_out = {'kind': 'chat', 'space': WSP, 'id': WSP + '/messages/zz9abc.zz9abc', 'at': TK - 100, 'text': 'Lunch?'}
+own_post = {'kind': 'chat', 'space': WSP, 'id': WSP + '/messages/th1abc.wr2abc', 'at': TK - 6890,
+            'text': 'The new die for job 5232 is on the rack by press 3, by the ticket.'}
+watch.learn_post(ew, own_post)
+check('a reply in the thread of a Workrouter post is narrow, another post in the space broad; learn_post keeps its '
+      'thread and text on that key',
+      (watch.chat_match(m_in, ew) or (0,))[0] == 3 and (watch.chat_match(m_out, ew) or (0,))[0] == 1
+      and wk[0]['threads'] == ['th1abc'] and wk[0]['said'].endswith('by the ticket.'))
 
 # --- archived sessions: one the person archived with no open wait is not watched; one with a wait is ----------------
 TX = time.time() + 3 * 86400

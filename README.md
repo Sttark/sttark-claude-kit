@@ -738,7 +738,7 @@ A session that contacted someone comes back when the answer comes, also when it 
 | Read a recent email, or set an email reply wait | New mail in that thread | What the wait names, in a new thread |
 | Sent a web form with `claude-window` (the page said it got the message) | | Mail from that site's domain, also when the form was on a form service such as Jotform, in the mailbox the form gave |
 | Commented on an Asana task, or made one | Asana's own mail about a new comment on that task (the task's id is in it) | |
-| Posted in a Google Chat space or a direct message | A reply in the thread of its post | Every other new post in that space or direct message |
+| Posted in a Google Chat space or a direct message, with the Chat connector or through Workrouter (`gchat_send_message`) | A reply in the thread of its post | Every other new post in that space or direct message |
 | Read a Google Chat space or a direct message through Workrouter (`gchat_search_messages`) | | Every new post in that space or direct message |
 | Sent a message on a supplier's messenger (Alibaba, Made-in-China) | | The platform's mail about a new message, an order the supplier updated, or an action required. The Kit can't read the messenger itself |
 
