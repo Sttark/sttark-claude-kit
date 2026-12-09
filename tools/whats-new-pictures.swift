@@ -783,7 +783,7 @@ func fileCardsPicture() -> NSBitmapImageRep {
         // 1. a file in the session's folders: a link in the message
         linkLine("A file in the session's folders: a link", "The press chart is ready: ", "reports/press-run-chart.svg", y: 12)
         // 2. any other file: a link to a copy that claude-show makes in the session's folder
-        linkLine("Any other file: a link to a copy", "The quote summary is ready: ", ".claude-show/quote-summary.md", y: 92)
+        linkLine("Any other file: a link to a copy", "The quote is ready: ", ".claude-show/quote.md", y: 92)
         // 3. a reader on a phone: a file card
         text("On a phone: a file card", cx, 172, size: 12, color: C.steel)
         let f = NSRect(x: cx, y: 192, width: cw, height: 64)
