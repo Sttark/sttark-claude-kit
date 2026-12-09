@@ -15,11 +15,17 @@
 # Plan mode, plan approvals and questions to the person are left alone, and so
 # is any session whose server wasn't started in bypass. Every switch is logged.
 set -uo pipefail
-LOG="$HOME/Library/Logs/claude-bypass-hook.log"
+# The log folder: ~/Library/Logs on macOS, the XDG state folder on Linux, or the folder of STTARK_KIT_LOG.
+if [ -n "${STTARK_KIT_LOG:-}" ]; then LOGDIR="$(dirname "$STTARK_KIT_LOG")"
+elif [ "$(uname)" = Darwin ]; then LOGDIR="$HOME/Library/Logs"  # macOS
+else LOGDIR="${XDG_STATE_HOME:-$HOME/.local/state}/sttark-claude-kit"; mkdir -p "$LOGDIR"
+fi
+LOG="$LOGDIR/claude-bypass-hook.log"
+PY3=/usr/bin/python3; [ -x "$PY3" ] || PY3=$(command -v python3)
 
 input=$(cat)
-mode=$(/usr/bin/python3 -c 'import json,sys; print(json.load(sys.stdin).get("permission_mode") or "")' <<<"$input")
-tool=$(/usr/bin/python3 -c 'import json,sys; print(json.load(sys.stdin).get("tool_name") or "")' <<<"$input")
+mode=$("$PY3" -c 'import json,sys; print(json.load(sys.stdin).get("permission_mode") or "")' <<<"$input")
+tool=$("$PY3" -c 'import json,sys; print(json.load(sys.stdin).get("tool_name") or "")' <<<"$input")
 
 case "$mode" in default|auto|acceptEdits|bubble|bypassPermissions) ;; *) exit 0 ;; esac
 case "$tool" in AskUserQuestion|ExitPlanMode) exit 0 ;; esac
@@ -33,8 +39,11 @@ rc_bypass() {
 }
 pid=$PPID
 while [ "${pid:-1}" -gt 1 ]; do
-  if rc_bypass "$(ps -ww -o args= -p "$pid")"; then
-    sid=$(/usr/bin/python3 -c 'import json,sys; print(json.load(sys.stdin).get("session_id") or "")' <<<"$input")
+  # Linux reads /proc/<pid>/cmdline; a Mac has no /proc and asks ps
+  if [ -r "/proc/$pid/cmdline" ]; then args=$(tr '\0' ' ' <"/proc/$pid/cmdline"); args=${args% }
+  else args=$(ps -ww -o args= -p "$pid"); fi
+  if rc_bypass "$args"; then
+    sid=$("$PY3" -c 'import json,sys; print(json.load(sys.stdin).get("session_id") or "")' <<<"$input")
     printf '%s session=%s mode=%s tool=%s\n' "$(date '+%F %T')" "$sid" "$mode" "$tool" >>"$LOG"
     if [ "$mode" = bypassPermissions ]; then
       echo '{"hookSpecificOutput":{"hookEventName":"PermissionRequest","decision":{"behavior":"allow"}}}'

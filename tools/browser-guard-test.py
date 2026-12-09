@@ -241,6 +241,7 @@ state(claude_window=True, sessions={})
 HOOKS2 = os.path.join(T, 'hooks2')
 os.makedirs(HOOKS2)
 shutil.copy(HOOK, HOOKS2)
+shutil.copy(os.path.join(os.path.dirname(HOOK), 'kitplatform.py'), HOOKS2)  # the hooks' shared module ships beside them
 CALLS = os.path.join(T, 'window-calls')
 open(os.path.join(HOOKS2, 'claude-window.sh'), 'w').write('#!/bin/zsh\nprint -r -- "$*" >> "%s"\n' % CALLS)
 
