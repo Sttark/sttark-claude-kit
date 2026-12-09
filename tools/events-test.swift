@@ -285,6 +285,10 @@ import Foundation
               && voiceStart?.text == "Compared only the start of your mail with its draft"
               && voiceStart?.detail.last == "The Kit could not read the whole mail: Gmail answered 404: message not found",
               "a whole mail that matches no draft, and a whole read that failed: routine rows that say so")
+        let voiceRewrote = Events.kitLine(f.string(from: Date()) + " watch  voice cse_01AAAtes \"Press color\" in the email thread \"Ink quote\": rewrote most of the draft; learned from the whole message", names)
+        check(voiceRewrote?.routine == true && voiceRewrote?.kind == .check
+              && voiceRewrote?.text == "You rewrote most of its draft: learning from your whole mail",
+              "a draft the person rewrote most of: a routine row that says the Kit learns from the whole mail")
         let ownOld = Events.kitLine(f.string(from: Date()) + " watch  replied cse_01AAAtes \"Press color\" in a Chat space it posted in, Nov 18 4:10 PM: ok | not told: it had a turn since your reply", names)
         check(ownOld?.detail.last == "Not told: it had a turn since your reply.", "an older log line still reads")
         let ownTold = Events.kitLine(f.string(from: Date()) + " watch  replied cse_01AAAtes \"Press color\" in the email thread \"Ink quote\", 2:30 PM: Tuesday works | noted for its next prompt: its records do not show your reply", names)

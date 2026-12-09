@@ -791,6 +791,8 @@ enum Events {
                     e.routine = true; e.text = "You sent its draft with no change: nothing to learn"
                 } else if rest.contains(": no change in how it sounds") {
                     e.routine = true; e.text = "Your edit of its draft changed facts, not how it sounds"
+                } else if rest.contains(": rewrote most of the draft") {
+                    e.routine = true; e.text = "You rewrote most of its draft: learning from your whole mail"
                 } else if rest.contains(": the whole message matches no draft") {
                     e.routine = true; e.text = "Your whole mail is not an edit of its draft: nothing to learn"
                 } else if let r = rest.range(of: ": could not read the whole message ") {

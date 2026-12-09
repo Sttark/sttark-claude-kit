@@ -2378,7 +2378,8 @@ def voice_whole(cse, e, job, text, why=''):
     """The whole of a mail whose start matched a draft (voice_sent()), read before the Haiku call: with the Gmail API
     for a mailbox this Mac reads (at once, no model), else with one gmail_read_message in the next Workrouter run
     (the body from the tool's own result). Its own words (mail_text()) are matched with the session's whole drafts
-    and learned from in place of the start; no draft matches them: nothing to learn, logged. No text (the read
+    and learned from in place of the start; when no draft matches them, the draft whose start matched is the one, as
+    the person rewrote most of it (logged), and only with no such draft is there nothing to learn. No text (the read
     failed, or no run read it in VOICE_WAIT): the start, as before, logged."""
     for k in ('read', 'box', 'since'):
         job.pop(k, None)
@@ -2391,11 +2392,15 @@ def voice_whole(cse, e, job, text, why=''):
             jobs.remove(job)
         return
     best = voice_best(e, whole, False, job['at'])
-    if best is None:
-        log('%s: the whole message matches no draft, nothing to learn | %s' % (head, plain(whole)[:80].replace('|', '/')))
-        if job in jobs:
-            jobs.remove(job)
-        return
+    if best is None:  # its start matched, so it is this draft, rewritten: the most to learn from
+        best = next((d for d in drafts_of(e, job['at']) if plain(d).startswith(plain(job['draft']))), None)
+        if best is None:
+            log('%s: the whole message matches no draft, nothing to learn | %s'
+                % (head, plain(whole)[:80].replace('|', '/')))
+            if job in jobs:
+                jobs.remove(job)
+            return
+        log('%s: rewrote most of the draft; learned from the whole message' % head)
     job.update(draft=best, sent=whole[:VOICE_SENT], part=False)
     if same_draft(cse, e, job, whole) and job in jobs:
         jobs.remove(job)

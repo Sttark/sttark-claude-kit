@@ -1137,6 +1137,20 @@ check('voice: with the working rules switch off, nothing is compared or learned'
       and logged.count('watch  voice') == 2 and open(VFILE).read() == before
       and 'm-vink2' not in watch.peek()['sessions'][CV1].get('voiced', []))
 os.remove(os.path.join(KIT, 'working-rules.off'))
+# the person rewrote most of a draft: the start still matches, the whole does not; the Kit learns from the whole
+mail('m-vproof2', 'thrvproof01', 'Person Sample <%s>' % ME, 'Re: Proof for job 5120', VT + 800,
+     'The proof for job 5120 is ready Tuesday.',
+     'The proof for job 5120 is ready Tuesday.\r\n\r\nSam, call me with your sign-off on the blues before we run it, '
+     'since the last batch ran dark.\r\n', to='Sam <sam@custsample.example>')
+LINE3 = 'Rewrote the ask as a direct call with the reason; give the reason with the ask'
+voice_rules([['call me with your sign-off', LINE3]])
+logpos = os.path.getsize(os.environ['STTARK_KIT_LOG'])
+watch.check(wait, VT + 1100)
+logged = open(os.environ['STTARK_KIT_LOG']).read()[logpos:]
+check('voice: a draft the person rewrote most of (the start matches, the whole does not): learned from the whole',
+      vasked() == 3 and 'rewrote most of the draft; learned from the whole message' in logged
+      and LINE3 in open(VFILE).read())
+if LINE3 not in open(VFILE).read(): print(logged[-1500:])
 
 # Through the Workrouter run: a session showed two drafts in its chat, each after a label line, for the person to
 # paste. The person posts the Chat one with changes (its start is the same, so the own-reply path takes it for the
@@ -1191,8 +1205,8 @@ check('voice: a pasted Chat draft sent with changes: one call with the whole dra
       'learned, and a second line at the end of Learned from edits', vasked() == 1
       and '\n' + DCHAT + '\n' in asked and '\n' + SENT + '\n' in asked and 'only its start' not in asked
       and '- %s (%s)' % (LINE1, day) in asked
-      and open(VFILE).read() == TEMPLATE + '- %s (%s)\n- %s (%s)\n' % (
-          LINE1, day, LINE2, time.strftime('%-m/%-d/%Y', time.localtime(TV)))
+      and open(VFILE).read() == TEMPLATE + '- %s (%s)\n- %s (%s)\n- %s (%s)\n' % (
+          LINE1, day, LINE3, day, LINE2, time.strftime('%-m/%-d/%Y', time.localtime(TV)))
       and 'watch  voice %s "Die for job 4417" in a Chat space it posted in: learned: %s' % (CV3[:12], LINE2) in logged)
 check('voice: an Asana comment sent the same as the draft: no call, and the log says so',
       'Close this task' not in asked and 'watch  voice %s "Die for job 4417" on its Asana task %s: same as the draft, '
