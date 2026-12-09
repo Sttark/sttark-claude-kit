@@ -1,0 +1,11 @@
+# Sttark Claude Kit on Linux: the update. install.sh --update pulls the recorded branch of the git checkout the Kit
+# was installed from (git pull --ff-only). When the checkout changed, it installs again and restarts kitd. The
+# branch is the update channel.
+[Unit]
+Description=Sttark Claude Kit: update from its git checkout
+
+[Service]
+Type=oneshot
+ExecStart=/bin/sh @INSTALL@ --update
+Environment=@PATH@
+@ENVIRONMENT@

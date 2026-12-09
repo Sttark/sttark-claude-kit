@@ -1,0 +1,23 @@
+# Sttark Claude Kit on Linux: the Claude Code Remote Control server, as the Mac's LaunchAgent com.sttark.claude-rc
+# runs it (Server.swift): claude rc --permission-mode bypassPermissions in the screen claude-rc, in the folder, with
+# the marker STTARK_KIT_SERVER in its environment. kitd.py writes this file (server_unit()); the folder is in the
+# start command. RestartSec=10 is launchd's ThrottleInterval. No start limit: kitd's server check stops a server
+# that stops again and again, and starts it later.
+[Unit]
+Description=Sttark Claude Kit: Claude Code Remote Control server (claude rc in screen)
+Documentation=https://github.com/Sttark/sttark-claude-kit#linux
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+ExecStart=@EXEC@
+Environment=@PATH@
+Environment=@MARKER@
+@ENVIRONMENT@
+Restart=always
+RestartSec=10
+StandardOutput=append:@LOG@
+StandardError=append:@LOG@
+
+[Install]
+WantedBy=default.target

@@ -1,0 +1,23 @@
+# Sttark Claude Kit on Linux: the Kit's background work (Resources/hooks/kitd.py), which the menu bar app does on a
+# Mac. install.sh fills in the @...@ values (kitd.py --units) and writes this file to ~/.config/systemd/user.
+# KillMode=process: the chats keep() starts (screens kit-*) run in this unit's cgroup, and a restart of kitd (an
+# update) must not end them. kitd ends them itself, the way that never archives a chat, only when the computer
+# shuts down.
+[Unit]
+Description=Sttark Claude Kit: background work (kitd)
+Documentation=https://github.com/Sttark/sttark-claude-kit#linux
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+ExecStart=@PYTHON@ @KITD@
+Environment=@PATH@
+Environment=PYTHONUNBUFFERED=1
+@ENVIRONMENT@
+Restart=always
+RestartSec=10
+KillMode=process
+TimeoutStopSec=300
+
+[Install]
+WantedBy=default.target

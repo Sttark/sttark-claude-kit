@@ -301,6 +301,9 @@ shutil.copy(HOOK, HOOKS2)
 shutil.copy(os.path.join(os.path.dirname(HOOK), 'kitplatform.py'), HOOKS2)  # the hooks' shared module ships beside them
 CALLS = os.path.join(T, 'window-calls')
 open(os.path.join(HOOKS2, 'claude-window.sh'), 'w').write('#!/bin/zsh\nprint -r -- "$*" >> "%s"\n' % CALLS)
+# on Linux the guard runs claude-window-cdp.py: the same stand-in
+open(os.path.join(HOOKS2, 'claude-window-cdp.py'), 'w').write(
+    'import sys\nopen(%r, "a").write(" ".join(sys.argv[1:]) + "\\n")\n' % CALLS)
 
 
 def stop(agent):
