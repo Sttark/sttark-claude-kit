@@ -10,6 +10,8 @@ and runs again at its next time.
     kitd.py --server-run       the start command of sttark-claude-rc.service: claude rc in screen
     kitd.py --server-unit [<folder>]  print the server's unit file for <folder> (else the unit's own, else ~/src)
     kitd.py --units <folder>   write the four unit files, from Resources/linux, into <folder>
+    kitd.py --off <switch>     turn a switch off and record it, so the Kit never turns it on again; --on clears it.
+                               Switches: names, bypass, server, sameWork, checkins, checkinsChat
 
 The loops (seconds: first run after the start, then the interval), and the Swift code each one follows:
 
@@ -29,6 +31,9 @@ The loops (seconds: first run after the start, then the interval), and the Swift
   logs      60, 21600   trims the Kit's logs to 30 days and 10 MB (KitLogs)
   notices    2, 2       drains notify-queue/ (Reach.poll); each Mac notice or text goes out as an email
   hooks      0, -       once at the start: the switches the hooks read in state.json (tellHooks)
+  defaults   0, -       once at the start: what the Kit turns on (KitDefaults.apply): Claude Code's phone notice
+                        settings, Name sessions automatically and Bypass permissions, unless turned off by hand
+  bypass   600, 600     Claude Code's bypass keys, when missing (KitDefaults.applyBypassSettings)
   halt       -, -       effort-hook.py --halt-copies (Server.haltChatsAtPowerOff), on SIGTERM while the machine
                         shuts down. A SIGTERM for a restart (an update) halts nothing.
 
@@ -616,7 +621,7 @@ def write_units(folder_out):
     env, path = kit_environment(), unit_quote('PATH=' + kp.path_env())
     texts = {
         'sttark-kitd.service': fill('sttark-kitd.service', {
-            'PYTHON': PY,'KITD': unit_quote(os.path.join(HOOKS, 'kitd.py')), 'PATH': path,
+            'PYTHON': PY, 'KITD': unit_quote(os.path.join(HOOKS, 'kitd.py')), 'PATH': path,
             'ENVIRONMENT': env}),
         'sttark-kit-update.service': fill('sttark-kit-update.service', {
             'INSTALL': unit_quote(os.path.join(checkout, 'install.sh')), 'PATH': path, 'ENVIRONMENT': env}),
@@ -1289,8 +1294,90 @@ def loop_halt():
     hook('effort-hook.py', '--halt-copies', timeout=600)
 
 
+# --- what the Kit turns on (Defaults.swift) ------------------------------------------------------------------
+
+# The switches kitd.py --on and --off set: the record of a choice by hand (turnedOff), and what each one changes.
+SWITCHES = {'names': 'Name sessions automatically', 'bypass': 'Bypass permissions', 'server': 'The claude rc server',
+            'sameWork': 'One session for the same work', 'checkins': 'Progress check-ins',
+            'checkinsChat': 'Check-ins in the session'}
+
+
+def hook_status():
+    code, out = hook('install-hooks.py', '--status', timeout=60)
+    try:
+        return json.loads(out)
+    except ValueError:
+        return {}
+
+
+def apply_bypass():
+    """KitDefaults.applyBypassSettings, at the start and every 10 minutes: Claude Code's bypass keys, each only when
+    missing, unless the person turned Bypass off. (The Claude desktop app's settings are Mac only.)"""
+    if turned_off('bypass'):
+        return []
+    code, out = hook('install-hooks.py', '--bypass-defaults', 'on', timeout=60)
+    r = out.strip()
+    if r.startswith('set'):
+        note('defaults: ' + r)
+        return [r]
+    return []
+
+
+def kit_defaults():
+    """KitDefaults.apply, at the start: Claude Code's phone notice settings, and each switch the Kit turns on that is
+    off and was never turned off by hand (on Linux: Name sessions automatically and Bypass permissions). One notice
+    says what came on."""
+    came = []
+    code, out = hook('install-hooks.py', '--defaults', timeout=60)
+    push = out.strip()
+    if code == 0 and push and push != 'unchanged':
+        note('defaults: ' + push)
+        came.append('Phone notices from Claude Code')
+    st = hook_status()
+    due = [i for i in ('names', 'bypass') if st.get(i) is False and not turned_off(i)]
+    if apply_bypass() and 'bypass' not in due:
+        came.append('Bypass permissions for every session')
+    for i in due:
+        if TEST:
+            note('defaults: would turn on %s (test)' % i)
+            continue
+        code, out = hook('install-hooks.py', '--' + i, 'on', timeout=60)
+        note('%s hook: %s' % ('bypass' if i == 'bypass' else 'names', out.strip()))
+        came.append('Bypass permissions for every session' if i == 'bypass' else SWITCHES[i])
+    if came:
+        note('defaults: turned on ' + ', '.join(came))
+        if not TEST:
+            post('defaults', 'Sttark Claude Kit set up how Sttark works with Claude',
+                 'On now: %s. To turn one off, run: %s --off <%s>' % (
+                     '; '.join(came), os.path.join(HOOKS, 'kitd.py'), '|'.join(sorted(SWITCHES))))
+
+
+def switch(sid, on):
+    """kitd.py --on/--off <switch>: what a switch in the Mac app's Settings does. Off is recorded, so the Kit never
+    turns it on again; on clears the record (KitDefaults.chose)."""
+    def edit(d):
+        ids = [x for x in d.get('turnedOff') or [] if x != sid]
+        if not on:
+            ids.append(sid)
+        d['turnedOff'] = ids
+    change_settings(edit)
+    note('%s %s by you%s' % (sid, 'on' if on else 'off', '' if on else ': the Kit leaves it off'))
+    if sid in ('names', 'bypass'):
+        code, out = hook('install-hooks.py', '--' + sid, 'on' if on else 'off', timeout=60)
+        if sid == 'bypass':
+            out += ' ' + hook('install-hooks.py', '--bypass-defaults', 'on' if on else 'off', timeout=60)[1]
+        return out.strip()
+    if sid == 'server':
+        code, out = systemctl('enable' if on else 'disable', '--now', UNIT)
+        return 'claude rc server %s' % ('on' if on else 'off')
+    tell_hooks()
+    return '%s %s' % (SWITCHES[sid], 'on' if on else 'off')
+
+
 LOOPS = [  # name, first run (s after the start), interval (s; 0: once), function
     ('hooks', 0, 0, tell_hooks),
+    ('defaults', 0, 0, kit_defaults),
+    ('bypass', 600, 600, apply_bypass),
     ('keep', 15, 15, loop_keep),
     ('track', 0, 60, loop_track),
     ('migrate', 0, 60, loop_migrate),
@@ -1379,10 +1466,14 @@ SCHED = Scheduler()
 
 
 def shutting_down():
-    """True while the machine shuts down or restarts: systemd's state is "stopping". A restart of kitd alone (an
-    update, systemctl restart) is not."""
-    code, out = run(['systemctl', 'is-system-running'], timeout=10)
-    return out.strip() == 'stopping'
+    """True while the computer shuts down or restarts, or the person's own systemd stops (they log out, with no
+    linger): the system's or the user manager's state is "stopping". The Mac's power-off notice covers the same
+    cases. A restart of kitd alone (an update, systemctl --user restart) is neither."""
+    for cmd in (['systemctl', 'is-system-running'], ['systemctl', '--user', 'is-system-running']):
+        code, out = run(cmd, timeout=10)
+        if out.strip() == 'stopping':
+            return True
+    return False
 
 
 def serve():
@@ -1426,6 +1517,12 @@ def main():
             return 2
         ONCE = True
         return 0 if run_loop(args[1]) else 1
+    if args[:1] in (['--on'], ['--off']):
+        if len(args) < 2 or args[1] not in SWITCHES:
+            print('kitd.py %s <switch>: one of %s' % (args[0], ', '.join(sorted(SWITCHES))), file=sys.stderr)
+            return 2
+        print(switch(args[1], args[0] == '--on'))
+        return 0
     if args[:1] == ['--server-run']:
         server_run()
         return 1
