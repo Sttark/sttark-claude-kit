@@ -16,11 +16,11 @@ import Foundation
 
         // decide(): every reason not to start comes before the folder is looked for
         var looked = false
-        func d(installed: Bool = false, elsewhere: Bool = false, off: Bool = false, claude: Bool = true, signedIn: Bool = true,
-               folder: String? = "/Users/x/src") -> Server.AutoStep {
+        func d(installed: Bool = false, sessionsElsewhere: Bool = false, elsewhere: Bool = false, off: Bool = false,
+               claude: Bool = true, signedIn: Bool = true, folder: String? = "/Users/x/src") -> Server.AutoStep {
             looked = false
-            return Server.decide(installed: installed, elsewhere: elsewhere, turnedOff: off, claudeFound: claude, signedIn: signedIn,
-                                 folder: { looked = true; return folder })
+            return Server.decide(installed: installed, sessionsElsewhere: sessionsElsewhere, elsewhere: elsewhere, turnedOff: off,
+                                 claudeFound: claude, signedIn: signedIn, folder: { looked = true; return folder })
         }
         check("a fresh Mac starts it in the folder found", d() == .start("/Users/x/src"))
         check("already on: nothing", d(installed: true) == .skip("already on") && !looked)
@@ -28,6 +28,8 @@ import Foundation
         check("turned off in Settings: never again", d(off: true) == .skip("turned off in Settings") && !looked)
         check("no Claude Code: waits", d(claude: false) == .skip("Claude Code isn't installed") && !looked)
         check("signed out, or only a setup-token: waits", d(signedIn: false) == .skip("Claude Code isn't signed in") && !looked)
+        check("sessions run on another computer: nothing, and no sign-in or install",
+              d(sessionsElsewhere: true, claude: false, signedIn: false) == .skip(Elsewhere.reason) && !looked)
         
         // srcFolder(): ~/src on every Mac, made when missing
         let h1 = dir.appendingPathComponent("h1")
