@@ -758,6 +758,7 @@ check('--remove removes them', all(entries(e) == [] for e in ('SubagentStop', 'S
 # ---- permission allow rule ----
 RULE = 'Bash(claude-daylog:*)'
 OPEN_RULE = 'Bash(claude-open:*)'   # the kit adds this one next to it (README item 44)
+SHOW_RULE = 'Bash(claude-show:*)'   # and this one (README, A file in another folder: claude-show)
 
 
 NO_ARCHIVE = ('mcp__claude-code-remote__archive_session', 'mcp__ccd_session_mgmt__archive_session')
@@ -783,7 +784,7 @@ def raw():
 
 check('allow: removed after --remove, and no permissions key was left behind', perms() is None)
 install('--orchestrator', 'on')
-check('allow: added once with the switch on, permissions created', perms() == {'allow': [RULE, OPEN_RULE]})
+check('allow: added once with the switch on, permissions created', perms() == {'allow': [RULE, OPEN_RULE, SHOW_RULE]})
 install()
 install('--orchestrator', 'on')
 check('allow: not duplicated on launch or a second on', perms()['allow'].count(RULE) == 1)
@@ -795,7 +796,7 @@ d = raw()
 d['permissions'] = {'allow': ['Bash(git status:*)'], 'deny': ['Bash(rm:*)']}
 json.dump(d, open(SET, 'w'))
 install('--orchestrator', 'on')
-check('allow: own rules kept, ours appended', perms() == {'allow': ['Bash(git status:*)', RULE, OPEN_RULE], 'deny': ['Bash(rm:*)']})
+check('allow: own rules kept, ours appended', perms() == {'allow': ['Bash(git status:*)', RULE, OPEN_RULE, SHOW_RULE], 'deny': ['Bash(rm:*)']})
 install('--orchestrator', 'off')
 check('allow: off removes only ours; own allow and deny untouched', perms() == {'allow': ['Bash(git status:*)'], 'deny': ['Bash(rm:*)']})
 install('--orchestrator', 'on')
@@ -819,7 +820,7 @@ d['permissions'] = {'allow': [RULE, 'Bash(git status:*)']}
 json.dump(d, open(SET, 'w'))
 for args in (('--orchestrator', 'on'), (), (), ('--orchestrator', 'on'), ('--orchestrator', 'off'), (), ('--remove',), ()):
     install(*args)
-    if [r for r in (perms() or {}).get('allow', []) if r != OPEN_RULE] != [RULE, 'Bash(git status:*)']:   # the open rule comes and goes with the switch
+    if [r for r in (perms() or {}).get('allow', []) if r not in (OPEN_RULE, SHOW_RULE)] != [RULE, 'Bash(git status:*)']:   # the open and show rules come and go with the switch
         break
 check('allow: the person own rule survives on, launches, off and --remove', perms() == {'allow': [RULE, 'Bash(git status:*)']})
 # the kit added it, then it is removed even if other rules came after
