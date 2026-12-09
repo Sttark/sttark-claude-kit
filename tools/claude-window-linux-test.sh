@@ -50,7 +50,7 @@ as() {  # as <session> <agent or -> <pid or -> claude-window args...
   local s=$1 a=$2 p=$3 t0 rc; shift 3
   t0=$(date +%s)
   env CLAUDE_CODE_SESSION_ID="$s" ${a:+CLAUDE_WINDOW_AGENT=$a} ${p:+CLAUDE_PID=$p} zsh "$CW" "$@"; rc=$?
-  [ $(( $(date +%s) - t0 )) -gt 5 ] && echo "slow  claude-window $* took $(( $(date +%s) - t0 )) s" >&2
+  [ $(( $(date +%s) - t0 )) -gt 5 ] && echo "slow  claude-window $* took $(( $(date +%s) - t0 )) s" >> "$T/slow"
   return $rc
 }
 pages() {  # the page targets the Kit's Chrome has open (a test may read DevTools; the guard stops sessions)
@@ -111,7 +111,7 @@ check 'the log says it was taken' "$(has "$(cat "$STTARK_KIT_LOG")" 'taken by a 
 as x "" "" agent-done ag1
 check 'agent-done: the agent window goes back' "$( [ ! -e "$STTARK_KIT_DIR/claude-window-tabs/sessA.ag1" ] && [ -n "$(rec sessB)" ] && [ -n "$(rec sessC)" ]; echo $?)"
 
-sleep 30 & DEAD=$!; kill $DEAD; wait $DEAD 2>/dev/null
+DEAD=$(sh -c 'echo $$')   # a process that has ended
 as sessD "" $DEAD go "$U/a.html" >/dev/null 2>&1
 check 'session D got a window' "$( [ -n "$(rec sessD)" ]; echo $?)"
 as x "" "" cleanup
@@ -130,6 +130,7 @@ as x "" "" close-window
 check 'close-window: no records left' "$( [ -z "$(find "$STTARK_KIT_DIR/claude-window-tabs" "$STTARK_KIT_DIR/claude-window-spare" -type f ! -name '.*')" ]; echo $?)"
 check 'unknown command: exit 2' "$(as x "" "" nope >/dev/null 2>&1; is $? 2)"
 
+cat "$T/slow" 2>/dev/null
 [ $failed = 0 ] || { echo "--- the test log"; cat "$STTARK_KIT_LOG"; }
 echo
 [ $failed = 0 ] && echo "all passed (0 failed)" || echo "FAILED ($failed failed)"
