@@ -8,7 +8,7 @@ and runs again at its next time.
     kitd.py --once <loop>      run one loop once, then exit (for tests and by hand)
     kitd.py --list             the loops and their times
     kitd.py --server-run       the start command of sttark-claude-rc.service: claude rc in screen
-    kitd.py --server-unit      print the server's unit file for the folder in the unit now (else ~/src)
+    kitd.py --server-unit [<folder>]  print the server's unit file for <folder> (else the unit's own, else ~/src)
     kitd.py --units <folder>   write the four unit files, from Resources/linux, into <folder>
 
 The loops (seconds: first run after the start, then the interval), and the Swift code each one follows:
@@ -1396,7 +1396,7 @@ def serve():
     log_line('kitd', 'started (pid %d, %s %s)' % (os.getpid(), info.get('branch') or 'no branch recorded',
                                                    (info.get('commit') or '')[:12]))
     SCHED.start()
-    while not got.wait(3600):
+    while not got.wait(1):
         pass
     SCHED.end()
     if shutting_down():
@@ -1430,7 +1430,7 @@ def main():
         server_run()
         return 1
     if args[:1] == ['--server-unit']:
-        sys.stdout.write(server_unit(server_folder() or src_folder()))
+        sys.stdout.write(server_unit(args[1] if len(args) > 1 else server_folder() or src_folder()))
         return 0
     if args[:1] == ['--units']:
         if len(args) < 2:
