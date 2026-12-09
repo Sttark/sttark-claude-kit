@@ -136,6 +136,63 @@ check('reason names claude-window and the browser pane', 'claude-window go' in r
 logtext = open(LOG).read()
 check('deny is logged with the browser tag and the agent', 'browser deny   5d1e0c7a/a91f3c02 mcp__claude-in-chrome__tabs_context_mcp' in logtext, logtext[-400:])
 
+# --- Linux (STTARK_GUARD_OS=linux): claude-window drives the Kit's own Chrome through DevTools; nothing else may ---
+KITP = '/home/p/.local/share/sttark-claude-kit/claude-window-chrome'
+BLOCK_LINUX = [
+    ('google-chrome URL', 'google-chrome https://example.com'),
+    ('google-chrome --remote-debugging-port, own profile of the person', 'google-chrome --remote-debugging-port=9222'),
+    ('chromium new window', 'chromium --new-window https://x.com'),
+    ('/opt/google/chrome/chrome', '/opt/google/chrome/chrome --remote-debugging-port=0'),
+    ("Chrome on the Kit's profile", f'google-chrome --user-data-dir={KITP} --remote-debugging-port=9222'),
+    ("headless Chrome on the Kit's profile", f'google-chrome --headless=new --user-data-dir={KITP} --remote-debugging-port=9222'),
+    ("read the Kit's DevToolsActivePort", f'cat {KITP}/DevToolsActivePort'),
+    ("remove the Kit's profile", f'rm -rf {KITP}'),
+    ('curl a DevTools list', 'curl -s http://127.0.0.1:41235/json/list'),
+    ('curl localhost DevTools version', 'curl localhost:9222/json/version | jq .'),
+    ('websocat to DevTools', 'websocat ws://127.0.0.1:41235/devtools/browser/abc'),
+    ('python -c reads the port file', f'python3 -c "print(open(\'{KITP}/DevToolsActivePort\').read())"'),
+    ('python heredoc reads the port file', f"python3 - <<'EOF'\nprint(open('{KITP}/DevToolsActivePort').read())\nEOF"),
+    ('node -e with the profile', f'node -e "require(\'fs\').readFileSync(\'{KITP}/DevToolsActivePort\')"'),
+    ('xdg-open URL', 'xdg-open https://example.com'),
+    ('sensible-browser', 'sensible-browser'),
+    ('x-www-browser URL', 'x-www-browser https://example.com'),
+    ('gio open URL', 'gio open https://example.com'),
+    ('wmctrl -a Chrome', 'wmctrl -a "Google Chrome"'),
+    ('xdotool activates Chrome', 'xdotool search --class chrome windowactivate'),
+    ('bash -c google-chrome', "bash -c 'google-chrome https://x.com'"),
+]
+ALLOW_LINUX = [
+    ('claude-window go', 'claude-window go https://docs.sttark.com'),
+    ('claude-window js', "claude-window js 'document.title'"),
+    ('xdg-open a file', 'xdg-open report.pdf'),
+    ('headless Chrome', 'google-chrome --headless=new --dump-dom https://x.com'),
+    ('test Chromium, own profile and DevTools', 'chromium --user-data-dir=/tmp/p --remote-debugging-port=9222 https://x.com'),
+    ('google-chrome --version', 'google-chrome --version'),
+    ('grep for the port file', 'grep -rn DevToolsActivePort Resources/hooks'),
+    ('echo names the profile', f'echo "{KITP}"'),
+    ("tail the Kit's Chrome output", 'tail -50 /home/p/.local/share/sttark-claude-kit/claude-window-browser.log'),
+    ('heredoc into a file', f"cat > /tmp/x.py <<'EOF'\nprint(open('{KITP}/DevToolsActivePort').read())\nEOF"),
+    ('curl a web page', 'curl -s https://example.com/json/x'),
+    ('ps | grep chrome', 'ps aux | grep chrome'),
+    ('pkill chromium', 'pkill -f chromium'),
+    ('playwright', 'npx playwright test --project=chromium'),
+    ('ls', 'ls -la'),
+]
+os.environ['STTARK_GUARD_OS'] = 'linux'
+for who, agent in (('main', None), ('agent', 'a91f3c02deadbeef')):
+    for label, cmd in BLOCK_LINUX:
+        expect(f'linux {who}: {label}', tool('Bash', {'command': cmd}, agent=agent), 'deny')
+for label, cmd in ALLOW_LINUX + ALLOW:
+    expect(f'linux main: {label}', tool('Bash', {'command': cmd}), 'allow')
+for label, cmd in BLOCK:
+    expect(f'linux main, the Mac rules too: {label}', tool('Bash', {'command': cmd}), 'deny')
+for name in MCP:
+    expect(f'linux main: {name}', tool(name, {}), 'deny')
+del os.environ['STTARK_GUARD_OS']
+if sys.platform == 'darwin':
+    for label, cmd in BLOCK_LINUX[:2]:
+        expect(f'on the Mac, the Linux rules stay off: {label}', tool('Bash', {'command': cmd}), 'allow')
+
 # --- the fast path: a Bash command with nothing to look at answers quickly ---
 _, _, secs = run(tool('Bash', {'command': 'ls -la'}))
 check(f'fast path ({secs * 1000:.0f} ms)', secs < 1.0)
