@@ -339,7 +339,8 @@ def mail_keys(a, at, box, how, own, who=''):
 # --- facts from a session's records -------------------------------------------------------------------------------
 
 MARKS = (b'gmail_create_draft', b'gmail_update_draft', b'gmail_read_message', b'asana_add_comment',
-         b'asana_create_task', b'claude-window', b'claude-wait', b'Google_Chat__send_message', b'gchat_search_messages')
+         b'asana_create_task', b'claude-window', b'claude-wait', b'Google_Chat__send_message', b'gchat_search_messages',
+         b'gchat_send_message')
 CWD = re.compile(rb'"cwd":\s*"((?:[^"\\]|\\.)*)"')
 USER = re.compile(rb'"type":\s*"user"')
 CLICK = re.compile(r'\.click\(|requestSubmit|\.submit\(|dispatchEvent\(\s*new\s+(?:Mouse|Pointer|Keyboard)Event')
@@ -363,7 +364,8 @@ def interesting(b):
         return 'claude-window' in c or 'claude-wait' in c
     tool = name.split('__')[-1]
     return tool in ('gmail_create_draft', 'gmail_update_draft', 'gmail_read_message', 'asana_add_comment',
-                    'asana_create_task', 'gchat_search_messages') or (tool == 'send_message' and 'Google_Chat' in name)
+                    'asana_create_task', 'gchat_search_messages', 'gchat_send_message') or (
+        tool == 'send_message' and 'Google_Chat' in name)
 
 
 def keep_input(name, inp):
@@ -375,6 +377,11 @@ def keep_input(name, inp):
         return {'space': ' '.join(re.findall(r'spaces/[A-Za-z0-9_-]+', raw)),
                 'threads': re.findall(r'spaces/[A-Za-z0-9_-]+/threads/([A-Za-z0-9_-]+)', raw),
                 'text': str(inp.get('messageText') or inp.get('text') or '')[:SAID]}
+    if name.split('__')[-1] == 'gchat_send_message':  # Workrouter's post: the space, or a person's email for a DM
+        s = str(inp.get('space_id') or '').strip()
+        return {'space': s if not s or s.startswith('spaces/') else 'spaces/' + s,
+                'threads': re.findall(r'/(?:threads|messages)/([A-Za-z0-9_-]+)', str(inp.get('thread') or ''))[:1],
+                'text': str(inp.get('text') or '')[:SAID]}
     out = {k: inp[k] for k in ('to', 'cc', 'bcc', 'task_gid', 'subject', 'space_id') if k in inp}
     if inp.get('body'):
         out['body'] = str(inp['body'])[:SAID]
@@ -541,13 +548,20 @@ def facts(name, inp, text, err, at, st, me_, own):
     if tool == 'asana_create_task':
         t = loads(text).get('task') or {}
         return [key('asana', str(t['gid']), at, me_, 'task', who=t.get('name', ''))] if t.get('gid') else []
-    if tool == 'send_message' and 'Google_Chat' in name:
-        # the post's thread: the one it was sent to, or the one the created message names
-        threads = list(inp.get('threads') or []) + [m.group(1) for m in re.finditer(
+    if (tool == 'send_message' and 'Google_Chat' in name) or tool == 'gchat_send_message':
+        # the post's thread: the one it was sent to, or the one the created message names. A Workrouter post to a
+        # person's email (to_email) names its direct message's space only in the result.
+        space = (inp.get('space') or '').split()
+        if tool == 'gchat_send_message':
+            r = loads(text)
+            if r.get('error') or r.get('sent') is False:
+                return []
+            space = space or re.findall(r'spaces/[A-Za-z0-9_-]{6,}', text or '')[:1]
+        threads = [t for t in inp.get('threads') or [] if t] + [m.group(1) for m in re.finditer(
             r'spaces/[A-Za-z0-9_-]+/(?:threads/|messages/)([A-Za-z0-9_-]+)', text or '')]
         return [key('chat', s, at, '', 'post', said=said_of('', inp.get('text') or ''),
                     threads=list(dict.fromkeys(threads))[:20])
-                for s in (inp.get('space') or '').split() if s]
+                for s in space if s]
     return []
 
 
