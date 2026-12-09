@@ -37,8 +37,12 @@ made-up sessions and transcripts, a JSON file for the Keychain (STTARK_MAIL_KEYS
 - the person's voice, with a voice file in the test folder (STTARK_VOICE_FILE) and a stand-in for its Haiku check: a
   Gmail draft the person sent with a softer opening (one line learned, the file made from the drafts skill's text),
   one with only a date changed (NONE, nothing written), each message once, nothing with the working rules switch off;
-  drafts shown in the chat after their label lines, one sent in Chat with changes (a second line) and one sent in
-  Asana as it was (no call); a call that fails is tried once more; an answer that is not one plain line is not written.
+  a mail whose start matches a draft is read whole (a mailbox this Mac reads: with the Gmail API at once; with no
+  sign-in: one gmail_read_message in the next Workrouter run, the body from the tool's result), its words up to the
+  quote compared with the whole draft, and no other mail read whole; a whole read that fails, or no run in a day: the
+  start, as before; drafts shown in the chat after their label lines, one sent in Chat with changes (a second line) and
+  one sent in Asana as it was (no call); a call that fails is tried once more; an answer that is not one plain line is
+  not written.
 Run from the repo root: /usr/bin/python3 tools/watch-test.py"""
 import base64, contextlib, importlib.util, io, json, os, re, stat, sys, tempfile, threading, time, urllib.parse
 from http.server import BaseHTTPRequestHandler, HTTPServer
@@ -97,7 +101,7 @@ def search(q, box):
     return out
 
 
-g = {'queries': []}
+g = {'queries': [], 'full': []}
 
 
 class Google(BaseHTTPRequestHandler):
@@ -137,7 +141,10 @@ class Google(BaseHTTPRequestHandler):
             tid = urllib.parse.unquote(u.path.rsplit('/', 1)[1])
             return self.answer({'messages': [message(x) for x in sorted(MAIL, key=lambda x: x['at'])
                                              if x['thread_id'] == tid and not x.get('draft')]})
-        self.answer(message([x for x in MAIL if u.path == base + '/' + x['id']][0]))
+        m = [x for x in MAIL if u.path == base + '/' + x['id']][0]
+        if q.get('format') == 'full':  # a read of the whole message, not a search's metadata
+            g['full'].append(m['id'])
+        self.answer(message(m))
 
 
 server = HTTPServer(('127.0.0.1', 0), Google)
@@ -171,7 +178,7 @@ answers = json.load(open(os.environ['FAKE_DIR'] + '/answers.json'))
 print(json.dumps({'type': 'system', 'subtype': 'init', 'mcp_servers': [], 'tools': []}))
 for n, line in enumerate(re.findall(r'^\\d+\\. (\\S+) (\\{.*\\})$', p, re.M)):
     name, args = line[0], json.loads(line[1])
-    key = args.get('query') or args.get('space_id') or args.get('task_gid') or name
+    key = args.get('query') or args.get('space_id') or args.get('task_gid') or args.get('message_id') or name
     if os.environ.get('FAKE_SKIP') and os.environ['FAKE_SKIP'] in name:
         continue
     print(json.dumps({'type': 'assistant', 'message': {'content': [{'type': 'tool_use', 'id': 't%d' % n, 'name': name, 'input': args}]}}))
@@ -1053,10 +1060,11 @@ MAIL[:] = []
 json.dump({}, open(os.path.join(d, 'answers.json'), 'w'))
 VT = time.time()
 TPV1, TPV2 = os.path.join(PROJ, 'voice-ink.jsonl'), os.path.join(PROJ, 'voice-proof.jsonl')
+DINK = ('Send the 4 cases of white ink by Friday. We need them for the press run on Monday. Ship them to the main dock '
+        'and put the PO number on the box.')
 write(TPV1, person('Ask the supplier for the white ink', VT - 4000)
       + use(WR + 'gmail_create_draft', {'to': 'Lee <lee@inksample.example>', 'subject': 'White ink',
-                                        'body': 'Send the 4 cases of white ink by Friday. We need them for the press run '
-                                                'on Monday.'}, VT - 3900,
+                                        'body': DINK}, VT - 3900,
             json.dumps({'draft_id': 'r-v1', 'thread_id': 'thrvink01', 'to': 'Lee <lee@inksample.example>',
                         'subject': 'White ink'})))
 write(TPV2, person('Tell the customer when the proof goes out', VT - 4000)
@@ -1072,15 +1080,22 @@ json.dump({'sessions': {CV1: {'transcript': TPV1, 'title': 'White ink'}, CV2: {'
                      'vw0002': {'id': 'vw0002', 'kind': 'at', 'at': VT + 86400, 'cse': CV2, 'transcript': TPV2,
                                 'set_at': VT - 5000, 'title': 'Proof date', 'why': 'Tue: check the proof'}}},
           open(os.path.join(KIT, 'state.json'), 'w'))
+# Gmail's snippet is only the start of the mail; the whole one has a second paragraph and the message it answers
 mail('m-vink', 'thrvink01', 'Person Sample <%s>' % ME, 'Re: White ink', VT - 100,
-     'Hi Lee, could you send the 4 cases of white ink by Friday? We need them for the press run on Monday. Thanks!',
+     'Hi Lee, could you send the 4 cases of white ink by Friday? We need them for the press run on Monday.',
+     'Hi Lee,\r\n\r\ncould you send the 4 cases of white ink by Friday? We need them for the press run on Monday.\r\n\r\n'
+     'Please ship them to the main dock with the PO number on the box. Thanks!\r\n\r\nOn Mon, Dec 7, 2026 at 9:00 AM '
+     'Lee Sample <lee@inksample.example>\r\nwrote:\r\n> We have the white ink in stock.\r\n',
      to='Lee <lee@inksample.example>')
 mail('m-vproof', 'thrvproof01', 'Person Sample <%s>' % ME, 'Proof for job 5120', VT - 90,
      'The proof for job 5120 goes out on Wednesday at 10 AM. Tell me if the colors look right.',
      to='Sam <sam@custsample.example>')
+mail('m-vthanks', 'thrvproof01', 'Person Sample <%s>' % ME, 'Re: Proof for job 5120', VT - 80, 'Thanks Sam, talk soon.',
+     to='Sam <sam@custsample.example>')  # the person's own, and no draft: never read whole
 LINE1 = 'Opened with a short greeting and asked instead of told; open with the name and phrase asks as questions'
 voice_rules([['Hi Lee', LINE1], ['Wednesday', 'NONE - only the day changed']])
 logpos = os.path.getsize(os.environ['STTARK_KIT_LOG'])
+del g['full'][:]
 watch.check(wait, VT)
 logged = open(os.environ['STTARK_KIT_LOG']).read()[logpos:]
 asked = open(VASKED).read() if os.path.exists(VASKED) else ''
@@ -1088,8 +1103,14 @@ day = time.strftime('%-m/%-d/%Y', time.localtime(VT))
 check('voice: a Gmail draft the person sent with a softer opening: one Haiku call with the draft (no subject in front) '
       'and what was sent, and one line under Learned from edits in a voice file made from the drafts skill\'s text',
       os.path.exists(VFILE) and open(VFILE).read() == TEMPLATE + '- %s (%s)\n' % (LINE1, day)
-      and 'The draft (only its start' in asked and '\nSend the 4 cases of white ink by Friday.' in asked
-      and 'White ink: Send' not in asked and 'Hi Lee, could you send' in asked and 'Lines already learned:\n(none)' in asked)
+      and '\n' + DINK + '\n' in asked and 'White ink: Send' not in asked and 'Lines already learned:\n(none)' in asked)
+check('voice: a mailbox this Mac reads: the start matched the draft, so the Kit read that whole mail with the Gmail API '
+      '(no model) and compared the whole draft with its words up to the quote, line breaks kept',
+      'only its start' not in asked and 'Hi Lee,\n\ncould you send the 4 cases' in asked
+      and 'on the box. Thanks!\n\nThe draft' not in asked and 'on the box. Thanks!\n\nDid the person' in asked
+      and 'We have the white ink' not in asked and 'wrote:' not in asked)
+check('voice: only the mails that matched a draft are read whole: not the person\'s other mail',
+      sorted(g['full']) == ['m-vink', 'm-vproof'])
 check('voice: the log says what it learned, where, and that it made the file',
       'watch  voice %s "White ink" in the email thread "White ink": learned: %s | added to %s, made from the drafts '
       'skill' % (CV1[:12], LINE1, VFILE) in logged)
@@ -1101,8 +1122,9 @@ check('voice: the own-reply path still tells the session of the reply',
       'watch  replied %s "White ink" in the email thread "White ink"' % CV1[:12] in logged)
 watch.check(wait, VT + 310)  # the next read looks back past the last one, and gets both mails again
 logged = open(os.environ['STTARK_KIT_LOG']).read()[logpos:]
-check('voice: a message handled once is not judged again', vasked() == 2 and logged.count('watch  voice') == 2
-      and 'm-vink' in watch.peek()['sessions'][CV1].get('voiced', []))
+check('voice: a message handled once is not judged again, nor read again', vasked() == 2
+      and logged.count('watch  voice') == 2 and 'm-vink' in watch.peek()['sessions'][CV1].get('voiced', [])
+      and sorted(g['full']) == ['m-vink', 'm-vproof'])
 # the "Sttark working rules" switch off: nothing is learned, and no call is made
 open(os.path.join(KIT, 'working-rules.off'), 'w').close()
 mail('m-vink2', 'thrvink01', 'Person Sample <%s>' % ME, 'Re: White ink', VT + 400,
@@ -1115,6 +1137,20 @@ check('voice: with the working rules switch off, nothing is compared or learned'
       and logged.count('watch  voice') == 2 and open(VFILE).read() == before
       and 'm-vink2' not in watch.peek()['sessions'][CV1].get('voiced', []))
 os.remove(os.path.join(KIT, 'working-rules.off'))
+# the person rewrote most of a draft: the start still matches, the whole does not; the Kit learns from the whole
+mail('m-vproof2', 'thrvproof01', 'Person Sample <%s>' % ME, 'Re: Proof for job 5120', VT + 800,
+     'The proof for job 5120 is ready Tuesday.',
+     'The proof for job 5120 is ready Tuesday.\r\n\r\nSam, call me with your sign-off on the blues before we run it, '
+     'since the last batch ran dark.\r\n', to='Sam <sam@custsample.example>')
+LINE3 = 'Rewrote the ask as a direct call with the reason; give the reason with the ask'
+voice_rules([['call me with your sign-off', LINE3]])
+logpos = os.path.getsize(os.environ['STTARK_KIT_LOG'])
+watch.check(wait, VT + 1100)
+logged = open(os.environ['STTARK_KIT_LOG']).read()[logpos:]
+check('voice: a draft the person rewrote most of (the start matches, the whole does not): learned from the whole',
+      vasked() == 3 and 'rewrote most of the draft; learned from the whole message' in logged
+      and LINE3 in open(VFILE).read())
+if LINE3 not in open(VFILE).read(): print(logged[-1500:])
 
 # Through the Workrouter run: a session showed two drafts in its chat, each after a label line, for the person to
 # paste. The person posts the Chat one with changes (its start is the same, so the own-reply path takes it for the
@@ -1169,8 +1205,8 @@ check('voice: a pasted Chat draft sent with changes: one call with the whole dra
       'learned, and a second line at the end of Learned from edits', vasked() == 1
       and '\n' + DCHAT + '\n' in asked and '\n' + SENT + '\n' in asked and 'only its start' not in asked
       and '- %s (%s)' % (LINE1, day) in asked
-      and open(VFILE).read() == TEMPLATE + '- %s (%s)\n- %s (%s)\n' % (
-          LINE1, day, LINE2, time.strftime('%-m/%-d/%Y', time.localtime(TV)))
+      and open(VFILE).read() == TEMPLATE + '- %s (%s)\n- %s (%s)\n- %s (%s)\n' % (
+          LINE1, day, LINE3, day, LINE2, time.strftime('%-m/%-d/%Y', time.localtime(TV)))
       and 'watch  voice %s "Die for job 4417" in a Chat space it posted in: learned: %s' % (CV3[:12], LINE2) in logged)
 check('voice: an Asana comment sent the same as the draft: no call, and the log says so',
       'Close this task' not in asked and 'watch  voice %s "Die for job 4417" on its Asana task %s: same as the draft, '
@@ -1192,6 +1228,115 @@ check('voice: an answer that is more than one plain line is not written',
       watch.voice_line('NONE - only the date') is None and watch.voice_line('- Opens with the ask; open with the ask.')
       == 'Opens with the ask; open with the ask' and all(_raises(watch.voice_line, x) for x in (
           'Line one\nLine two', '**Opens** with the ask, always', 'Use `this` in drafts from now on')))
+
+# The person's own mailbox with no sign-in: the search gives only the start of a mail (300 characters). A mail whose
+# start matches a draft gets one gmail_read_message in the next Workrouter run, and the Kit learns from the whole mail.
+# A read that fails, or no run in a day: the start, as before.
+lt = time.localtime(NOW)
+TG = time.mktime((lt.tm_year, lt.tm_mon, lt.tm_mday + 4, 12, 0, 0, 0, 0, -1))  # noon in 4 days
+DGLUE = ('Order 6 pails of the blue glue for the laminator. We need them on site by Thursday for job 6120. Put the order '
+         'on the plant account and send me the order number. If the blue glue is out, tell me today and we will pick '
+         'another one.')
+SGLUE = ('Kai,\r\n\r\nplease order 6 pails of the blue glue for the laminator. We need them on site by Thursday for job '
+         '6120, as the run starts that morning.\r\n\r\nCould you put the order on the plant account and send me the order '
+         'number when you have it? Thank you!\r\n\r\nIf the blue glue is out, let me know today and we will pick another '
+         'one with the press team.\r\n\r\nOn Tue, Dec 8, 2026 at 8:00 AM Kai Sample <kai@gluesample.example> wrote:\r\n'
+         '> Which glue do you need?\r\n')
+DPLATE = ('The plates for job 6121 are ready at the plate maker. Pick them up on Friday morning and bring them to press 3 '
+          'before the run.')
+SPLATE = ('Hi Ana, the plates for job 6121 are ready at the plate maker. Could you pick them up on Friday morning and '
+          'bring them to press 3 before the run? The run starts at noon, so there is time, but the plates need a check '
+          'on the light table first. Thanks a lot for the help with this one, and tell me if the plate maker is late.'
+          '\r\n\r\nOn Tue, Dec 8, 2026 at 7:00 AM Ana Sample <ana@platesample.example> wrote:\r\n> When do you need them?')
+VG = {}
+for cse, name, who, tid, body in (('cse_01VoiceGlue00000005', 'Glue for job 6120', 'Kai <kai@gluesample.example>',
+                                   'thrvglue01', DGLUE),
+                                  ('cse_01VoicePlate0000006', 'Plates for job 6121', 'Ana <ana@platesample.example>',
+                                   'thrvplate01', DPLATE)):
+    tp = os.path.join(PROJ, cse + '.jsonl')
+    write(tp, person('Write to %s' % who, TG - 6000)
+          + use(WR + 'gmail_create_draft', {'to': who, 'subject': name, 'body': body}, TG - 5000,
+                json.dumps({'draft_id': 'r-' + tid, 'thread_id': tid, 'to': who, 'subject': name})))
+    VG[cse] = {'transcript': tp, 'title': name}
+CV4, CV5 = list(VG)
+json.dump({'sessions': VG, 'waits': {'vw%d' % i: {'id': 'vw%d' % i, 'kind': 'at', 'at': TG + 86400, 'cse': c,
+                                                 'transcript': VG[c]['transcript'], 'set_at': TG - 7000,
+                                                 'title': VG[c]['title'], 'why': 'Fri: ask again'}
+                                    for i, c in enumerate(VG)}}, open(os.path.join(KIT, 'state.json'), 'w'))
+json.dump({}, open(KEYS, 'w'))
+wait._direct.clear()
+fresh()
+MAIL[:] = []
+
+
+def own_found(mid, tid, subject, at, body):
+    return {'id': mid, 'thread_id': tid, 'from': 'Person Sample <%s>' % ME, 'to': 'x@sample.example',
+            'subject': subject, 'date': rfc(at), 'snippet': body[:200], 'body': body[:300]}
+
+
+GSINCE = int(TG - 7000)
+json.dump({('after:%d from:%s -in:drafts {' % (GSINCE, ME))[:40]: {'emails': [
+    own_found('m-vglue', 'thrvglue01', 'Re: Glue for job 6120', TG - 100, SGLUE),
+    own_found('m-vplate', 'thrvplate01', 'Re: Plates for job 6121', TG - 90, SPLATE),
+    own_found('m-vok', 'thrvglue01', 'Re: Glue for job 6120', TG - 80, 'Thanks Kai, got it.')]},
+    'm-vglue': {'id': 'm-vglue', 'thread_id': 'thrvglue01', 'subject': 'Re: Glue for job 6120', 'body': SGLUE,
+                'truncated': False, 'total_chars': len(SGLUE)},
+    'm-vplate': {'error': 'Gmail answered 404: message not found'}}, open(os.path.join(d, 'answers.json'), 'w'))
+os.environ['FAKE_SKIP'] = ''
+LINE3 = 'Asked for the order as a question and added thanks; phrase requests as questions and thank the person'
+voice_rules([['Could you put the order', LINE3]])
+open(VASKED, 'w').close()
+PROMPTS = os.path.join(d, 'prompts')
+ppos = os.path.getsize(PROMPTS) if os.path.exists(PROMPTS) else 0
+logpos = os.path.getsize(os.environ['STTARK_KIT_LOG'])
+watch.check(wait, TG)
+first = open(PROMPTS).read()[ppos:]
+ppos = os.path.getsize(PROMPTS)
+S = watch.peek()['sessions']
+check('voice: no sign-in: the start of a mail matched a draft, so the mail waits for its whole read in the next '
+      'Workrouter run; no read in this run and no Haiku call yet',
+      'gmail_search' in first and 'gmail_read_message' not in first and vasked() == 0
+      and [(j['id'], j['read'], j['part']) for j in S[CV4].get('voice_jobs') or []] == [('m-vglue', 'model', True)]
+      and [(j['id'], j['read']) for j in S[CV5].get('voice_jobs') or []] == [('m-vplate', 'model')])
+watch.check(wait, TG + 900)
+second = open(PROMPTS).read()[ppos:]
+logged = open(os.environ['STTARK_KIT_LOG']).read()[logpos:]
+blocks = open(VASKED).read().split('=====')
+glue = next((b for b in blocks if 'Kai' in b), '')
+plate = next((b for b in blocks if 'Ana' in b), '')
+check('voice: the next Workrouter run reads each such mail whole, one gmail_read_message each, and no other mail',
+      second.count('gmail_read_message') == 2 and '%sgmail_read_message {"message_id": "m-vglue", "max_chars": %d}'
+      % (WR, watch.VOICE_SENT + 1000) in second and '"message_id": "m-vplate"' in second and 'm-vok' not in second
+      and 'gmail_search' in second)
+check('voice: the Kit learns from the whole mail, with the body from the tool\'s result: the whole draft, the person\'s '
+      'words up to the quote with their line breaks, and a line learned', vasked() == 2
+      and 'only its start' not in glue and '\n' + DGLUE + '\n' in glue
+      and 'Kai,\n\nplease order 6 pails' in glue and 'pick another one with the press team.\n\nDid the person' in glue
+      and 'Which glue' not in glue and '- %s (%s)' % (LINE3, time.strftime('%-m/%-d/%Y', time.localtime(TG + 900)))
+      in open(VFILE).read()
+      and 'watch  voice %s "Glue for job 6120" in the email thread "Glue for job 6120": learned: %s' % (CV4[:12], LINE3)
+      in logged)
+check('voice: a whole read that fails: the start, as before, and the log says why',
+      'watch  voice %s "Plates for job 6121" in the email thread "Plates for job 6121": could not read the whole message '
+      '(Gmail answered 404: message not found); compared its start' % CV5[:12] in logged
+      and 'The draft (only its start' in plate and 'The message the person sent (only its start' in plate
+      and 'Hi Ana, the plates for job 6121' in plate and 'When do you need them' not in plate
+      and 'watch  voice %s "Plates for job 6121" in the email thread "Plates for job 6121": no change in how it sounds'
+      % CV5[:12] in logged and not watch.peek()['sessions'][CV5].get('voice_jobs'))
+# no Workrouter run reads it in a day (outside the run hours, or at a usage hold): the start, as before
+ev = {'title': 'Core order', 'keys': [], 'voice_jobs': [
+    {'id': 'm-y', 'where': 'in the email thread "Cores"', 'draft': 'Send the cores for job 6122 on Monday.',
+     'sent': 'Could you send the cores for job 6122 on Monday?', 'part': True, 'tries': 0, 'at': TG,
+     'read': 'model', 'box': ME, 'since': TG}]}
+watch.BUDGET[0] = watch.CHECKS_A_MINUTE
+watch.learn_voice(wait, 'cse_01VoiceCore00000007', ev, TG + 3600)
+waited = vasked() == 2 and ev['voice_jobs'][0].get('read') == 'model'
+watch.learn_voice(wait, 'cse_01VoiceCore00000007', ev, TG + watch.VOICE_WAIT + 60)
+logged = open(os.environ['STTARK_KIT_LOG']).read()[logpos:]
+check('voice: a mail that no Workrouter run reads waits for a day, then its start is compared',
+      waited and vasked() == 3 and ev['voice_jobs'] == [] and 'watch  voice cse_01VoiceC "Core order" in the email '
+      'thread "Cores": could not read the whole message (no Workrouter run read it in 24 hours); compared its start'
+      in logged)
 
 # --- archived sessions: one the person archived with no open wait is not watched; one with a wait is ----------------
 TX = time.time() + 3 * 86400

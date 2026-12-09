@@ -62,13 +62,18 @@ an Asana comment whole, a mail only its start: Gmail's snippet or the start of t
 quote). It is compared with the session's drafts from the VOICE_DAYS before it (drafts_of()): its Gmail drafts (`said`
 on its keys) and the drafts it showed in the chat after a label line alone that starts "Draft for" and ends in a colon
 (`shown`, shown_drafts(), from its transcript). The draft most of whose distinct words are in the message (VOICE_MATCH)
-is the one the person edited; with only the start of a message, the start of the draft is compared. The same after
-white space and quote marks: nothing to learn. Changed: one Haiku call (VOICE, through haiku() as the check of a broad
-match, in BUDGET, none at a usage hold; a failed call is tried once more on a later minute) answers NONE (only facts
-changed, or a line already learned covers it) or one line, which add_voice() adds as `- <line> (<M/D/YYYY>)` at the end
-of "## Learned from edits" in the voice file (VOICE_FILE; a missing one is made from the text in the drafts skill).
-Each message once (`voiced`). Only while the "Sttark working rules" switch is on (rules_on()). Logged as
-"watch  voice ...": learned, no change in how it sounds, same as the draft, check failed.
+is the one the person edited; with only the start of a message, the start of the draft is compared. A mail whose start
+matches is then read whole, that one message only (voice_whole()): from a mailbox this Mac reads, with the Gmail API at
+once (mail.py read(), no model); from the person's own mailbox with no sign-in, with one gmail_read_message in the next
+Workrouter run (never a run of its own; VOICE_READS a run), the body taken from the tool's own result. Its words up to
+the quote are matched with the session's whole drafts, and learned from in place of the start. A read that fails, or no
+run in VOICE_WAIT: the start, as read. The same after white space and quote marks: nothing to learn. Changed: one Haiku
+call (VOICE, through haiku() as the check of a broad match, in BUDGET, none at a usage hold; a failed call is tried once
+more on a later minute) answers NONE (only facts changed, or a line already learned covers it) or one line, which
+add_voice() adds as `- <line> (<M/D/YYYY>)` at the end of "## Learned from edits" in the voice file (VOICE_FILE; a
+missing one is made from the text in the drafts skill). Each message once (`voiced`). Only while the "Sttark working
+rules" switch is on (rules_on()). Logged as "watch  voice ...": learned, no change in how it sounds, same as the draft,
+the whole message matches no draft, could not read the whole message (compared its start), check failed.
 
     watch.py --list      what the Kit watches now, for each session (claude-wait --watching runs this)
 
@@ -118,6 +123,8 @@ VOICE_DAYS = 7      # a session's draft is compared this long after it was writt
 VOICE_SHOWN = 10    # drafts shown in the chat kept for each session (`shown`)
 VOICE_MATCH = 0.5   # share of a draft's distinct words that must be in a sent message for it to be an edit of the draft
 VOICE_TRIES = 2     # Haiku calls at most for one edited draft: a failed call is tried once more on a later minute
+VOICE_READS = 10    # whole reads of the person's mails in one Workrouter run (voice_whole()); more wait for the next
+VOICE_WAIT = 86400  # a mail waits this long for its whole read in a Workrouter run; after that, its start is compared
 VOICE_FILE = os.environ.get('STTARK_VOICE_FILE') or os.path.expanduser('~/.claude/skills/my-voice/SKILL.md')
 RULES_OFF = os.path.join(KIT, 'working-rules.off')  # the "Sttark working rules" switch is off (install-hooks.py)
 DRAFTS_SKILL = os.path.join(os.path.dirname(HERE), 'skills', 'sttark-message-drafts', 'SKILL.md')  # a new voice file
@@ -1072,7 +1079,8 @@ def run_model(calls, wm):
     return got, why
 
 
-IDENT = {'gmail_search': 'query', 'gchat_search_messages': 'space_id', 'asana_get_task_stories': 'task_gid'}
+IDENT = {'gmail_search': 'query', 'gchat_search_messages': 'space_id', 'asana_get_task_stories': 'task_gid',
+         'gmail_read_message': 'message_id'}
 
 
 def whole(m, text, n):
@@ -1808,6 +1816,15 @@ def check(wm=None, now=None):
         for g in sorted(tasks, key=lambda x: -tasks[x])[:MAX_TASKS]:
             model_boxes[len(model_calls)] = 'asana'
             model_calls.append(('asana_get_task_stories', {'task_gid': g, 'limit': 5}))
+    # The whole of each of the person's own mails whose start matched a session's draft (voice_sent()), from the
+    # mailbox with no sign-in: one gmail_read_message each in the same run, never a run of its own, never other mail.
+    reads = {}
+    if model_calls:
+        for cse, e in sess.items():
+            for job in e.get('voice_jobs') or []:
+                if job.get('read') == 'model' and len(reads) < VOICE_READS:
+                    reads[len(model_calls)] = (cse, job)
+                    model_calls.append(('gmail_read_message', {'message_id': job['id'], 'max_chars': VOICE_SENT + 1000}))
 
     def rec_of(target):
         return chat if target.startswith('spaces/') else asana if target == 'asana' else boxes.setdefault(target, {})
@@ -1819,7 +1836,16 @@ def check(wm=None, now=None):
         except Exception as x:
             got, why = {}, '%s: %s' % (type(x).__name__, str(x)[:160])
         ok_boxes = {}
+        for i, (cse, job) in reads.items():  # the body from the tool's own result, never the model's words
+            r = loads(got[i][-1]) if got.get(i) else {}
+            try:
+                voice_whole(cse, sess[cse], job, r.get('body'), str(r.get('error') or '')[:120]
+                            or (why if i not in got else '') or 'Haiku did not read it')
+            except Exception as x:  # one odd message never stops the others
+                log('voice could not read a message (%s): %s: %s' % (job.get('id', '?'), type(x).__name__, str(x)[:160]))
         for i, (t, a) in enumerate(model_calls):
+            if i in reads:
+                continue
             target = model_boxes[i]
             ok_boxes.setdefault(target, True)
             if i not in got:
@@ -1880,12 +1906,25 @@ def check(wm=None, now=None):
     for box, m in found:  # the person's own messages where a session wrote or showed a draft: learn from their edits
         try:
             if m.get('id') and m.get('at') and m['id'] not in voiced and person_sent(m, me_, chat, asana):
+                # a mail of which the read has only the start: read whole before the Haiku call (voice_whole())
+                how = m['kind'] == 'mail' and ('mail' if wm.direct(box) else 'model' if box == me_ else '')
+                read = {'read': how, 'box': box, 'since': now} if how else None
                 for cse, place, where in own_places(box, m, sess, places):
-                    if voice_sent(cse, sess[cse], m['kind'], place, where, *sent_of(m), m['at'], m['id']):
+                    if voice_sent(cse, sess[cse], m['kind'], place, where, *sent_of(m), m['at'], m['id'], read):
                         break  # the draft of one session: one judgment for each message
                 voiced.add(m['id'])
         except Exception as x:  # one odd message never stops the others
             log('voice could not compare a message (%s): %s: %s' % (m.get('id', '?'), type(x).__name__, str(x)[:160]))
+    for cse, e in sess.items():  # a mailbox this Mac reads: the whole of each such mail now, with the Gmail API
+        for job in [j for j in e.get('voice_jobs') or [] if j.get('read') == 'mail']:
+            try:
+                text, why = load('mail').read(job['box'], job['id']).get('text'), ''
+            except Exception as x:
+                text, why = '', '%s: %s' % (type(x).__name__, str(x)[:120])
+            try:
+                voice_whole(cse, e, job, text, why)
+            except Exception as x:  # one odd message never stops the others
+                log('voice could not read a message (%s): %s: %s' % (job.get('id', '?'), type(x).__name__, str(x)[:160]))
     for box, m in found:
         m.pop('whole', None)
         try:
@@ -2277,16 +2316,10 @@ def cut(draft, n):
     return draft if len(w) <= n else draft[:w[n - 1].end()]
 
 
-def voice_sent(cse, e, channel, place, where, text, part, at, mid):
-    """The one way in for a message the person sent in a place where a session wrote or showed a draft: every channel
-    (mail, chat, asana, and any later one) calls it. A draft of the session's from before it is the one the person
-    edited when most of its distinct words are in the message (VOICE_MATCH; the best one counts); with a part of the
-    message, the start of the draft is compared with it. The same after white space and quote marks: nothing to
-    learn, logged. Changed: kept for one Haiku call (learn_voice()). Each message once (`voiced`). Returns whether a
-    draft matched."""
-    if not rules_on() or not text:
-        return False
-    e['voiced'] = ((e.get('voiced') or []) + [mid])[-500:]
+def voice_best(e, text, part, at):
+    """The draft of the session's from before a message that the person edited into it, or None: the one most of
+    whose distinct words are in the message (VOICE_MATCH; the best one counts). With a part of the message, the start
+    of each draft is compared with it."""
     sent = set(words(text))
     best = None
     for d in drafts_of(e, at):
@@ -2295,17 +2328,84 @@ def voice_sent(cse, e, channel, place, where, text, part, at, mid):
         share = len(dw & sent) / len(dw) if len(dw) >= VOICE_WORDS else 0
         if share >= VOICE_MATCH and (best is None or share > best[0]):
             best = (share, d)
-    if not best:
-        return False
-    a, b = plain(best[1]), plain(text)
-    if a == b or part and ' ' in b and a.startswith(b.rsplit(' ', 1)[0]):  # a part can end in a cut word
+    return best[1] if best else None
+
+
+def same_draft(cse, e, job, text):
+    """Whether the person sent the job's draft as it was (after white space and quote marks): logged, nothing to
+    learn."""
+    a, b = plain(job['draft']), plain(text)
+    if a == b or job['part'] and ' ' in b and a.startswith(b.rsplit(' ', 1)[0]):  # a part can end in a cut word
         log('voice %s "%s" %s: same as the draft, nothing to learn | %s' % (
-            cse[:12], e.get('title') or cse[-6:], where, b[:80].replace('|', '/')))
+            cse[:12], e.get('title') or cse[-6:], job['where'], b[:80].replace('|', '/')))
         return True
-    e['voice_jobs'] = (e.get('voice_jobs') or []) + [{'id': mid, 'channel': channel, 'place': place, 'where': where,
-                                                     'draft': best[1], 'sent': text[:VOICE_SENT], 'part': part,
-                                                     'at': at, 'tries': 0}]
+    return False
+
+
+def voice_sent(cse, e, channel, place, where, text, part, at, mid, read=None):
+    """The one way in for a message the person sent in a place where a session wrote or showed a draft: every channel
+    (mail, chat, asana, and any later one) calls it. A draft of the session's from before it is the one the person
+    edited (voice_best()). The same (same_draft()): nothing to learn, logged. Changed: kept for one Haiku call
+    (learn_voice()). A part of a mail that matches, with `read` ({'read': 'mail' or 'model', 'box', 'since'}): kept
+    for the read of the whole message first (voice_whole()). Each message once (`voiced`). Returns whether a draft
+    matched."""
+    if not rules_on() or not text:
+        return False
+    e['voiced'] = ((e.get('voiced') or []) + [mid])[-500:]
+    best = voice_best(e, text, part, at)
+    if best is None:
+        return False
+    job = {'id': mid, 'channel': channel, 'place': place, 'where': where, 'draft': best, 'sent': text[:VOICE_SENT],
+           'part': part, 'at': at, 'tries': 0}
+    if part and read:
+        job.update(read)
+    elif same_draft(cse, e, job, text):
+        return True
+    e['voice_jobs'] = (e.get('voice_jobs') or []) + [job]
     return True
+
+
+# QUOTE across line breaks: a mail's plain text can break its "On ... wrote:" line
+QUOTE_ANY = re.compile(QUOTE.pattern.replace(' ', r'\s'), re.S)
+
+
+def mail_text(text):
+    """The person's own words in a whole mail, with its line breaks: up to the quote of the message it answers."""
+    t = html.unescape(text or '').translate(QUOTES).replace('\r\n', '\n').replace('\r', '\n').replace('\xa0', ' ')
+    t = re.sub(r'\n\s*\n\s*', '\n\n', re.sub(r' ?\n ?', '\n', re.sub(r'[ \t]+', ' ', t)))
+    return QUOTE_ANY.split(' ' + t, 1)[0].strip()
+
+
+def voice_whole(cse, e, job, text, why=''):
+    """The whole of a mail whose start matched a draft (voice_sent()), read before the Haiku call: with the Gmail API
+    for a mailbox this Mac reads (at once, no model), else with one gmail_read_message in the next Workrouter run
+    (the body from the tool's own result). Its own words (mail_text()) are matched with the session's whole drafts
+    and learned from in place of the start; when no draft matches them, the draft whose start matched is the one, as
+    the person rewrote most of it (logged), and only with no such draft is there nothing to learn. No text (the read
+    failed, or no run read it in VOICE_WAIT): the start, as before, logged."""
+    for k in ('read', 'box', 'since'):
+        job.pop(k, None)
+    head = 'voice %s "%s" %s' % (cse[:12], e.get('title') or cse[-6:], job['where'])
+    whole = mail_text(text)
+    jobs = e.get('voice_jobs') or []
+    if not whole:
+        log('%s: could not read the whole message (%s); compared its start' % (head, why or 'no text'))
+        if same_draft(cse, e, job, job['sent']) and job in jobs:
+            jobs.remove(job)
+        return
+    best = voice_best(e, whole, False, job['at'])
+    if best is None:  # its start matched, so it is this draft, rewritten: the most to learn from
+        best = next((d for d in drafts_of(e, job['at']) if plain(d).startswith(plain(job['draft']))), None)
+        if best is None:
+            log('%s: the whole message matches no draft, nothing to learn | %s'
+                % (head, plain(whole)[:80].replace('|', '/')))
+            if job in jobs:
+                jobs.remove(job)
+            return
+        log('%s: rewrote most of the draft; learned from the whole message' % head)
+    job.update(draft=best, sent=whole[:VOICE_SENT], part=False)
+    if same_draft(cse, e, job, whole) and job in jobs:
+        jobs.remove(job)
 
 
 def voice_template():
@@ -2391,8 +2491,9 @@ def learn_voice(wm, cse, e, now):
     """One Haiku call (VOICE, through haiku() as the check of a broad match: in BUDGET, none while the account is held
     at the usage limit) for each draft of the session's that the person changed and sent: NONE (only facts changed, or
     a line already covers it), or one line that add_voice() adds to the voice file. A call that fails, or an answer
-    that is not one plain line, is tried once more on a later minute (VOICE_TRIES). Only while the "Sttark working
-    rules" switch is on."""
+    that is not one plain line, is tried once more on a later minute (VOICE_TRIES). A mail that waits for its whole
+    read waits, up to VOICE_WAIT; then its start is used (voice_whole()). Only while the "Sttark working rules" switch
+    is on."""
     jobs = e.get('voice_jobs')
     if not jobs:
         return
@@ -2403,6 +2504,12 @@ def learn_voice(wm, cse, e, now):
         return
     title = e.get('title') or cse[-6:]
     for job in list(jobs):
+        if job.get('read'):  # its whole read comes first (voice_whole())
+            if now - job.get('since', now) < VOICE_WAIT:
+                continue
+            voice_whole(cse, e, job, '', 'no Workrouter run read it in %d hours' % (VOICE_WAIT // 3600))
+            if job not in jobs:
+                continue
         if BUDGET[0] <= 0:
             return
         BUDGET[0] -= 1
