@@ -47,8 +47,11 @@ finish() {
 trap finish EXIT
 
 as() {  # as <session> <agent or -> <pid or -> claude-window args...
-  local s=$1 a=$2 p=$3; shift 3
-  env CLAUDE_CODE_SESSION_ID="$s" ${a:+CLAUDE_WINDOW_AGENT=$a} ${p:+CLAUDE_PID=$p} zsh "$CW" "$@"
+  local s=$1 a=$2 p=$3 t0 rc; shift 3
+  t0=$(date +%s)
+  env CLAUDE_CODE_SESSION_ID="$s" ${a:+CLAUDE_WINDOW_AGENT=$a} ${p:+CLAUDE_PID=$p} zsh "$CW" "$@"; rc=$?
+  [ $(( $(date +%s) - t0 )) -gt 5 ] && echo "slow  claude-window $* took $(( $(date +%s) - t0 )) s" >&2
+  return $rc
 }
 pages() {  # the page targets the Kit's Chrome has open (a test may read DevTools; the guard stops sessions)
   local port; port=$(head -1 "$STTARK_KIT_DIR/claude-window-chrome/DevToolsActivePort")
@@ -95,12 +98,13 @@ check "session B's js never runs in A's page" "$(is "$(as sessB "" $ME js 'docum
 A=$(rec sessA)
 out=$(as sessA "" $ME done)
 check 'done: says so' "$(is "$out" "Closed this session's tab.")" "$out"
-check 'done: its record is gone, its window is a spare one' "$( [ ! -e "$STTARK_KIT_DIR/claude-window-tabs/sessA" ] && [ -e "$STTARK_KIT_DIR/claude-window-spare/$A" ]; echo $?)"
+SP=$(ls "$STTARK_KIT_DIR/claude-window-spare")
+check 'done: its record is gone, its window is a spare one' "$( [ ! -e "$STTARK_KIT_DIR/claude-window-tabs/sessA" ] && [ -n "$SP" ] && [ "$(echo "$SP" | wc -l)" = 1 ]; echo $?)" "$SP"
 check 'done: the window stays open, blank' "$(is "$(pages)" 3)"
 check 'done: the agent keeps its window' "$(is "$(as sessA ag1 $ME url)" "Page C
 $U/c.html")"
 out=$(as sessC "" $ME go "$U/b.html" 2>&1)
-check 'the next session takes the spare window: no new window' "$( [ "$(rec sessC)" = "$A" ] && [ "$(pages)" = 3 ]; echo $?)" "$(rec sessC) $A $(pages)"
+check 'the next session takes the spare window: no new window' "$( [ "$(rec sessC)" = "$SP" ] && [ "$(pages)" = 3 ]; echo $?)" "$(rec sessC) $SP $(pages)"
 check 'and gets no page of the last one' "$(is "$(as sessC "" $ME js 'history.length')" 2)" "$(as sessC "" $ME js 'history.length')"
 check 'the log says it was taken' "$(has "$(cat "$STTARK_KIT_LOG")" 'taken by a session from the spare ones')"
 
@@ -123,9 +127,10 @@ out=$(as sessE "" $ME url 2>&1)
 check 'no tab yet: a blank one, with a note' "$(has "$out" 'had no tab')" "$out"
 check 'exists: true' "$(is "$(as x "" "" exists)" true)"
 as x "" "" close-window
-check 'close-window: no records left' "$( [ -z "$(ls "$STTARK_KIT_DIR/claude-window-tabs" "$STTARK_KIT_DIR/claude-window-spare")" ]; echo $?)"
+check 'close-window: no records left' "$( [ -z "$(find "$STTARK_KIT_DIR/claude-window-tabs" "$STTARK_KIT_DIR/claude-window-spare" -type f ! -name '.*')" ]; echo $?)"
 check 'unknown command: exit 2' "$(as x "" "" nope >/dev/null 2>&1; is $? 2)"
 
+[ $failed = 0 ] || { echo "--- the test log"; cat "$STTARK_KIT_LOG"; }
 echo
 [ $failed = 0 ] && echo "all passed (0 failed)" || echo "FAILED ($failed failed)"
 [ $failed = 0 ]

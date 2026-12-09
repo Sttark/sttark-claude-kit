@@ -253,7 +253,7 @@ def show(v):
     return str(v)
 
 
-def evaluate(b, tid, code, timeout=30):
+def evaluate(b, tid, code, timeout=30, gesture=False):
     """Run JavaScript in one page target and return its value; raises Fail('NO_TAB') when the target is gone."""
     if tid not in pages(b):
         raise Fail('NO_TAB')
@@ -261,7 +261,7 @@ def evaluate(b, tid, code, timeout=30):
     try:
         b.s.settimeout(timeout)
         r = b.call('Runtime.evaluate', {'expression': code, 'returnByValue': True, 'awaitPromise': True,
-                                        'userGesture': False}, sid)
+                                        'userGesture': gesture}, sid)
     finally:
         try:
             b.s.settimeout(30)
@@ -340,8 +340,10 @@ QUIET = "try{document.open();document.close()}catch(e){}'quiet'"
 
 
 def blank_out(b, tid):
-    """A window that is given back: its page emptied first (no 'Leave site?' dialog), then about:blank, with no
-    history of the last owner's pages. Pages it opened close."""
+    """A window that is given back: its page emptied first (no 'Leave site?' dialog), then a new blank tab in the
+    same window and the old tab closed, so the next owner gets no page and no history of the last one (CDP can't
+    put a tab in a given window, and Chrome keeps a tab's history through about:blank, so the page opens the tab).
+    Pages it opened close. Returns the window's blank tab."""
     for t in pages(b).values():
         if t.get('openerId') == tid:
             try:
@@ -352,11 +354,22 @@ def blank_out(b, tid):
         evaluate(b, tid, QUIET, timeout=5)
     except (Fail, OSError):
         pass
-    in_page(b, tid, 'Page.navigate', {'url': 'about:blank'})
+    before, new = set(pages(b)), None
     try:
-        in_page(b, tid, 'Page.resetNavigationHistory')
-    except Fail:
+        evaluate(b, tid, "window.open('about:blank', '_blank', 'noopener'); 'ok'", timeout=5, gesture=True)
+        for _ in range(30):
+            fresh = [i for i, t in pages(b).items() if i not in before and (t['url'] or 'about:blank') in BLANK]
+            if fresh:
+                new = fresh[0]
+                break
+            time.sleep(0.1)
+    except (Fail, OSError):
         pass
+    if new:
+        b.call('Target.closeTarget', {'targetId': tid})
+        return new
+    in_page(b, tid, 'Page.navigate', {'url': 'about:blank'})   # the history stays then
+    return tid
 
 
 def give_window(b, tid):
@@ -367,7 +380,7 @@ def give_window(b, tid):
         log(f'Claude window: closed when given back; {SPARE_MAX} spare ones are there already')
         return
     try:
-        blank_out(b, tid)
+        tid = blank_out(b, tid)
     except Fail:
         return   # closed by hand
     write(os.path.join(SPARE, tid), tid)
@@ -535,14 +548,14 @@ def main(argv):
                f"location.href = u }})({url}); 'ok'")
             for _ in range(40):
                 try:
-                    if js('location.href', quiet_new=True) != old:
+                    if js('location.href', quiet_new=True, timeout=5) != old:
                         break
                 except Fail:
                     pass
                 time.sleep(0.25)
             for _ in range(60):
                 try:
-                    if js('document.readyState', quiet_new=True) == 'complete':
+                    if js('document.readyState', quiet_new=True, timeout=5) == 'complete':
                         break
                 except Fail:
                     pass
