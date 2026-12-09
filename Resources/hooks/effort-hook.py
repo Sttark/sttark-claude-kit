@@ -172,7 +172,7 @@ def session_id(transcript=None):
     pid = os.environ.get('CLAUDE_PID', '')
     if pid:
         args = subprocess.run(['ps', '-ww', '-o', 'args=', '-p', pid],
-                              capture_output=True, text=True).stdout
+                              capture_output=True, encoding='utf-8', errors='replace').stdout
         m = re.search(r'--session-id[= ](cse_\w+)', args)
         if m:
             return m.group(1)
@@ -210,7 +210,7 @@ def session_process():
     if not pid:
         return '', ''
     out = subprocess.run(['ps', '-ww', '-o', 'lstart=,args=', '-p', pid],
-                         capture_output=True, text=True).stdout
+                         capture_output=True, encoding='utf-8', errors='replace').stdout
     if not out.strip():
         return '', ''
     m = re.search(r'--effort[= ](\w+)', out)
@@ -1140,7 +1140,7 @@ def started(pids):
         return {}
     out = {}
     text = subprocess.run(['ps', '-o', 'pid=,lstart=', '-p', ','.join(map(str, pids))], capture_output=True,
-                          text=True).stdout
+                          encoding='utf-8', errors='replace').stdout
     for line in text.splitlines():
         parts = line.split(None, 1)
         try:
@@ -1308,7 +1308,7 @@ TRIGGERS = 'https://api.anthropic.com/v1/code/triggers'
 
 
 def processes():
-    return subprocess.run(['ps', '-axo', 'command'], capture_output=True, text=True).stdout
+    return subprocess.run(['ps', '-axo', 'command'], capture_output=True, encoding='utf-8', errors='replace').stdout
 
 
 def server_chats(ps):
@@ -1352,7 +1352,7 @@ def screen_ids(name):
 
 def ps_rows():
     """[(pid, parent pid, command)] of every process."""
-    out = subprocess.run(['ps', '-axww', '-o', 'pid=,ppid=,command='], capture_output=True, text=True).stdout
+    out = subprocess.run(['ps', '-axww', '-o', 'pid=,ppid=,command='], capture_output=True, encoding='utf-8', errors='replace').stdout
     rows = []
     for line in out.splitlines():
         parts = line.split(None, 2)
@@ -1399,7 +1399,7 @@ def gone(pids, wait=5):
     """Wait up to `wait` seconds for `pids` to end (a zombie counts as ended); True when all did."""
     for _ in range(int(wait * 4) + 1):
         out = subprocess.run(['ps', '-o', 'pid=,stat=', '-p', ','.join(map(str, pids))], capture_output=True,
-                             text=True).stdout if pids else ''
+                             encoding='utf-8', errors='replace').stdout if pids else ''
         if not [l for l in out.splitlines() if l.split()[1:2] and not l.split()[1].startswith('Z')]:
             return True
         time.sleep(0.25)
@@ -2203,7 +2203,7 @@ def in_server_copy():
     pid = os.environ.get('CLAUDE_PID', '')
     if not pid:
         return False
-    args = subprocess.run(['ps', '-ww', '-o', 'args=', '-p', pid], capture_output=True, text=True).stdout
+    args = subprocess.run(['ps', '-ww', '-o', 'args=', '-p', pid], capture_output=True, encoding='utf-8', errors='replace').stdout
     return '--sdk-url' in args
 
 

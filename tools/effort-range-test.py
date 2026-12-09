@@ -386,6 +386,38 @@ check('called as claude-effort-range (the link name)', r.returncode == 0 and r.s
 r = run('--help', name=link)
 check('range --help', r.returncode == 0 and r.stdout.startswith('usage: claude-effort-range'))
 
+# every ps call: a command line with bytes that are not UTF-8 (a stand-in ps on PATH) must not raise
+fake_ps = os.path.join(T, 'fakebin')
+os.makedirs(fake_ps)
+with open(os.path.join(fake_ps, 'ps'), 'w') as f:
+    f.write("#!/bin/sh\nprintf '4242 4241 S Sat Dec  5 10:00:00 2026 caf\\351 \\377\\376 --sdk-url --session-id cse_01Bytes\\n'\n")
+os.chmod(os.path.join(fake_ps, 'ps'), 0o755)
+saved_env = dict(os.environ)
+os.environ.update(PATH=fake_ps + ':' + os.environ['PATH'], CLAUDE_PID='1')
+eh2 = load('effort-hook')
+
+
+def tried(fn, *a):
+    try:
+        return fn(*a)
+    except Exception as e:
+        return repr(e)
+
+
+check('ps bytes: session_id gives the cse', tried(eh2.session_id) == 'cse_01Bytes', tried(eh2.session_id))
+check('ps bytes: session_process gives the pid', str(tried(eh2.session_process)[0]).startswith('1 '), tried(eh2.session_process))
+check('ps bytes: started does not raise', tried(eh2.started, [4242]) == {}, tried(eh2.started, [4242]))
+check('ps bytes: processes keeps the line', 'caf\ufffd' in str(tried(eh2.processes)), tried(eh2.processes))
+check('ps bytes: ps_rows keeps the row', [r[:2] for r in tried(eh2.ps_rows)] == [(4242, 4241)], tried(eh2.ps_rows))
+check('ps bytes: gone does not raise', tried(eh2.gone, [4242], 0) is False, tried(eh2.gone, [4242], 0))
+check('ps bytes: in_server_copy is True', tried(eh2.in_server_copy) is True, tried(eh2.in_server_copy))
+with open(os.path.join(fake_ps, 'ps'), 'w') as f:  # profile-sync.py reads ps the same way
+    f.write("#!/bin/sh\nprintf '4343 /Applications/Google Chrome.app/Contents/MacOS/Google Chrome caf\\351 \\377\\376\\n'\n")
+ps_sync = load('profile-sync')
+check('ps bytes: profile-sync own_chrome finds Chrome', tried(ps_sync.own_chrome) == '4343', tried(ps_sync.own_chrome))
+os.environ.clear()
+os.environ.update(saved_env)
+
 shutil.rmtree(T, ignore_errors=True)
 print(f'\n{len(failed)} failed' if failed else '\nall passed')
 sys.exit(1 if failed else 0)

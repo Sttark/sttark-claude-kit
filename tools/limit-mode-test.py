@@ -210,6 +210,14 @@ check('session_cse: ... not in the list either: no ps while every setting names 
 check('session_cse: a setting with no session id (set in the menu early): then ps finds the cse',
       lh.session_cse(S3, {'limit_modes': {C2: {'mode': 'hold', 'at': 80, 'cse': C2, 'set_at': 1}}}) == 'cse_01FromPs'
       and os.path.exists(os.path.join(T, 'ps-calls')))
+with open(os.path.join(fake_ps, 'ps'), 'w') as f:
+    f.write('#!/bin/sh\nprintf \'caf\\351 \\377\\376 --session-id cse_01Bytes\\n\'\n')
+os.environ.update(CLAUDE_PID='1')
+try:
+    got = lh.cse()
+except Exception as e:
+    got = repr(e)
+check('cse: ps output with bytes that are not UTF-8 still gives the cse', got == 'cse_01Bytes', got)
 os.environ.clear()
 os.environ.update(saved_env)
 check('log: mode line with the limit tag', 'limit  mode   22222222 never use credits; hold at 70% (menu)' in logtext(), logtext())

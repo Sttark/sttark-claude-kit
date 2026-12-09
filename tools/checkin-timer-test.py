@@ -173,6 +173,17 @@ check('a Bash command sent to the background: one ask', 'CronCreate' in ctx and 
 oneshot = copy([sys.executable, '-c', 'import time; time.sleep(600)', '-p'])
 ctx, _ = run(agent_start(SID3), oneshot.pid)
 check('a one-shot claude -p: no ask, as no timer would come before it ends', ctx == '')
+stub_ps = os.path.join(os.path.dirname(LOG), 'stub-ps')
+open(stub_ps, 'w').write("#!/bin/sh\nprintf 'claude caf\\351 \\377\\376 -p\\n'\n")
+os.chmod(stub_ps, 0o755)
+real_run = subprocess.run
+subprocess.run = lambda cmd, *a, **k: real_run([stub_ps] + list(cmd[1:]) if cmd[0] == '/bin/ps' else cmd, *a, **k)
+try:
+    got = T.one_shot(1234)
+except Exception as e:
+    got = repr(e)
+subprocess.run = real_run
+check('ps output with bytes that are not UTF-8: a claude -p is still known' + ('' if got is True else ' -- %s' % got), got is True)
 ctx, _ = run(agent_start(SID3), copy1.pid)
 check('a session the Kit does not list is asked too, and named by its conversation id in the log',
       'CronCreate' in ctx and any('checkin %s "Session 5e1a0000" timer asked' % SID3 in ln for ln in log_lines()))
