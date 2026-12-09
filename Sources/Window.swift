@@ -712,7 +712,7 @@ struct KitRoot: View {
             .background(K.card)
         }
         .frame(width: g.size.width, height: g.size.height)
-        .environment(\.panelRoom, Double(g.size.width) - Panels.sidebarWidth(sidebar) - 1)
+        .environment(\.panelRoom, Double(g.size.width - Panels.sidebarWidth(sidebar) - 1))
         }
         .font(K.font(13))
         .foregroundColor(K.ink)
@@ -2224,7 +2224,10 @@ struct SettingsPage: View {
                    help: "When a session sends an agent or a long command to the background, the Kit asks it to set a timer in Claude Code. Every 15 minutes, while its turn is idle, the timer puts a check-in in the session's chat, and the session answers in a line or two, with no new work. When its work ends, the session deletes the timer. This works in every session on this Mac. Turn it off to save those turns.") { c?.toggleCheckinsChat() }
             Hairline()
             toggle("Sttark working rules", "Rules in front of every prompt; a Simplified Technical English check on every reply.",
-                   f.workingRules, help: "Also puts the Sttark skills in ~/.claude/skills: rules for purchases, message drafts, docs.sttark.com pages, drawings and CAD, UI reviews and supplier work, which Claude loads when that work starts. Off takes them out.") { c?.toggleWorkingRules() }
+                   f.workingRules, help: "Also puts the Sttark skills in ~/.claude/skills: rules for agents, repo work, waits, heavy jobs, purchases, message drafts, docs.sttark.com pages, drawings and CAD, UI reviews and supplier work, which Claude loads when that work starts. Off takes them out.") { c?.toggleWorkingRules() }
+            Hairline()
+            toggle("Memory guard", "Stops a new agent or heavy job while this Mac is near its memory limit.",
+                   f.memoryGuard, help: "Part of the Sttark working rules. Before a session or an agent starts an agent, a background command or a heavy job such as a build or a solver, the Kit reads memory pressure and swap. Near the limit, it stops the start and tells the session to wait for running jobs or run fewer, so the swap does not fill and restart the Mac.") { c?.toggleMemoryGuard() }
             Hairline()
             toggle("Sync Claude profile instructions",
                    f.profileSettingUp ? "Setting up…" : f.profile ? (f.profileLast.map { "Last sync: " + $0 } ?? "On") : "Copies your Claude profile instructions into Claude Code.",

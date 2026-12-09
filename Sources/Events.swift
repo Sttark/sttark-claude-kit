@@ -712,6 +712,20 @@ enum Events {
             e.detail = ["The session gets a note with its next prompt to hand such work to an agent."]
         case "icons":
             e.kind = .check; who(first); e.text = "A status cell had more than one icon"
+        case "skills":   // skill-trigger-hook.py: "<sid>[.<agent>] loaded <skill> (<why>), ..." or "error ..."
+            if first == "error" { e.kind = .problem; e.level = .warn; e.text = "Skill trigger hook failed"; break }
+            e.kind = .check; e.routine = true
+            who(first.split(separator: ".").first ?? first)
+            let x = words.dropFirst().joined(separator: " ")
+            e.text = x.hasPrefix("loaded ") ? "Skill loaded: " + x.dropFirst(7) : x
+            if first.contains(".") { e.detail.append("For an agent of the session.") }
+        case "memory":   // the memory guard in skill-trigger-hook.py: "<sid>[.<agent>] stopped <tool>: <why>"
+            e.kind = .problem; e.level = .warn
+            who(first.split(separator: ".").first ?? first)
+            let x = words.dropFirst().joined(separator: " ")
+            e.text = "Memory guard stopped a start"
+            if let c = x.firstIndex(of: ":") { e.detail.append("This Mac: " + x[x.index(after: c)...].trimmingCharacters(in: .whitespaces) + ".") }
+            e.detail.append("The session waits for its running jobs, or runs fewer at the same time.")
         case "rules":
             e.kind = .check; e.routine = true
             who(first)

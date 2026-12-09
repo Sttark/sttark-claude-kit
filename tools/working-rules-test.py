@@ -46,13 +46,7 @@ check('part 1 starts with the lead line', pieces[0].startswith(w.LEAD))
 check('a rule for a Kit prompt is in that prompt, not here (wait ended, new messages, own reply, check-in)',
       not any(s in w.RULES for s in ('A wait you handed', 'New messages came in', 'replied themselves', 'Check-in:',
                                      'claude-notify', 'CronCreate')))
-waits = [r for r in rules if r.startswith('- Waits on others:')]
 WAIT = open(os.path.join(ROOT, 'Resources/hooks/wait.py')).read()
-check('the waits rule says when and points at claude-wait --help for the forms and the deadline, which are not here',
-      len(waits) == 1 and 'claude-wait --help' in waits[0] and 'channel that the answer comes on' in waits[0]
-      and 'safety net' in waits[0] and 'handoff line' in waits[0]
-      and not any(s in w.RULES for s in ('check-script', 'check-prompt', '--query', '--mailbox', 'email-reply',
-                                         '--why', 'weekends', 'You can archive this session')))
 check('claude-wait itself says how to pick the deadline (--help) and gives the handoff line (its output)',
       'Put the deadline and its reason in --why' in WAIT and 'End your turn with one handoff line' in WAIT)
 
@@ -86,10 +80,32 @@ check('an automatic step that misses its first chance is in the rules, not again
 check('the sign-in rule is in the browser rule, not again in the purchases skill',
       'find out why and fix it' in BROWSER and 'only for a code you cannot read' in BROWSER
       and 'password manager\'s fill. When it does not fill' not in skill.get('sttark-purchases', ''))
-check('no skill repeats the no-fork rule (the rules say it, and the Kit stops a fork)',
-      not any('fork' in t for t in skill.values()))
+AGENTS_SKILL = skill.get('sttark-agents', '')
+REPO_SKILL = skill.get('sttark-repo-work', '')
+WAITS_SKILL = skill.get('sttark-waits', '')
+check('the no-fork rule has one home, the agents skill: not in the rules, not in another skill',
+      'Do not use fork agents' in AGENTS_SKILL and 'fork' not in w.RULES
+      and not any('fork' in t for n, t in skill.items() if n != 'sttark-agents'))
 check('several tasks get an agent each only when they are larger than a small change',
-      'several larger tasks' in w.RULES and 'Do small changes in the chat' in w.RULES)
+      'several larger tasks' in AGENTS_SKILL and 'Do small changes in the chat' in AGENTS_SKILL)
+check('the rules keep when to use an agent and point to the skills for agents, repo work and waits',
+      'parts that can run at the same time and for long reads' in w.RULES
+      and all('Load ' + n in w.RULES or n + ' before' in w.RULES for n in ('sttark-agents', 'sttark-repo-work', 'sttark-waits')))
+check('the waits skill says when and points at claude-wait --help for the forms and the deadline, which are not in it '
+      'or in the rules',
+      all(s in WAITS_SKILL for s in ('claude-wait --help', 'channel that the answer comes on', 'safety net', 'handoff line'))
+      and not any(s in w.RULES + WAITS_SKILL for s in ('check-script', 'check-prompt', '--query', '--mailbox', 'email-reply',
+                                                       '--why', 'weekends', 'You can archive this session')))
+HEAVY_SKILL = skill.get('sttark-heavy-jobs', '')
+check('the heavy jobs skill: one run alone first, more at once only when the sum fits, memory and swap read before each '
+      'start, no nohup loop, files that stay after a restart, the rule in the agent\'s brief, and what to do when the '
+      'Kit stops a start',
+      all(t in HEAVY_SKILL for t in ('Run one job alone first and read its peak memory',
+                                     'only when the sum of their peaks fits in the free memory', 'sysctl vm.swapusage',
+                                     'never with `nohup` or `&` in a loop', 'not in `/tmp` or a scratchpad',
+                                     'Put these rules in the brief of each agent', 'wait for the running jobs to end')))
+check('the UI line (see it rendered) is in the repo work skill, not in the rules',
+      'See it rendered before you call it done' in REPO_SKILL and 'rendered' not in w.RULES)
 check('the drawings skill says north-up once', skill.get('sttark-drawings-and-cad', '').count('north-up') == 1)
 check('both skills with review rounds say the same: a new reviewer each round, not an earlier one resumed',
       all('start a new review agent for each round' in skill.get(n, '') and 'not your conclusions' in skill.get(n, '')
@@ -103,30 +119,34 @@ check('the go check allows the check-in that the plan rule asks for when the wor
       and 'grew past the step count of the plan' in w.CHECK)
 check('the stranger rule says "stands without this chat", so a reply in a running thread is not held to it',
       'stands without this chat' in w.RULES and 'for a stranger' not in w.RULES)
-check('the agent rule says to use no fork agents, to give exact files in a brief and to stop an agent when its spec changes',
-      'Do not use fork agents' in w.RULES and 'exact files' in w.RULES and 'Never add scope with SendMessage' in w.RULES
-      )
+check('the agents skill says to use no fork agents, to give exact files in a brief and to stop an agent when its spec '
+      'changes', 'Do not use fork agents' in AGENTS_SKILL and 'exact files' in AGENTS_SKILL
+      and 'Never add scope with SendMessage' in AGENTS_SKILL)
 check('no em-dash or double hyphen in the rules', '\u2014' not in w.RULES and ' -- ' not in w.RULES)
-check('the ask-first rule says a deploy of repo work after its checks is not publishing, and to ask only for a migration '
-      'or downtime', 'A deploy of your repo work after its checks pass is not publishing' in w.RULES
-      and 'Ask first only for a migration or downtime' in w.RULES
+check('the repo work skill says a deploy of repo work after its checks is not publishing, and to ask only for a '
+      'migration or downtime; the reply check still knows it',
+      'A deploy of your repo work after its checks pass is not publishing' in REPO_SKILL
+      and 'Ask first only for a migration or downtime' in REPO_SKILL
       and 'A deploy of the session\'s own repo work after its checks pass is not publishing' in w.CHECK)
 check('the status table row is the reminder: no question again in prose after the second time',
       'The row is the reminder: after the second time, do not ask its question again in prose' in w.RULES)
 check('the memory rule: facts and pointers only, a rule on how Claude works is a Kit change',
       'Memory holds only facts and pointers' in w.RULES and 'propose a Kit change, not a memory' in w.RULES)
-check('the agent rules from #195 stand (no fork agents, no scope with SendMessage)',
-      'Do not use fork agents' in w.RULES and 'Never add scope with SendMessage' in w.RULES)
-repo = [r for r in rules if r.startswith('- Repo work:')]
-check('the repo work rule keeps repos small: only the changed part\'s tests before a pull request, no CI check repeated '
+check('the agent rules from #195 stand, in the agents skill (no fork agents, no scope with SendMessage)',
+      'Do not use fork agents' in AGENTS_SKILL and 'Never add scope with SendMessage' in AGENTS_SKILL)
+check('the repo work skill keeps repos small: only the changed part\'s tests before a pull request, no CI check repeated '
       'in an AGENTS.md, the old version deleted with its replacement, docs that say only what is true now',
-      len(repo) == 1 and all(t in repo[0] for t in (
+      all(t.lower() in REPO_SKILL.lower() for t in (
+          'Pull latest from remote before you work', 'read a task, all its comments and the related work',
           'run only the tests for the part you changed', 'No AGENTS.md tells agents to repeat a CI check',
           'deletes the old version in the same pull request', 'say only what is true now', 'the history is in git')))
+check('the lead and builder skill points to the agents skill, not to a rule that moved',
+      '`sttark-agents`' in skill.get('sttark-lead-and-builder', '') and 'Agents rule' not in skill.get('sttark-lead-and-builder', ''))
 check('the Kit\'s own AGENTS.md repeats no check that CI runs on a pull request (whats-new.py check)',
       'whats-new.py check' not in open(os.path.join(ROOT, 'AGENTS.md')).read())
 check('no person\'s name in the rules', not PEOPLE.search(w.RULES), PEOPLE.search(w.RULES) and PEOPLE.search(w.RULES).group(0))
-check('the rules stay short: one part, at most 7,000 characters (%d)' % len(w.RULES), len(pieces) == 1 and len(w.RULES) <= 7000)
+check('the rules stay short: one part, at most 4,000 characters (%d); a rule for one kind of work goes in a skill'
+      % len(w.RULES), len(pieces) == 1 and len(w.RULES) <= 4000)
 check('each later part says which part it is', all(p.startswith(w.MORE % (i + 2, len(pieces))) for i, p in enumerate(pieces[1:])))
 
 

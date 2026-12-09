@@ -1,0 +1,29 @@
+---
+name: sttark-repo-work
+description: Sttark rules for work in a git repo, and for comments on plans and tasks. Load before you change files in a repo, commit, push, open or merge a pull request, deploy repo work, change UI or a layout, or comment on or suggest a change to a plan or a task.
+---
+<!-- sttark-claude-kit-skill: Sttark Claude Kit installs this file and replaces it at each update. Change it in Sttark/sttark-claude-kit, Resources/skills. -->
+
+# Repo work
+
+## Before you start
+
+- Pull latest from remote before you work, and read the project docs before you change anything.
+- The projects have history, and so do plans and tasks. Read a task, all its comments and the related work before you comment or suggest a change, and post only what is new.
+
+## While you work
+
+- Clean up decaying structure (a fix that older code undoes, the same bug twice, patch on patch) without being asked, with the same behavior, and say so in one line.
+- A change that replaces something deletes the old version in the same pull request. Two versions double the work of each later change.
+- Project docs (AGENTS.md, DESIGN-DECISIONS.md, README, plans) say only what is true now, as each agent reads them before it starts. The history is in git.
+- UI and layout: function over form. Usability is king. See it rendered before you call it done.
+
+## Before a pull request
+
+- Run only the tests for the part you changed, and the page check on the changed pages. CI runs the full set, so a second run only makes each change slower.
+- No AGENTS.md tells agents to repeat a CI check.
+
+## Merge and deploy
+
+- A deploy of your repo work after its checks pass is not publishing. Merge, deploy and check it live, plan pull requests too. Do not ask for a go.
+- Ask first only for a migration or downtime.

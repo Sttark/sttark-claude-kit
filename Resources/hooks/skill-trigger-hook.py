@@ -1,0 +1,399 @@
+#!/usr/bin/python3
+"""Claude Code hook, part of "Sttark working rules": loads a Sttark skill at the tool call that starts its kind of
+work, and stops a heavy start when the Mac is near its memory limit (the memory guard). Installed by install-hooks.py
+with the working rules switch. Standard library only; no model call.
+
+PreToolUse (matcher TRIGGER_MATCHER): when a trigger fires, the hook answers with hookSpecificOutput.additionalContext,
+the body of the skill's SKILL.md. Claude Code puts that text in front of the model next to the tool result. Each skill
+goes in once per session, or once per agent: an agent's call comes with the session's session_id and its own agent_id,
+and an agent has its own context, so it gets its own copy. The hook never blocks a call to load a skill.
+- Agent or Task: sttark-agents.
+- Bash that commits, pushes, or opens or merges a pull request (git commit, git push, gh pr create, gh pr merge):
+  sttark-repo-work.
+- Bash that starts a background or heavy job (run_in_background, nohup, a command that ends in &, or a known build,
+  solver, simulation or training command): sttark-heavy-jobs.
+- Bash that runs claude-wait, or a tool that sends or drafts a message (a mail, a draft, a Chat message, an Asana
+  comment): sttark-waits. A turn that ends with an open message and no wait is the working rules' reply wait check
+  (working-rules-hook.py --check), not this hook.
+SessionStart (matcher compact): a compact drops the skills from the context, so the session's record is cleared and
+each skill goes in again at its next trigger.
+
+The memory guard: before an Agent start, or a Bash call that starts a background or heavy job, the hook reads the
+Mac's memory (one sysctl call, kept CACHE seconds in memory-reading.json) and denies the call when the machine is near
+its limit (near_limit() has the thresholds). The reason tells the session to wait for running jobs to end or to run
+fewer at the same time. A guard reading cannot see jobs that start in the same few seconds: the sttark-heavy-jobs skill
+is the rule, and the guard is the last stop. The guard reads memory_guard in the state file on each call and lets
+everything through when it is false (the "Memory guard" switch), as a running session keeps the hooks it started with.
+
+The working-rules.off marker (the working rules switch off) turns off both parts in a session that started before.
+Any error lets the call through. Logged to ~/Library/Logs/sttark-claude-kit.log with the tags "skills" and "memory".
+STTARK_KIT_DIR and STTARK_KIT_LOG point it at a test folder and log; STTARK_MEMORY_READING (a JSON reading, or a file
+that holds one) stands in for the sysctl reading in a test (tools/skill-trigger-test.py).
+"""
+import fcntl, json, os, re, shlex, subprocess, sys, time
+
+HERE = os.path.dirname(os.path.realpath(__file__))
+KIT = os.environ.get('STTARK_KIT_DIR') or os.path.expanduser('~/Library/Application Support/SttarkClaudeKit')
+LOG = os.environ.get('STTARK_KIT_LOG') or os.path.expanduser('~/Library/Logs/sttark-claude-kit.log')
+STATE = os.path.join(KIT, 'state.json')
+LOADED = os.path.join(KIT, 'skill-triggers.json')   # {"<session id>/<agent id>": {"<skill>": time}}
+READING = os.path.join(KIT, 'memory-reading.json')  # the last memory reading, for CACHE seconds
+RULES_OFF = os.path.join(KIT, 'working-rules.off')  # the working rules switch is off (install-hooks.py)
+SKILL_DIRS = (os.path.join(os.path.dirname(HERE), 'skills'), os.path.expanduser('~/.claude/skills'))
+KEEP_DAYS = 7        # a session's record older than this is dropped
+CACHE = 5            # seconds a memory reading is used again
+MAX_CONTEXT = 7500   # characters of skill text in one answer (Claude Code cuts hook text past 8,000 in some sessions)
+
+TRIGGER_MATCHER = ('Bash|Agent|Task|mcp__.*__(gmail_create_draft|create_draft|send_message|reply|forward'
+                   '|gchat_send_message|asana_add_comment)')
+MESSAGE_TOOL = re.compile(r'^mcp__(?!ccd_).*__(gmail_create_draft|create_draft|send_message|reply|forward'
+                          r'|gchat_send_message|asana_add_comment)$')
+REPO = re.compile(r'\bgit(\s+-[cC]\s+\S+|\s+--[a-z-]+(=\S+)?)*\s+(commit|push)\b|\bgh\s+pr\s+(create|merge)\b')
+WAIT = re.compile(r'(^|[\s;&|(/])claude-wait\b')
+HEREDOC = re.compile(r"<<-?\s*(['\"]?)([A-Za-z_][A-Za-z0-9_]*)\1[^\n]*\n.*?\n\s*\2\s*(\n|$)", re.S)
+
+# Command words that start a heavy job: builds, solvers, simulations, model training.
+HEAVY = {'make', 'gmake', 'ninja', 'xcodebuild', 'bazel', 'bazelisk', 'gradle', 'gradlew', 'mvn', 'mpirun', 'mpiexec',
+         'srun', 'torchrun', 'deepspeed', 'accelerate', 'ccx', 'ElmerSolver', 'ElmerSolver_mpi', 'gmsh', 'openscad',
+         'ngspice', 'snappyHexMesh', 'SU2_CFD', 'as_run', 'lmp', 'gmx', 'nohup'}
+HEAVY_SUB = {'cargo': ('build', 'test', 'bench'), 'swift': ('build', 'test'), 'docker': ('build',),
+             'cmake': ('--build',), 'npm': ('build',), 'pnpm': ('build',), 'yarn': ('build',), 'go': ('build', 'test'),
+             'blender': ('-b', '--background')}
+FOAM = re.compile(r'^[a-z][A-Za-z]*Foam$')   # OpenFOAM solvers: simpleFoam, pimpleFoam, ...
+PY_JOB = re.compile(r'(train|finetune|fine_tune|simulat|solve|sweep|optimi[sz]e)', re.I)
+PREFIX = {'sudo', 'env', 'exec', 'command', 'time', 'nice', 'caffeinate', 'then', 'do', 'else', '!', '{'}
+SEPARATORS = {';', '&&', '||', '|', '&', '(', ')', '\n', '|&', ';;'}
+
+DENY = ("Sttark Claude Kit stopped this start: this Mac is near its memory limit (%s). A new heavy job or agent now "
+        "can fill the swap, and then macOS restarts the Mac and every session on it stops. Wait for the running jobs "
+        "to end, or run fewer at the same time, then try again. Do not start it another way. The sttark-heavy-jobs "
+        "skill has the rules.")
+
+
+def log(line, tag):
+    try:
+        with open(LOG, 'a') as f:
+            f.write(time.strftime('%F %T ') + tag + line + '\n')
+    except OSError:
+        pass
+
+
+def peek():
+    try:
+        with open(STATE) as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return {}
+
+
+# ---- which skills a call starts ----
+
+def strip_heredocs(cmd):
+    """The command without heredoc bodies: their text goes to a file or a program, it is not a command."""
+    return HEREDOC.sub('\n', cmd)
+
+
+def segments(cmd):
+    """The simple commands of a shell line, as word lists, and whether a command runs in the background (a lone &)."""
+    lex = shlex.shlex(strip_heredocs(cmd).replace('\\\n', ' '), posix=True, punctuation_chars=';&|()<>')
+    lex.whitespace = ' \t\r'
+    lex.wordchars += '~-./=*+:@%,[]{}$'
+    segs, cur, bg = [], [], False
+    for tok in lex:
+        if tok in SEPARATORS or tok == '\n':
+            bg = bg or tok == '&'
+            if cur:
+                segs.append(cur)
+            cur = []
+        else:
+            cur.append(tok)
+    if cur:
+        segs.append(cur)
+    return segs, bg
+
+
+def command_word(words):
+    """The command word and its arguments, after sudo, env, VAR=value and the like."""
+    i = 0
+    while i < len(words) and (words[i] in PREFIX or re.match(r'^[A-Za-z_][A-Za-z0-9_]*=', words[i])
+                              or (i and words[i - 1] in ('env', 'nice', 'sudo') and words[i].startswith('-'))):
+        i += 1
+    return (os.path.basename(words[i]), words[i + 1:]) if i < len(words) else ('', [])
+
+
+def heavy_reason(data):
+    """Why a Bash call starts a background or heavy job, or ''."""
+    ti = data.get('tool_input') or {}
+    if ti.get('run_in_background') is True:
+        return 'background command'
+    cmd = ti.get('command') or ''
+    if not isinstance(cmd, str) or not cmd.strip():
+        return ''
+    try:
+        segs, bg = segments(cmd)
+    except ValueError:   # an open quote: not a command this hook can read
+        return ''
+    if bg:
+        return 'command ends in &'
+    for words in segs:
+        w, args = command_word(words)
+        if w in ('gradlew', './gradlew'):
+            w = 'gradlew'
+        if w in HEAVY or FOAM.match(w):
+            return w
+        if w in HEAVY_SUB and any(a in HEAVY_SUB[w] for a in args[:3]):
+            return w + ' ' + next(a for a in args[:3] if a in HEAVY_SUB[w])
+        if re.match(r'^python(3(\.\d+)?)?$', w):
+            script = next((a for a in args if not a.startswith('-')), '')
+            if PY_JOB.search(os.path.basename(script)) or ('-m' in args and PY_JOB.search(' '.join(args))):
+                return w + ' ' + os.path.basename(script or ' '.join(args))[:40]
+    return ''
+
+
+def triggers(data):
+    """([(skill, why), ...] for this call, heavy): heavy is True when the memory guard checks this call."""
+    tool = data.get('tool_name') or ''
+    if tool in ('Agent', 'Task'):
+        return [('sttark-agents', tool)], True
+    if MESSAGE_TOOL.match(tool):
+        return [('sttark-waits', tool.split('__')[-1])], False
+    if tool != 'Bash':
+        return [], False
+    cmd = (data.get('tool_input') or {}).get('command') or ''
+    out = []
+    if isinstance(cmd, str):
+        body = strip_heredocs(cmd)
+        m = REPO.search(body)
+        if m:
+            out.append(('sttark-repo-work', 'git ' + m.group(3) if m.group(3) else 'gh pr ' + m.group(4)))
+        if WAIT.search(body):
+            out.append(('sttark-waits', 'claude-wait'))
+    heavy = heavy_reason(data)
+    if heavy:
+        out.append(('sttark-heavy-jobs', heavy))
+    return out, bool(heavy)
+
+
+# ---- the skills' text and the once-per-session record ----
+
+def skill_text(name):
+    """A skill's SKILL.md without its front matter and the Kit's mark: the Kit's own copy first."""
+    for d in SKILL_DIRS:
+        try:
+            with open(os.path.join(d, name, 'SKILL.md'), encoding='utf-8') as f:
+                text = f.read()
+        except OSError:
+            continue
+        if text.startswith('---\n') and '\n---\n' in text[4:]:
+            text = text[4:].split('\n---\n', 1)[1]
+        return '\n'.join(l for l in text.splitlines() if not l.startswith('<!-- sttark-claude-kit-skill')).strip()
+    return ''
+
+
+def record(change):
+    """Read and change skill-triggers.json under a lock. Returns what change returns."""
+    os.makedirs(KIT, exist_ok=True)
+    with open(LOADED, 'a+') as f:
+        fcntl.flock(f, fcntl.LOCK_EX)
+        f.seek(0)
+        try:
+            all_ = json.loads(f.read() or '{}')
+        except ValueError:
+            all_ = {}
+        out = change(all_)
+        old = time.time() - KEEP_DAYS * 86400
+        for k in [k for k, v in all_.items() if not isinstance(v, dict) or max(v.values() or [0]) < old]:
+            all_.pop(k)
+        f.seek(0)
+        f.truncate()
+        f.write(json.dumps(all_))
+        return out
+
+
+def key_of(data):
+    return '%s/%s' % (data.get('session_id') or '', data.get('agent_id') or '')
+
+
+def take_new(data, wanted):
+    """The skills in wanted that this session (or agent) did not get yet, now marked as given."""
+    key = key_of(data)
+
+    def change(all_):
+        got = all_.setdefault(key, {})
+        new = [s for s in wanted if s not in got]
+        for s in new:
+            got[s] = time.time()
+        return new
+    return record(change)
+
+
+def forget(data, names):
+    """Takes back the mark of skills that did not go in after all."""
+    key = key_of(data)
+    record(lambda all_: [all_.get(key, {}).pop(n, None) for n in names])
+
+
+def on_compact(data):
+    sid = data.get('session_id') or ''
+    if sid:
+        record(lambda all_: [all_.pop(k) for k in list(all_) if k.startswith(sid + '/')])
+
+
+# ---- the memory guard ----
+
+def read_memory():
+    """{'os': 'mac', 'level': 1|2|4, 'free_pct': n, 'swap_used_mb': n, 'swap_total_mb': n} or
+    {'os': 'linux', 'avail_pct': n, 'full_avg10': n, 'swap_used_mb': n, 'swap_total_mb': n}; None when unknown."""
+    stub = os.environ.get('STTARK_MEMORY_READING')
+    if stub:
+        try:
+            return json.loads(open(stub).read() if os.path.isfile(stub) else stub)
+        except (OSError, ValueError):
+            return None
+    try:
+        with open(READING) as f:
+            c = json.load(f)
+        if time.time() - c.get('at', 0) < CACHE:
+            return c.get('r')
+    except (OSError, ValueError):
+        pass
+    r = read_mac() if sys.platform == 'darwin' else read_linux()
+    try:
+        os.makedirs(KIT, exist_ok=True)
+        tmp = READING + '.%d' % os.getpid()
+        with open(tmp, 'w') as f:
+            json.dump({'at': time.time(), 'r': r}, f)
+        os.replace(tmp, READING)
+    except OSError:
+        pass
+    return r
+
+
+def mb(text):
+    m = re.match(r'([\d.]+)([KMGT])', text)
+    if not m:
+        return 0.0
+    return float(m.group(1)) * {'K': 1 / 1024.0, 'M': 1, 'G': 1024, 'T': 1024 * 1024}[m.group(2)]
+
+
+def read_mac():
+    """One sysctl call: the kernel's pressure level (1 normal, 2 warning, 4 critical, as memory_pressure reports it),
+    the free percentage that memory_pressure -Q shows, and the swap in use."""
+    out = subprocess.run(['/usr/sbin/sysctl', '-n', 'kern.memorystatus_vm_pressure_level', 'kern.memorystatus_level',
+                          'vm.swapusage'], capture_output=True, text=True, timeout=2).stdout.splitlines()
+    if len(out) < 3:
+        return None
+    swap = dict(re.findall(r'(total|used) = ([\d.]+[KMGT])', out[2]))
+    return {'os': 'mac', 'level': int(out[0]), 'free_pct': int(out[1]),
+            'swap_used_mb': round(mb(swap.get('used', '0M'))), 'swap_total_mb': round(mb(swap.get('total', '0M')))}
+
+
+def read_linux():
+    """/proc/meminfo (MemAvailable of MemTotal, the swap in use) and /proc/pressure/memory (full avg10)."""
+    info = {}
+    with open('/proc/meminfo') as f:
+        for line in f:
+            k, v = line.split(':', 1)
+            info[k] = int(v.split()[0]) / 1024.0
+    full = 0.0
+    try:
+        with open('/proc/pressure/memory') as f:
+            for line in f:
+                if line.startswith('full'):
+                    full = float(re.search(r'avg10=([\d.]+)', line).group(1))
+    except (OSError, AttributeError):
+        pass
+    total = info.get('MemTotal') or 1
+    return {'os': 'linux', 'avail_pct': round(100 * info.get('MemAvailable', total) / total), 'full_avg10': full,
+            'swap_used_mb': round(info.get('SwapTotal', 0) - info.get('SwapFree', 0)),
+            'swap_total_mb': round(info.get('SwapTotal', 0))}
+
+
+# Thresholds. On a Mac, swap that a past job left in use stays used after the pressure drops (a Mac with 79% free
+# memory can show 2 GB of swap in use), so swap counts only together with the pressure level. At normal pressure
+# nothing is stopped: the free percentage alone differs too much between Macs of different sizes.
+MAC_WARN_FREE_MIN = 20   # %: at or below while the pressure level is warning
+MAC_WARN_SWAP_MB = 8192  # swap in use at or above this while the pressure level is warning
+LINUX_AVAIL_MIN = 10     # %: MemAvailable of MemTotal at or below
+LINUX_FULL_MAX = 10.0    # /proc/pressure/memory full avg10 at or above: all tasks stalled on memory 10% of the time
+LINUX_SWAP_PCT = 80      # %: swap in use of the swap total at or above, while MemAvailable is at or below 20%
+
+
+def near_limit(r):
+    """Why the machine is near its memory limit, or '' when a start is fine."""
+    if not isinstance(r, dict):
+        return ''
+    swap = '%.1f GB swap in use' % (r.get('swap_used_mb', 0) / 1024.0)
+    if r.get('os') == 'mac':
+        level, free = r.get('level', 1), r.get('free_pct', 100)
+        if level >= 4:
+            return 'memory pressure critical, %d%% free, %s' % (free, swap)
+        if level >= 2 and (free <= MAC_WARN_FREE_MIN or r.get('swap_used_mb', 0) >= MAC_WARN_SWAP_MB):
+            return 'memory pressure warning, %d%% free, %s' % (free, swap)
+        return ''
+    if r.get('os') == 'linux':
+        avail = r.get('avail_pct', 100)
+        if avail <= LINUX_AVAIL_MIN:
+            return '%d%% memory available, %s' % (avail, swap)
+        if r.get('full_avg10', 0) >= LINUX_FULL_MAX:
+            return 'memory stalls at %.0f%% (pressure full avg10), %d%% available' % (r['full_avg10'], avail)
+        total = r.get('swap_total_mb', 0)
+        if total and 100 * r.get('swap_used_mb', 0) / total >= LINUX_SWAP_PCT and avail <= 2 * LINUX_AVAIL_MIN:
+            return '%d%% memory available, %s of %.1f GB' % (avail, swap, total / 1024.0)
+    return ''
+
+
+# ---- the hook ----
+
+def on_tool(data):
+    wanted, heavy = triggers(data)
+    if not wanted and not heavy:
+        return
+    sid = (data.get('session_id') or '')[:8]
+    who = sid + ('.' + str(data.get('agent_id'))[:8] if data.get('agent_id') else '')
+    if heavy and peek().get('memory_guard') is not False:
+        why = near_limit(read_memory())
+        if why:
+            log('%s stopped %s: %s' % (who, data.get('tool_name'), why), 'memory ')
+            print(json.dumps({'hookSpecificOutput': {'hookEventName': 'PreToolUse', 'permissionDecision': 'deny',
+                                                     'permissionDecisionReason': DENY % why}}))
+            return
+    names = list(dict.fromkeys(s for s, _ in wanted))
+    if not names or not data.get('session_id'):
+        return
+    new = take_new(data, names)
+    parts, skipped = [], []
+    for name in new:
+        text = skill_text(name)
+        block = ('Sttark skill %s, loaded by Sttark Claude Kit for this step (follow it from now on in this '
+                 'session):\n\n%s' % (name, text))
+        if not text or sum(len(p) for p in parts) + len(block) > MAX_CONTEXT:
+            skipped.append(name)
+            continue
+        parts.append(block)
+    if skipped:
+        forget(data, skipped)
+    if not parts:
+        return
+    why = dict(wanted)
+    log('%s loaded %s' % (who, ', '.join('%s (%s)' % (n, why.get(n, '')) for n in new if n not in skipped)), 'skills ')
+    print(json.dumps({'hookSpecificOutput': {'hookEventName': 'PreToolUse',
+                                             'additionalContext': '\n\n'.join(parts)}}))
+
+
+def main():
+    try:
+        data = json.load(sys.stdin)
+        if os.path.exists(RULES_OFF):
+            return
+        event = data.get('hook_event_name')
+        if event == 'PreToolUse':
+            on_tool(data)
+        elif event == 'SessionStart':
+            on_compact(data)
+    except Exception as e:   # never stop a tool call because of this hook
+        log('error %s: %s' % (type(e).__name__, str(e)[:160]), 'skills ')
+
+
+if __name__ == '__main__':
+    main()
