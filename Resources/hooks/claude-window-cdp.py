@@ -1,4 +1,4 @@
-#!/usr/bin/env python3
+#!/usr/bin/python3
 """claude-window on Linux: each Claude Code session, and each agent it starts, works in a Chrome window of its own,
 in the Kit's own Chrome on the server's display, driven through the Chrome DevTools Protocol (CDP).
 
@@ -201,7 +201,7 @@ def start_chrome():
         pass
     cmd = [chrome_program(), f'--user-data-dir={PROFILE}', '--remote-debugging-port=0', '--no-first-run',
            '--no-default-browser-check', '--hide-crash-restore-bubble'] + extra + ['about:blank']
-    with open(os.path.join(KIT, 'claude-window-chrome.log'), 'a') as out:
+    with open(os.path.join(KIT, 'claude-window-browser.log'), 'a') as out:
         subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=out, stderr=out, start_new_session=True)
     for _ in range(60):
         ws = endpoint()
@@ -209,17 +209,50 @@ def start_chrome():
             log("Claude window: the Kit's Chrome wasn't running; started it")
             return ws
         time.sleep(0.5)
-    raise Fail("the Kit's Chrome did not start; see claude-window-chrome.log in the Kit folder")
+    raise Fail("the Kit's Chrome did not start; see claude-window-browser.log in the Kit folder")
+
+
+def chrome_alive():
+    """The Kit's Chrome process runs (its main process: its own profile, no --type=), whether DevTools answers or
+    not. Only this says that Chrome is gone: a busy Chrome that does not answer for a moment still has every window."""
+    want = f'--user-data-dir={PROFILE}'
+    if os.path.isdir('/proc'):
+        for c in glob.glob('/proc/[0-9]*/cmdline'):
+            try:
+                with open(c, 'rb') as f:
+                    args = f.read().decode(errors='replace').split('\0')
+            except OSError:
+                continue
+            if want in args and not any(a.startswith('--type=') for a in args):
+                return True
+        return False
+    out = subprocess.run(['ps', '-axww', '-o', 'args='], capture_output=True, text=True).stdout
+    return any(want in line and '--type=' not in line for line in out.splitlines())
+
+
+def answer():
+    """DevTools of the Kit's Chrome; when the process runs but does not answer, a few more tries, then a failure.
+    None only when the Kit's Chrome is not running."""
+    ws = endpoint()
+    if ws or not chrome_alive():
+        return ws
+    for _ in range(10):
+        time.sleep(0.5)
+        ws = endpoint()
+        if ws:
+            return ws
+    raise Fail("The Kit's Chrome runs but does not answer on DevTools; its windows are kept. Run the command "
+               "again in a minute; if it still fails, quit that Chrome on the server display.")
 
 
 def browser(start=False):
-    ws = endpoint()
+    ws = answer()
     if ws:
         return WS(ws)
     if not start or DRY:
         return None
     with locked('.chrome', 60):
-        ws = endpoint()
+        ws = answer()
         if not ws:
             for d in (TABS, SPARE):   # Chrome quit, so every window is gone
                 for f in glob.glob(os.path.join(d, '*')):
@@ -490,7 +523,7 @@ def cleanup(force=False):
                 return
         except OSError:
             pass
-    b = browser()
+    b = browser()   # fails, and forgets nothing, when the Kit's Chrome runs but does not answer
     if not b:   # the Kit's Chrome quit: every window is gone
         for d in (TABS, SPARE):
             for f in glob.glob(os.path.join(d, '*')):

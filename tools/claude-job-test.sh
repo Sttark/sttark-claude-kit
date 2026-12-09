@@ -29,6 +29,8 @@ else
   check '--help on macOS: says the limit is not enforced' "$(has "$out" 'no memory limit for one job')"
 fi
 job >/dev/null 2>&1; check 'no arguments: usage, exit 2' "$( [ $? = 2 ]; echo $?)"
+out=$(env -u STTARK_JOB_FREE python3 "$JOBPY" list)
+check "the real free memory is read ($(echo "$out" | tail -1))" "$(echo "$out" | tail -1 | grep -Eq 'Free memory now: [0-9.]+ (GB|MB)$' && ! echo "$out" | grep -q 'now: 0 MB'; echo $?)" "$out"
 
 # --- the sum rule ---
 export STTARK_JOB_FREE=4G

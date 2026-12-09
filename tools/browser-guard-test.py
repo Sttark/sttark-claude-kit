@@ -170,6 +170,7 @@ ALLOW_LINUX = [
     ('google-chrome --version', 'google-chrome --version'),
     ('grep for the port file', 'grep -rn DevToolsActivePort Resources/hooks'),
     ('echo names the profile', f'echo "{KITP}"'),
+    ("tail the Kit's Chrome output", 'tail -50 /home/p/.local/share/sttark-claude-kit/claude-window-browser.log'),
     ('heredoc into a file', f"cat > /tmp/x.py <<'EOF'\nprint(open('{KITP}/DevToolsActivePort').read())\nEOF"),
     ('curl a web page', 'curl -s https://example.com/json/x'),
     ('ps | grep chrome', 'ps aux | grep chrome'),

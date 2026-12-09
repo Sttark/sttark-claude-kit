@@ -1,4 +1,4 @@
-#!/usr/bin/env python3
+#!/usr/bin/python3
 """claude-job: start a heavy job (FEA, CFD, SPICE, image work, a large build) so that it cannot stop the machine.
 
 Records, in the Kit folder (claude-jobs/): <name>.json (the job: command, folder, memory limit, GPU, start, end, exit,

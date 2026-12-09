@@ -65,6 +65,9 @@ check 'session A: go prints the title and the address' "$(is "$out" "Page A
 $U/a.html")" "$out"
 check "the Kit's Chrome started with its profile in the Kit folder" "$(test -s "$STTARK_KIT_DIR/claude-window-chrome/DevToolsActivePort"; echo $?)"
 check 'the first window was the spare one Chrome opened with: one page' "$(is "$(pages)" 1)" "$(pages)"
+DTP=$(head -1 "$STTARK_KIT_DIR/claude-window-chrome/DevToolsActivePort")
+BOUND=$(ss -ltnH "sport = :$DTP" | awk '{print $4}' | sort -u | tr '\n' ' ')
+check "DevTools listens on 127.0.0.1 only ($BOUND)" "$( [ -n "$BOUND" ] && [ -z "$(echo "$BOUND" | tr ' ' '\n' | grep -v '^$' | grep -v '^127\.0\.0\.1:')" ]; echo $?)" "$BOUND"
 out=$(as sessB "" $ME go "$U/b.html" 2>&1)
 check 'session B: go' "$(is "$out" "Page B
 $U/b.html")" "$out"
@@ -109,6 +112,10 @@ check 'and gets no page of the last one' "$(is "$(as sessC "" $ME js 'history.le
 check 'the log says it was taken' "$(has "$(cat "$STTARK_KIT_LOG")" 'taken by a session from the spare ones')"
 
 as x "" "" agent-done ag1
+as sessC ag2 $ME go "$U/c.html" >/dev/null 2>&1
+check 'an agent of session C has a window' "$( [ -n "$(rec sessC.ag2)" ]; echo $?)"
+echo '{"hook_event_name": "SubagentStop", "session_id": "sessC", "agent_id": "ag2"}' | python3 "$HERE/../Resources/hooks/browser-guard.py"
+check "the agent stopped (the guard's SubagentStop step, for real): its window goes back" "$( [ -z "$(rec sessC.ag2)" ] && [ -n "$(rec sessC)" ]; echo $?)"
 check 'agent-done: the agent window goes back' "$( [ ! -e "$STTARK_KIT_DIR/claude-window-tabs/sessA.ag1" ] && [ -n "$(rec sessB)" ] && [ -n "$(rec sessC)" ]; echo $?)"
 
 DEAD=$(sh -c 'echo $$')   # a process that has ended
@@ -122,6 +129,18 @@ port=$(head -1 "$STTARK_KIT_DIR/claude-window-chrome/DevToolsActivePort")
 curl -s "http://127.0.0.1:$port/json/close/$B" >/dev/null
 out=$(as sessB "" $ME url 2>&1)
 check 'a window closed under its owner: a new one, with a note' "$( [ "$(has "$out" 'had been closed')" = 0 ] && [ "$(rec sessB)" != "$B" ]; echo $?)" "$out"
+
+CPID=$(ps -eo pid=,args= | grep -F -- "--user-data-dir=$STTARK_KIT_DIR/claude-window-chrome" | grep -v -- '--type=' | awk '$2 ~ /\/chrome$/ {print $1}' | head -1)
+check "the Kit's Chrome main process found" "$( [ -n "$CPID" ]; echo $?)"
+C=$(rec sessC)
+kill -STOP "$CPID"
+out=$(as sessC "" $ME url 2>&1); rc=$?
+check 'Chrome that does not answer: the command fails with a note' "$( [ $rc = 1 ] && [ "$(has "$out" 'does not answer')" = 0 ]; echo $?)" "$rc $out"
+check 'Chrome that does not answer: records and the port file kept' "$( [ "$(rec sessC)" = "$C" ] && [ -s "$STTARK_KIT_DIR/claude-window-chrome/DevToolsActivePort" ]; echo $?)"
+kill -CONT "$CPID"
+check 'Chrome answers again: the same page' "$(is "$(as sessC "" $ME url)" "Page B
+$U/b.html")"
+check 'and no second Chrome was started' "$(is "$(ps -eo args= | grep -F -- "--user-data-dir=$STTARK_KIT_DIR/claude-window-chrome" | grep -v -- '--type=' | grep -c '/chrome ')" 1)"
 
 out=$(as sessE "" $ME url 2>&1)
 check 'no tab yet: a blank one, with a note' "$(has "$out" 'had no tab')" "$out"
