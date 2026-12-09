@@ -229,7 +229,7 @@ def chrome_alive():
             if want in args and not any(a.startswith('--type=') for a in args):
                 return True
         return False
-    out = subprocess.run(['ps', '-axww', '-o', 'args='], capture_output=True, text=True).stdout
+    out = subprocess.run(['ps', '-axww', '-o', 'args='], capture_output=True, text=True).stdout  # macOS: no /proc
     return any(want in line and '--type=' not in line for line in out.splitlines())
 
 

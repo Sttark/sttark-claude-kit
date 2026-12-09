@@ -177,11 +177,10 @@ import importlib.util,os
 spec=importlib.util.spec_from_file_location('fl','$HOOKS/file-links.py'); m=importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
 h=m.host(); print(h); assert h and not h.startswith('127.'), h
 assert m.ROOT == '$H/.local/share/sttark-claude-kit/links', m.ROOT"
-check "claude-window agent-done: skipped, exit 0" clean "$H" env STTARK_KIT_LOG="$T/w.log" bash "$HOOKS/claude-window.sh" agent-done a1
-check "claude-window logs the skip" grep -q "window skipped on Linux: claude-window agent-done" "$T/w.log"
-out=$(clean "$H" env STTARK_KIT_LOG="$T/w.log" bash "$HOOKS/claude-window.sh" open https://example.com 2>&1); rc=$?
-check "claude-window open: exit 1, says macOS only" sh -c "test $rc -eq 1"
-check "claude-window open: the words" contains "$out" "macOS only"
+# claude-window.sh runs claude-window-cdp.py on Linux (tools/claude-window-linux-test.sh tests it with Chrome)
+out=$(clean "$H" env STTARK_KIT_DIR="$T/kw" STTARK_KIT_LOG="$T/w.log" bash "$HOOKS/claude-window.sh" 2>&1); rc=$?
+check "claude-window with no command: the DevTools version's help, exit 2" sh -c "test $rc -eq 2"
+check "claude-window with no command: the words" contains "$out" "claude-window go <url>"
 # the bypass hook: no Remote Control parent, nothing; under a `claude rc ... bypassPermissions` parent, it allows
 in='{"permission_mode":"default","tool_name":"Bash","session_id":"s1"}'
 out=$(echo "$in" | clean "$H" env STTARK_KIT_LOG="$T/b/kit.log" bash "$HOOKS/bypass-hook.sh")
@@ -237,7 +236,7 @@ echo "== 6. Mac paths"
 left=$(cd "$HOOKS" && grep -n "Library/" ./*.py ./*.sh | grep -v '^./kitplatform.py:' | grep -v '^./stable-claude.sh:' | grep -v 'macOS')
 if [ -z "$left" ]; then ok "no Mac path outside the macOS-only places"; else bad "Mac paths left:"; echo "$left"; fi
 left=$(cd "$HOOKS" && grep -nE "find-generic-password|'/bin/zsh'|/usr/sbin/lsof|ipconfig|scutil|'-axww'|'-axo'" ./*.py |
-  grep -v '^./kitplatform.py:' | grep -v "^./mail.py:.*'/usr/bin/security'" | grep -v '^./profile-sync.py:' | grep -v "if kp.MAC\|kp.MAC else\|^./file-links.py")
+  grep -v '^./kitplatform.py:' | grep -v "^./mail.py:.*'/usr/bin/security'" | grep -v '^./profile-sync.py:' | grep -v "if kp.MAC\|kp.MAC else\|^./file-links.py\|# macOS")
 if [ -z "$left" ]; then ok "no Mac-only call outside kitplatform.py or a macOS branch"; else bad "Mac-only calls left:"; echo "$left"; fi
 
 echo "== 7. the Linux service: units, install.sh, the update, uninstall.sh"

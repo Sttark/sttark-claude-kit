@@ -365,7 +365,7 @@ def on_agent_stop(data):
                                                 for d in ('claude-window-tabs', 'claude-window-wins')):
         return
     if sys.platform == 'darwin':
-        cmd = ['/bin/zsh', os.path.join(HERE, 'claude-window.sh')]
+        cmd = ['/bin/zsh', os.path.join(HERE, 'claude-window.sh')]  # macOS
     else:  # Linux: the same commands, through the Kit's own Chrome (DevTools Protocol)
         cmd = [sys.executable, os.path.join(HERE, 'claude-window-cdp.py')]
     subprocess.run(cmd + ['agent-done', agent], capture_output=True, timeout=12)
