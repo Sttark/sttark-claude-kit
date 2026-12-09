@@ -15,7 +15,7 @@
 //   whats-new/check-ins-in-the-chat.png a still: a session's chat, the Kit's check-in as a prompt in it, and the one-line answer
 //   whats-new/archived-stays-archived.png a still: an answer comes for three sessions; the one archived with no wait stays archived
 //   whats-new/check-ins-in-every-session.png a still: a session sets its check-in timer, the timer's prompt, the one-line answer
-//   whats-new/secret-scan.png         a still: a clean push goes out, a push with a GitHub token is stopped, and the way past it
+//   whats-new/secret-scan.png         a still: a clean push goes out, a push with a GitHub token is stopped, and the allow marker
 // Each also as <slug>-dark.gif, in the dark tokens, which the app shows in dark mode.
 // Run from the repo root:
 //   swiftc -o /tmp/pictures tools/whats-new-pictures.swift && /tmp/pictures [slug ...]   (slugs draw only those)
@@ -656,8 +656,8 @@ func command(_ s: String, _ x: CGFloat, _ y: CGFloat, size: CGFloat = 13) {
 }
 
 /// A still: two pushes. The first has nothing in it and goes out. The second adds a GitHub token to a file, so the Kit
-/// stops it before it leaves the Mac and shows the file, the line and the key masked. The way past a false alarm is
-/// under them.
+/// stops it before it leaves the Mac and shows the file, the line and the key masked. The allow marker for a false
+/// alarm is under them.
 func secretScanPicture() -> NSBitmapImageRep {
     frame(260) {
         text("The Kit reads every push before it leaves the Mac", 20, 16, size: 13, color: C.steel)
@@ -672,7 +672,7 @@ func secretScanPicture() -> NSBitmapImageRep {
         C.line.setFill(); NSRect(x: b.minX + 1, y: b.minY + 40, width: b.width - 2, height: 1).fill()
         text("config/press-schedule.js, line 12", b.minX + 14, b.minY + 50, size: 13, bold: true)
         text("GitHub token: ghp_***", b.minX + 14, b.minY + 68, size: 13, color: C.steel)
-        text("If the push is safe, type \"approve push\" in the session to send it once.", 20, 200, size: 14, bold: true, width: W - 40)
+        text("If it is not a secret, put \"secret-scan: allow\" on that line and push again.", 20, 200, size: 14, bold: true, width: W - 40)
     }
 }
 
