@@ -41,11 +41,13 @@ and the sum of the limits), and the limit you give is only counted, not enforced
 '''
 
 LINUX = sys.platform.startswith('linux')
-KIT = os.environ.get('STTARK_KIT_DIR') or (
-    os.path.join(os.environ.get('XDG_DATA_HOME') or os.path.expanduser('~/.local/share'), 'sttark-claude-kit')
-    if LINUX else os.path.expanduser('~/Library/Application Support/SttarkClaudeKit'))
-LOG = os.environ.get('STTARK_KIT_LOG') or (os.path.join(KIT, 'sttark-claude-kit.log') if LINUX
-                                           else os.path.expanduser('~/Library/Logs/sttark-claude-kit.log'))
+import importlib.util as _ilu
+_spec = _ilu.spec_from_file_location('kitplatform', os.path.join(os.path.dirname(os.path.realpath(__file__)),
+                                                                 'kitplatform.py'))
+kp = _ilu.module_from_spec(_spec)
+_spec.loader.exec_module(kp)  # macOS or Linux: the Kit's folders
+KIT = kp.kit_dir()
+LOG = kp.kit_log()
 JOBS = os.path.join(KIT, 'claude-jobs')
 NAME_OK = re.compile(r'[A-Za-z0-9_-]{1,40}')
 GIB = 1 << 30

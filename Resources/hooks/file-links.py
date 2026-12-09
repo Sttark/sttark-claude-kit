@@ -23,15 +23,47 @@ import sys
 import time
 import urllib.parse
 
+import importlib.util as _ilu
+_spec = _ilu.spec_from_file_location('kitplatform', os.path.join(os.path.dirname(os.path.realpath(__file__)),
+                                                                 'kitplatform.py'))
+kp = _ilu.module_from_spec(_spec)
+_spec.loader.exec_module(kp)  # macOS or Linux: the Kit's folders and programs
+
 PORT = 8732
-ROOT = os.path.expanduser('~/Library/Application Support/SttarkClaudeKit/links')
+ROOT = os.path.join(kp.kit_dir(), 'links')
 KEEP_DAYS = 30
+
+
+def linux_host():
+    """Linux: the first address that is not loopback (the route out, then the host name's), else the host name."""
+    import socket
+    try:
+        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        try:
+            s.connect(('192.0.2.1', 9))  # a test address: UDP connect sends nothing, it only picks the route
+            ip = s.getsockname()[0]
+        finally:
+            s.close()
+        if ip and not ip.startswith('127.'):
+            return ip
+    except OSError:
+        pass
+    name = socket.gethostname()
+    try:
+        for ip in socket.gethostbyname_ex(name)[2]:
+            if not ip.startswith('127.'):
+                return ip
+    except OSError:
+        pass
+    return name or 'localhost'
 
 
 def host():
     """The Mac's address on the local network (Wi-Fi or Ethernet: en0, then en1), which a phone on the same network
     opens every time; a .local name often does not open on a phone. With no address, the Mac's Bonjour name; with
-    neither, localhost."""
+    neither, localhost. On Linux, linux_host()."""
+    if not kp.MAC:
+        return linux_host()
     for iface in ('en0', 'en1'):
         try:
             ip = subprocess.run(['ipconfig', 'getifaddr', iface], capture_output=True, text=True, timeout=3).stdout.strip()

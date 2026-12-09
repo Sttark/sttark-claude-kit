@@ -35,8 +35,14 @@ command, stands in for the Haiku call that names the kind of a session the tool 
 """
 import calendar, fcntl, json, os, re, subprocess, sys, time
 
-KIT = os.environ.get('STTARK_KIT_DIR') or os.path.expanduser('~/Library/Application Support/SttarkClaudeKit')
-LOG = os.environ.get('STTARK_KIT_LOG') or os.path.expanduser('~/Library/Logs/sttark-claude-kit.log')
+import importlib.util as _ilu
+_spec = _ilu.spec_from_file_location('kitplatform', os.path.join(os.path.dirname(os.path.realpath(__file__)),
+                                                                 'kitplatform.py'))
+kp = _ilu.module_from_spec(_spec)
+_spec.loader.exec_module(kp)  # macOS or Linux: the Kit's folders and programs
+
+KIT = kp.kit_dir()
+LOG = kp.kit_log()
 CLAUDE_DIR = os.environ.get('STTARK_CLAUDE_DIR') or os.path.expanduser('~/.claude')
 PROJECTS = os.path.join(CLAUDE_DIR, 'projects')
 DIR = os.path.join(KIT, 'usage')   # a folder of its own: the app's watch on the Kit's folder does not see these writes

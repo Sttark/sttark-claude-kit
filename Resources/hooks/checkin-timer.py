@@ -47,12 +47,18 @@ No hook here makes a model call. A test points STTARK_KIT_DIR, STTARK_KIT_LOG an
 """
 import fcntl, importlib.util, json, os, re, subprocess, sys, time
 
+import importlib.util as _ilu
+_spec = _ilu.spec_from_file_location('kitplatform', os.path.join(os.path.dirname(os.path.realpath(__file__)),
+                                                                 'kitplatform.py'))
+kp = _ilu.module_from_spec(_spec)
+_spec.loader.exec_module(kp)  # macOS or Linux: the Kit's folders and programs
+
 HERE = os.path.dirname(os.path.realpath(__file__))
-KIT = os.environ.get('STTARK_KIT_DIR') or os.path.expanduser('~/Library/Application Support/SttarkClaudeKit')
+KIT = kp.kit_dir()
 STATE = os.path.join(KIT, 'state.json')
 FILE = os.path.join(KIT, 'checkin-timers.json')
 CHECKINS = os.path.join(KIT, 'checkins.json')
-LOG = os.environ.get('STTARK_KIT_LOG') or os.path.expanduser('~/Library/Logs/sttark-claude-kit.log')
+LOG = kp.kit_log()
 CLAUDE_DIR = os.environ.get('STTARK_CLAUDE_DIR') or os.path.expanduser('~/.claude')
 
 MARK = '[Sttark Claude Kit] Check-in:'  # the start of the timer's prompt
@@ -172,8 +178,7 @@ def live(r, sid, now):
 def one_shot(pid):
     """Claude Code runs for one prompt and ends (claude -p, not a server's copy or an app's): a timer never comes."""
     try:
-        args = subprocess.run(['/bin/ps', '-ww', '-o', 'args=', '-p', str(pid)], capture_output=True, text=True,
-                              timeout=5).stdout
+        args = kp.args(pid, ps='/bin/ps', timeout=5)
     except (OSError, subprocess.SubprocessError):
         return False
     a = ' ' + args.strip() + ' '

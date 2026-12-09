@@ -29,17 +29,20 @@ sees a level it didn't send and sets that session to Manual). A session reopenin
 in a new process starts from its new level instead.
 
 Only sessions with a claude.ai session id (Remote Control) can be changed.
-Every decision is logged to ~/Library/Logs/sttark-claude-kit.log.
+Every decision is logged to the Kit log (kitplatform.kit_log()).
 STTARK_KIT_DIR and STTARK_KIT_LOG point it at a test folder and log. STTARK_EFFORT_DRY=1 sends no effort change
 to any session: --set still writes Manual and the level, and logs.
 """
 import calendar, fcntl, glob, importlib.util, json, os, re, shlex, signal, subprocess, sys, time, uuid
 from contextlib import contextmanager
 
-LOG = os.environ.get('STTARK_KIT_LOG') or os.path.expanduser('~/Library/Logs/sttark-claude-kit.log')
 HERE = os.path.dirname(os.path.realpath(__file__))  # claude-effort-range is a link to this file
-STATE = os.path.join(os.environ.get('STTARK_KIT_DIR') or os.path.expanduser('~/Library/Application Support/SttarkClaudeKit'), 'state.json')
-CLAUDE_LOG = os.path.expanduser('~/Library/Logs/Claude/main.log')  # the Claude app's log: which session is open in it
+_spec = importlib.util.spec_from_file_location('kitplatform', os.path.join(HERE, 'kitplatform.py'))
+kp = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(kp)  # macOS or Linux: the Kit's folders, the login, ps
+LOG = kp.kit_log()
+STATE = os.path.join(kp.kit_dir(), 'state.json')
+CLAUDE_LOG = kp.claude_app_log()  # the Claude app's log: which session is open in it
 FRONT = os.path.join(os.path.dirname(STATE), 'claude-front.json')  # when the Claude app was in front, from the menu bar app
 CLAUDE = os.path.expanduser('~/.local/bin/claude')
 CLAUDE_JSON = os.environ.get('STTARK_CLAUDE_JSON') or os.path.expanduser('~/.claude.json')  # Claude Code's own settings file
@@ -171,8 +174,7 @@ def session_id(transcript=None):
         return 'cse_' + b.split('_', 1)[1] if b.startswith('session_') else b
     pid = os.environ.get('CLAUDE_PID', '')
     if pid:
-        args = subprocess.run(['ps', '-ww', '-o', 'args=', '-p', pid],
-                              capture_output=True, text=True).stdout
+        args = kp.args(pid)
         m = re.search(r'--session-id[= ](cse_\w+)', args)
         if m:
             return m.group(1)
@@ -655,8 +657,11 @@ def open_tasks():
     """The background tasks running now on this Mac, {session id: {task id, ...}}. A running background Bash
     command holds its output file (<tmp>/claude-<uid>/<project>/<session>/tasks/<task>.output) open; one that
     ended, or died with its session, does not. One lsof call, about 0.3 seconds."""
+    lsof = kp.lsof()
+    if not lsof:
+        return {}  # Linux with no lsof: no task counts as running
     try:
-        out = subprocess.run(['/usr/sbin/lsof', '-nP', '-Fn'], capture_output=True, text=True, timeout=20).stdout
+        out = subprocess.run([lsof, '-nP', '-Fn'], capture_output=True, text=True, timeout=20).stdout
     except (OSError, subprocess.SubprocessError):
         return {}
     found = {}
@@ -1308,7 +1313,8 @@ TRIGGERS = 'https://api.anthropic.com/v1/code/triggers'
 
 
 def processes():
-    return subprocess.run(['ps', '-axo', 'command'], capture_output=True, text=True).stdout
+    cmd = ['ps', '-axo', 'command'] if kp.MAC else kp.ps_all('command')
+    return subprocess.run(cmd, capture_output=True, text=True).stdout
 
 
 def server_chats(ps):
@@ -1352,7 +1358,7 @@ def screen_ids(name):
 
 def ps_rows():
     """[(pid, parent pid, command)] of every process."""
-    out = subprocess.run(['ps', '-axww', '-o', 'pid=,ppid=,command='], capture_output=True, text=True).stdout
+    out = subprocess.run(kp.ps_all('pid=,ppid=,command='), capture_output=True, text=True).stdout
     rows = []
     for line in out.splitlines():
         parts = line.split(None, 2)
@@ -1604,8 +1610,7 @@ def start_screen(cid, cwd, model='', first='', effort=''):
     stable = os.path.expanduser('~/.local/share/claude/stable/claude')
     claude = CHAT_CLAUDE or (stable if os.access(stable, os.X_OK) else CLAUDE)
     env = {'HOME': home, 'USER': os.environ.get('USER', ''), 'LOGNAME': os.environ.get('USER', ''),
-           'SHELL': '/bin/zsh', 'TERM': 'xterm-256color', 'LANG': 'en_US.UTF-8',
-           'PATH': f'{home}/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin'}
+           'SHELL': kp.shell(), 'TERM': 'xterm-256color', 'LANG': 'en_US.UTF-8', 'PATH': kp.path_env()}
     cmd = (f'cd {shlex.quote(folder)} && exec {shlex.quote(claude)} --resume {shlex.quote(cid)} --remote-control '
            f'--permission-mode bypassPermissions --settings {shlex.quote(connector_hold())}'
            + (f' --model {shlex.quote(model)}' if re.fullmatch(r'[\w.\[\]-]+', model or '') else '')
@@ -1614,7 +1619,7 @@ def start_screen(cid, cwd, model='', first='', effort=''):
     quit_screen(name)  # every copy: `screen -S <name>` acts on none when two have the name
     if folder == cwd:
         trust_folder(cwd)
-    subprocess.run(['/usr/bin/screen', '-dmS', name, '/bin/zsh', '-lc', cmd], env=env, stdin=subprocess.DEVNULL,
+    subprocess.run(['/usr/bin/screen', '-dmS', name, kp.shell(), '-lc', cmd], env=env, stdin=subprocess.DEVNULL,
                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)  # the app reads its callers' output to the end
     return name
 
@@ -2203,8 +2208,7 @@ def in_server_copy():
     pid = os.environ.get('CLAUDE_PID', '')
     if not pid:
         return False
-    args = subprocess.run(['ps', '-ww', '-o', 'args=', '-p', pid], capture_output=True, text=True).stdout
-    return '--sdk-url' in args
+    return '--sdk-url' in kp.args(pid)
 
 
 def typed_waits(sid):

@@ -21,9 +21,15 @@ STTARK_KIT_DIR and STTARK_DESKTOP_ENV (an environment id, in place of the API) p
 """
 import binascii, importlib.util, json, os, shutil, subprocess, sys, time, uuid
 
+import importlib.util as _ilu
+_spec = _ilu.spec_from_file_location('kitplatform', os.path.join(os.path.dirname(os.path.realpath(__file__)),
+                                                                 'kitplatform.py'))
+kp = _ilu.module_from_spec(_spec)
+_spec.loader.exec_module(kp)  # macOS or Linux: the Kit's folders and programs
+
 HERE = os.path.dirname(os.path.realpath(__file__))
-LS = os.environ.get('STTARK_DESKTOP_LS') or os.path.expanduser('~/Library/Application Support/Claude/Local Storage/leveldb')
-KIT = os.environ.get('STTARK_KIT_DIR') or os.path.expanduser('~/Library/Application Support/SttarkClaudeKit')
+LS = os.environ.get('STTARK_DESKTOP_LS') or os.path.join(kp.claude_app_dir(), 'Local Storage', 'leveldb')
+KIT = kp.kit_dir()
 BACKUP = os.path.join(KIT, 'desktop-default-backup')
 RECORD = os.path.join(KIT, 'desktop-default.json')
 PREFIX = b'_https://claude.ai\x00\x01persisted.ccd-session-presets.'

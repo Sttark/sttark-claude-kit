@@ -10,7 +10,7 @@ prompt. It looks again at a name it chose after the 3rd, 6th and 12th prompt and
 and renames the session when the work has moved to another topic. It never changes a name you set.
 
 Every handle it sees on a named session is remembered, so new names follow your own. Decisions go to the
-same log as the effort checks, ~/Library/Logs/sttark-claude-kit.log.
+same log as the effort checks, the Kit log (kitplatform.kit_log()).
 """
 import importlib.util, json, os, re, sys, time
 

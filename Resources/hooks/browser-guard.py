@@ -46,13 +46,19 @@ STTARK_GUARD_OS=linux turns these rules on in a test on the Mac.
 
 The hook reads claude_window from the state file on each call and lets everything through when that switch
 is off. On any error it lets the call through. Each deny and each opt-in is logged to
-~/Library/Logs/sttark-claude-kit.log with the tag browser.
+the Kit log (kitplatform.kit_log()) with the tag browser.
 """
 import glob, json, os, re, shlex, shutil, subprocess, sys, time
 
-DIR = os.environ.get('STTARK_KIT_DIR') or os.path.expanduser('~/Library/Application Support/SttarkClaudeKit')
+import importlib.util as _ilu
+_spec = _ilu.spec_from_file_location('kitplatform', os.path.join(os.path.dirname(os.path.realpath(__file__)),
+                                                                 'kitplatform.py'))
+kp = _ilu.module_from_spec(_spec)
+_spec.loader.exec_module(kp)  # macOS or Linux: the Kit's folders and programs
+
+DIR = kp.kit_dir()
 STATE = os.path.join(DIR, 'state.json')
-LOG = os.environ.get('STTARK_KIT_LOG') or os.path.expanduser('~/Library/Logs/sttark-claude-kit.log')
+LOG = kp.kit_log()
 KEEP_DAYS = 7      # a chrome_ok entry older than this is dropped
 LOCK_WAIT = 5      # seconds to wait for the state file's lock
 
@@ -291,8 +297,7 @@ def parents():
     for _ in range(12):
         if pid <= 1:
             break
-        r = subprocess.run(['/bin/ps', '-ww', '-o', 'ppid=,args=', '-p', str(pid)], capture_output=True, text=True, timeout=5)
-        ppid, _, args = r.stdout.strip().partition(' ')
+        ppid, _, args = kp.ppid_args(pid, ps='/bin/ps', timeout=5).strip().partition(' ')
         if not ppid.isdigit():
             break
         out.append(args.strip())
@@ -359,8 +364,10 @@ def on_agent_stop(data):
     if not AGENT_ID.fullmatch(agent) or not any(glob.glob(os.path.join(DIR, d, '*.' + agent))
                                                 for d in ('claude-window-tabs', 'claude-window-wins')):
         return
-    zsh = '/bin/zsh' if sys.platform == 'darwin' else shutil.which('zsh')
-    cmd = [zsh, os.path.join(HERE, 'claude-window.sh')] if zsh else [sys.executable, os.path.join(HERE, 'claude-window-cdp.py')]
+    if sys.platform == 'darwin':
+        cmd = ['/bin/zsh', os.path.join(HERE, 'claude-window.sh')]
+    else:  # Linux: the same commands, through the Kit's own Chrome (DevTools Protocol)
+        cmd = [sys.executable, os.path.join(HERE, 'claude-window-cdp.py')]
     subprocess.run(cmd + ['agent-done', agent], capture_output=True, timeout=12)
 
 

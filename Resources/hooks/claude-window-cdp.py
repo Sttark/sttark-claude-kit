@@ -34,10 +34,13 @@ from starting Chrome or making a window. Python standard library only.
 import base64, fcntl, glob, json, os, re, shlex, shutil, socket, struct, subprocess, sys, time
 import urllib.request
 
-KIT = os.environ.get('STTARK_KIT_DIR') or (
-    os.path.join(os.environ.get('XDG_DATA_HOME') or os.path.expanduser('~/.local/share'), 'sttark-claude-kit')
-    if sys.platform.startswith('linux') else os.path.expanduser('~/Library/Application Support/SttarkClaudeKit'))
-LOG = os.environ.get('STTARK_KIT_LOG') or os.path.join(KIT, 'sttark-claude-kit.log')
+import importlib.util as _ilu
+_spec = _ilu.spec_from_file_location('kitplatform', os.path.join(os.path.dirname(os.path.realpath(__file__)),
+                                                                 'kitplatform.py'))
+kp = _ilu.module_from_spec(_spec)
+_spec.loader.exec_module(kp)  # macOS or Linux: the Kit's folders
+KIT = kp.kit_dir()
+LOG = kp.kit_log()
 TABS = os.path.join(KIT, 'claude-window-tabs')
 SPARE = os.path.join(KIT, 'claude-window-spare')
 PROFILE = os.path.join(KIT, 'claude-window-chrome')   # the Kit's Chrome profile: the browser guard knows this name

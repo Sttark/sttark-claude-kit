@@ -54,11 +54,17 @@ STTARK_KIT_LOG points the log at a test file, STTARK_CLAUDE_DIR the copies' reco
 """
 import calendar, fcntl, importlib.util, json, os, re, subprocess, sys, time
 
+import importlib.util as _ilu
+_spec = _ilu.spec_from_file_location('kitplatform', os.path.join(os.path.dirname(os.path.realpath(__file__)),
+                                                                 'kitplatform.py'))
+kp = _ilu.module_from_spec(_spec)
+_spec.loader.exec_module(kp)  # macOS or Linux: the Kit's folders and programs
+
 HERE = os.path.dirname(os.path.realpath(__file__))
-KIT = os.environ.get('STTARK_KIT_DIR') or os.path.expanduser('~/Library/Application Support/SttarkClaudeKit')
+KIT = kp.kit_dir()
 STATE = os.path.join(KIT, 'state.json')
 FILE = os.path.join(KIT, 'checkins.json')
-LOG = os.environ.get('STTARK_KIT_LOG') or os.path.expanduser('~/Library/Logs/sttark-claude-kit.log')
+LOG = kp.kit_log()
 DRY = any(os.environ.get(k) for k in ('STTARK_KIT_DIR', 'STTARK_CHECKIN_DRY', 'STTARK_WAIT_DRY', 'STTARK_NOTIFY_DRY'))
 STUB = os.environ.get('STTARK_CHECKIN_MODEL', '')
 NO_MODEL = DRY and not os.environ.get('STTARK_CHECKIN_DRY')  # another part's test run: no model call

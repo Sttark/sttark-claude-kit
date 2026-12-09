@@ -72,6 +72,7 @@ os.makedirs(kit)
 os.makedirs(hooks)
 script = hooks + '/limit-hook.py'
 shutil.copy(SRC, script)
+shutil.copy(os.path.join(os.path.dirname(SRC), 'kitplatform.py'), hooks)  # the hooks' shared module ships beside them
 stand = T + '/usage.json'
 json.dump(over, open(stand, 'w'))
 sid = '11111111-2222-3333-4444-555555555555'

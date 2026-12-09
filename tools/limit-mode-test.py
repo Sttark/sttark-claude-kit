@@ -201,6 +201,11 @@ with open(os.path.join(fake_ps, 'ps'), 'w') as f:
 os.chmod(os.path.join(fake_ps, 'ps'), 0o755)
 saved_env = dict(os.environ)
 os.environ.update(PATH=fake_ps + ':' + os.environ['PATH'], CLAUDE_PID='1', CLAUDE_CODE_SESSION_ID=S3)
+stand_in = None
+if sys.platform != 'darwin':  # Linux reads /proc/<pid>/cmdline, not ps: a stand-in process with that command line
+    stand_in = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)', 'claude', '--session-id',
+                                 'cse_01FromPs'])
+    os.environ['CLAUDE_PID'] = str(stand_in.pid)
 st_ = {'limit_modes': {C2: {'mode': 'hold', 'at': 80, 'sid': S2, 'cse': C2, 'set_at': 1}},
        'sessions': {C2: {'transcript': TP2}, 'cse_01Third': {'transcript': TP3}}}
 check('session_cse: another session with no setting: its cse from the app\'s list, no ps',
@@ -209,7 +214,10 @@ check('session_cse: ... not in the list either: no ps while every setting names 
       lh.session_cse(S3, {'limit_modes': st_['limit_modes']}) == '' and not os.path.exists(os.path.join(T, 'ps-calls')))
 check('session_cse: a setting with no session id (set in the menu early): then ps finds the cse',
       lh.session_cse(S3, {'limit_modes': {C2: {'mode': 'hold', 'at': 80, 'cse': C2, 'set_at': 1}}}) == 'cse_01FromPs'
-      and os.path.exists(os.path.join(T, 'ps-calls')))
+      and (stand_in is not None or os.path.exists(os.path.join(T, 'ps-calls'))))
+if stand_in:
+    stand_in.kill()
+    stand_in.wait()
 os.environ.clear()
 os.environ.update(saved_env)
 check('log: mode line with the limit tag', 'limit  mode   22222222 never use credits; hold at 70% (menu)' in logtext(), logtext())
@@ -791,7 +799,9 @@ for event in ('PreToolUse', 'UserPromptSubmit'):
           and plain[0]['hooks'][0]['timeout'] == 60, json.dumps(groups)[:400])
 for name in ('claude-limit-wait', 'claude-limit-mode'):
     p_ = os.path.join(HOME, '.local/bin', name)
-    check(f'install: ~/.local/bin/{name} points at limit-hook.py', os.path.islink(p_) and os.path.realpath(p_) == os.path.realpath(HOOK))
+    # on Linux install-hooks.py runs its copy in the Kit folder, so the link names that copy
+    want = [os.path.realpath(HOOK), os.path.realpath(os.path.join(KIT, 'hooks', 'limit-hook.py'))]
+    check(f'install: ~/.local/bin/{name} points at limit-hook.py', os.path.islink(p_) and os.path.realpath(p_) in want)
 r2 = subprocess.run(['/usr/bin/python3', INSTALL], capture_output=True, text=True, env=os.environ)
 check('install again: unchanged', r2.stdout.strip() == 'unchanged', r2.stdout)
 r3 = subprocess.run(['/usr/bin/python3', INSTALL, '--status'], capture_output=True, text=True, env=os.environ)

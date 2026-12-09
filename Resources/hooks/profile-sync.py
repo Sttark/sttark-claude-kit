@@ -13,13 +13,19 @@ through that tab; it never opens one.
 Before writing, it checks that the account answering is the one the Claude app is signed in to. It reads only
 that account and writes one block in one file. The cookie stays in memory: never logged, never saved.
 """
-import hashlib, json, sqlite3, subprocess, sys, tempfile, time
+import hashlib, json, os, sqlite3, subprocess, sys, tempfile, time
 from pathlib import Path
 
+import importlib.util as _ilu
+_spec = _ilu.spec_from_file_location('kitplatform', os.path.join(os.path.dirname(os.path.realpath(__file__)),
+                                                                 'kitplatform.py'))
+kp = _ilu.module_from_spec(_spec)
+_spec.loader.exec_module(kp)  # macOS or Linux: the Kit's folders and programs
+
 TARGET = Path.home() / ".claude/CLAUDE.md"
-APP_DIR = Path.home() / "Library/Application Support/Claude"
+APP_DIR = Path(kp.claude_app_dir())
 APP_CONFIG = APP_DIR / "config.json"
-TRIED = Path.home() / "Library/Application Support/SttarkClaudeKit/profile-sync.tried"  # every run; the prompt hook spaces runs by it
+TRIED = Path(kp.kit_dir()) / "profile-sync.tried"  # every run; the prompt hook spaces runs by it
 PROFILE_URL = "https://claude.ai/api/account_profile"
 MARK_BEGIN = "<!-- profile-sync:begin -->"
 MARK_END = "<!-- profile-sync:end -->"
@@ -192,7 +198,11 @@ def write(text: str) -> str:
 
 
 def main():
+    TRIED.parent.mkdir(parents=True, exist_ok=True)
     TRIED.touch()
+    if kp.mac_only("profile sync (the Claude desktop app's Keychain sign-in)"):
+        print(time.strftime("%Y-%m-%d %H:%M:%S"), "skipped: the profile sync needs the Claude app on macOS", flush=True)
+        return
     try:
         result = write(read_profile())
     except Exception as e:

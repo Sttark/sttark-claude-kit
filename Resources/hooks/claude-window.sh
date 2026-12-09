@@ -33,7 +33,7 @@
 # from making a window or starting Chrome (a command that needs a new window then fails).
 set -uo pipefail
 # On Linux the same commands drive the Kit's own Chrome through the DevTools Protocol: claude-window-cdp.py.
-[[ $OSTYPE == linux* ]] && exec python3 "${0:A:h}/claude-window-cdp.py" "$@"
+[[ $OSTYPE == linux* ]] && exec python3 "$(dirname "$(readlink -f "$0")")/claude-window-cdp.py" "$@"
 cmd=${1:-}
 [[ -n $cmd ]] || { sed -n '2,24p' "$0" | sed 's/^# \{0,1\}//'; exit 2; }
 
@@ -42,7 +42,7 @@ cmd=${1:-}
 # (browser-guard.py, a PreToolUse hook) knows the agent of each command, and puts
 # "export CLAUDE_WINDOW_AGENT=<agent id>; " in front of every command an agent runs. So a script that the agent
 # runs works in the agent's window too. The key is the session, or "<session>.<agent>".
-kit="${STTARK_KIT_DIR:-$HOME/Library/Application Support/SttarkClaudeKit}"
+kit="${STTARK_KIT_DIR:-$HOME/Library/Application Support/SttarkClaudeKit}"  # macOS only: Linux stopped above
 session=${CLAUDE_CODE_SESSION_ID:-${CLAUDE_PID:-terminal}}
 agent_ok='^[A-Za-z0-9_-]{1,64}$'
 agent=${CLAUDE_WINDOW_AGENT:-}
@@ -73,7 +73,7 @@ spare_limit=1800   # seconds
 spare_max=3
 chrome_id=com.google.Chrome
 wname=${STTARK_WINDOW_NAME:-Claude}
-logfile="${STTARK_KIT_LOG:-$HOME/Library/Logs/sttark-claude-kit.log}"
+logfile="${STTARK_KIT_LOG:-$HOME/Library/Logs/sttark-claude-kit.log}"  # macOS only: Linux stopped above
 
 log() { print -r -- "$(date '+%F %T') window $*" >> "$logfile" 2>/dev/null }
 

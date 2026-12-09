@@ -35,10 +35,16 @@ STTARK_WAIT_DRY=1 checks and decides but brings nothing back and sends nothing.
 """
 import datetime as dt, fcntl, importlib.util, json, os, re, subprocess, sys, time, uuid
 
+import importlib.util as _ilu
+_spec = _ilu.spec_from_file_location('kitplatform', os.path.join(os.path.dirname(os.path.realpath(__file__)),
+                                                                 'kitplatform.py'))
+kp = _ilu.module_from_spec(_spec)
+_spec.loader.exec_module(kp)  # macOS or Linux: the Kit's folders and programs
+
 HERE = os.path.dirname(os.path.realpath(__file__))
-KIT = os.environ.get('STTARK_KIT_DIR') or os.path.expanduser('~/Library/Application Support/SttarkClaudeKit')
+KIT = kp.kit_dir()
 STATE = os.path.join(KIT, 'state.json')
-LOG = os.environ.get('STTARK_KIT_LOG') or os.path.expanduser('~/Library/Logs/sttark-claude-kit.log')
+LOG = kp.kit_log()
 DRY = bool(os.environ.get('STTARK_WAIT_DRY'))
 PR_EVERY = 300      # seconds between reads of one pull request
 RETRY = 600         # seconds before trying again to bring back a session that didn't come back
@@ -528,7 +534,7 @@ def check_script(w):
     path = w['script']
     with open(path) as f:
         first = f.readline()
-    cmd = [path] if first.startswith('#!') else ['/bin/zsh', path]
+    cmd = [path] if first.startswith('#!') else [kp.shell(), path]
     r = subprocess.run(cmd, capture_output=True, text=True, timeout=120, cwd=w.get('cwd') or KIT)
     if r.returncode == 0:
         return True, (r.stdout.strip().splitlines() or ['the check script says it happened'])[0][:200]

@@ -36,17 +36,23 @@ current, and the hook uses whichever has the higher revision:
 With no copy at all, the hook tells Claude to read the chapters itself. Nothing of the
 chapters is kept in this repo.
 
-Logged to ~/Library/Logs/sttark-claude-kit.log, lines starting "rules".
+Logged to the Kit log (kitplatform.kit_log()), lines starting "rules".
 """
 import fcntl, glob, json, os, re, shutil, subprocess, sys, time
 
-SUPPORT = os.path.expanduser('~/Library/Application Support/SttarkClaudeKit')
+import importlib.util as _ilu
+_spec = _ilu.spec_from_file_location('kitplatform', os.path.join(os.path.dirname(os.path.realpath(__file__)),
+                                                                 'kitplatform.py'))
+kp = _ilu.module_from_spec(_spec)
+_spec.loader.exec_module(kp)  # macOS or Linux: the Kit's folders and programs
+
+SUPPORT = kp.kit_dir()
 DIR = os.path.join(SUPPORT, 'app-rules')
 CACHE = os.path.join(DIR, 'chapters.json')
 TRIED = os.path.join(DIR, 'refresh.tried')
 SEEN = os.path.join(DIR, 'seen')
 CHECKED = os.path.join(DIR, 'checked')
-LOG = os.path.expanduser('~/Library/Logs/sttark-claude-kit.log')
+LOG = kp.kit_log()
 STABLE = os.path.expanduser('~/.local/share/claude/stable/claude')  # the kit's fixed copy, when the server is on
 CLAUDE = STABLE if os.access(STABLE, os.X_OK) else os.path.expanduser('~/.local/bin/claude')
 
@@ -59,6 +65,8 @@ SCREENS = ('*.astro', '*.tsx', '*.jsx', '*.vue', '*.svelte', '*.html', '*.css', 
 # The setup command for a new app: the page check, the AI review and the agent notes.
 SETUP = ("gh api -H 'Accept: application/vnd.github.raw' repos/Sttark/sttark-docs/contents/page-check/setup.mjs"
          " > \"$TMPDIR/sttark-setup.mjs\" && node \"$TMPDIR/sttark-setup.mjs\"")
+if not kp.MAC:  # Linux may have no TMPDIR
+    SETUP = SETUP.replace('$TMPDIR', '${TMPDIR:-/tmp}')
 GUIDE = '/company/sttark-brand-and-app-guidelines/guide'
 CHAPTERS = ('building-web-apps', 'look', 'pages-and-behavior', 'sign-in-and-access', 'checks')
 TOOL = 'mcp__claude_ai_Sttark_Workrouter__docs_read'
@@ -68,7 +76,7 @@ STALE = 24 * 3600   # refresh a copy older than this
 RETRY = 3600        # but try at most once an hour
 CHECK_EVERY = 300   # a session's first prompt checks sttark-docs main, unless one did this recently
 GH = next((p for p in (shutil.which('gh'), '/opt/homebrew/bin/gh', '/usr/local/bin/gh')
-           if p and os.access(p, os.X_OK)), None)
+           if p and os.access(p, os.X_OK)), None)  # Homebrew's paths count on a Mac only
 MARK = re.compile(r'^<!-- (%s/[a-z-]+), revision (\d+) -->$' % re.escape(GUIDE), re.M)
 
 LEAD = ("These are the rules for Sttark apps (the Apps chapters of the Sttark Brand and App Guidelines on "
