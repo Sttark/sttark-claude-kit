@@ -2122,6 +2122,10 @@ struct SettingsPage: View {
                    f.creditsAll ? "On: at your 5-hour or weekly limit, sessions go on with usage credits. A session with its own setting keeps it."
                                 : "Off: at your 5-hour or weekly limit, sessions hold and go on by themselves when it resets. A session with its own setting keeps it.",
                    f.creditsAll) { c?.toggleCredits() }
+            if f.sessionsElsewhere {
+                Hairline()
+                SettingRow(title: "Sessions on another computer", desc: "That computer's Kit holds them at the limit, with its own Use credits setting. This setting is for sessions on this Mac.") { EmptyView() }
+            }
         }
     }
 
@@ -2192,6 +2196,12 @@ struct SettingsPage: View {
     @ViewBuilder var sessions: some View {
         heading("Sessions")
         Box {
+            toggle("Sessions run on another computer",
+                   f.sessionsElsewhere ? "On: this Mac starts no server and holds only its own sessions at the usage limit."
+                                       : "Turn on when your sessions run on a server with its own Kit, not on this Mac.",
+                   f.sessionsElsewhere,
+                   help: "For a person whose sessions run on another computer, for example a Linux server with claude rc. On: this Mac doesn't start its server, doesn't put it first in the Claude app, and stops the server the Kit started. The other computer's Kit holds its sessions at the usage limit, with its own Use credits setting. Off: this Mac starts its server again.") { c?.toggleElsewhere() }
+            Hairline()
             SettingRow(title: "Start sessions from the Claude app",
                        desc: f.serverElsewhere ? "A server set up outside Sttark Claude Kit already runs on this Mac."
                        : f.serverState?.0
@@ -2203,7 +2213,9 @@ struct SettingsPage: View {
                     .labelsHidden().toggleStyle(.switch).controlSize(.small)
             }
             Hairline()
-            toggle("New sessions start on this Mac's server", "New Code sessions in the Claude app start on Remote Control, so your phone and the Kit see them.",
+            toggle("New sessions start on this Mac's server",
+                   f.sessionsElsewhere ? "Paused: your sessions run on another computer."
+                                       : "New Code sessions in the Claude app start on Remote Control, so your phone and the Kit see them.",
                    f.desktopDefault) { c?.toggleDesktopDefault() }
             Hairline()
             toggle("Bypass permissions for server sessions", "Lets sessions on this Mac's server run without asking. The Claude app doesn't offer it.",

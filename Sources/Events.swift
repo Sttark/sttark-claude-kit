@@ -1143,6 +1143,13 @@ enum Events {
                 e.kind = .restart; e.level = .warn
                 e.text = "Remote Control server started again"
                 e.detail.append("Why: " + rest.dropFirst(15) + ".")
+            } else if rest.hasPrefix("sessions elsewhere on: ") {   // Elsewhere.set
+                e.text = "Sessions run on another computer: on"
+                let what = rest.dropFirst(23)
+                e.detail.append(what.prefix(1).uppercased() + what.dropFirst() + ".")
+            } else if rest.hasPrefix("sessions elsewhere off") {
+                e.text = "Sessions run on another computer: off"
+                e.detail.append("This Mac starts sessions again.")
             } else { e.text = "Remote Control server: " + rest }
         case "phone":   // Kit on your phone (PhoneLink.swift): the link, the socket, and each action from the phone
             e.kind = .phone
