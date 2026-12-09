@@ -106,4 +106,20 @@ items[0]['at'] = 1700000000
 json.dump({'items': items}, open(os.path.join(d, 'kept.json'), 'w'))
 n.keep_in_kit('x', 'y', cse=CSE)
 assert len(kept()) == len(items), 'the one older than 7 days went'
+# ps output with bytes that are not UTF-8 (a stand-in ps on PATH) must not break the cse lookup
+fake = os.path.join(d, 'fakebin')
+os.makedirs(fake)
+with open(os.path.join(fake, 'ps'), 'w') as f:
+    f.write("#!/bin/sh\nprintf '4241 caf\\351 \\377\\376 --session-id cse_01Bytes\\n'\n")
+os.chmod(os.path.join(fake, 'ps'), 0o755)
+saved = dict(os.environ)
+os.environ.pop('CLAUDE_CODE_BRIDGE_SESSION_ID', None)
+os.environ.update(PATH=fake + ':' + os.environ['PATH'], CLAUDE_PID='4242')
+try:
+    got = n.cse_id()
+except Exception as e:
+    got = repr(e)
+os.environ.clear()
+os.environ.update(saved)
+assert got == 'cse_01Bytes', got
 print('ok')

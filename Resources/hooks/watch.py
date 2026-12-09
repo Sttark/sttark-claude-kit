@@ -84,6 +84,8 @@ question on its input, the answer on its output. STTARK_VOICE_FILE is the voice 
 ~/.claude/skills/my-voice/SKILL.md.
 """
 import calendar, email.utils, glob, html, importlib.util, json, mmap, os, re, subprocess, sys, time, urllib.parse
+sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+import kit_env  # no API key or auth token reaches a claude call (kit_env.py)
 
 HERE = os.path.dirname(os.path.realpath(__file__))
 KIT = os.environ.get('STTARK_KIT_DIR') or os.path.expanduser('~/Library/Application Support/SttarkClaudeKit')
@@ -2097,7 +2099,7 @@ def question(e, m):
 def haiku(text, claude, system):
     """The answer of one Haiku call (MODEL, no tools, hooks off, outside any session, as the Kit's other checks call);
     raises when the call fails. STTARK_WATCH_MODEL stands in for it in tests."""
-    env = {k: v for k, v in os.environ.items() if not k.startswith(('CLAUDE_CODE_', 'CLAUDECODE', 'CLAUDE_PID', 'CLAUDE_EFFORT'))}
+    env = kit_env.clean_env(drop_prefixes=kit_env.SESSION_PREFIXES)
     env['EFFORT_JUDGE'] = '1'
     cmd = [STUB] if STUB else [claude, '-p', '--model', MODEL, '--effort', 'low', '--no-session-persistence',
                                '--strict-mcp-config', '--tools', '', '--settings', '{"disableAllHooks":true}',

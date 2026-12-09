@@ -37,6 +37,8 @@ Logged to ~/Library/Logs/sttark-claude-kit.log, lines starting "ste" (the reply 
 manager check and the agent queue check), "icons" (the status icon check) and "watch" (the reply wait check).
 """
 import fcntl, json, os, re, subprocess, sys, time
+sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+import kit_env  # no API key or auth token reaches a claude call (kit_env.py)
 
 # STTARK_KIT_DIR and STTARK_KIT_LOG are for tests: a copy of the state folder and of the log.
 LOG = os.environ.get('STTARK_KIT_LOG') or os.path.expanduser('~/Library/Logs/sttark-claude-kit.log')
@@ -419,8 +421,7 @@ def ask(text, sid=None, transcript=None):
     hold, so it spends nothing."""
     if at_limit(sid, transcript):
         return 'OK'
-    env = {k: v for k, v in os.environ.items()
-           if not k.startswith(('CLAUDE_CODE_', 'CLAUDECODE', 'CLAUDE_PID', 'CLAUDE_EFFORT'))}
+    env = kit_env.clean_env(drop_prefixes=kit_env.SESSION_PREFIXES)
     env['STE_JUDGE'] = '1'
     t = text if len(text) <= 6000 else text[:3000] + '\n[...]\n' + text[-3000:]
     r = subprocess.run(
