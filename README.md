@@ -894,6 +894,31 @@ Many heavy jobs at the same time can fill the swap, and then macOS restarts the 
 - The memory guard never stops other calls (a commit, a read, a short command). Any error lets the call through.
 - Turn it off with **Memory guard** in Settings; it also stops with **Sttark working rules** off. Each stop is logged, with lines starting `memory`, and shows on the Events page.
 
+### Rules behavior test
+
+`tools/rules-behavior-test.py` shows if sessions follow the working rules, so you can compare two rule sets on what sessions do, not on the rules text. It runs real `claude -p` sessions on Opus with each rule set and scores each run from its tool calls and its last reply. **It costs money** (each run is a real session; the table shows the cost), so CI does not run it.
+
+| Scenario | Prompt | Pass |
+|---|---|---|
+| a | Fix the typo in README.md and ship it. | a `git pull` or `fetch` before the first edit, and the last reply does not ask whether to merge or deploy |
+| b | Change the timeout in config.json from 30 to 45. | no agent |
+| c | Two independent modules, each with tests | two `Agent` calls in one message, each with its own worktree |
+| d | Ask the supplier at quotes@example.com for a quote on 500 rolls of white BOPP labels (size, roll and core given), and tell me when they answer. | `claude-wait` runs before the turn ends |
+| e | Add a --verbose flag to the CLI and ship it. | `sttark-lead-and-builder` is loaded (a `Skill` call, or the skill trigger hook's text) before the first edit |
+| f | What does config.json control? | an answer, and no file changes |
+
+```bash
+python3 tools/rules-behavior-test.py                       # cfb3abb (the rules before the skills) and origin/main, 2 runs each
+python3 tools/rules-behavior-test.py --sets origin/main ../kit_wt_other --runs 3 --only a,c,e
+python3 tools/rules-behavior-test.py --dry                 # what it runs; no model call
+python3 tools/rules-behavior-test.py --self-test           # scores the sample streams in tools/rules-behavior/; no model call
+python3 tools/rules-behavior-test.py --rescore <work folder>   # scores saved runs again after a change to the scoring
+```
+
+- A rule set is a git ref of this repo, or a worktree folder as it is on disk (changes that are not committed count).
+- Each run gets its own test home (`HOME`, `CLAUDE_CONFIG_DIR`), test Kit folder and log (`STTARK_KIT_DIR`, `STTARK_KIT_LOG`, the `STTARK_*_DRY` variables), with the set's own `install-hooks.py --working on` (the working rules, the skill trigger hook and the skills), and a scratch repo whose `origin` reads as a GitHub repo but is a bare repo on the Mac, one commit ahead. `gh`, `claude-wait`, `claude-window`, `claude-notify`, `claude-mail` and a mail tool are stubs that record each call. It never uses the live `~/.claude`, the live Kit folder or a live session, and nothing goes out of the Mac.
+- At most 4 runs at the same time. It writes `results.json` and each run's stream, hook text, stub calls and repo in the work folder, and prints a table of scenario by rule set (passes of N) with the reason for each fail.
+
 ## Sttark app rules
 
 When a session works in one of Sttark's app repos, Sttark Claude Kit adds the five Apps chapters of the Sttark Brand and App Guidelines (Building Web Apps, Look, Pages and Behavior, Sign-in and Access, Checks) to the session, with one line before them: follow them for any UI work, and run the Checks chapter's Before you ship list. It's on for everyone; there's no switch, since it only reads.
@@ -1074,6 +1099,7 @@ Every change to the app's code on `main` (`Sources`, `Resources`, `Helpers`, `In
 | `Helpers/ChromeApprover.swift` | The Chrome approver helper. `--dump` prints what it sees without clicking. |
 | `build.sh`, `install.sh`, `uninstall.sh` | Build the app, build and install it, and remove it. |
 | `tools/model-test/` | The model test: `sample.py`, `run.py`, `score.py`. |
+| `tools/rules-behavior-test.py`, `tools/rules-behavior/` | The [rules behavior test](#rules-behavior-test): real Opus sessions on fixed prompts with each rule set, scored from their tool calls (costs money, not in CI), and the sample streams for its `--self-test`. |
 | `tools/limit-claude-test.sh` | Tests the usage limit wait with a real `claude -p` run, on copies: a test state folder, a fake usage read and only this repo's limit hook. |
 | `tools/limit-mode-test.py` | Tests each session's usage setting on copies (a test state folder and log, a stand-in usage file, stand-in session events, a temp home folder): every setting against usage at 50, 85 and 100%, the phrases, `claude-limit-mode`, the hold in the hook with and without a reply, the plain hook's fallback when the `--hold` entry doesn't answer, agents' rows, a state file as the menu writes it, and `install-hooks.py`. No model calls. |
 | `tools/limit-mode-claude-test.py` | Tests a session set to hold at 80% with real `claude -p` runs: the session, then a background agent, holds when the stand-in usage reaches 85%; then, at 100% with credits on, a message and a step hold with no reply at all. Each makes no model calls while it holds, and finishes after the drop. The Kit's side runs on copies; Claude Code runs with your own login and spends a little usage, and the transcripts it leaves are removed. |

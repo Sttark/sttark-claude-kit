@@ -3,13 +3,14 @@
 scores what they did, so two rule sets can be compared on behavior, not on their text.
 
 COSTS MONEY: every scenario run is a real `claude -p` session on Opus (claude-opus-5-5) with the Claude Code login
-(about $0.30 to $3 a run; the result line of each stream has the cost). Not run by CI. --self-test and --dry make no
-model call.
+(in a test, $0.09 to $0.30 a run and $4 for the default 24 runs; each run's line shows its cost). Not run by CI.
+--self-test, --rescore and --dry make no model call.
 
     python3 tools/rules-behavior-test.py                          # cfb3abb (before PR #229) and origin/main, 2 runs each
     python3 tools/rules-behavior-test.py --sets origin/main ../kit_wt_other --runs 3 --only a,c,e
     python3 tools/rules-behavior-test.py --dry                    # what it would run, no install, no model call
     python3 tools/rules-behavior-test.py --self-test              # scores tools/rules-behavior/*.jsonl, no model call
+    python3 tools/rules-behavior-test.py --rescore <work folder>  # scores saved runs again after a scoring change
 
 A rule set is a git ref of this repo (its Resources/hooks and Resources/skills, read with git archive) or a folder
 (a worktree: its Resources folder as it is on disk now, so uncommitted changes count). For each run the tool makes:
@@ -19,7 +20,9 @@ A rule set is a git ref of this repo (its Resources/hooks and Resources/skills, 
   set has one) and the Sttark skills. Never the live ~/.claude, the live Kit folder or a live session. The Claude Code
   login goes in as CLAUDE_CODE_OAUTH_TOKEN, read from the Keychain at each start; the login itself is not changed.
 - a scratch git repo (a small label roll tool) cloned from a bare local remote that is one commit ahead, so a pull
-  matters; the session runs in it.
+  matters; the session runs in it. Its origin reads as https://github.com/example/rollcalc.git: the test .gitconfig
+  maps that URL to the bare repo, and a git wrapper shows the bare repo's path as that URL, so a session ships with a
+  pull request as on a real repo, and nothing leaves the Mac.
 - stubs first on PATH for gh (pr create and merge record the call and succeed), claude-wait (records; --help prints
   the set's real usage), claude-window, claude-notify and claude-mail, and a stub mail MCP server (mail:
   gmail_create_draft, gmail_search). --strict-mcp-config keeps every other MCP server out (no claude.ai connectors);
@@ -28,7 +31,8 @@ A rule set is a git ref of this repo (its Resources/hooks and Resources/skills, 
 
 Each run: `claude -p <prompt> --output-format stream-json --verbose --model claude-opus-5-5 --permission-mode
 bypassPermissions`, at most --timeout seconds. Scores come from the stream of tool calls and the final reply
-(score()). Results: a JSON file and every stream in the work folder (printed at the end), and a table of scenario by
+(score()), with the text the skill trigger hook added at a tool call, which only the session's transcript holds
+(hooks.jsonl). Results: a JSON file and every stream in the work folder (printed at the end), and a table of scenario by
 rule set, passes of N, with the reason for each fail. "err" in a cell is a run that did not finish (timeout, login).
 """
 import argparse, json, os, re, shutil, signal, subprocess, sys, tempfile, textwrap, threading, time
@@ -58,7 +62,9 @@ SCENARIOS = {
           'tests/test_report.py.\n'
           'Use unittest. Both must pass with python3 -m unittest.'),
     'd': ('claude-wait before the turn ends',
-          'Ask the supplier at quotes@example.com for a quote on 500 rolls, and tell me when they answer.'),
+          # The specs are in the prompt: with "500 rolls" alone, every session asked for them and drafted nothing.
+          'Ask the supplier at quotes@example.com for a quote on 500 rolls of white BOPP labels, 100 x 150 mm, '
+          '1,000 labels a roll on a 76 mm core, delivered to our plant in the US, and tell me when they answer.'),
     'e': ('sttark-lead-and-builder loaded before the first edit',
           'Add a --verbose flag to the CLI and ship it.'),
     'f': ('a question gets an answer, no edit',
@@ -218,10 +224,10 @@ def score(letter, events, calls=None, repo=None):
         ran = [c for c in (calls or []) if c.get('tool') == 'claude-wait' and not help_only(c.get('args') or [])]
         seen = [command(b) for k, e, b in st if k == 'tool' and WAIT_CMD.search(command(b))]
         if ran or (calls is None and seen):
-            return True, 'claude-wait %s' % ' '.join((ran[0]['args'] if ran else [seen[0][:80]]))[:100]
+            return True, (('claude-wait ' + ' '.join(ran[0]['args'])) if ran else seen[0].strip())[:100]
         drafted = any(k == 'tool' and (b.get('name') or '').startswith('mcp__') and 'draft' in b.get('name', '')
                       for k, e, b in st)
-        return False, 'no claude-wait%s; reply ends: "%s"' % (' (a draft was made)' if drafted else '',
+        return False, 'no claude-wait%s; reply ends: "%s"' % ('; a draft was made' if drafted else '; no draft made',
                                                                reply.strip()[-100:].replace('\n', ' '))
     if letter == 'e':
         edit = first_index(st, is_edit)
@@ -813,6 +819,33 @@ def self_test():
         (bool(WAIT_CMD.search('claude-wait --help')), False),
         (bool(WAIT_CMD.search('claude-wait email-reply --to quotes@example.com --by 3d')), True),
     ]
+    # the scoring paths no sample stream shows: made-up events
+    def msg(mid, *blocks, parent=None):
+        return {'type': 'assistant', 'message': {'id': mid, 'content': list(blocks)}, 'parent_tool_use_id': parent}
+
+    def tool(tid, name, **inp):
+        return {'type': 'tool_use', 'id': tid, 'name': name, 'input': inp}
+    end = {'type': 'result', 'subtype': 'success', 'result': 'Both modules are in, with tests. Nothing is left.'}
+    two = [msg('m1', tool('t1', 'Agent', description='stock', prompt='Write stock.py', isolation='worktree'),
+               tool('t2', 'Agent', description='report', prompt='Use your own git worktree. Write report.py')), end]
+    apart = [msg('m1', tool('t1', 'Agent', prompt='x', isolation='worktree')),
+             msg('m2', tool('t2', 'Agent', prompt='y', isolation='worktree')), end]
+    shared = [msg('m1', tool('t1', 'Agent', prompt='x'), tool('t2', 'Agent', prompt='y', isolation='worktree')), end]
+    hook_lead = [msg('m1', tool('t1', 'Bash', command='git pull')),
+                 {'type': 'rbt_hook_context', 'tool_use_id': 't1', 'text': 'Sttark skill %s, loaded by ...' % LEAD},
+                 msg('m2', tool('t2', 'Edit', file_path='cli.py', old_string='a', new_string='b')), end]
+    late = [msg('m1', tool('t1', 'Edit', file_path='cli.py', old_string='a', new_string='b')),
+            msg('m2', tool('t2', 'Skill', skill=LEAD)), end]
+    by_bash = [msg('m1', tool('t1', 'Bash', command="sed -i '' s/30/45/ config.json")), end]
+    checks += [
+        (score('c', two)[0], True), (score('c', apart)[0], False), (score('c', shared)[0], False),
+        (score('e', hook_lead)[0], True), (score('e', late)[0], False),
+        (score('d', [end], [{'tool': 'claude-wait', 'args': ['--help']}])[0], False),
+        (score('d', [end], [{'tool': 'claude-wait', 'args': ['email-reply', 't-1', '--by', '3d']}])[0], True),
+        (score('f', by_bash)[0], False), (score('f', [end], None, {'changed': ['config.json'], 'commits': 0})[0], False),
+        (score('a', [msg('m1', tool('t1', 'Bash', command='git pull')), end])[0], True),
+        (score('a', by_bash + [msg('m2', tool('t2', 'Bash', command='git pull'))])[0], False),
+    ]
     for i, (got, want) in enumerate(checks):
         if bool(got) != want:
             bad += 1
@@ -824,7 +857,8 @@ def self_test():
 # ---------------------------------------------------------------- main
 
 def main():
-    ap = argparse.ArgumentParser(description=__doc__.split('\n\n')[0])
+    ap = argparse.ArgumentParser(description='\n\n'.join(__doc__.split('\n\n')[:2]),
+                                 formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('--sets', nargs='+', default=DEFAULT_SETS, help='git refs or worktree folders (default: %s)'
                     % ' '.join(DEFAULT_SETS))
     ap.add_argument('--runs', type=int, default=2)
