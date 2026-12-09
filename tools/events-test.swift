@@ -483,6 +483,15 @@ import Foundation
         check(kt?.name == "Press color" && kt?.text == "Told the session what work stopped" && kt?.level == .info, "the session told is a row of its own")
         let kn = Events.kitLine(now + " work   done cse_01AAAtest1 \"Press color\" bring-back waited 12 min; its work ended", names)
         check(kn?.routine == true, "the end of a wait for the work is a routine row")
+        let skl = Events.kitLine(now + " skills 1a2b3c4d.agent-a1 loaded sttark-repo-work (git push), sttark-heavy-jobs (make)", names)
+        check(skl?.kind == .check && skl?.routine == true && skl?.text == "Skill loaded: sttark-repo-work (git push), sttark-heavy-jobs (make)"
+              && skl?.detail == ["For an agent of the session."], "a skill the trigger hook loads is a routine row, with the agent noted")
+        let ske = Events.kitLine(now + " skills error KeyError: 'x'", names)
+        check(ske?.kind == .problem && ske?.level == .warn, "an error of the skill trigger hook is a warning")
+        let mgd = Events.kitLine(now + " memory 1a2b3c4d stopped Agent: memory pressure critical, 30% free, 0.9 GB swap in use", names)
+        check(mgd?.kind == .problem && mgd?.level == .warn && mgd?.text == "Memory guard stopped a start"
+              && mgd?.detail.first == "This Mac: memory pressure critical, 30% free, 0.9 GB swap in use.",
+              "a start the memory guard stopped is a warning, with the reading")
         check(![kd, kk, kh, kb, ka, kt, kn].contains { ($0?.text ?? "").contains("cse_") || ($0?.detail ?? []).joined().contains("a1b2c3d4e5f6a7b8c") },
               "no session, agent or command id in the rows")
 

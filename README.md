@@ -884,13 +884,12 @@ Many heavy jobs at the same time can fill the swap, and then macOS restarts the 
 | Near the limit when | Reading |
 |---|---|
 | The memory pressure is critical | `kern.memorystatus_vm_pressure_level` is 4 |
-| 10% of memory or less is free, at any pressure | `kern.memorystatus_level`, the free percentage that `memory_pressure -Q` shows |
-| The pressure is warning, and 20% or less is free or 8 GB of swap or more is in use | level 2, and `vm.swapusage` |
+| The pressure is warning, and 20% or less is free or 8 GB of swap or more is in use | level 2, `kern.memorystatus_level` (the free percentage that `memory_pressure -Q` shows) and `vm.swapusage` |
 | Linux: 10% or less available | `MemAvailable` of `MemTotal` in `/proc/meminfo` |
 | Linux: all tasks stall on memory 10% of the time or more | `full avg10` in `/proc/pressure/memory` |
 | Linux: swap 80% full and 20% or less available | `SwapTotal`, `SwapFree` and `MemAvailable` |
 
-- Swap in use at normal pressure does not count: a Mac keeps swap that an old job used after the pressure drops.
+- At normal pressure nothing is stopped. Swap in use does not count then, as a Mac keeps swap that an old job used after the pressure drops, and the free percentage alone differs too much between Macs of different sizes.
 - One `sysctl` call reads the Mac, in about 3 ms, and the reading is kept 5 seconds (`memory-reading.json` in the Application Support folder). So jobs that start in the same few seconds get one reading.
 - Other calls (a commit, a read, a short command) are never stopped. Any error lets the call through.
 - Turn it off with **Memory guard** in Settings; it also stops with **Sttark working rules** off. Each stop is logged, with lines starting `memory`, and shows on the Events page.

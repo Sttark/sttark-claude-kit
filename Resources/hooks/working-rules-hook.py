@@ -93,8 +93,8 @@ needed. When a prompt holds more than one ask, number the asks and end each turn
 status icon: ✅ Done, 🔄 In progress, 🔴 Needs you (say what; for a decision, each option and a link to a picture), \
 ⚪ Dropped (say why). Keep each ask there until it is done or dropped. The row is the reminder: after the \
 second time, do not ask its question again in prose.
-- Agents: use them for parts that can run at the same time and for long reads. Load sttark-agents before you \
-start one, sttark-repo-work before repo work, and sttark-waits before a turn that waits on someone outside the \
+- Use agents for parts that can run at the same time and for long reads.
+- Load sttark-agents before you start an agent, sttark-repo-work before repo work, and sttark-waits before a turn that waits on someone outside the \
 session.
 - Write what others read so that it stands without this chat: no status, names or lists that \
 go out of date, no name of the person you work for, made-up data in public examples.

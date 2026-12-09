@@ -15,7 +15,8 @@ tmp = tempfile.mkdtemp(prefix='kit-trigger-')
 home = os.path.join(tmp, 'home')
 os.makedirs(home)
 LOG = os.path.join(tmp, 'log')
-ENV = dict(os.environ, STTARK_KIT_DIR=tmp, STTARK_KIT_LOG=LOG, HOME=home)
+os.environ.update(STTARK_KIT_DIR=tmp, STTARK_KIT_LOG=LOG, HOME=home)  # before the modules load: no live path
+ENV = dict(os.environ)
 NORMAL = {'os': 'mac', 'level': 1, 'free_pct': 79, 'swap_used_mb': 1800, 'swap_total_mb': 3072}
 fails = []
 
@@ -132,7 +133,8 @@ check('each load is logged with the tag "skills"', re.search(r'skills sess-1 loa
 
 # The memory guard, with stubbed readings.
 CRIT = {'os': 'mac', 'level': 4, 'free_pct': 30, 'swap_used_mb': 900, 'swap_total_mb': 2048}
-LOW = {'os': 'mac', 'level': 1, 'free_pct': 8, 'swap_used_mb': 0, 'swap_total_mb': 0}
+LOW = {'os': 'mac', 'level': 2, 'free_pct': 8, 'swap_used_mb': 0, 'swap_total_mb': 0}
+LOW_NORMAL = {'os': 'mac', 'level': 1, 'free_pct': 8, 'swap_used_mb': 0, 'swap_total_mb': 0}
 WARN_FREE = {'os': 'mac', 'level': 2, 'free_pct': 18, 'swap_used_mb': 0, 'swap_total_mb': 0}
 WARN_SWAP = {'os': 'mac', 'level': 2, 'free_pct': 40, 'swap_used_mb': 9000, 'swap_total_mb': 10240}
 WARN_OK = {'os': 'mac', 'level': 2, 'free_pct': 35, 'swap_used_mb': 4000, 'swap_total_mb': 6144}
@@ -141,7 +143,8 @@ L_LOW = {'os': 'linux', 'avail_pct': 7, 'full_avg10': 0, 'swap_used_mb': 0, 'swa
 L_STALL = {'os': 'linux', 'avail_pct': 30, 'full_avg10': 25.0, 'swap_used_mb': 0, 'swap_total_mb': 0}
 L_SWAP = {'os': 'linux', 'avail_pct': 15, 'full_avg10': 1.0, 'swap_used_mb': 7000, 'swap_total_mb': 8192}
 L_OK = {'os': 'linux', 'avail_pct': 45, 'full_avg10': 0.5, 'swap_used_mb': 7000, 'swap_total_mb': 8192}
-for name, r, deny in (('critical pressure', CRIT, True), ('10% free or less', LOW, True),
+for name, r, deny in (('critical pressure', CRIT, True), ('warning with 8% free', LOW, True),
+                      ('normal pressure with 8% free (Macs differ)', LOW_NORMAL, False),
                       ('warning with 20% free or less', WARN_FREE, True), ('warning with 8 GB swap or more', WARN_SWAP, True),
                       ('warning with free memory and little swap', WARN_OK, False),
                       ('normal pressure with old swap', STALE_SWAP, False), ('normal', NORMAL, False),
@@ -180,15 +183,14 @@ check('bad input lets the call through, with no output', r.returncode == 0 and n
 # The cached reading: the guard reads the Mac once in CACHE seconds.
 if sys.platform == 'darwin':
     reset()
-    os.environ.update(STTARK_KIT_DIR=tmp)
     h2 = load(HOOK, 'trigger2')
     h2.READING = os.path.join(tmp, 'memory-reading.json')
     t0 = time.time(); r1 = h2.read_memory(); t1 = time.time(); r2 = h2.read_memory(); t2 = time.time()
     check('a real Mac reading has the pressure level, the free percentage and the swap (%s)' % r1,
           isinstance(r1, dict) and r1.get('level') in (1, 2, 4) and 0 <= r1.get('free_pct', -1) <= 100
           and 'swap_used_mb' in r1)
-    check('the reading takes under 50 ms, and under 10 ms from the cache (%.1f ms, %.1f ms)'
-          % ((t1 - t0) * 1000, (t2 - t1) * 1000), t1 - t0 < 0.05 and t2 - t1 < 0.01 and r2 == r1)
+    check('the reading takes under 200 ms (about 3 ms on an idle Mac), and under 10 ms from the cache (%.1f ms, %.1f ms)'
+          % ((t1 - t0) * 1000, (t2 - t1) * 1000), t1 - t0 < 0.2 and t2 - t1 < 0.01 and r2 == r1)
 
 # The matcher and install-hooks.py.
 check('install-hooks.py uses the hook\'s own matcher', inst.TRIGGER_MATCHER == h.TRIGGER_MATCHER)

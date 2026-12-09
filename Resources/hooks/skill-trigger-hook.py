@@ -310,8 +310,8 @@ def read_linux():
 
 
 # Thresholds. On a Mac, swap that a past job left in use stays used after the pressure drops (a Mac with 79% free
-# memory can show 2 GB of swap in use), so swap counts only together with the pressure level.
-MAC_FREE_MIN = 10        # %: at or below, near the limit at any pressure level
+# memory can show 2 GB of swap in use), so swap counts only together with the pressure level. At normal pressure
+# nothing is stopped: the free percentage alone differs too much between Macs of different sizes.
 MAC_WARN_FREE_MIN = 20   # %: at or below while the pressure level is warning
 MAC_WARN_SWAP_MB = 8192  # swap in use at or above this while the pressure level is warning
 LINUX_AVAIL_MIN = 10     # %: MemAvailable of MemTotal at or below
@@ -328,8 +328,6 @@ def near_limit(r):
         level, free = r.get('level', 1), r.get('free_pct', 100)
         if level >= 4:
             return 'memory pressure critical, %d%% free, %s' % (free, swap)
-        if free <= MAC_FREE_MIN:
-            return '%d%% memory free, %s' % (free, swap)
         if level >= 2 and (free <= MAC_WARN_FREE_MIN or r.get('swap_used_mb', 0) >= MAC_WARN_SWAP_MB):
             return 'memory pressure warning, %d%% free, %s' % (free, swap)
         return ''
