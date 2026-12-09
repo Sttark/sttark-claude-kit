@@ -1875,7 +1875,7 @@ check('Stop: a missing link and stale work come in one block', out and out['deci
 oi('edit', 'W1', '--status', 'quote page built, tests running', cwd=STALE, env=at('13:02', CLAUDE_CODE_SESSION_ID=SA))
 check('Stop: work whose status changed in this turn is not blocked', stop(BODY, cwd=STALE, sid=SA, transcript_path=TPA) is None)
 TPB2 = turn_tp('stale-blob', SA)
-with open(TPB2, 'a') as f_:   # a copy of a request to the API (api-request-blob) after the prompt: no typed prompt, the turn starts where it did
+with open(TPB2, 'a') as f_:   # a copy of a request to the API (api-request-blob) after the prompt is no typed prompt. The turn starts where it did.
     f_.write(json.dumps({'type': 'api-request-blob', 'timestamp': local_utc('13:30'), 'message': {'role': 'user', 'content': [
         {'type': 'text', 'text': '<system-reminder>\nHook output: Open items.\n</system-reminder>'}]}}) + '\n')
 check('Stop: an api-request-blob line is no typed prompt, so it does not move the start of the turn (work changed in the turn is not blocked)',

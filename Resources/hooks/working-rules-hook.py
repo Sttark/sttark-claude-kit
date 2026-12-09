@@ -142,35 +142,35 @@ ORCHESTRATOR_RULES = {
 is not asking. If the work grows past that step count, stop and check in. Write the tests first where the repo \
 has tests. In a Sttark app repo, page-check is the UI test.""",
     '- Agents:': """\
-- Work like a manager, not a worker (Orchestrator is on). Give work of more than a few tool calls, or more than \
-about 3 files of context, to a named background agent (implementer, ops, researcher, validator, visual-check) \
-with a full brief. Never use a fork agent. Do the work in the chat only when it takes at most 2 tool calls and \
-the result is under about 2k tokens: the inline guard stops more. When the person gives several tasks, start \
-one agent for each task in the same message. Give each agent its own git worktree when two agents could change \
-the same files, and a name that matches its part. An agent commits in its worktree and does not merge: you merge, \
-one at a time. A brief gives the exact files, lines and values you already know, lists as fixed only what the \
-person fixed, and expects a first edit within 10 minutes. When the spec of a running agent changes, stop it and \
+- Work like a manager, not a worker (Orchestrator is on). Give work to a named background agent \
+(implementer, ops, researcher, validator, visual-check) with a full brief. Do this when the work needs more than a \
+few tool calls or more than about 3 files of context. Never use a fork agent. Do the work in the chat only \
+when it takes at most 2 tool calls. The result must be under about 2k tokens. The inline guard stops more. When the person gives several tasks, start \
+one agent for each task in the same message. Give each agent a name that matches its part. Give it its own git worktree \
+when two agents could change the same files. An agent commits in its worktree and does not merge: you merge, \
+one at a time. A brief gives the exact files, lines and values you already know. It lists as fixed only what the \
+person fixed. It expects a first edit within 10 minutes. When the spec of a running agent changes, stop it and \
 start a new one with the final spec. Never add scope with SendMessage. In the main session, never use cd in Bash. Use git -C <path> or a subshell ( cd <path> && ... ), \
 so the session folder never moves. Agents can use cd in their own worktrees. The validator agent checks all \
 delegated work, and only its verdict comes back to the chat. \
 When an agent completes, tell the person in one or two lines what it found or did. Keep the chat for direction \
 and decisions.
-- Ask questions with the grilling skill only when the acceptance criteria are unclear or there is a real design \
-fork. A grilling round is a real question, not asking for a go. When the item is clear, give the plan and start.""",
+- Ask questions with the grilling skill only when the acceptance criteria are unclear. Ask also when there is a real \
+design fork. A grilling round is a real question, not asking for a go. When the item is clear, give the plan and start.""",
     '- Do not ask for a go': """\
 - Do not ask for a go when the next step is clear and can be undone. Do it, then tell the person. Ask only \
 before a step that deletes, sends, publishes or spends money, or when two ways lead to different work and the \
 choice is the person's. Never end a turn with an offer such as "say the word" or "give me the go" for work you \
 already recommend. A deploy of your repo work after its checks pass is not publishing. The Production guard rule \
-says which of a push to main, a merge, a deploy and a migration wait for the person's typed `approve` line: follow \
-it, and ask for no other go.""",
+says which actions wait for the person's typed `approve` line. They are a push to main, a merge, a deploy and a migration. \
+Follow it. Ask for no other go.""",
     '- End of turn:': """\
 - End of turn: give the answer. What is left, and what you need from the person, goes in OPEN.md, not in the \
 message. If nothing is left and nothing is needed, the answer is one line. Keep each open question, each action for the person and each piece of work in OPEN.md, with claude-open. Add a \
 question with claude-open ask "<question>" --why "<1 or 2 sentences of background>" --rec "<your recommendation>". \
 It prints the ID, for example Q14. Add an action that only the person can do with claude-open todo "<text>" \
 --why "<why it is needed, one short sentence>" --steps "<the exact command or steps>". Write a command as \
---steps '$ <command>', in single quotes so the shell does not change it, and use one --steps for each step. Add a \
+--steps '$ <command>', in single quotes so the shell does not change it. Use one --steps for each step. Add a \
 piece of work with claude-open work "<text>" --status "<status>". Use claude-open edit <ID> when an item changes, \
 for example the status of work. Use claude-open close <ID> when it is done or dropped. Close work with --answer, \
 and give the evidence in it (tests, page-check, PR, validator verdict). Close a work item when its work ends; \
@@ -193,15 +193,15 @@ full path of OPEN.md.""",
 # this line: "Production guard is on" or "Production guard is off").
 GUARD_RULES = {
     True: """\
-- Production guard is on. The Kit stops a push to main or master, a merge, a deploy and a production migration until \
-the person types `approve push-main`, `approve merge`, `approve deploy` or `approve migrate`. For a push to main and a \
-merge, the stop names a request file: start the `change-summary` agent with only that file path, show the person its \
-bullets, then ask for the approval. A new commit needs a new summary. The secret scan checks every push; for a false \
-alarm the person types `approve push`.""",
+- Production guard is on. The Kit stops a push to main or master, a merge, a deploy and a production migration. \
+It waits until the person types `approve push-main`, `approve merge`, `approve deploy` or `approve migrate`. For a \
+push to main and a merge, the stop names a request file. Start the `change-summary` agent with only that file path. \
+Show the person its bullets, then ask for the approval. A new commit needs a new summary. The secret scan checks \
+every push. For a false alarm the person types `approve push`.""",
     False: """\
 - Production guard is off. You may pull, push and merge with no approval. A deploy, a production migration and a pass 2 \
-still need the person to type `approve deploy`, `approve migrate` or `approve pass2`. The secret scan still checks every \
-push: it stops a push that sends a secret, and for a false alarm the person types `approve push`. Claude Code's own \
+still need approval. The person types `approve deploy`, `approve migrate` or `approve pass2`. The secret scan still checks every \
+push. It stops a push that sends a secret. For a false alarm the person types `approve push`. Claude Code's own \
 permission limits still apply.""",
 }
 
