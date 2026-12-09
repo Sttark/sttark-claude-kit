@@ -10,7 +10,8 @@ import SwiftUI
 /// "3 new" badge. Clicking it opens the window with a short sheet: each new note's icon, title and one line, with
 /// Continue and All changes. Opening the sheet marks them seen. All changes is the window's What's new page:
 /// the notes from the last 7 days (and any not seen yet), newest first, with their pictures. A note that a later
-/// note names under **Replaces** never shows.
+/// note names under **Replaces** never shows. A note with **Needs:** orchestrator shows only while the Orchestrator
+/// switch is on; the person sees it, as a new note, when they turn the switch on.
 enum WhatsNew {
     struct Note: Decodable {
         let id: String
@@ -31,6 +32,8 @@ enum WhatsNew {
         var date: String? = nil
         /// The notes this change made wrong; they never show again.
         var replaces: [String]? = nil
+        /// What the person must have on to see the note ("orchestrator": the Orchestrator switch). None: every person sees it.
+        var needs: [String]? = nil
 
         var version: String { "1.\(build)" }
         /// "Nov 12"
@@ -58,11 +61,18 @@ enum WhatsNew {
             : (Bundle.main.resourceURL ?? URL(fileURLWithPath: "/")).appendingPathComponent("whats-new")
     }
 
-    /// Every note in the app, newest first, with the replaced ones left out.
+    /// A note with `needs: ["orchestrator"]` shows only while the Orchestrator switch is on.
+    static func visible(_ n: Note, orchestrator: Bool) -> Bool {
+        orchestrator || !(n.needs ?? []).contains("orchestrator")
+    }
+
+    /// Every note this Mac can use, newest first: the replaced ones and the ones for a switch that is off left out.
     static var all: [Note] {
         let notes = (try? JSONDecoder().decode([Note].self, from: Data(contentsOf: dir.appendingPathComponent("index.json")))) ?? []
-        let replaced = Set(notes.flatMap { $0.replaces ?? [] })
-        return notes.filter { !replaced.contains($0.id) }
+        let on = Orchestrator.on
+        let usable = notes.filter { visible($0, orchestrator: on) }
+        let replaced = Set(usable.flatMap { $0.replaces ?? [] })
+        return usable.filter { !replaced.contains($0.id) }
     }
 
     /// How long a seen note stays on the page after its update arrived on this Mac.

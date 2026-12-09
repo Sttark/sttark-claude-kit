@@ -283,6 +283,19 @@ import Foundation
         let ownSent = Events.kitLine(f.string(from: Date()) + " watch  replied cse_01AAAtes \"Press color\" in the email thread \"Ink quote\", 2:30 PM: Tuesday works | not told: it sent this mail itself with claude-window at 2:30 PM", names)
         check(ownSent?.routine == true && ownSent?.detail.last == "Not told: it sent this mail itself with claude-window at 2:30 PM.",
               "a mail the session sent itself: routine, and it says so")
+        // The person sent a session's draft with changes: a line learned for the voice file is a row with the line and
+        // the file; the same draft, or only facts changed, is routine; a check that failed is a problem.
+        let voice = Events.kitLine(f.string(from: Date()) + " watch  voice cse_01AAAtes \"Press color\" in the email thread \"Ink quote\": learned: Opened with a greeting; open with the name | added to ~/.claude/skills/my-voice/SKILL.md, made from the drafts skill", names)
+        check(voice?.name == "Press color" && voice?.kind == .check && voice?.routine == false
+              && voice?.text == "Learned from your edit of its draft"
+              && voice?.detail == ["Learned: Opened with a greeting; open with the name",
+                                   "The Kit made your voice file and added this line to it: ~/.claude/skills/my-voice/SKILL.md."],
+              "a line learned from the person's edit of a draft: one row, with the line and the voice file")
+        let voiceSame = Events.kitLine(f.string(from: Date()) + " watch  voice cse_01AAAtes \"Press color\" on its Asana task 1200000000000001: same as the draft, nothing to learn | Done, it ships", names)
+        let voiceFail = Events.kitLine(f.string(from: Date()) + " watch  voice cse_01AAAtes \"Press color\" in a Chat space it posted in: check failed (RuntimeError: exit 1: ); tried again on a later minute", names)
+        check(voiceSame?.routine == true && voiceSame?.text == "You sent its draft with no change: nothing to learn"
+              && voiceFail?.kind == .problem && voiceFail?.text == "The Kit could not learn from your edit of its draft",
+              "a draft sent with no change is routine; a voice check that failed is a problem")
         let ownOld = Events.kitLine(f.string(from: Date()) + " watch  replied cse_01AAAtes \"Press color\" in a Chat space it posted in, Nov 18 4:10 PM: ok | not told: it had a turn since your reply", names)
         check(ownOld?.detail.last == "Not told: it had a turn since your reply.", "an older log line still reads")
         let ownTold = Events.kitLine(f.string(from: Date()) + " watch  replied cse_01AAAtes \"Press color\" in the email thread \"Ink quote\", 2:30 PM: Tuesday works | noted for its next prompt: its records do not show your reply", names)

@@ -4,6 +4,8 @@
 
 **Kind:** Better
 
+**Needs:** orchestrator
+
 A session now stops an agent that wrote nothing for 30 minutes, with no help from you.
 
 - When a turn ends, the Kit names each dead agent, and the session stops it with TaskStop.

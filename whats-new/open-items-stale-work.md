@@ -4,6 +4,8 @@
 
 **Kind:** Better
 
+**Needs:** orchestrator
+
 A session now closes or updates its work items when a turn ends, so OPEN.md shows less old work.
 
 - The Kit asks a session to close or update work that did not change, or whose session ended.
