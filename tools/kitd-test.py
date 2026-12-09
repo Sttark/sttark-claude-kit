@@ -72,6 +72,7 @@ def rm(path):
 write(os.path.join(BIN, 'systemctl'), '''#!/bin/sh
 echo "$*" >> "%(f)s/systemctl.log"
 case "$*" in
+  *"--user is-system-running"*) cat "%(f)s/user-system" 2>/dev/null || echo running ;;
   *is-system-running*) cat "%(f)s/system" 2>/dev/null || echo running ;;
   *is-enabled*) cat "%(f)s/is-enabled" 2>/dev/null || echo enabled ;;
   *" show "*) cat "%(f)s/show" 2>/dev/null || printf 'ActiveState=inactive\\nMainPID=0\\nNRestarts=0\\n' ;;
@@ -93,6 +94,18 @@ for name in ('effort-hook.py', 'migrate.py', 'wait.py', 'usage-scan.py'):
     write(os.path.join(KIT, 'hooks', name), '''import sys
 open(%r, 'a').write(%r + ' ' + ' '.join(sys.argv[1:]) + '\\n')
 ''' % (os.path.join(FAKE, 'calls.log'), name))
+write(os.path.join(KIT, 'hooks', 'install-hooks.py'), '''import sys
+a = sys.argv[1:]
+open(%r, 'a').write('install-hooks.py ' + ' '.join(a) + '\\n')
+if a == ['--status']:
+    print('{"names": false, "bypass": false, "effort": true}')
+elif a[:1] == ['--defaults']:
+    print('set Claude Code phone notices')
+elif a[:1] == ['--bypass-defaults'] and a[1:] == ['on']:
+    print('set permissions.defaultMode bypassPermissions')
+else:
+    print('installed')
+''' % os.path.join(FAKE, 'calls.log'))
 write(os.path.join(HOME, '.local', 'bin', 'claude'), '#!/bin/sh\nexit 0\n', 0o755)
 
 ENV = {k: v for k, v in os.environ.items() if not k.startswith(('STTARK_', 'XDG_', 'CLAUDE_'))}
@@ -299,6 +312,40 @@ check('hooks: turned off by hand stays off', s.get('same_work') is False and s.g
       and s.get('checkins') is True and s.get('claude_window') is False, s)
 rm(os.path.join(KIT, 'kitd-settings.json'))
 
+print('== what the Kit turns on, and the switches by hand')
+state({'reach': {'email': 'name@sttark.com', 'ways': ['email']}})
+reset('calls.log', 'gh.log')
+open(LOG, 'w').close()
+once('defaults')
+c = calls()
+check('defaults: phone notice settings, the status, the bypass keys', c.startswith('install-hooks.py --defaults\n'
+      'install-hooks.py --status\ninstall-hooks.py --bypass-defaults on\n'), c)
+check('defaults: names and bypass come on', 'install-hooks.py --names on\n' in c and 'install-hooks.py --bypass on\n' in c, c)
+check('defaults: one notice says what came on', read(os.path.join(FAKE, 'gh.log')).count('notify.yml') == 1
+      and 'defaults: turned on Phone notices from Claude Code, Name sessions automatically, Bypass permissions' in read(LOG), read(LOG))
+r = subprocess.run([sys.executable, KITD, '--off', 'bypass'], env=ENV, capture_output=True, text=True)
+check('--off bypass: exit 0', r.returncode == 0, r.stderr)
+check('--off bypass: recorded', 'bypass' in json.loads(read(os.path.join(KIT, 'kitd-settings.json'))).get('turnedOff', []))
+reset('calls.log', 'gh.log')
+once('defaults')
+once('bypass')
+c = calls()
+check('defaults: bypass turned off by hand stays off', '--bypass on' not in c and '--bypass-defaults' not in c and '--names on' in c, c)
+subprocess.run([sys.executable, KITD, '--off', 'sameWork'], env=ENV, capture_output=True, text=True)
+check('--off sameWork: the hooks read it at once', get_state().get('same_work') is False, get_state())
+subprocess.run([sys.executable, KITD, '--on', 'sameWork'], env=ENV, capture_output=True, text=True)
+subprocess.run([sys.executable, KITD, '--on', 'bypass'], env=ENV, capture_output=True, text=True)
+check('--on clears the record', json.loads(read(os.path.join(KIT, 'kitd-settings.json'))).get('turnedOff') == []
+      and get_state().get('same_work') is True)
+reset('systemctl.log')
+subprocess.run([sys.executable, KITD, '--off', 'server'], env=ENV, capture_output=True, text=True)
+check('--off server: the unit is disabled and stopped',
+      '--user disable --now sttark-claude-rc.service' in read(os.path.join(FAKE, 'systemctl.log')))
+subprocess.run([sys.executable, KITD, '--on', 'server'], env=ENV, capture_output=True, text=True)
+r = subprocess.run([sys.executable, KITD, '--off', 'nothing'], env=ENV, capture_output=True, text=True)
+check('--off with no such switch: exit 2', r.returncode == 2)
+rm(os.path.join(KIT, 'kitd-settings.json'))
+
 print('== the units')
 r = subprocess.run([sys.executable, KITD, '--units', os.path.join(T, 'u2')], env=ENV, capture_output=True, text=True)
 names = sorted(os.listdir(os.path.join(T, 'u2'))) if os.path.isdir(os.path.join(T, 'u2')) else []
@@ -443,8 +490,9 @@ check('and logs one line', 'kitd   boom failed: ZeroDivisionError' in read(LOG),
 check('the next loop still runs', k.run_loop('hooks') is True)
 
 print('== SIGTERM')
-for system, want in (('running', False), ('stopping', True)):
+for system, user, want in (('running', 'running', False), ('stopping', 'running', True), ('running', 'stopping', True)):
     write(os.path.join(FAKE, 'system'), system + '\n')
+    write(os.path.join(FAKE, 'user-system'), user + '\n')
     reset('calls.log')
     p = subprocess.Popen([sys.executable, KITD], env=ENV, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
     time.sleep(3)
@@ -454,7 +502,7 @@ for system, want in (('running', False), ('stopping', True)):
     except subprocess.TimeoutExpired:
         p.kill()
     halted = '--halt-copies' in calls()
-    check('SIGTERM while the system is %s: %s' % (system, 'halts the copies' if want else 'no halt'),
+    check('SIGTERM, system %s, user manager %s: %s' % (system, user, 'halts the copies' if want else 'no halt'),
           halted == want and p.returncode == 0, (p.returncode, calls()))
 check('the service logged its start and stop', 'kitd   started' in read(LOG) and 'kitd   stopped' in read(LOG), read(LOG)[-500:])
 

@@ -58,6 +58,7 @@ sleep 1
 python3 "$ROOT/Resources/hooks/kitd.py" --once health
 grep -q "connected: in the Claude app, Remote Control > work" "$T/kit.log" && ok "kitd sees it connected" || bad "not connected: $(cat "$T/kit.log")"
 grep -q '"state": "connected"' "$T/kit/health.json" && ok "health.json says connected" || bad "health.json: $(cat "$T/kit/health.json")"
-grep -q "Connected" "$T/rc.log" && ok "the screen's log has what it showed" || echo "note: no screen log yet ($(wc -c < "$T/rc.log" 2>/dev/null) bytes)"
+for i in $(seq 1 40); do grep -q "Connected" "$T/rc.log" 2>/dev/null && break; sleep 0.25; done  # logfile flush 5
+grep -q "Connected" "$T/rc.log" && ok "the screen's log (server.screenrc) has what it showed" || bad "no screen log: $(wc -c < "$T/rc.log" 2>/dev/null) bytes"
 echo
 if [ "$FAILS" -eq 0 ]; then echo "kitd-systemd-test: all passed"; else echo "kitd-systemd-test: $FAILS FAILED"; exit 1; fi

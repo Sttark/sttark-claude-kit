@@ -897,7 +897,7 @@ The Kit also runs on a Linux server, with no menu bar app. The hooks are the sam
 
 **What runs.** Three systemd user units, in `~/.config/systemd/user`:
 
-- `sttark-kitd.service` runs `kitd.py`. It keeps sessions running (`effort-hook.py --keep`, every 15 seconds), reads which sessions wait on you (`--track`, every minute), checks the waits (`wait.py --check`), moves sessions to Remote Control (`migrate.py --scan`), reads the archived list, the models and the usage, checks the server and the Claude Code login, and trims the logs. `kitd.py --list` shows each loop and its times. When the computer shuts down, it ends the Kit's copies of chats so that Claude Code does not archive them (`--halt-copies`). A restart of kitd alone does not end them.
+- `sttark-kitd.service` runs `kitd.py`. It keeps sessions running (`effort-hook.py --keep`, every 15 seconds), reads which sessions wait on you (`--track`, every minute), checks the waits (`wait.py --check`), moves sessions to Remote Control (`migrate.py --scan`), reads the archived list, the models and the usage, checks the server and the Claude Code login, and trims the logs. `kitd.py --list` shows each loop and its times. When the computer shuts down, or your systemd user manager stops, it ends the Kit's copies of chats so that Claude Code does not archive them (`--halt-copies`). A restart of kitd alone, as at an update, does not end them.
 - `sttark-claude-rc.service` runs the Remote Control server: `claude rc --permission-mode bypassPermissions` in the screen `claude-rc`, in `~/src`, as on a Mac. kitd reads its screen every 30 seconds, answers its questions and starts it again when it does not connect.
 - `sttark-kit-update.timer` runs the update every hour.
 
@@ -905,14 +905,16 @@ The Kit's folder is `~/.local/share/sttark-claude-kit` and its log is `~/.local/
 
 **Notices.** A Linux server has no Mac notices and no Messages. Each notice goes by email to your address under Reach me by (else the address of your Claude Code login), through the Kit's email way (`notify.py`, from alerts@sttark.com, with `gh`). With no @sttark.com address, the Kit only logs the notice. The same rules apply as on a Mac: the Alerts switch, each session's own alerts, one Needs you reminder for each reply, and none for 30 minutes after a Reach me by message.
 
-**Install.** You need Python 3, git, screen, systemd and Claude Code at `~/.local/bin/claude`, signed in.
+**Install.** You need Python 3, git, screen, systemd and Claude Code at `~/.local/bin/claude`, signed in. For the email notices you need the GitHub CLI (`gh`), signed in with access to Sttark/sttark-claude-kit.
 
 ```
 git clone -b <branch> https://github.com/Sttark/sttark-claude-kit.git ~/sttark-claude-kit
 sh ~/sttark-claude-kit/install.sh
 ```
 
-`install.sh` copies the hooks into the Kit's folder, adds them to Claude Code's settings, writes the units, and starts them. It runs `loginctl enable-linger` so that the units run when nobody is signed in. When it cannot, it prints the command to run with sudo. To keep the server off, run `systemctl --user disable --now sttark-claude-rc.service`. The Kit then leaves it off.
+`install.sh` copies the hooks into the Kit's folder, adds them to Claude Code's settings, writes the units, and starts them. It runs `loginctl enable-linger` so that the units run when nobody is signed in. When it cannot, it prints the command to run with sudo. The checkout must be on a branch.
+
+**Switches.** As on a Mac, kitd turns on Name sessions automatically and Bypass permissions, and sends one email that says what came on. In place of the Settings page, `kitd.py --off <switch>` turns a switch off and records it, so the Kit never turns it on again. `--on` clears the record. The switches are `names`, `bypass`, `server`, `sameWork`, `checkins` and `checkinsChat`. The command is in `~/.local/share/sttark-claude-kit/hooks/`.
 
 **Updates follow the branch.** `install.sh` records the folder of the checkout and its branch in `kit-linux.json`. Every hour the update runs `git pull --ff-only` on that branch. When the branch changed, it installs again and restarts kitd. So a test server that follows `linux-kit` gets each change on that branch, and no other computer gets it.
 
