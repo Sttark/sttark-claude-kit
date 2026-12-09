@@ -177,6 +177,11 @@ for n in names:
         body = open(os.path.join(SKILLS, n, rel), encoding='utf-8').read()
         check('%s/%s: no em-dash, no person\'s name' % (n, rel), '—' not in body and ' -- ' not in body
               and not PEOPLE.search(body), (PEOPLE.search(body) or [''])[0])
+check('the drafts skill reads the person\'s my-voice file and points to the voice skill that builds it',
+      all(s in skill.get('sttark-message-drafts', '') for s in ('~/.claude/skills/my-voice/SKILL.md', '`sttark-voice`', 'Learned from edits')))
+check('the voice skill writes my-voice without the Kit mark and reads only the person\'s own recordings',
+      'sttark-claude-kit-skill' not in open(os.path.join(SKILLS, 'sttark-voice/references/voice-template.md')).read()
+      and 'never read another person' in skill.get('sttark-voice', '').lower())
 check('the suppliers skill points to the purchases and drafts skills, not their rules again (card fill, signature)',
       all(s in skill.get('sttark-suppliers', '') for s in ('`sttark-purchases`', '`sttark-message-drafts`'))
       and not any(s in skill.get('sttark-suppliers', '').lower() for s in ('clipboard', 'signature', 'password manager')))

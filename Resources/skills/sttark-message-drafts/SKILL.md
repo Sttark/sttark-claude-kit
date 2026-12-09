@@ -15,6 +15,12 @@ description: Sttark rules for messages written for a person. Load before you dra
 - Check the facts in the first line against what you found.
 - Read each sentence against what the person said before you show the draft.
 
+## The person's own voice
+
+- Before a draft in the voice of the person you work for, read `~/.claude/skills/my-voice/SKILL.md` when it exists, and follow it for how the draft sounds. The rules in this skill still decide what a draft says.
+- When there is no such file and `~/.claude/sttark-voice-offered` does not exist, add one line after the draft: Claude can learn how you talk from your Fieldy recordings; say "learn my voice". Then create `~/.claude/sttark-voice-offered`, so the offer comes only once. The `sttark-voice` skill builds the file.
+- When the person changes a draft in a way that is about how it sounds, not what it says (a word they cut, a softer ask, a shorter opening), add one line to the "Learned from edits" part at the end of their `my-voice` file, with the date: what they changed and what to do in later drafts. Add no line for a change of fact, and none when they have no `my-voice` file.
+
 ## Tone inside Sttark
 
 - Every message to people at Sttark sounds like a peer, never a boss. Write it the way the person says it out loud: "let's", "no rush", the reason, an invitation, warm thanks. Cut commands such as "make sure", "put" and "from now on". Ask ("could you send over...") in place of "What I need from you".
