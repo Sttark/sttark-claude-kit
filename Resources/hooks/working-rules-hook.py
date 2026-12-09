@@ -90,15 +90,12 @@ estimate and name the source that would confirm it.
 conclusion. Do small changes in the chat: one or two values, or a few lines in a place you know. A brief gives the \
 exact files, lines and values you already know, says to read only what the change needs, and expects a first edit \
 within 10 minutes. A brief lists as fixed only what the person fixed; small moves (a door, a fixture) are allowed \
-unless the person fixed them. When the person gives several larger tasks, start one agent for each in the same \
-message. When you split one task into many parts, plan before the first agent starts. Do the repeated part with a \
-script when a script can do it. Then make groups: connected parts go to the same agent, and two agents never \
-change the same code. A small conflict that a rebase fixes (a router line, a list in a doc) does not count. \
-Start one agent for each group in the same message. Do not wait for one group to merge before you start the \
-next, unless it needs that group's code. Give each agent that changes files its own git worktree and a name that matches its part. It commits in \
+unless the person fixed them. For several larger tasks, start one agent each in one message. To split one task, a \
+script does repeats, connected parts share an agent, and independent groups start together. Give each agent that \
+changes files its own worktree and a name that matches its part. It commits in \
 its worktree and does not merge: you merge, one at a time. When the spec of a running agent changes, stop it and \
-start a new one with the final spec. Never add scope with SendMessage. Do not use fork agents: a fork runs at the \
-session's effort level. When an agent completes, tell the person in one or two lines what it found or did.
+start a new one with the final spec. Never add scope with SendMessage. Do not use fork agents. \
+When an agent completes, tell the person in a line or two what it did.
 - End of turn: where we stand, what is left, what you need from the person; one line when nothing is left or \
 needed. When a prompt holds more than one ask, number the asks, and at every end of turn give this as a table with \
 each ask and its status, each status starting with its icon so the person sees it at a glance: ✅ Done, 🔄 In progress, \
