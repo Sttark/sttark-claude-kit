@@ -14,19 +14,24 @@ A large build uses two sessions. The person talks to the lead, and the lead is a
 - **Never does:** a commit, a pull request, a merge, a wait on CI, or an agent that changes files. Each repo change goes to the builder as a spec, a one-line text fix too, because a pull request with CI takes 20 minutes.
 - **Short turns:** a turn ends in a few minutes. No command waits in the foreground. A long read goes to an agent in the background.
 - **Ideas:** when the person gives an idea, put it in the asks table at once. Send it to the builder at a clean point: after its current pull requests merge, not during a refactor. Send it at once only when the person says so, or when it changes the work that the builder does now.
-- **Specs:** one spec in one `send_message` to the builder: what to change, why, the files and values you already know, and how to know it is done. Send with priority `later`, or `next` when it changes the current work.
+- **Specs:** send one spec in one message to the builder with `claude-send <builder> <text-or-file>`: what to change, why, the files and values you already know, and how to know it is done. A builder in a turn gets the message when the turn ends.
 - **Status:** before you tell the person where the work is, read the builder's real state with `get_session` and `list_events` (kinds `assistant` and `result`). Never give status from memory.
 
 ## The builder
 
 - **Does:** the specs from the lead, in the order they come. It follows the `sttark-agents` skill: a script for the repeated part, one agent for each group of connected parts, all groups that can run at the same time in one message. It merges, deploys and checks the live result.
 - **Small fixes ride together:** put the small specs that wait (text fixes, one value) into one pull request, so that one CI run covers them all.
-- **Reports:** when a spec is live, or when it is blocked, send the lead one short `send_message`: what is live, with the link, or what blocks it. The builder does not decide what to build. A question about what to build goes to the lead.
+- **Reports:** when a spec is live, or when it is blocked, send the lead one short message with `claude-send <lead> <text>`: what is live, with the link, or what blocks it. The first prompt of the builder gives the lead's id. The builder does not decide what to build. A question about what to build goes to the lead.
 
 ## Starting
 
-- **The person starts nothing.** When your plan needs more than one pull request or a wait on CI, you are the lead. Start the builder yourself with `create_session` (it starts in the same environment, on the person's Mac), with a prompt that says "You are the builder. Load the sttark-lead-and-builder skill.", the repo, and the first spec. Then tell the person in one line that a builder does the work and that you stay free to talk.
+- **The person starts nothing.** When your plan needs more than one pull request or a wait on CI, you are the lead. Start the builder yourself with `claude-builder <repo folder> <spec-file-or-text>`. It starts a new session on the person's Mac, tells it that it is the builder and that you are its lead, and gives it the first spec. It prints the builder's id and title. Then tell the person in one line that a builder does the work and that you stay free to talk.
+- **One builder for each repo.** Before you start one, run `claude-builder --list <repo folder>`. When it shows a builder, send the spec to that builder with `claude-send`.
 - **Work already under way in this session:** let the agents that run now finish and merge here. Send each new spec to the builder.
-- **One builder for each repo.** Before you start one, look for a session of the same project with `Builder` in its title (`list_sessions` with `mine`). Use it when it is there.
-- If `create_session` cannot start the builder, do the work in this session as before, and tell the person why in one line.
-- Give the builder a title with the project name and `Builder`, and the same tag as the lead.
+- The title is `<project> Builder`. Use `--title` only for a second area of work in the same repo.
+- Do not use the `create_session` or `send_message` tools: the server does not approve them on this Mac.
+- If `claude-builder` cannot start the builder, do the work in this session as before, and tell the person why in one line.
+
+## Messages
+
+- A prompt that starts with `[Sttark Claude Kit] A message from the session` comes from the other session, not from the person. Do the work that it gives. Get the person's approval only for a step that needs the person.
