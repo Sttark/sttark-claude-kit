@@ -55,7 +55,7 @@ def write(path, text, mode=None):
 
 def read(path):
     try:
-        with open(path) as f:
+        with open(path, newline='') as f:  # a \r a stand-in wrote stays a \r
             return f.read()
     except OSError:
         return ''
