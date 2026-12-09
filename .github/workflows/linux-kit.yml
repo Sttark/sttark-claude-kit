@@ -34,3 +34,7 @@ jobs:
           for i in $(seq 1 20); do [ -S /run/user/$(id -u)/bus ] && break; sleep 0.5; done
           export XDG_RUNTIME_DIR=/run/user/$(id -u) DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$(id -u)/bus
           bash tools/claude-job-test.sh
+      - name: kitd and the claude rc server unit (a systemd user manager, a test copy of the unit)
+        run: |
+          export XDG_RUNTIME_DIR=/run/user/$(id -u) DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$(id -u)/bus
+          bash tools/kitd-systemd-test.sh

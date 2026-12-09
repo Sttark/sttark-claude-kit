@@ -12,6 +12,8 @@
 #     the shell hooks and claude-window on Linux.
 #  5. the hook tests in tools/ that need no Mac and no network.
 #  6. no Mac path (Library/) left outside the macOS-only places.
+#  7. the Linux service: the units (systemd-analyze verify), install.sh into a temp HOME with systemctl and loginctl
+#     stand-ins, the update that follows the recorded branch, and uninstall.sh. kitd-test.py (in 5) tests each loop.
 set -uo pipefail
 [ "$(uname)" = Linux ] || { echo "linux-test.sh runs on Linux only"; exit 2; }
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
@@ -221,7 +223,8 @@ echo "== 5. hook tests in tools/ (no Mac, no network)"
 LINUX_TESTS=${LINUX_TESTS:-"agent-effort-test agent-finished-test agent-stopped-test alerts-test archived-test
   browser-guard-test checkin-timer-test desktop-default-test effort-range-test handover-test keep-test
   limit-429-test limit-backoff-test limit-mode-test limit-reload-test mail-test manager-check-test migrate-test
-  notify-test same-work-test trust-test usage-scan-test wait-email-test watch-test work-test working-rules-test"}
+  notify-test same-work-test trust-test usage-scan-test wait-email-test watch-test work-test working-rules-test
+  kitd-test"}
 for t in $LINUX_TESTS; do
   log=$T/$t.log
   if (cd "$ROOT" && clean "$T/h-$t" timeout 900 "$PY" "tools/$t.py") >"$log" 2>&1; then ok "tools/$t.py"
@@ -236,6 +239,85 @@ if [ -z "$left" ]; then ok "no Mac path outside the macOS-only places"; else bad
 left=$(cd "$HOOKS" && grep -nE "find-generic-password|'/bin/zsh'|/usr/sbin/lsof|ipconfig|scutil|'-axww'|'-axo'" ./*.py |
   grep -v '^./kitplatform.py:' | grep -v "^./mail.py:.*'/usr/bin/security'" | grep -v '^./profile-sync.py:' | grep -v "if kp.MAC\|kp.MAC else\|^./file-links.py")
 if [ -z "$left" ]; then ok "no Mac-only call outside kitplatform.py or a macOS branch"; else bad "Mac-only calls left:"; echo "$left"; fi
+
+echo "== 7. the Linux service: units, install.sh, the update, uninstall.sh"
+F=$T/f7; H7=$T/home7; mkdir -p "$F/bin" "$H7/.local/bin"
+cat > "$F/bin/systemctl" <<EOF
+#!/bin/sh
+echo "\$*" >> "$F/systemctl.log"
+case "\$*" in *is-enabled*) cat "$F/is-enabled" 2>/dev/null || echo enabled ;; esac
+exit 0
+EOF
+cat > "$F/bin/loginctl" <<EOF
+#!/bin/sh
+echo "\$*" >> "$F/loginctl.log"
+case "\$*" in show-user*) echo no ;; enable-linger*) exit 1 ;; esac
+exit 0
+EOF
+chmod +x "$F/bin/systemctl" "$F/bin/loginctl"
+printf '#!/bin/sh\nexit 0\n' > "$H7/.local/bin/claude"; chmod +x "$H7/.local/bin/claude"
+# a checkout of its own, on its own branch, with an origin to pull from
+G() { git -c user.name=kit-test -c user.email=name@sttark.com -c init.defaultBranch=main "$@"; }
+mkdir -p "$T/src7"; (cd "$ROOT" && git ls-files -z | xargs -0 cp --parents -t "$T/src7")
+(cd "$T/src7" && G init -q && G checkout -q -b test-channel && G add -A && G commit -q -m base)
+G clone -q --bare "$T/src7" "$T/origin.git"
+G clone -q -b test-channel "$T/origin.git" "$T/checkout"
+run7() { clean "$H7" env PATH="$F/bin:$PATH" USER=kit-test "$@"; }
+out=$(run7 sh "$T/checkout/install.sh" 2>&1); rc=$?
+echo "$out" | sed 's/^/     | /'
+K7=$H7/.local/share/sttark-claude-kit; U7=$H7/.config/systemd/user
+check "install.sh: exit 0 (sh, not zsh)" test "$rc" -eq 0
+check "install.sh: kitd.py in the Kit folder" test -f "$K7/hooks/kitd.py"
+check "install.sh: the unit templates beside the hooks" test -f "$K7/linux/sttark-kitd.service"
+for u in sttark-kitd.service sttark-claude-rc.service sttark-kit-update.service sttark-kit-update.timer; do
+  check "install.sh: $u in ~/.config/systemd/user" test -f "$U7/$u"
+done
+"$PY" - "$K7/kit-linux.json" "$T/checkout" <<'EOF' && ok "install.sh: records the checkout and the branch" || bad "install.sh: records the checkout and the branch"
+import json, sys
+d = json.load(open(sys.argv[1]))
+assert d['checkout'] == sys.argv[2] and d['branch'] == 'test-channel' and len(d['commit']) == 40, d
+EOF
+sl=$(cat "$F/systemctl.log" 2>/dev/null)
+check "install.sh: enables kitd and the update timer" contains "$sl" "--user enable sttark-kitd.service sttark-kit-update.timer"
+check "install.sh: starts kitd" contains "$sl" "--user restart sttark-kitd.service"
+check "install.sh: enables the server" contains "$sl" "--user enable sttark-claude-rc.service"
+check "install.sh: linger not allowed: prints the command" contains "$out" "sudo loginctl enable-linger kit-test"
+check "install.sh: the hooks in Claude Code's settings" grep -q "$K7/hooks/effort-hook.py" "$H7/.claude/settings.json"
+check "the update unit runs install.sh --update from the checkout" grep -qF "ExecStart=/bin/sh \"$T/checkout/install.sh\" --update" "$U7/sttark-kit-update.service"
+check "the kitd unit runs the Kit's kitd.py" grep -qF "$K7/hooks/kitd.py" "$U7/sttark-kitd.service"
+if command -v systemd-analyze >/dev/null; then
+  v=$(cd "$U7" && systemd-analyze verify ./sttark-kitd.service ./sttark-claude-rc.service ./sttark-kit-update.service ./sttark-kit-update.timer 2>&1); rc=$?
+  if [ "$rc" -eq 0 ]; then ok "systemd-analyze verify: the four units"; else bad "systemd-analyze verify: the four units"; echo "$v" | sed 's/^/     | /'; fi
+else bad "systemd-analyze is not installed"; fi
+# the update: a new commit on the branch is installed; nothing new, nothing done; another branch is not the channel
+G clone -q -b test-channel "$T/origin.git" "$T/dev"
+(cd "$T/dev" && echo "# a change" >> README.md && G commit -q -am change && G push -q origin test-channel)
+new=$(git -C "$T/dev" rev-parse HEAD)
+: > "$F/systemctl.log"
+out=$(run7 sh "$T/checkout/install.sh" --update 2>&1); rc=$?
+check "update: exit 0 ($out)" test "$rc" -eq 0
+check "update: pulled the branch" test "$(git -C "$T/checkout" rev-parse HEAD)" = "$new"
+check "update: installed it (the record)" grep -q "$new" "$K7/kit-linux.json"
+check "update: restarted kitd" grep -q "restart sttark-kitd.service" "$F/systemctl.log"
+check "update: logged" grep -q "update test-channel moved to" "$H7/.local/state/sttark-claude-kit/kit.log"
+: > "$F/systemctl.log"
+run7 sh "$T/checkout/install.sh" --update >/dev/null 2>&1
+check "update: nothing new, nothing done" test ! -s "$F/systemctl.log"
+(cd "$T/dev" && G checkout -q -b other && echo "# other" >> README.md && G commit -q -am other && G push -q origin other)
+run7 sh "$T/checkout/install.sh" --update >/dev/null 2>&1
+check "update: a commit on another branch is not installed" test "$(git -C "$T/checkout" rev-parse HEAD)" = "$new"
+# a server the person turned off stays off
+echo disabled > "$F/is-enabled"; : > "$F/systemctl.log"
+out=$(run7 sh "$T/checkout/install.sh" 2>&1)
+check "install.sh again: a disabled server stays off" contains "$out" "server: left off"
+check "install.sh again: and is not enabled" lacks "$(cat "$F/systemctl.log")" "enable sttark-claude-rc"
+rm -f "$F/is-enabled"
+out=$(run7 sh "$T/checkout/uninstall.sh" 2>&1); rc=$?
+check "uninstall.sh: exit 0" test "$rc" -eq 0
+check "uninstall.sh: the units are gone" test ! -e "$U7/sttark-kitd.service" -a ! -e "$U7/sttark-claude-rc.service" -a ! -e "$U7/sttark-kit-update.timer"
+check "uninstall.sh: stopped them" grep -q "disable --now sttark-claude-rc.service" "$F/systemctl.log"
+check "uninstall.sh: the Kit folder stays" test -f "$K7/hooks/kitd.py"
+check "uninstall.sh: says what stays" contains "$out" "Kept: the Kit folder"
 
 echo
 if [ "$FAILS" -eq 0 ]; then echo "linux-test: all passed"; else echo "linux-test: $FAILS FAILED"; exit 1; fi
