@@ -1,6 +1,22 @@
-#!/bin/zsh
+#!/bin/sh
 # Removes Sttark Claude Kit and everything it set up: the hooks in Claude Code's settings, the Chrome
 # approver, and the server for Claude app sessions if it was turned on from the app. Leaves the logs.
+# On Linux it stops and removes the Kit's systemd user units only (kitd, the claude rc server, the update), and
+# leaves the Kit folder, its settings and the hooks in Claude Code's settings.
+if [ "$(uname)" = Linux ]; then
+  UNITDIR=${STTARK_UNIT_DIR:-${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user}
+  KIT=${STTARK_KIT_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/sttark-claude-kit}
+  for u in sttark-kit-update.timer sttark-kit-update.service sttark-kitd.service sttark-claude-rc.service; do
+    systemctl --user disable --now "$u" >/dev/null 2>&1
+    rm -f "$UNITDIR/$u"
+  done
+  systemctl --user daemon-reload >/dev/null 2>&1
+  echo "Removed the Kit's services: kitd, the claude rc server and the hourly update."
+  echo "Kept: the Kit folder $KIT (its state, settings and hooks) and the hooks in ~/.claude/settings.json."
+  echo "To take the hooks out of Claude Code too: python3 \"$KIT/hooks/install-hooks.py\" --remove"
+  exit 0
+fi
+[ -n "$ZSH_VERSION" ] || exec /bin/zsh "$0" "$@"
 # Kit on your phone first, while the app is here: unlink this Mac (when the server answers in 10 seconds) and drop its key
 for A in /Applications/SttarkClaudeKit.app ~/Applications/SttarkClaudeKit.app; do
   [[ -x $A/Contents/MacOS/SttarkClaudeKit ]] && { "$A/Contents/MacOS/SttarkClaudeKit" --phone-unlink; break; }
