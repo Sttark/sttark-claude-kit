@@ -712,7 +712,7 @@ struct KitRoot: View {
             .background(K.card)
         }
         .frame(width: g.size.width, height: g.size.height)
-        .environment(\.panelRoom, Double(g.size.width) - Panels.sidebarWidth(sidebar) - 1)
+        .environment(\.panelRoom, Double(g.size.width - Panels.sidebarWidth(sidebar) - 1))
         }
         .font(K.font(13))
         .foregroundColor(K.ink)
