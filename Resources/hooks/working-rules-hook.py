@@ -114,7 +114,12 @@ pick the deadline; claude-wait then gives the handoff line to end the turn with.
 - Repo work: pull latest from remote before you work, and read the project docs before you change anything. The \
 projects have history, and so do plans and tasks: read a task, all its comments and the related work before you \
 comment or suggest a change, and post only what is new. Clean up decaying structure (a fix that older code \
-undoes, the same bug twice, patch on patch) without being asked, with the same behavior, and say so in one line.
+undoes, the same bug twice, patch on patch) without being asked, with the same behavior, and say so in one line. \
+Before a pull request, run only the tests for the part you changed and the page check on the changed pages: CI \
+runs the full set, so a second run only makes each change slower. No AGENTS.md tells agents to repeat a CI check. \
+A change that replaces something deletes the old version in the same pull request: two versions double the work \
+of each later change. Project docs (AGENTS.md, DESIGN-DECISIONS.md, README, plans) say only what is true now, as \
+each agent reads them before it starts; the history is in git.
 - Write what others read so that it stands without this chat: no context from it, no status, names or lists that \
 soon go out of date, no name of the person you work for, made-up data in public examples.
 - UI and layout: function over form. Usability is king. See it rendered before calling it done.
