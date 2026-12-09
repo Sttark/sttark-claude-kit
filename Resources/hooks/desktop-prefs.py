@@ -1,6 +1,6 @@
 #!/usr/bin/python3
 """Two settings of the Claude desktop app that Sttark Claude Kit sets, in the app's own file
-(~/Library/Application Support/Claude/claude_desktop_config.json, "preferences"):
+(claude_desktop_config.json in the Claude app's folder, kitplatform.claude_app_dir(), "preferences"):
 
   ccAutoArchiveOnPrClose: false            a session stays in the list when its pull request closes, so the list
                                            works as an inbox
@@ -20,9 +20,15 @@ STTARK_KIT_DIR point it at test copies.
 """
 import json, os, shutil, sys, time
 
-CONFIG = os.environ.get('STTARK_DESKTOP_CONFIG') or os.path.expanduser(
-    '~/Library/Application Support/Claude/claude_desktop_config.json')
-KIT = os.environ.get('STTARK_KIT_DIR') or os.path.expanduser('~/Library/Application Support/SttarkClaudeKit')
+import importlib.util as _ilu
+_spec = _ilu.spec_from_file_location('kitplatform', os.path.join(os.path.dirname(os.path.realpath(__file__)),
+                                                                 'kitplatform.py'))
+kp = _ilu.module_from_spec(_spec)
+_spec.loader.exec_module(kp)  # macOS or Linux: the Kit's folders and programs
+
+CONFIG = os.environ.get('STTARK_DESKTOP_CONFIG') or os.path.join(
+    kp.claude_app_dir(), 'claude_desktop_config.json')
+KIT = kp.kit_dir()
 RECORD = os.path.join(KIT, 'desktop-prefs.json')
 
 

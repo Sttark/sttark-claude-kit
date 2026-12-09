@@ -33,14 +33,20 @@ contacted someone whose answer comes as a message (a mail or a draft, a web form
 the session's records and its agents' by watch.py) and set no wait for it but a time gets a note in front of the
 next prompt, with the claude-wait command to set.
 
-Logged to ~/Library/Logs/sttark-claude-kit.log, lines starting "ste" (the reply check), "agents" (the
+Logged to the Kit log (kitplatform.kit_log()), lines starting "ste" (the reply check), "agents" (the
 manager check and the agent queue check), "icons" (the status icon check) and "watch" (the reply wait check).
 """
 import fcntl, json, os, re, subprocess, sys, time
 
+import importlib.util as _ilu
+_spec = _ilu.spec_from_file_location('kitplatform', os.path.join(os.path.dirname(os.path.realpath(__file__)),
+                                                                 'kitplatform.py'))
+kp = _ilu.module_from_spec(_spec)
+_spec.loader.exec_module(kp)  # macOS or Linux: the Kit's folders and programs
+
 # STTARK_KIT_DIR and STTARK_KIT_LOG are for tests: a copy of the state folder and of the log.
-LOG = os.environ.get('STTARK_KIT_LOG') or os.path.expanduser('~/Library/Logs/sttark-claude-kit.log')
-NOTES = os.path.join(os.environ.get('STTARK_KIT_DIR') or os.path.expanduser('~/Library/Application Support/SttarkClaudeKit'),
+LOG = kp.kit_log()
+NOTES = os.path.join(kp.kit_dir(),
                      'working-notes.json')  # misses per session
 MANAGER_MAX = 25    # tool calls a turn may make in the chat with no agent before the manager check notes it
 AGENT_TOOLS = ('Agent', 'Task', 'SendMessage', 'Workflow')  # starting or steering an agent

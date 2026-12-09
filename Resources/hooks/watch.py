@@ -63,9 +63,15 @@ its output.
 """
 import calendar, email.utils, glob, html, importlib.util, json, mmap, os, re, subprocess, sys, time, urllib.parse
 
+import importlib.util as _ilu
+_spec = _ilu.spec_from_file_location('kitplatform', os.path.join(os.path.dirname(os.path.realpath(__file__)),
+                                                                 'kitplatform.py'))
+kp = _ilu.module_from_spec(_spec)
+_spec.loader.exec_module(kp)  # macOS or Linux: the Kit's folders and programs
+
 HERE = os.path.dirname(os.path.realpath(__file__))
-KIT = os.environ.get('STTARK_KIT_DIR') or os.path.expanduser('~/Library/Application Support/SttarkClaudeKit')
-LOG = os.environ.get('STTARK_KIT_LOG') or os.path.expanduser('~/Library/Logs/sttark-claude-kit.log')
+KIT = kp.kit_dir()
+LOG = kp.kit_log()
 DRY = bool(os.environ.get('STTARK_WAIT_DRY'))
 FILE = os.path.join(KIT, 'watch.json')
 ARCHIVED = os.path.join(KIT, 'archived.json')  # the Archived page's list (effort-hook.py archived())

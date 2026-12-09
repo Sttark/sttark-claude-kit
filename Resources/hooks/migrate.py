@@ -28,6 +28,12 @@ stop and rename nothing; the new link is made up).
 """
 import calendar, fcntl, glob, importlib.util, json, os, re, signal, subprocess, sys, time
 
+import importlib.util as _ilu
+_spec = _ilu.spec_from_file_location('kitplatform', os.path.join(os.path.dirname(os.path.realpath(__file__)),
+                                                                 'kitplatform.py'))
+kp = _ilu.module_from_spec(_spec)
+_spec.loader.exec_module(kp)  # macOS or Linux: the Kit's folders and programs
+
 HERE = os.path.dirname(os.path.realpath(__file__))  # claude-migrate is a link to this file
 spec = importlib.util.spec_from_file_location('effort', os.path.join(HERE, 'effort-hook.py'))
 effort = importlib.util.module_from_spec(spec)
@@ -36,7 +42,7 @@ spec.loader.exec_module(effort)
 KIT = os.path.dirname(effort.STATE)
 LOCAL = os.path.join(KIT, 'local-sessions.json')
 CLAUDE_DIR = os.environ.get('STTARK_CLAUDE_DIR') or os.path.expanduser('~/.claude')
-DESKTOP = os.environ.get('STTARK_DESKTOP_SESSIONS') or os.path.expanduser('~/Library/Application Support/Claude/claude-code-sessions')
+DESKTOP = os.environ.get('STTARK_DESKTOP_SESSIONS') or os.path.join(kp.claude_app_dir(), 'claude-code-sessions')
 DRY = bool(os.environ.get('STTARK_MIGRATE_DRY'))
 DAYS = 7  # how far back a session that runs only on this Mac still shows
 ENTRYPOINTS = {'cli': 'terminal', 'claude-desktop': 'desktop'}  # sessions a person started; `claude -p` runs are left out
