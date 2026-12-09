@@ -201,16 +201,23 @@ out=$(clean "$H" env STTARK_KIT_DIR="$T/p/kit" "$PY" "$HOOKS/profile-sync.py" 2>
 check "profile-sync.py: exit 0 on Linux" test "$rc" -eq 0
 check "profile-sync.py: says it skipped ($out)" contains "$out" skipped
 printf 'echo it happened\nexit 0\n' > "$T/check.sh"
+check "app rules setup line: /tmp when TMPDIR is not set" clean "$H" env STTARK_KIT_DIR="$T/k7" "$PY" -c "
+import importlib.util
+spec=importlib.util.spec_from_file_location('a','$HOOKS/app-rules-hook.py'); m=importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
+assert '\${TMPDIR:-/tmp}/sttark-setup.mjs' in m.SETUP, m.SETUP"
 check "a check script with no #! runs in the Linux shell" clean "$H" env STTARK_KIT_DIR="$T/k6" STTARK_KIT_LOG="$T/k6.log" "$PY" -c "
 import importlib.util
 spec=importlib.util.spec_from_file_location('w','$HOOKS/wait.py'); m=importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
 assert m.check_script({'script': '$T/check.sh', 'cwd': '$T'}) == (True, 'it happened')"
 
 echo "== 5. hook tests in tools/ (no Mac, no network)"
-# Left out: limit-mode-claude-test.py and limit-claude-test.sh (a real Claude Code), claude-window-test.sh (Chrome
-# on a Mac), rc-startup-test.sh (zsh with Mac paths), the Swift tests (the Mac app), wait-test.py (reads the
-# runner's own Claude Code account), checkin-test.py (sets a file's birth time, which only macOS keeps; the hooks
-# fall back to the change time there).
+# Left out:
+# - limit-mode-claude-test.py, limit-claude-test.sh: they run a real Claude Code.
+# - claude-window-test.sh: Chrome on a Mac. The Swift tests: the Mac app.
+# - rc-startup-test.sh: it looks for the marker under ~/Library.
+# - wait-test.py: it reads a pull request with gh over the network. Its email-reply assert fails on the Mac
+#   before and after the Linux work.
+# - checkin-test.py: it sets a file's birth time, which only macOS keeps. The hooks use the change time there.
 LINUX_TESTS=${LINUX_TESTS:-"agent-effort-test agent-finished-test agent-stopped-test alerts-test archived-test
   browser-guard-test checkin-timer-test desktop-default-test effort-range-test handover-test keep-test
   limit-429-test limit-backoff-test limit-mode-test limit-reload-test mail-test manager-check-test migrate-test

@@ -64,7 +64,9 @@ SCREENS = ('*.astro', '*.tsx', '*.jsx', '*.vue', '*.svelte', '*.html', '*.css', 
            '*.blade.php', '*.twig', '*.erb')
 # The setup command for a new app: the page check, the AI review and the agent notes.
 SETUP = ("gh api -H 'Accept: application/vnd.github.raw' repos/Sttark/sttark-docs/contents/page-check/setup.mjs"
-         " > \"${TMPDIR:-/tmp}/sttark-setup.mjs\" && node \"${TMPDIR:-/tmp}/sttark-setup.mjs\"")  # Linux may have no TMPDIR
+         " > \"$TMPDIR/sttark-setup.mjs\" && node \"$TMPDIR/sttark-setup.mjs\"")
+if not kp.MAC:  # Linux may have no TMPDIR
+    SETUP = SETUP.replace('$TMPDIR', '${TMPDIR:-/tmp}')
 GUIDE = '/company/sttark-brand-and-app-guidelines/guide'
 CHAPTERS = ('building-web-apps', 'look', 'pages-and-behavior', 'sign-in-and-access', 'checks')
 TOOL = 'mcp__claude_ai_Sttark_Workrouter__docs_read'
