@@ -49,18 +49,24 @@ session's alerts are off"), and the Needs you reminder skips it. A message with 
 """
 import base64, fcntl, importlib.util, json, os, re, subprocess, sys, time, urllib.request, uuid
 
+import importlib.util as _ilu
+_spec = _ilu.spec_from_file_location('kitplatform', os.path.join(os.path.dirname(os.path.realpath(__file__)),
+                                                                 'kitplatform.py'))
+kp = _ilu.module_from_spec(_spec)
+_spec.loader.exec_module(kp)  # macOS or Linux: the Kit's folders and programs
+
 HERE = os.path.dirname(os.path.realpath(__file__))
-KIT = os.environ.get('STTARK_KIT_DIR') or os.path.expanduser('~/Library/Application Support/SttarkClaudeKit')
+KIT = kp.kit_dir()
 STATE = os.path.join(KIT, 'state.json')
 QUEUE = os.path.join(KIT, 'notify-queue')
 KEPT = os.path.join(KIT, 'kept.json')
 KEPT_DAYS = 7        # a kept message stays this long in the Kit app
 KEPT_MAX = 300       # and at most this many, the newest
 IN_KIT = 'kit'       # the "way" send() answers with when it kept the message in the Kit app
-LOG = os.environ.get('STTARK_KIT_LOG') or os.path.expanduser('~/Library/Logs/sttark-claude-kit.log')
+LOG = kp.kit_log()
 DRY = bool(os.environ.get('STTARK_NOTIFY_DRY'))
 REPO = 'Sttark/sttark-claude-kit'
-OPENSSL = '/usr/bin/openssl'  # macOS's own, on every Mac
+OPENSSL = kp.openssl()  # macOS's own on a Mac (LibreSSL), the system's on Linux
 WAYS = ('email', 'push', 'chat', 'text', 'mac')
 NAMES = {'email': 'Email', 'push': 'Claude app', 'chat': 'Google Chat', 'text': 'Text message', 'mac': 'Mac notice'}
 APP_WAIT = 10  # seconds to wait for the menu bar app to answer
@@ -266,7 +272,7 @@ def cse_id():
     for _ in range(6):
         if not pid or pid in ('0', '1'):
             break
-        out = subprocess.run(['ps', '-ww', '-o', 'ppid=,args=', '-p', pid], capture_output=True, text=True).stdout
+        out = kp.ppid_args(pid)
         m = re.search(r'--session-id[= ](cse_\w+)', out)
         if m:
             return m.group(1)
@@ -317,18 +323,16 @@ def seal(obj):
     """The message for the notify workflow, sealed with its public key: an AES key and IV sealed with RSA-OAEP,
     then the message in AES-256-CBC, both in base64, joined by a dot."""
     key, iv = os.urandom(32), os.urandom(16)
-    sealed = subprocess.run([OPENSSL, 'rsautl', '-encrypt', '-oaep', '-pubin', '-inkey',
-                             os.path.join(HERE, 'notify-key.pem')], input=key + iv, capture_output=True, check=True).stdout
+    # pkeyutl, not rsautl: OpenSSL 3 on Linux drops rsautl; LibreSSL on macOS takes both. Same RSA-OAEP (SHA-1).
+    sealed = subprocess.run([OPENSSL, 'pkeyutl', '-encrypt', '-pubin', '-inkey', os.path.join(HERE, 'notify-key.pem'),
+                             '-pkeyopt', 'rsa_padding_mode:oaep'], input=key + iv, capture_output=True, check=True).stdout
     body = subprocess.run([OPENSSL, 'enc', '-aes-256-cbc', '-K', key.hex(), '-iv', iv.hex()],
                           input=json.dumps(obj).encode(), capture_output=True, check=True).stdout
     return base64.b64encode(sealed).decode() + '.' + base64.b64encode(body).decode()
 
 
 def gh():
-    for p in ('/opt/homebrew/bin/gh', '/usr/local/bin/gh', os.path.expanduser('~/.local/bin/gh')):
-        if os.access(p, os.X_OK):
-            return p
-    return 'gh'
+    return kp.gh()  # Homebrew's first on a Mac; on Linux the one on PATH first
 
 
 def session_links(m):
@@ -435,7 +439,9 @@ def by_app(ways, m, r):
     except OSError:
         pass
     res = {w: (False, 'the Sttark Claude Kit app is not running') for w in ways}
-    if 'mac' in ways:  # a plain notice still shows without the app
+    if 'mac' in ways and kp.mac_only('the Mac notice (osascript)', log):
+        res['mac'] = (False, 'Mac notices work on macOS only')
+    elif 'mac' in ways:  # a plain notice still shows without the app
         subprocess.run(['osascript', '-e', 'display notification %s with title %s'
                         % (json.dumps(m['body'][:200]), json.dumps(m['subject'][:80]))], capture_output=True)
         res['mac'] = (True, 'shown without the app')
