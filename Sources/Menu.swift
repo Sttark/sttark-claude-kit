@@ -18,6 +18,9 @@ struct MenuFacts {
     /// The server's state in plain words for Settings, and whether it needs attention.
     var serverState: (String, Bool)? = nil
     var serverFolder: String? = nil
+    /// "Sessions run on another computer" (Elsewhere), and the folder of the server it stopped.
+    var sessionsElsewhere = false
+    var serverStoppedIn: String? = nil
     var bypass = false
     var chromeApprover = false
     var needsAccessibility = false
@@ -61,7 +64,10 @@ struct MenuFacts {
         f.serverElsewhere = Server.otherRunning
         f.serverInstalled = Server.installed
         f.serverFolder = Server.folder
+        f.sessionsElsewhere = Elsewhere.on
+        f.serverStoppedIn = Elsewhere.stoppedFolder
         f.serverState = Server.installed ? ServerHealth.settingsText
+            : f.sessionsElsewhere ? (Elsewhere.serverWords(stoppedIn: f.serverStoppedIn), false)
             : (Server.lastSkip.isEmpty || Server.lastSkip == "already on" || Server.lastSkip == "turned off in Settings" || Server.lastSkip.hasPrefix("a server set up")) ? nil
             : ("Not started: " + Server.lastSkip + ". The Kit tries again by itself.", true)
         f.bypass = Bypass.on
@@ -112,6 +118,7 @@ final class Controller: NSObject, NSMenuDelegate {
         ChromeWindow.tellHooks()
         Checkins.tellHooks()
         SameWork.tellHooks()
+        Elsewhere.tellHooks()
         FileLinks.refresh()
         KitDefaults.apply()
         NotificationCenter.default.addObserver(forName: .init("kitOpenSettings"), object: nil, queue: .main) { [weak self] _ in
@@ -441,6 +448,7 @@ final class Controller: NSObject, NSMenuDelegate {
     @objc func openChromeWindow() { ChromeWindow.open() }
 
     @objc func toggleDesktopDefault() { let on = !DesktopDefault.on; KitDefaults.chose(DesktopDefault.id, on: on); if on { DesktopDefault.now() } }
+    @objc func toggleElsewhere() { Elsewhere.set(!Elsewhere.on) }
     @objc func toggleFileLinks() { let on = !FileLinks.on; FileLinks.set(on); KitDefaults.chose("fileLinks", on: on) }
     @objc func toggleNames() { let on = !Names.on; Names.set(on); KitDefaults.chose("names", on: on) }
     @objc func toggleWorkingRules() { WorkingRules.set(!WorkingRules.on) }
