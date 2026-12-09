@@ -38,6 +38,9 @@ except Exception: print("")' "$REC" "$1"; }
 
   BRANCH=$(git -C "$ROOT" rev-parse --abbrev-ref HEAD 2>/dev/null) || {
     echo "install.sh: on Linux, run it from a git checkout of Sttark/sttark-claude-kit (git clone, then sh install.sh)"; exit 1; }
+  if [ "$BRANCH" = HEAD ]; then
+    echo "install.sh: the checkout is on no branch (a detached HEAD). The update follows a branch: git -C $ROOT checkout <branch>, then run install.sh again."; exit 1
+  fi
   COMMIT=$(git -C "$ROOT" rev-parse HEAD)
   # the hooks into the Kit folder, and into Claude Code's settings (install-hooks.py copies them on Linux)
   echo "hooks: $("$PY" "$ROOT/Resources/hooks/install-hooks.py")"
