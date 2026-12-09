@@ -34,11 +34,21 @@ the Kit's bypass hook answers (bypass-hook.sh; that session moves to Bypass at i
 session the agents share the session's window and tab, as before.
 SubagentStop: the agent's window goes back to the spare ones (claude-window agent-done), when it has one.
 
+On Linux, claude-window drives the Kit's own Chrome (claude-window-chrome, its profile in the Kit folder) through the
+DevTools Protocol on 127.0.0.1 (claude-window-cdp.py). That runs inside claude-window, never as a Bash command, so
+it never meets this hook. Every other way to reach that Chrome or the person's own is stopped, besides the rules
+above: a Chrome or Chromium program run without --headless and without its own --user-data-dir; any command (but
+claude-window, echo, printf, grep, rg and git) that names the Kit's profile or its DevToolsActivePort file, also in
+a script fed to python, node or a shell (so a --user-data-dir in the Kit's profile too); curl, wget, websocat,
+wscat, nc or socat to a DevTools address on this machine (/json/..., /devtools/...); xdg-open, gio open,
+sensible-browser or x-www-browser of a web address; and wmctrl or xdotool lines that name Chrome or Claude.
+STTARK_GUARD_OS=linux turns these rules on in a test on the Mac.
+
 The hook reads claude_window from the state file on each call and lets everything through when that switch
 is off. On any error it lets the call through. Each deny and each opt-in is logged to
 ~/Library/Logs/sttark-claude-kit.log with the tag browser.
 """
-import glob, json, os, re, shlex, subprocess, sys, time
+import glob, json, os, re, shlex, shutil, subprocess, sys, time
 
 DIR = os.environ.get('STTARK_KIT_DIR') or os.path.expanduser('~/Library/Application Support/SttarkClaudeKit')
 STATE = os.path.join(DIR, 'state.json')
@@ -74,6 +84,18 @@ PREFIX = {'sudo', 'env', 'nohup', 'exec', 'command', 'time', 'then', 'do', 'else
           '!', '{', '(', 'caffeinate', 'arch'}
 SHELLS = {'sh', 'bash', 'zsh', 'dash'}
 HEREDOC = re.compile(r"<<-?\s*(['\"]?)([A-Za-z_][A-Za-z0-9_]*)\1")
+
+# Linux: the rules for the Kit's own Chrome (claude-window-cdp.py) and the person's Chrome there
+LINUX = (os.environ.get('STTARK_GUARD_OS') or sys.platform).startswith('linux')
+LINUX_LOOK = ('chrom', 'devtools', '/json', 'remote-debugging', 'wmctrl', 'xdotool', 'browser', 'websocat', 'wscat')
+LINUX_CHROME = {'google-chrome', 'google-chrome-stable', 'google-chrome-beta', 'google-chrome-unstable', 'chrome',
+                'chromium', 'chromium-browser'}
+KIT_CHROME = re.compile(r'claude-window-chrome|DevToolsActivePort', re.I)   # the Kit's profile, and its port file
+KIT_CHROME_OK = {'claude-window', 'echo', 'printf', 'grep', 'rg', 'git'}
+INTERPRETERS = re.compile(r'^(python[0-9.]*|node|nodejs|deno|bun|perl|ruby|sh|bash|zsh|dash)$')
+DEVTOOLS_URL = re.compile(r'(127\.0\.0\.1|localhost|\[::1\]|0\.0\.0\.0):[0-9]+/(json|devtools)\b', re.I)
+NET_TOOLS = {'curl', 'wget', 'websocat', 'wscat', 'nc', 'ncat', 'socat', 'http', 'xh'}
+LINUX_OPENERS = {'xdg-open', 'sensible-browser', 'x-www-browser', 'www-browser', 'gnome-www-browser'}
 
 
 def log(line):
@@ -200,6 +222,30 @@ def bash_reason(cmd, depth=0):
                         if r:
                             return r
                         break
+            if LINUX:
+                r = linux_reason(ws, name, args, body)
+                if r:
+                    return r
+    return ''
+
+
+def linux_reason(ws, name, args, body):
+    """On Linux: what in one simple command would drive the Kit's Chrome or the person's own, or ''."""
+    if name not in KIT_CHROME_OK and (KIT_CHROME.search(' '.join(ws)) or (INTERPRETERS.match(name) and KIT_CHROME.search(body))):
+        return "reaches the Kit's Chrome profile or DevTools port"
+    if name in NET_TOOLS and DEVTOOLS_URL.search(' '.join(args)):
+        return 'a DevTools address on this machine'
+    if name in LINUX_CHROME or ws[0].endswith('/opt/google/chrome/chrome'):
+        if any(a.startswith('--version') for a in args):
+            return ''
+        if not any(a.startswith(('--headless', '--user-data-dir')) for a in args):
+            return "runs the person's Chrome"
+    if name in LINUX_OPENERS and (name != 'xdg-open' or any(re.match(r'^https?://', a, re.I) for a in args)):
+        return 'opens the browser'
+    if name == 'gio' and args[:1] == ['open'] and any(re.match(r'^https?://', a, re.I) for a in args):
+        return 'gio open of a web address'
+    if name in ('wmctrl', 'xdotool') and re.search(r'chrom|claude', ' '.join(args), re.I):
+        return 'brings Chrome to the front'
     return ''
 
 
@@ -285,7 +331,7 @@ def on_tool(data):
         if not isinstance(cmd, str) or not cmd.strip():
             return
         low = cmd.lower()
-        look = 'open' in low or 'osascript' in low or 'chrome' in low
+        look = 'open' in low or 'osascript' in low or 'chrome' in low or (LINUX and any(w in low for w in LINUX_LOOK))
         if not (look or agent):
             return
     elif not tool.startswith(MCP):
@@ -313,8 +359,9 @@ def on_agent_stop(data):
     if not AGENT_ID.fullmatch(agent) or not any(glob.glob(os.path.join(DIR, d, '*.' + agent))
                                                 for d in ('claude-window-tabs', 'claude-window-wins')):
         return
-    subprocess.run(['/bin/zsh', os.path.join(HERE, 'claude-window.sh'), 'agent-done', agent],
-                   capture_output=True, timeout=12)
+    zsh = '/bin/zsh' if sys.platform == 'darwin' else shutil.which('zsh')
+    cmd = [zsh, os.path.join(HERE, 'claude-window.sh')] if zsh else [sys.executable, os.path.join(HERE, 'claude-window-cdp.py')]
+    subprocess.run(cmd + ['agent-done', agent], capture_output=True, timeout=12)
 
 
 def asks_for_chrome(prompt):
