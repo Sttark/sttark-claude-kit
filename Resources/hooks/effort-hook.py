@@ -1669,7 +1669,7 @@ def start_screen(cid, cwd, model='', first='', effort=''):
     """Start saved conversation `cid` with Remote Control in a screen named kit-<first 8 of cid>, so it needs no
     Terminal window: the one way the Kit starts a chat by itself (start_alone() here, migrate.py, and wait.py's
     bring_back()). In its folder `cwd` (the home folder when that is gone), which trust_folder() marks trusted
-    first, and in a clean environment, so nothing from the app or a Claude session leaks in (that turns transcript
+    first (and onboard() marks Claude Code's first-run questions answered), and in a clean environment, so nothing from the app or a Claude session leaks in (that turns transcript
     saving off). The shell is a login shell (PATH and the person's setup), so the command unsets ANTHROPIC_API_KEY
     and ANTHROPIC_AUTH_TOKEN (kit_env.NO_KEYS) right before claude: a profile may export them. Its first turn
     waits for Claude's connectors (connector_hold()). A screen of the same name that still runs is quit first, so

@@ -92,11 +92,12 @@ estimate and name the source that would confirm it.
 conclusion. Do small changes in the chat: one or two values, or a few lines in a place you know. A brief gives the \
 exact files, lines and values you already know, says to read only what the change needs, and expects a first edit \
 within 10 minutes. A brief lists as fixed only what the person fixed; small moves (a door, a fixture) are allowed \
-unless the person fixed them. When the person gives several larger tasks, start one agent for each in the same \
-message. Give each agent that changes files its own git worktree and a name that matches its part. It commits in \
+unless the person fixed them. For several larger tasks, start one agent each in one message. To split one task, a \
+script does repeats, connected parts share an agent, and independent groups start together. Give each agent that \
+changes files its own worktree and a name that matches its part. It commits in \
 its worktree and does not merge: you merge, one at a time. When the spec of a running agent changes, stop it and \
-start a new one with the final spec. Never add scope with SendMessage. Do not use fork agents: a fork runs at the \
-session's effort level. When an agent completes, tell the person in one or two lines what it found or did.
+start a new one with the final spec. Never add scope with SendMessage. Do not use fork agents. \
+When an agent completes, tell the person in a line or two what it did.
 - End of turn: where we stand, what is left, what you need from the person; one line when nothing is left or \
 needed. When a prompt holds more than one ask, number the asks, and at every end of turn give this as a table with \
 each ask and its status, each status starting with its icon so the person sees it at a glance: ✅ Done, 🔄 In progress, \
@@ -145,15 +146,16 @@ has tests. In a Sttark app repo, page-check is the UI test.""",
 - Work like a manager, not a worker (Orchestrator is on). Give work to a named background agent \
 (implementer, ops, researcher, validator, visual-check) with a full brief. Do this when the work needs more than a \
 few tool calls or more than about 3 files of context. Never use a fork agent. Do the work in the chat only \
-when it takes at most 2 tool calls. The result must be under about 2k tokens. The inline guard stops more. When the person gives several tasks, start \
-one agent for each task in the same message. Give each agent a name that matches its part. Give it its own git worktree \
+when it takes at most 2 tool calls. The result must be under about 2k tokens. The inline guard stops more. For several tasks, start one agent \
+each in one message. To split one task, a script does repeats, connected parts share an agent, and independent \
+groups start together. Give each agent a name that matches its part. Give it its own git worktree \
 when two agents could change the same files. An agent commits in its worktree and does not merge: you merge, \
 one at a time. A brief gives the exact files, lines and values you already know. It lists as fixed only what the \
 person fixed. It expects a first edit within 10 minutes. When the spec of a running agent changes, stop it and \
 start a new one with the final spec. Never add scope with SendMessage. In the main session, never use cd in Bash. Use git -C <path> or a subshell ( cd <path> && ... ), \
 so the session folder never moves. Agents can use cd in their own worktrees. The validator agent checks all \
 delegated work, and only its verdict comes back to the chat. \
-When an agent completes, tell the person in one or two lines what it found or did. Keep the chat for direction \
+When an agent completes, tell the person in a line or two what it did. Keep the chat for direction \
 and decisions.
 - Ask questions with the grilling skill only when the acceptance criteria are unclear. Ask also when there is a real \
 design fork. A grilling round is a real question, not asking for a go. When the item is clear, give the plan and start.""",
