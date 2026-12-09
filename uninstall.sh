@@ -8,6 +8,8 @@ done
 security delete-generic-password -s com.sttark.sttark-claude-kit.phone >/dev/null 2>&1
 H="$HOME/Library/Application Support/SttarkClaudeKit/hooks/install-hooks.py"
 [[ -f $H ]] && /usr/bin/python3 "$H" --remove
+G="$HOME/Library/Application Support/SttarkClaudeKit/git-hooks"   # the secret scan's hooksPath, when install-hooks.py is gone
+[[ "$(git config --global --get core.hooksPath 2>/dev/null)" == "$G" ]] && git config --global --unset core.hooksPath
 for label in com.sttark.chrome-approver com.sttark.claude-rc com.sttark.claude-profile-sync com.sttark.claude-stable com.sttark.claude-file-links; do
   launchctl bootout gui/$(id -u)/$label 2>/dev/null
   rm -f ~/Library/LaunchAgents/$label.plist

@@ -21,9 +21,9 @@ session's own setting are settings it reads, not hook changes.
 The browser guard (browser-guard.py) also goes in with the effort hook, always: a PreToolUse entry for Bash and the
 Claude in Chrome and Control Chrome tools, and a UserPromptSubmit entry for the person's opt-in. It reads the
 "Claude window in Chrome" switch itself on each call, since a session keeps the hooks it started with.
-The secret scan (secret-scan.py) also goes in with the effort hook, always: a PreToolUse entry for Bash and MCP tools
-(matcher ^(Bash|mcp__.*)$) and a UserPromptSubmit entry (`approve push`), each with a 10-second limit. It has no
-switch: it stops a push that sends a key, a token or a secret file (--status calls it "secret_scan").
+The secret scan is a git pre-push hook (git-pre-push.py), always on, with no switch (set_git_hooks): it sets git's
+global core.hooksPath to the git-hooks folder beside this one when no global hooksPath is set, and --remove unsets it
+only when it is ours (--status calls it "secret_scan"). Its old Claude hook entries are taken out.
 The same work check (same-work.py) also goes in with the effort hook, always: a UserPromptSubmit entry (it looks only
 at a session's first prompt) and a PostToolUse entry for AskUserQuestion (the answer to its question). It reads the
 "One session for the same work" switch itself on each call, for the same reason.
@@ -46,9 +46,10 @@ only the person archives a session, by hand in the Claude app.
 --status prints which are on. Other settings and hooks are left as they are, and a backup is saved
 before any change.
 """
-import json, os, shutil, sys, time
+import json, os, shutil, subprocess, sys, time
 
 SETTINGS = os.path.expanduser('~/.claude/settings.json')
+KIT_DIR = os.environ.get('STTARK_KIT_DIR') or os.path.expanduser('~/Library/Application Support/SttarkClaudeKit')
 HOOK = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'effort-hook.py')
 COMMAND = f'"{HOOK}"'
 AGENT_MATCHER = 'Agent|Task'
@@ -267,27 +268,66 @@ def set_guard(hooks, on):
             hooks.pop(event, None)
 
 
-SECRET = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'secret-scan.py')
-SECRET_MATCH = '^(Bash|mcp__.*)$'   # the secret scan reads pushes: Bash and MCP tools only
+GIT_HOOKS = os.path.join(KIT_DIR, 'git-hooks')
+# Each hook git runs from core.hooksPath gets git-forward.sh, which runs the repo's own hook, but reference-transaction
+# and post-index-change (they run on each change) and push-to-checkout and proc-receive (one there changes what git does).
+GIT_FORWARD = ('applypatch-msg pre-applypatch post-applypatch pre-commit pre-merge-commit prepare-commit-msg commit-msg '
+               'post-commit pre-rebase post-checkout post-merge post-rewrite pre-auto-gc sendemail-validate pre-receive '
+               'update post-receive post-update p4-changelist p4-prepare-changelist p4-post-changelist p4-pre-submit').split()
 
 
-def is_secret(cmd):
-    return 'secret-scan.py' in cmd
+def git_hooks_path():
+    """(git's global core.hooksPath, True when it is ours), or None when git cannot be asked."""
+    try:
+        r = subprocess.run(['git', 'config', '--global', '--get', 'core.hooksPath'], capture_output=True, text=True, timeout=10)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    now = r.stdout.strip()
+    return now, bool(now) and os.path.realpath(os.path.expanduser(now)) == os.path.realpath(GIT_HOOKS)
 
 
-def set_secret_scan(hooks, on):
-    """The secret scan: PreToolUse (Bash and MCP tools) and UserPromptSubmit (`approve push`). No switch of its own:
-    it is in whenever the Kit's hooks are."""
+def set_git_hooks(on):
+    """The secret scan: git-pre-push.py as every repo's pre-push hook, through git's global core.hooksPath. Set only when
+    no global hooksPath is set; another one is left as it is. Off unsets it only when it is ours. Returns a note. A
+    failure here never stops the Claude hooks from going in."""
+    here = os.path.dirname(os.path.abspath(__file__))
+    git = ['git', 'config', '--global']
+    try:
+        for old in ('secret-scan.py', 'shell_commands.py'):   # the Claude hook it replaced
+            if os.path.exists(os.path.join(here, old)):
+                os.remove(os.path.join(here, old))
+        got = git_hooks_path()
+        if got is None:
+            return ''
+        now, ours = got
+        if not on:
+            if ours:
+                subprocess.run(git + ['--unset', 'core.hooksPath'], capture_output=True, timeout=10)
+            return 'git hooksPath unset' if ours else ''
+        os.makedirs(GIT_HOOKS, exist_ok=True)
+        links = {n: os.path.join(here, 'git-forward.sh') for n in GIT_FORWARD}
+        links['pre-push'] = os.path.join(here, 'git-pre-push.py')
+        for name, target in links.items():
+            p = os.path.join(GIT_HOOKS, name)
+            if not (os.path.islink(p) and os.readlink(p) == target):
+                if os.path.lexists(p):
+                    os.remove(p)
+                os.symlink(target, p)
+        if not now:
+            subprocess.run(git + ['core.hooksPath', GIT_HOOKS], capture_output=True, timeout=10)
+            return 'git hooksPath set'
+        return '' if ours else 'git hooksPath is %s, not the Kit\'s: left as it is, so pushes are not scanned' % now
+    except (OSError, subprocess.SubprocessError) as e:
+        return 'git hooks: %s' % type(e).__name__
+
+
+def drop_secret_hook(hooks):
+    """Takes out the secret scan's old Claude hook entries: PreToolUse (matcher ^(Bash|mcp__.*)$) and UserPromptSubmit."""
     for event in ('PreToolUse', 'UserPromptSubmit'):
         groups = hooks.get(event, [])
         for g in groups:
-            g['hooks'] = [h for h in g.get('hooks', []) if not is_secret(h.get('command', ''))]
+            g['hooks'] = [h for h in g.get('hooks', []) if 'secret-scan.py' not in h.get('command', '')]
         groups = [g for g in groups if g.get('hooks')]
-        if on:
-            group = {'hooks': [{'type': 'command', 'command': f'"{SECRET}"', 'timeout': 10}]}
-            if event == 'PreToolUse':
-                group = {'matcher': SECRET_MATCH, **group}
-            groups.append(group)
         if groups:
             hooks[event] = groups
         else:
@@ -368,7 +408,6 @@ def set_links(on):
             pass
 
 
-KIT_DIR = os.environ.get('STTARK_KIT_DIR') or os.path.expanduser('~/Library/Application Support/SttarkClaudeKit')
 PUSH_KEYS = ('inputNeededNotifEnabled', 'agentPushNotifEnabled')
 
 
@@ -499,7 +538,7 @@ def main():
                               if os.path.isfile(os.path.join(SKILLS_SRC, n, 'SKILL.md'))),
                           'limit': has(s, 'PreToolUse', is_limit),
                           'guard': has(s, 'PreToolUse', is_guard) and has(s, 'UserPromptSubmit', is_guard),
-                          'secret_scan': has(s, 'PreToolUse', is_secret) and has(s, 'UserPromptSubmit', is_secret),
+                          'secret_scan': (git_hooks_path() or ('', False))[1],
                           'same_work': has(s, 'UserPromptSubmit', is_same) and has(s, 'PostToolUse', is_same),
                           'checkin_timer': has(s, 'UserPromptSubmit', is_timer) and has(s, 'PostToolUse', is_timer),
                           'remote_control_at_startup': s.get('remoteControlAtStartup'),
@@ -574,7 +613,8 @@ def main():
     set_rules(hooks, not remove)
     set_limit(hooks, not remove)
     set_guard(hooks, not remove)
-    set_secret_scan(hooks, not remove)
+    drop_secret_hook(hooks)
+    git_note = set_git_hooks(not remove)
     set_same(hooks, not remove)
     set_timer(hooks, not remove)
     set_links(not remove)
@@ -596,7 +636,7 @@ def main():
             hooks[event] = groups
         else:
             hooks.pop(event, None)
-    save(s, before, 'removed' if remove else 'installed', skills)
+    save(s, before, 'removed' if remove else 'installed', '; '.join(x for x in (skills, git_note) if x))
 
 
 def skills_note(changed):
