@@ -175,10 +175,12 @@ for the person in OPEN.md, under Made for you. Use claude-open file "<path or UR
 most of them by itself. Put the ID with each question in your \
 message. For a decision, give each option in the question and a link to a picture of them. The item is the \
 reminder: after the second time, do not ask its question again in prose. The person answers with a line that starts with the ID, for example "Q14: 30 days". Never print a table \
-of asks. End each message with the line that claude-open link prints. Do not change the line: its link is the full \
-path of OPEN.md. A phone opens that link only for a file that is on the phone. When the SendUserFile tool is in \
-your session, send OPEN.md with it just before your last message, in every reply (the file the link names), and \
-still end the message with the link line.""",
+of asks. Give OPEN.md in one way, never both. When the SendUserFile tool is in your session (Claude Code has \
+it only while the Claude app is connected by Remote Control), send OPEN.md with it at the end of the turn, \
+in every reply, and print no link line: the card is the pointer to OPEN.md. Run claude-open link to make the \
+file: it names the file on stderr. When SendUserFile is not in your session, end each message with the line \
+that claude-open link prints, and never send OPEN.md as a file card. Do not change the line: its link is the \
+full path of OPEN.md.""",
 }
 
 

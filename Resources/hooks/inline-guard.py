@@ -14,7 +14,7 @@ PreToolUse:
   Only calls that were let through count. The count starts again when the person sends a prompt
   (UserPromptSubmit) and when the main agent starts an agent (the Agent or Task tool).
 - A Bash command that only runs `claude-daylog` or `claude-open` (any subcommand) is not a lookup and never a long
-  run: the orchestrator writes the day log at checkpoints, and every message ends with the claude-open link line.
+  run: the orchestrator writes the day log at checkpoints, and every reply runs claude-open link (its line, or a card of OPEN.md).
 - Long Bash runs (builds, test suites, installs: LONG_RUNS below) are denied, also as the 1st call.
 - Edit, Write, MultiEdit, NotebookEdit: let through for the day log, the orchestrator state files and NEXT
   files, and for a fix of 3 lines or less. Anything bigger is denied.

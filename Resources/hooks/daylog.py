@@ -63,7 +63,7 @@ Hooks (`daylog.py --hook`, event from the input; each does nothing while the swi
   dropped from pending. Missing: blocks the turn and gives the claude-daylog command to run. An item blocks at
   most 2 times (stop_hook_active still checks and counts); after that it is logged and dropped. Any error: allow.
   The open items (open-items.py, README item 44) add their own reason to the same block: the last reply asks a
-  question that names no open Q ID, or it does not end with the OPEN.md link; never when stop_hook_active is set.
+  question that names no open Q ID, or it neither ends with the OPEN.md link nor sent OPEN.md as a file card this turn; never when stop_hook_active is set.
 - SessionStart (matcher startup|clear|compact|resume, one entry): the same restore at every start, for the
   session's repo: the state file, today's Open items, the open items of OPEN.md (questions with background and Rec,
   actions for the person, work in progress) and the latest findings (README items 41 and 44). It is capped: the

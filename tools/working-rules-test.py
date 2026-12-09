@@ -178,8 +178,8 @@ check('Orchestrator on: the OPEN.md rule says to stop an agent that wrote nothin
       len(open_rule) == 1 and STOP_AGENT in open_rule[0], open_rule)
 check('Orchestrator on: that sentence is in the orchestrate skill too',
       STOP_AGENT in open(os.path.join(ROOT, 'Resources', 'skills', 'orchestrate', 'SKILL.md')).read())
-check('Orchestrator on: that rule says never to print a table of asks, and to end each message with the line claude-open link prints',
-      len(open_rule) == 1 and 'Never print a table of asks' in open_rule[0] and 'End each message with the line that claude-open link prints' in open_rule[0])
+check('Orchestrator on: that rule says never to print a table of asks, and, with no SendUserFile in the session, to end each message with the line claude-open link prints',
+      len(open_rule) == 1 and 'Never print a table of asks' in open_rule[0] and 'end each message with the line that claude-open link prints' in open_rule[0])
 check('Orchestrator on: the todo rule names --why (why it is needed, one short sentence) and --steps (the exact command or steps), and how to write them',
       len(open_rule) == 1 and 'claude-open todo "<text>" --why "<why it is needed, one short sentence>" --steps "<the exact command or steps>"' in open_rule[0]
       and 'one --steps for each step' in open_rule[0], open_rule)
@@ -189,14 +189,18 @@ check('Orchestrator on: the rule writes a command in single quotes, --steps \'$ 
 check('Orchestrator on: the rule says the link of claude-open link is the full path of OPEN.md and is not changed',
       len(open_rule) == 1 and 'full path of OPEN.md' in open_rule[0] and 'Do not change the line' in open_rule[0], open_rule)
 open_flat = ' '.join(open_rule[0].split()) if open_rule else ''
-FILE_CARD = ('A phone opens that link only for a file that is on the phone. When the SendUserFile tool is in your session, send '
-             'OPEN.md with it just before your last message, in every reply (the file the link names), and still end the message '
-             'with the link line.')
-check('Orchestrator on: the rule says the phone opens the link only for a file on the phone, so a session with SendUserFile sends OPEN.md as a file card in every reply, before its last message',
-      len(open_rule) == 1 and FILE_CARD in open_flat and 'Never send OPEN.md as a file card' not in open_flat, open_flat)
-check('Orchestrator on: the rule has no web link and no "only in a turn that changes OPEN.md", and the card sentence comes after the link-line sentence',
+CARD_SENTENCE = ('When the SendUserFile tool is in your session (Claude Code has it only while the Claude app is connected by Remote '
+                 'Control), send OPEN.md with it at the end of the turn, in every reply, and print no link line: the card is the pointer to OPEN.md.')
+LINK_SENTENCE = ('When SendUserFile is not in your session, end each message with the line that claude-open link prints, and never send '
+                 'OPEN.md as a file card.')
+ONE_WAY = 'Give OPEN.md in one way, never both.'
+check('Orchestrator on: the rule gives one choice: a session with SendUserFile sends OPEN.md as a file card at the end of the turn and prints no link line',
+      len(open_rule) == 1 and ONE_WAY in open_flat and CARD_SENTENCE in open_flat, open_flat)
+check('Orchestrator on: a session without SendUserFile ends with the link line and never sends a card',
+      len(open_rule) == 1 and LINK_SENTENCE in open_flat, open_flat)
+check('Orchestrator on: the rule has no web link and no "only in a turn that changes OPEN.md", and no card AND link sentence',
       'web link' not in open_flat and 'only in a turn' not in open_flat and 'In other turns' not in open_flat
-      and open_flat.index('End each message with the line that claude-open link prints') < open_flat.index(FILE_CARD), open_flat)
+      and 'still end the message with the link line' not in open_flat and 'Never send OPEN.md as a file card:' not in open_flat, open_flat)
 check('Orchestrator off: the rules do not mention the OPEN.md file card (OPEN.md is an Orchestrator file)',
       'OPEN.md' not in w.rules(False) and 'claude-open' not in w.rules(False))
 manager_rule = [r for r in orules if r.startswith('- Work like a manager')]
@@ -254,8 +258,9 @@ check('orchestrate skill: the main session never uses cd in Bash', CD_RULE in fl
 check('orchestrate skill: a command is written in single quotes, --steps \'$ <command>\'',
       "--steps '$ <command>'" in flat and 'in single quotes' in flat and '"$ <command>"' not in flat and '--steps "$' not in flat)
 check('orchestrate skill: the link line is the full path of OPEN.md and is not changed', 'full path of OPEN.md' in flat and 'Do not change the line' in flat)
-check('orchestrate skill: the phone opens the link only for a file on the phone, so a session with SendUserFile sends OPEN.md as a file card in every reply; no web link',
-      FILE_CARD in flat and 'Never send OPEN.md as a file card' not in flat and 'web link' not in flat and 'only in a turn that changes' not in flat)
+check('orchestrate skill: the same one choice (a card with SendUserFile and no link line, else the link line and no card); no web link',
+      ONE_WAY in flat and CARD_SENTENCE in flat and LINK_SENTENCE in flat and 'web link' not in flat and 'only in a turn that changes' not in flat
+      and 'still end the message with the link line' not in flat)
 
 # No text that tells a session how to write a command step uses double quotes: the shell would expand $VAR, $(...) and
 # backticks in it before claude-open sees it

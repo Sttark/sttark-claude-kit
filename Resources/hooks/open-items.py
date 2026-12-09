@@ -82,8 +82,9 @@ Commands (exit 0; an error goes to stderr with exit 1):
       this link, never a web address of the Mac: the "Links to files" switch does not change the line. It is the same line
       in every session. On a phone (the Claude app connected by Remote Control) a tap on the link opens only a file that
       is on the phone, and a file card (the SendUserFile tool, which a session has only while such a client is connected)
-      puts it there. So stderr holds one hint in every session: if SendUserFile is in the session, send the file that the
-      link names with it, just before the reply. stdout stays the line alone.
+      puts it there. A reply gives OPEN.md in one way: a session with SendUserFile sends the file that the link names as a
+      card at the end of the turn and prints no link line; a session without it ends with the link line and sends no card.
+      stderr holds one hint that says so, the same in every session. stdout stays the line alone.
 
 Hooks (functions daylog.py calls with the hook input; each logs its own error and returns, never raises out):
   hook_prompt    UserPromptSubmit: a line of the prompt that starts with the ID of an open Q or A item (after a list
@@ -94,7 +95,7 @@ Hooks (functions daylog.py calls with the hook input; each logs its own error an
                  closed, with the way to undo it: claude-open reopen <ID>.
   hook_stop      Stop (main agent, never when stop_hook_active): the reason to block once when the last reply asks a
                  question and names no open Q ID, or when data exists and the reply does not end with a link to
-                 OPEN.md, or when this session has open W items whose status did not change in this turn (the
+                 OPEN.md and this turn sent no SendUserFile of an OPEN.md in its place (card_sent), or when this session has open W items whose status did not change in this turn (the
                  change time is `changed`, the session `cc`, the Claude Code id of the session that made or last
                  edited it; an older item counts from `added` and `session`) and no agent or background command
                  of the session runs (checkin-timer.py running(); an agent that went quiet for 15 minutes counts as
@@ -163,9 +164,10 @@ CLOSED_ANSWER_MAX = 160    # characters of an answer in the Closed list of OPEN.
 TRACKED_WAIT = 2           # seconds git may take to say whether it tracks an OPEN.md (tracked()); no answer means not tracked
 GIT_WAIT = 5               # seconds git may take to say which repo a folder is in (only when no .git is found above it)
 CUT_TEXT, CUT_WHY, CUT_REC = 300, 400, 200   # characters of an item in the restore at session start
-ASK_REASON = ('Put each question in OPEN.md with claude-open ask (question, --why, --rec), then end the message '
-              'with the line from claude-open link.')
-LINK_REASON = 'End the message with the line that claude-open link prints. It is the link to OPEN.md.'
+CARD_OR_LINK = ('the line from claude-open link, or, when SendUserFile is in this session, send OPEN.md with SendUserFile and '
+                'print no link line. Never both.')
+ASK_REASON = 'Put each question in OPEN.md with claude-open ask (question, --why, --rec), then end the message with ' + CARD_OR_LINK
+LINK_REASON = 'End the message with ' + CARD_OR_LINK + ' The line is the link to OPEN.md.'
 UNDO = 'If this was not an answer, run claude-open reopen %s.'
 # An answer in a prompt: a line that starts (after a list number or a bullet) with the ID of a Q or A item, then `:`, `)`,
 # `.` (not before a digit: Q1.5) or ` -`, then the answer, the rest of the line. A later ID in the line is part of it.
@@ -1103,11 +1105,12 @@ def cmd_link(a):
         named = tx.top if copy and own_file(tx.top) else top   # no copy (a tracked OPEN.md): the main file
         line = link_line(tx.d, named)
     print(line)
-    # on stderr, so stdout stays the line to end the message with: the phone opens the link only for a file that is on the phone,
-    # and a file card (SendUserFile) puts it there. The same hint in every session: Claude Code has that tool only while a Remote
-    # Control client is connected, and the session knows whether it has it.
-    print('claude-open: if SendUserFile is in this session, send OPEN.md with it just before your reply: %s'
-          % os.path.join(named, MD), file=sys.stderr)
+    # on stderr, so stdout stays the line alone: the phone opens the link only for a file that is on the phone, and a file card
+    # (SendUserFile) puts it there. Claude Code has that tool only while a Remote Control client is connected, and the session
+    # knows whether it has it, so the Kit does not look at the kind of session: with the tool the card is the pointer to OPEN.md
+    # (no link line), without it the link line is (no card). The same hint in every session.
+    print('claude-open: if SendUserFile is in this session, send OPEN.md with it at the end of the turn and print no link line '
+          '(the file: %s). If it is not, end the message with the link line and send no card.' % os.path.join(named, MD), file=sys.stderr)
 
 
 class Parser(argparse.ArgumentParser):
@@ -1414,10 +1417,49 @@ def stale_note(i):
     return ' (no change for %d day%s)' % (n, '' if n == 1 else 's') if age > STALE_SECONDS and n >= 1 else ''
 
 
+def card_sent(tp):
+    """True when this turn holds a SendUserFile of an OPEN.md: a session that has that tool (Remote Control connected) gives
+    OPEN.md as a file card, in place of the link line. This turn is what follows the last message the person typed
+    (typed_entry()). Read from the end of the file, in growing pieces. False when it cannot be read: the link is then asked for."""
+    try:
+        daylog = load_module('daylog')
+        path = os.path.expanduser(tp)
+        size, chunk = os.path.getsize(path), 1 << 20
+        while True:
+            with open(path, 'rb') as f:
+                f.seek(max(0, size - chunk))
+                raw = f.read()
+            if chunk < size:
+                raw = raw[raw.find(b'\n') + 1:]   # the piece starts inside a line: leave that line out
+            for line in reversed(raw.split(b'\n')):
+                if USER_ROLE_RE.search(line):
+                    try:
+                        if typed_entry(json.loads(line.decode('utf-8', 'replace')), daylog):
+                            return False   # the start of this turn, and no card since
+                    except ValueError:
+                        pass
+                elif b'SendUserFile' in line and MD.encode() in line:
+                    try:
+                        e = json.loads(line.decode('utf-8', 'replace'))
+                    except ValueError:
+                        continue
+                    msg = e.get('message') if isinstance(e, dict) else None
+                    blocks = msg.get('content') if isinstance(msg, dict) else None
+                    for b in blocks if isinstance(blocks, list) else []:
+                        files = (b.get('input') or {}).get('files') if isinstance(b, dict) and b.get('name') == 'SendUserFile' else None
+                        if any(isinstance(x, str) and os.path.basename(x.strip()) == MD for x in (files if isinstance(files, list) else [])):
+                            return True
+            if chunk >= size:
+                return False
+            chunk *= 4
+    except Exception:
+        return False
+
+
 def hook_stop(data, reply, question):
     """The reason to block this Stop once ('' for none): `question` (the question text of the reply, '' for none) has no
-    ID of an open Q item in the reply, or the repo has open items data and the reply does not end with the OPEN.md link,
-    or this session has open work that did not change in this turn and no agent or background command at work
+    ID of an open Q item in the reply, or the repo has open items data and the reply does not end with the OPEN.md link
+    and this turn sent no OPEN.md file card (SendUserFile) in its place, or this session has open work that did not change in this turn and no agent or background command at work
     (stale_work). The reasons come in one block, and stop_hook_active ends it: one block for each turn."""
     try:
         if data.get('stop_hook_active') or data.get('agent_id') or not isinstance(reply, str) or not reply.strip():
@@ -1432,9 +1474,9 @@ def hook_stop(data, reply, question):
                 reason = ASK_REASON
         if not reason and exists:
             last = next((l for l in reversed(reply.splitlines()) if l.strip()), '')
-            if not LINK_END_RE.search(last):
-                reason = LINK_REASON
-        why = ['a question with no open Q ID' if reason == ASK_REASON else 'no OPEN.md link at the end'] if reason else []
+            if not LINK_END_RE.search(last) and not (isinstance(data.get('transcript_path'), str) and card_sent(data['transcript_path'])):
+                reason = LINK_REASON   # the link line, or a card of OPEN.md in this turn: either one is the pointer, never both asked for
+        why = ['a question with no open Q ID' if reason == ASK_REASON else 'no OPEN.md link at the end and no card'] if reason else []
         try:   # first of the stale parts: the agent is stopped, then the work is judged
             agents_text, agent_ids = stale_agent_text(data)
         except Exception as e:
