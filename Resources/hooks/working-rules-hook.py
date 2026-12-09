@@ -13,8 +13,9 @@ Kit sends a session a certain prompt goes in that prompt (wait.py NOTIFY, watch.
 syntax goes in the command's --help (claude-wait --help), and a rule for one kind of work (agents, repo work, waits,
 heavy jobs, purchases, drafts, docs pages, drawings, UI reviews) goes in a Sttark skill (Resources/skills/<name>/SKILL.md,
 which install-hooks.py puts in ~/.claude/skills under the same switch), not here. For a skill whose work starts with a
-tool call that a hook can see (an agent, a commit, a background job, claude-wait), skill-trigger-hook.py puts the
-skill in front of the session at that call; the rules keep only a one-line pointer for the rest.
+tool call that a hook can see (an agent, a file edit in a repo, a new branch, a commit, a background job,
+claude-wait), skill-trigger-hook.py puts the skill in front of the session before that call runs; the rules keep only
+a one-line pointer for the rest.
 
 Stop (--check, runs in the background): the last rule says replies are written in ASD-STE100 Simplified
 Technical English. A rule in the context is a request; this is the check. When Claude finishes a reply, the
@@ -72,7 +73,9 @@ and check in. The plan is not a question: start in the same turn.
 the work.
 - Do not ask for a go when the next step is clear and can be undone. Do it, then tell the person. Ask only \
 before a step that deletes, sends, publishes or spends money, or when two ways lead to different work and the \
-choice is the person's. Never end a turn with an offer such as "say the word" for work you already recommend.
+choice is the person's. Never end a turn with an offer such as "say the word" for work you already recommend. \
+A deploy of your own repo work after its checks pass is not publishing: merge, deploy and check it live. Ask first \
+only for a migration or downtime.
 - Do the step yourself; do not hand it back. When an API falls short, or an automatic step does not occur at its \
 first chance, do the step at once, in the browser if needed, within the approval. Never open, bring forward or \
 type into an app on the person's screen unless they ask; then do it at once.
@@ -94,8 +97,10 @@ status icon: ✅ Done, 🔄 In progress, 🔴 Needs you (say what; for a decisio
 ⚪ Dropped (say why). Keep each ask there until it is done or dropped. The row is the reminder: after the \
 second time, do not ask its question again in prose.
 - Use agents for parts that can run at the same time and for long reads.
-- Load sttark-agents before you start an agent, sttark-repo-work before repo work, and sttark-waits before a turn that waits on someone outside the \
-session.
+- Before repo work, pull and read the project docs. Before you comment on a task or a plan, read it, all its \
+comments and the related work.
+- Load sttark-agents before you start an agent, sttark-repo-work before repo work, sttark-lead-and-builder before \
+work that needs a pull request, and sttark-waits before a turn that waits on someone outside the session.
 - Write what others read so that it stands without this chat: no status, names or lists that \
 go out of date, no name of the person you work for, made-up data in public examples.
 - Asana tasks: the full URL, https://app.asana.com/0/0/[task_gid].

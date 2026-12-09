@@ -3,13 +3,19 @@
 work, and stops a heavy start when the Mac is near its memory limit (the memory guard). Installed by install-hooks.py
 with the working rules switch. Standard library only; no model call.
 
-PreToolUse (matcher TRIGGER_MATCHER): when a trigger fires, the hook answers with hookSpecificOutput.additionalContext,
-the body of the skill's SKILL.md. Claude Code puts that text in front of the model next to the tool result. Each skill
-goes in once per session, or once per agent: an agent's call comes with the session's session_id and its own agent_id,
-and an agent has its own context, so it gets its own copy. The hook never blocks a call to load a skill.
-- Agent or Task: sttark-agents.
+PreToolUse (matcher TRIGGER_MATCHER): the first time a trigger fires, the hook denies the call once, with the body of
+the skill's SKILL.md as the reason and a line that says to send the call again. A skill given as additionalContext comes
+next to the tool result, after the step it governs has run; a deny puts the rule in front of the model before the step,
+and the model sends the same call again, changed if the rule changes it. The skill stays marked as given, so that next
+call goes through. When the skill text and that line are more than MAX_CONTEXT characters, the hook lets the call
+through and gives the skills as hookSpecificOutput.additionalContext (those that fit; the rest load at their next
+trigger). Each skill goes in once per session, or once per agent: an agent's call comes with the session's session_id
+and its own agent_id, and an agent has its own context, so it gets its own copy.
+- Agent or Task: sttark-agents and sttark-lead-and-builder.
 - Bash that commits, pushes, or opens or merges a pull request (git commit, git push, gh pr create, gh pr merge):
   sttark-repo-work.
+- Edit, Write or NotebookEdit of a file inside a git work tree (a folder above it holds .git), or Bash that starts a
+  branch (git worktree add, git checkout -b, git switch -c): sttark-repo-work and sttark-lead-and-builder.
 - Bash that starts a background or heavy job (run_in_background, nohup, a command that ends in &, or a known build,
   solver, simulation or training command): sttark-heavy-jobs.
 - Bash that runs claude-wait, or a tool that sends or drafts a message (a mail, a draft, a Chat message, an Asana
@@ -44,11 +50,15 @@ KEEP_DAYS = 7        # a session's record older than this is dropped
 CACHE = 5            # seconds a memory reading is used again
 MAX_CONTEXT = 7500   # characters of skill text in one answer (Claude Code cuts hook text past 8,000 in some sessions)
 
-TRIGGER_MATCHER = ('Bash|Agent|Task|mcp__.*__(gmail_create_draft|create_draft|send_message|reply|forward'
+TRIGGER_MATCHER = ('Bash|Agent|Task|Edit|Write|NotebookEdit'
+                   '|mcp__.*__(gmail_create_draft|create_draft|send_message|reply|forward'
                    '|gchat_send_message|asana_add_comment)')
 MESSAGE_TOOL = re.compile(r'^mcp__(?!ccd_).*__(gmail_create_draft|create_draft|send_message|reply|forward'
                           r'|gchat_send_message|asana_add_comment)$')
 REPO = re.compile(r'\bgit(\s+-[cC]\s+\S+|\s+--[a-z-]+(=\S+)?)*\s+(commit|push)\b|\bgh\s+pr\s+(create|merge)\b')
+BRANCH = re.compile(r'\bgit(\s+-[cC]\s+\S+|\s+--[a-z-]+(=\S+)?)*\s+(worktree\s+add|checkout(\s+-\S+)*?\s+-[bB]'
+                    r'|switch(\s+-\S+)*?\s+(-[cC]|--create|--force-create))(?=\s|$)')
+FILE_TOOLS = {'Edit': 'file_path', 'Write': 'file_path', 'NotebookEdit': 'notebook_path'}
 WAIT = re.compile(r'(^|[\s;&|(/])claude-wait\b')
 HEREDOC = re.compile(r"<<-?\s*(['\"]?)([A-Za-z_][A-Za-z0-9_]*)\1[^\n]*\n.*?\n\s*\2\s*(\n|$)", re.S)
 
@@ -64,6 +74,8 @@ PY_JOB = re.compile(r'(train|finetune|fine_tune|simulat|solve|sweep|optimi[sz]e)
 PREFIX = {'sudo', 'env', 'exec', 'command', 'time', 'nice', 'caffeinate', 'then', 'do', 'else', '!', '{'}
 SEPARATORS = {';', '&&', '||', '|', '&', '(', ')', '\n', '|&', ';;'}
 
+AGAIN = ("\n\nSttark Claude Kit loaded this rule for this step. Read it, then send the same call again, changed if "
+         "the rule changes it.")
 DENY = ("Sttark Claude Kit stopped this start: this Mac is near its memory limit (%s). A new heavy job or agent now "
         "can fill the swap, and then macOS restarts the Mac and every session on it stops. Wait for the running jobs "
         "to end, or run fewer at the same time, then try again. Do not start it another way. The sttark-heavy-jobs "
@@ -150,13 +162,33 @@ def heavy_reason(data):
     return ''
 
 
+def in_git_tree(path, cwd=''):
+    """True when a folder above the file holds a .git entry (a folder, or a file in a linked worktree). No git call."""
+    if not isinstance(path, str) or not path:
+        return False
+    d = os.path.dirname(os.path.abspath(os.path.join(cwd if isinstance(cwd, str) else '', os.path.expanduser(path))))
+    while True:
+        if os.path.exists(os.path.join(d, '.git')):
+            return True
+        up = os.path.dirname(d)
+        if up == d:
+            return False
+        d = up
+
+
 def triggers(data):
     """([(skill, why), ...] for this call, heavy): heavy is True when the memory guard checks this call."""
     tool = data.get('tool_name') or ''
     if tool in ('Agent', 'Task'):
-        return [('sttark-agents', tool)], True
+        return [('sttark-agents', tool), ('sttark-lead-and-builder', tool)], True
     if MESSAGE_TOOL.match(tool):
         return [('sttark-waits', tool.split('__')[-1])], False
+    if tool in FILE_TOOLS:
+        path = (data.get('tool_input') or {}).get(FILE_TOOLS[tool])
+        if in_git_tree(path, data.get('cwd') or ''):
+            why = tool + ' in a git work tree'
+            return [('sttark-repo-work', why), ('sttark-lead-and-builder', why)], False
+        return [], False
     if tool != 'Bash':
         return [], False
     cmd = (data.get('tool_input') or {}).get('command') or ''
@@ -166,6 +198,10 @@ def triggers(data):
         m = REPO.search(body)
         if m:
             out.append(('sttark-repo-work', 'git ' + m.group(3) if m.group(3) else 'gh pr ' + m.group(4)))
+        m = BRANCH.search(body)
+        if m:
+            why = 'git ' + ' '.join(m.group(3).split()[:1] + [m.group(3).split()[-1]])
+            out += [('sttark-repo-work', why), ('sttark-lead-and-builder', why)]
         if WAIT.search(body):
             out.append(('sttark-waits', 'claude-wait'))
     heavy = heavy_reason(data)
@@ -362,23 +398,31 @@ def on_tool(data):
     if not names or not data.get('session_id'):
         return
     new = take_new(data, names)
-    parts, skipped = [], []
-    for name in new:
-        text = skill_text(name)
-        block = ('Sttark skill %s, loaded by Sttark Claude Kit for this step (follow it from now on in this '
-                 'session):\n\n%s' % (name, text))
-        if not text or sum(len(p) for p in parts) + len(block) > MAX_CONTEXT:
-            skipped.append(name)
-            continue
-        parts.append(block)
+    texts = [(n, skill_text(n)) for n in new]
+    skipped = [n for n, t in texts if not t]
+    blocks = [(n, 'Sttark skill %s, loaded by Sttark Claude Kit for this step (follow it from now on in this '
+                  'session):\n\n%s' % (n, t)) for n, t in texts if t]
+    reason = '\n\n'.join(b for _, b in blocks) + AGAIN
+    deny = bool(blocks) and len(reason) <= MAX_CONTEXT
+    parts = []
+    if not deny:   # too long for one deny: the skills that fit go in as context, next to the tool result
+        for n, b in blocks:
+            if sum(len(p) for p in parts) + len(b) > MAX_CONTEXT:
+                skipped.append(n)
+            else:
+                parts.append(b)
     if skipped:
         forget(data, skipped)
-    if not parts:
+    if not deny and not parts:
         return
     why = dict(wanted)
-    log('%s loaded %s' % (who, ', '.join('%s (%s)' % (n, why.get(n, '')) for n in new if n not in skipped)), 'skills ')
-    print(json.dumps({'hookSpecificOutput': {'hookEventName': 'PreToolUse',
-                                             'additionalContext': '\n\n'.join(parts)}}))
+    log('%s loaded %s%s' % (who, ', '.join('%s (%s)' % (n, why.get(n, '')) for n in new if n not in skipped),
+                            '; call denied once' if deny else ''), 'skills ')
+    if deny:
+        out = {'permissionDecision': 'deny', 'permissionDecisionReason': reason}
+    else:
+        out = {'additionalContext': '\n\n'.join(parts)}
+    print(json.dumps({'hookSpecificOutput': dict({'hookEventName': 'PreToolUse'}, **out)}))
 
 
 def main():
