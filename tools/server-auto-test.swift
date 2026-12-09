@@ -12,7 +12,7 @@ import Foundation
         setenv("STTARK_KIT_DIR", dir.appendingPathComponent("kit").path, 1)
         setenv("STTARK_KIT_LOG", dir.appendingPathComponent("log").path, 1)
         var fails = 0
-        func check(_ name: String, _ ok: Bool) { print((ok ? "ok   " : "FAIL ") + name); if !ok { fails += 1 } }
+        func check(_ name: String, _ ok: Bool, _ detail: String = "") { print((ok ? "ok   " : "FAIL ") + name + (ok || detail.isEmpty ? "" : " [\(detail)]")); if !ok { fails += 1 } }
 
         // decide(): every reason not to start comes before the folder is looked for
         var looked = false
@@ -120,7 +120,10 @@ import Foundation
 
         // command(): --spawn same-dir only when this Claude Code's help names it, checked when it starts
         let cmd = Server.command(folder: "/Users/x/src", claude: "/Users/x/.local/share/claude/stable/claude", screenrc: "/k/server.screenrc", screen: "claude-rc")
-        check("the command starts claude rc in its screen, in the folder, in bypass", cmd.hasPrefix("exec /usr/bin/screen -c '/k/server.screenrc' -DmS claude-rc /bin/zsh -c \"cd '/Users/x/src' && exec '/Users/x/.local/share/claude/stable/claude' rc --permission-mode bypassPermissions "))
+        check("the command starts claude rc in its screen, in the folder, in bypass", cmd.hasPrefix("exec /usr/bin/screen -c '/k/server.screenrc' -DmS claude-rc /bin/zsh -c \"cd '/Users/x/src' && \(Server.unsetKeys) && exec '/Users/x/.local/share/claude/stable/claude' rc --permission-mode bypassPermissions "))
+        check("the command unsets the key and the token right before exec claude", Server.unsetKeys == "unset ANTHROPIC_API_KEY ANTHROPIC_AUTH_TOKEN"
+              && cmd.contains("\(Server.unsetKeys) && exec '/Users/x/.local/share/claude/stable/claude' rc"))
+        check("the LaunchAgent still runs it in a login shell", (Server.definition(folder: "/Users/x/src", screenrc: "/k/server.screenrc")["ProgramArguments"] as? [String])?.prefix(2) == ["/bin/zsh", "-lc"])
         check("the command gives --spawn same-dir when the help names it", cmd.contains("\\$('/Users/x/.local/share/claude/stable/claude' remote-control --help 2>/dev/null | /usr/bin/grep -q -- --spawn && echo --spawn same-dir)\""))
         check("the command's screen still reads as a server", Server.isServer("/usr/bin/screen -c /k/server.screenrc -DmS claude-rc /bin/zsh -c cd '/Users/x/src' && exec '/Users/x/.local/share/claude/stable/claude' rc --permission-mode bypassPermissions $('/Users/x/.local/share/claude/stable/claude' remote-control --help 2>/dev/null | /usr/bin/grep -q -- --spawn && echo --spawn same-dir)"))
         check("a server with --spawn is a server", Server.isServer("/Users/x/.local/share/claude/stable/claude rc --permission-mode bypassPermissions --spawn same-dir"))
@@ -136,6 +139,25 @@ import Foundation
             let out = Updater.run("/bin/zsh", ["-c", inner]).1.trimmingCharacters(in: .whitespacesAndNewlines)
             check("zsh runs: \(want)", out == want)
         }
+
+        // a profile that exports a key (a temp ZDOTDIR, never the real one): zsh reads .zshenv before the command, and
+        // the stand-in claude still gets no key and no token
+        let zd = dir.appendingPathComponent("zdot")
+        try? fm.createDirectory(at: zd, withIntermediateDirectories: true)
+        try? "export ANTHROPIC_API_KEY=profile-key ANTHROPIC_AUTH_TOKEN=profile-token ANTHROPIC_BASE_URL=http://localhost:9\n".write(to: zd.appendingPathComponent(".zshenv"), atomically: true, encoding: .utf8)
+        let spy = dir.appendingPathComponent("claude-spy")
+        try? "#!/bin/sh\nenv | grep -E '^ANTHROPIC_' | sort | tr '\\n' ' '\n".write(to: spy, atomically: true, encoding: .utf8)
+        chmod(spy.path, 0o755)
+        setenv("ZDOTDIR", zd.path, 1)
+        let spyInner = Server.command(folder: dir.path, claude: spy.path, screenrc: "", screen: "")
+            .components(separatedBy: "/bin/zsh -c \"").last!.dropLast().replacingOccurrences(of: "\\$", with: "$")
+        let profileSees = Updater.run("/bin/zsh", ["-c", "env | grep -c '^ANTHROPIC_API_KEY=profile-key'"]).1.trimmingCharacters(in: .whitespacesAndNewlines)
+        let spySees = Updater.run("/bin/zsh", ["-c", spyInner]).1.trimmingCharacters(in: .whitespacesAndNewlines)
+        unsetenv("ZDOTDIR")
+        check("the fake profile does export the key to a plain zsh", profileSees == "1")
+        let seen = spySees.split(separator: " ").map(String.init)
+        check("zsh runs the command: claude gets no key and no token, and the base URL stays",
+              !seen.contains { $0.hasPrefix("ANTHROPIC_API_KEY=") || $0.hasPrefix("ANTHROPIC_AUTH_TOKEN=") } && seen.contains("ANTHROPIC_BASE_URL=http://localhost:9"), spySees)
 
         // launchctl print, read: the job's own lines only
         let printed = "gui/501/com.sttark.claude-rc = {\n\tactive count = 1\n\tpath = /Users/x/Library/LaunchAgents/com.sttark.claude-rc.plist\n\ttype = LaunchAgent\n\tstate = running\n\n\tprogram = /bin/zsh\n\truns = 221\n\tpid = 6008\n\tlast exit code = 0\n\n\tresource coalition = {\n\t\tid = 1234\n\t\tstate = active\n\t}\n}\n"
