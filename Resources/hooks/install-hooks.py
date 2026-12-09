@@ -231,9 +231,11 @@ NOTIFY = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'notify.py')
 WAIT = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'wait.py')
 MIGRATE = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'migrate.py')
 MAIL = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'mail.py')
+BUILDER = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'builder.py')
 # commands in ~/.local/bin, next to claude, and the script each points at
 LINKS = {'claude-limit-wait': LIMIT, 'claude-limit-mode': LIMIT, 'claude-notify': NOTIFY, 'claude-wait': WAIT,
-         'claude-migrate': MIGRATE, 'claude-mail': MAIL, 'claude-effort-range': HOOK}
+         'claude-migrate': MIGRATE, 'claude-mail': MAIL, 'claude-effort-range': HOOK,
+         'claude-builder': BUILDER, 'claude-send': BUILDER}
 
 
 def is_limit(cmd):
@@ -410,8 +412,8 @@ def set_timer(hooks, on):
 
 def set_links(on):
     """claude-limit-wait and claude-limit-mode (links to limit-hook.py), claude-notify (notify.py), claude-wait (wait.py),
-    claude-migrate (migrate.py), claude-mail (mail.py) and claude-effort-range (effort-hook.py) in ~/.local/bin, next to
-    claude. Removed on --remove, only when they point at this kit's copy."""
+    claude-migrate (migrate.py), claude-mail (mail.py), claude-effort-range (effort-hook.py), and claude-builder and
+    claude-send (builder.py) in ~/.local/bin, next to claude. Removed on --remove, only when they point at this kit's copy."""
     home_bin = os.path.expanduser('~/.local/bin')
     for name, script in LINKS.items():
         target = os.path.realpath(script)

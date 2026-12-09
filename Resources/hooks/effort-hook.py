@@ -1631,7 +1631,7 @@ def connector_hold():
         separators=(',', ':'))
 
 
-def start_screen(cid, cwd, model='', first='', effort=''):
+def start_screen(cid, cwd, model='', first='', effort='', new=''):
     """Start saved conversation `cid` with Remote Control in a screen named kit-<first 8 of cid>, so it needs no
     Terminal window: the one way the Kit starts a chat by itself (start_alone() here, migrate.py, and wait.py's
     bring_back()). In its folder `cwd` (the home folder when that is gone), which trust_folder() marks trusted
@@ -1643,6 +1643,9 @@ def start_screen(cid, cwd, model='', first='', effort=''):
     `model`: the model it ran on, for a chat the server never ran. `first`: a file whose text is its first message.
     `effort`: the level its first turn runs at (wait.py bring_back() picks it for the prompt it types in, so the
     effort hook need send no change through the server: see typed_waits()).
+    `new`: the title of a NEW session (builder.py, claude-builder): `cid` is then a fresh UUID that the session gets
+    as its id (--session-id), not a saved conversation to resume, and Claude Code names the session and its
+    Remote Control link with the title (--name, --remote-control <title>).
     Returns the screen's name."""
     name = 'kit-' + cid[:8]
     home = os.path.expanduser('~')
@@ -1653,7 +1656,9 @@ def start_screen(cid, cwd, model='', first='', effort=''):
            'SHELL': '/bin/zsh', 'TERM': 'xterm-256color', 'LANG': 'en_US.UTF-8',
            'PATH': f'{home}/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin'}
     # a login shell reads ~/.zshenv and ~/.zprofile: a key exported there is unset right before claude starts
-    cmd = (f'cd {shlex.quote(folder)} && unset {" ".join(kit_env.NO_KEYS)} && exec {shlex.quote(claude)} --resume {shlex.quote(cid)} --remote-control '
+    start = (f'--session-id {shlex.quote(cid)} --name {shlex.quote(new)} --remote-control {shlex.quote(new)}' if new
+             else f'--resume {shlex.quote(cid)} --remote-control')
+    cmd = (f'cd {shlex.quote(folder)} && unset {" ".join(kit_env.NO_KEYS)} && exec {shlex.quote(claude)} {start} '
            f'--permission-mode bypassPermissions --settings {shlex.quote(connector_hold())}'
            + (f' --model {shlex.quote(model)}' if re.fullmatch(r'[\w.\[\]-]+', model or '') else '')
            + (f' --effort {effort}' if effort in LEVELS else '')

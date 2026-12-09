@@ -561,8 +561,8 @@ def send_now(item):
         return 'failed', 'it is open in the Claude desktop app or in a terminal now'
     if DRY:
         return 'sent', 'dry: nothing sent'
-    w = {'id': 'same-' + item['from_sid'][:8], 'cse': t['cse'], 'transcript': t['transcript'],
-         'cwd': t.get('folder') or '', 'title': t.get('title') or '', 'source': 'same work',
+    w = {'id': item.get('wid') or 'same-' + item['from_sid'][:8], 'cse': t['cse'], 'transcript': t['transcript'],
+         'cwd': t.get('folder') or '', 'title': t.get('title') or '', 'source': item.get('source') or 'same work',
          'session_url': t.get('url') or ''}
     try:
         ok = bring_back(w, prompt)
@@ -638,19 +638,29 @@ def on_answer(data):
     return {'hookSpecificOutput': {'hookEventName': 'PostToolUse', 'additionalContext': reply(t, res, why)}}
 
 
+def what_of(sid, q):
+    """What waits, in the log: a first prompt sent here, or a message from claude-send (builder.py), which says so."""
+    return q.get('what') or 'the first prompt of %s' % (q.get('from_cse') or sid[:8])
+
+
 def deliver(now=None):
     """The minute check (wait.py --check): send each prompt that waits for its session, the oldest first. One that still
-    can't go waits, and goes after KEEP with a log line. Returns how many went."""
-    went = 0
+    can't go waits, and goes after KEEP with a log line. A session gets its prompts in the order they came: after one
+    that can't go, the next for the same session waits too. Returns how many went."""
+    went, held = 0, set()
     for sid, q in sorted(read()['queue'].items(), key=lambda kv: kv[1].get('at', 0)):
         t, now_ = q['target'], now or time.time()
         if now_ - q.get('at', now_) > KEEP:
             with record() as d:
                 d['queue'].pop(sid, None)
-            log(f'{t["cse"]} "{t["title"]}" never got the first prompt of {q.get("from_cse") or sid[:8]}: '
+            log(f'{t["cse"]} "{t["title"]}" never got {what_of(sid, q)}: '
                 f'{q.get("why") or "it could not start"}; dropped after 7 days')
             continue
+        if t.get('cse') in held:
+            continue
         res, why = send_now(q)
+        if res in ('busy', 'failed'):
+            held.add(t.get('cse'))
         told = q.get('why')
         with record() as d:
             x = d['queue'].get(sid)
@@ -662,12 +672,12 @@ def deliver(now=None):
                 x.update(tried_at=time.time(), tries=x.get('tries', 0) + 1, why=why)
         if res == 'sent':
             went += 1
-            log(f'{t["cse"]} "{t["title"]}" got the first prompt of {q.get("from_cse") or sid[:8]}, which waited '
+            log(f'{t["cse"]} "{t["title"]}" got {what_of(sid, q)}, which waited '
                 f'{span(now_ - q["at"])}' + (' (dry: nothing sent)' if DRY else ''))
         elif res == 'gone':
-            log(f'{t["cse"]} "{t["title"]}" could not get the first prompt of {q.get("from_cse") or sid[:8]}: {why}')
+            log(f'{t["cse"]} "{t["title"]}" could not get {what_of(sid, q)}: {why}')
         elif res == 'failed' and why != told:
-            log(f'{t["cse"]} "{t["title"]}" could not start for the first prompt of {q.get("from_cse") or sid[:8]}: '
+            log(f'{t["cse"]} "{t["title"]}" could not start for {what_of(sid, q)}: '
                 f'{why}; the Kit tries again each minute')
     return went
 
@@ -682,8 +692,8 @@ def listing():
                                                      a.get('cse') or sid[:8], a['target']['title'],
                                                      'answered: ' + a['answer'] if a.get('answer') else 'no answer yet'))
     for sid, q in d['queue'].items():
-        print('waits: the first prompt of %s for "%s", since %s (%d tries; %s)' % (
-            q.get('from_cse') or sid[:8], q['target']['title'], ago(q['at'], now), q.get('tries', 0), q.get('why') or ''))
+        print('waits: %s for "%s", since %s (%d tries; %s)' % (
+            what_of(sid, q), q['target']['title'], ago(q['at'], now), q.get('tries', 0), q.get('why') or ''))
 
 
 def main():
