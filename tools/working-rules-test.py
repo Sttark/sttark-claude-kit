@@ -117,6 +117,14 @@ check('the memory rule: facts and pointers only, a rule on how Claude works is a
       'Memory holds only facts and pointers' in w.RULES and 'propose a Kit change, not a memory' in w.RULES)
 check('the agent rules from #195 stand (no fork agents, no scope with SendMessage)',
       'Do not use fork agents' in w.RULES and 'Never add scope with SendMessage' in w.RULES)
+repo = [r for r in rules if r.startswith('- Repo work:')]
+check('the repo work rule keeps repos small: only the changed part\'s tests before a pull request, no CI check repeated '
+      'in an AGENTS.md, the old version deleted with its replacement, docs that say only what is true now',
+      len(repo) == 1 and all(t in repo[0] for t in (
+          'run only the tests for the part you changed', 'No AGENTS.md tells agents to repeat a CI check',
+          'deletes the old version in the same pull request', 'say only what is true now', 'the history is in git')))
+check('the Kit\'s own AGENTS.md repeats no check that CI runs on a pull request (whats-new.py check)',
+      'whats-new.py check' not in open(os.path.join(ROOT, 'AGENTS.md')).read())
 check('no person\'s name in the rules', not PEOPLE.search(w.RULES), PEOPLE.search(w.RULES) and PEOPLE.search(w.RULES).group(0))
 check('the rules stay short: one part, at most 7,000 characters (%d)' % len(w.RULES), len(pieces) == 1 and len(w.RULES) <= 7000)
 check('each later part says which part it is', all(p.startswith(w.MORE % (i + 2, len(pieces))) for i, p in enumerate(pieces[1:])))
