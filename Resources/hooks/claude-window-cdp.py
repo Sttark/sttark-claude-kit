@@ -165,13 +165,13 @@ class WS:
 
 # ---- the Kit's Chrome ----
 
-def endpoint():
+def endpoint(timeout=3):
     """The browser's DevTools address, when the Kit's Chrome runs: the port and path it wrote in its profile, and
     the browser on that port answers with the same path (a random id). Else None."""
     try:
         with open(os.path.join(PROFILE, 'DevToolsActivePort')) as f:
             port, path = f.read().split('\n')[:2]
-        with urllib.request.urlopen(f'http://127.0.0.1:{int(port)}/json/version', timeout=3) as r:
+        with urllib.request.urlopen(f'http://127.0.0.1:{int(port)}/json/version', timeout=timeout) as r:
             ws = json.load(r).get('webSocketDebuggerUrl') or ''
         return ws if path and ws.endswith(path) else None
     except (OSError, ValueError):
@@ -230,23 +230,24 @@ def chrome_alive():
     return any(want in line and '--type=' not in line for line in out.splitlines())
 
 
-def answer():
-    """DevTools of the Kit's Chrome; when the process runs but does not answer, a few more tries, then a failure.
-    None only when the Kit's Chrome is not running."""
+def answer(patience=8):
+    """DevTools of the Kit's Chrome; when the process runs but does not answer, more tries for `patience` seconds,
+    then a failure. None only when the Kit's Chrome is not running."""
     ws = endpoint()
     if ws or not chrome_alive():
         return ws
-    for _ in range(10):
+    end = time.time() + patience
+    while time.time() < end:
         time.sleep(0.5)
-        ws = endpoint()
+        ws = endpoint(timeout=1)
         if ws:
             return ws
     raise Fail("The Kit's Chrome runs but does not answer on DevTools; its windows are kept. Run the command "
                "again in a minute; if it still fails, quit that Chrome on the server display.")
 
 
-def browser(start=False):
-    ws = answer()
+def browser(start=False, patience=8):
+    ws = answer(patience)
     if ws:
         return WS(ws)
     if not start or DRY:
@@ -523,7 +524,7 @@ def cleanup(force=False):
                 return
         except OSError:
             pass
-    b = browser()   # fails, and forgets nothing, when the Kit's Chrome runs but does not answer
+    b = browser(patience=0)   # fails, and forgets nothing, when the Kit's Chrome runs but does not answer
     if not b:   # the Kit's Chrome quit: every window is gone
         for d in (TABS, SPARE):
             for f in glob.glob(os.path.join(d, '*')):

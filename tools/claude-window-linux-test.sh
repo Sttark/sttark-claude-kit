@@ -140,7 +140,7 @@ check 'Chrome that does not answer: records and the port file kept' "$( [ "$(rec
 kill -CONT "$CPID"
 check 'Chrome answers again: the same page' "$(is "$(as sessC "" $ME url)" "Page B
 $U/b.html")"
-check 'and no second Chrome was started' "$(is "$(ps -eo args= | grep -F -- "--user-data-dir=$STTARK_KIT_DIR/claude-window-chrome" | grep -v -- '--type=' | grep -vc crashpad)" 1)"
+check 'and no second Chrome was started' "$(is "$(ps -eww -o args= | grep -F -- "--user-data-dir=$STTARK_KIT_DIR/claude-window-chrome" | grep -v -- '--type=' | grep -vc crashpad)" 1)" "$(ps -eww -o pid=,args= | grep -F -- claude-window-chrome | grep -v -- --type= | cut -c1-160)"
 
 out=$(as sessE "" $ME url 2>&1)
 check 'no tab yet: a blank one, with a note' "$(has "$out" 'had no tab')" "$out"
