@@ -597,7 +597,7 @@ check('Links to files off: the same line, no phone part', oi('link', cwd=LINKY)[
 state(file_links=True)
 # A session in a worktree (its folder is a worktree, or it moved into an agent's worktree with a cd in Bash): the Claude app's side
 # panel opens only a file inside the session's folders ("The computer running this session didn't send this
-# file. It may be outside the session's folders"), and the link line is the only way to show OPEN.md. So the link names the OPEN.md in the session's own top folder: a real copy
+# file. It may be outside the session's folders"), and the link line is how OPEN.md shows on the Mac (a phone gets a file card instead). So the link names the OPEN.md in the session's own top folder: a real copy
 # (not a symbolic link) that every write of OPEN.md keeps, and the data stays the one source. In the main checkout it is the main
 # file, as before. Never a web link of the link server, whatever "Links to files" says.
 WTM = repo('wtlink', commit=True)

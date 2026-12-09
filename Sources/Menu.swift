@@ -227,7 +227,7 @@ final class Controller: NSObject, NSMenuDelegate {
     func build(_ menu: NSMenu, _ f: MenuFacts, _ snap: Inbox.Snapshot) {
         menu.removeAllItems()
         // what to do now goes first; the version goes at the bottom
-        if Updater.enabled, !f.installing, let v = f.available {
+        if !f.installing, let v = f.available {
             let u = action("Update to \(v)", #selector(update))
             u.attributedTitle = NSAttributedString(string: "Update to \(v)", attributes: [.font: font(14, true), .foregroundColor: NSColor.labelColor])
             menu.addItem(u)

@@ -18,7 +18,7 @@
 //   whats-new/secret-scan.png         a still: a clean push goes out, a push with a GitHub token is stopped, and the way past it
 //   whats-new/production-guard-switch.png a still: the Production guard switch on (summary, then approve push-main) and off
 //   whats-new/open-items-file.png     a still: the link at the end of a message, the OPEN.md it opens, the answer in the chat
-//   whats-new/file-cards-and-links.png a still: a file in the session's folders as a link, any other file as a file card
+//   whats-new/file-cards-and-links.png a still: a file in the session's folders as a link, any other file as a link to a copy, a phone reader's file card
 //   whats-new/open-items-card-on-phone.png a still: the Mac only ends with the link; with the phone connected, OPEN.md is a file card
 //   whats-new/open-items-steps.png    a still: an action for the person in OPEN.md: why it is needed, the command, the step
 //   whats-new/show-files-from-other-folders.png a still: a file an agent wrote in its own worktree, claude-show, the link that opens
@@ -765,33 +765,34 @@ func openItemsPicture() -> NSBitmapImageRep {
 // MARK: files as links and file cards
 
 /// A still: how a session gives a file. A file in the session's folders is a link in the message, with a path from the
-/// working directory, and the Claude app's file pane opens it. Any other file is a file card, which shows on the Mac
-/// and on the phone. Made-up files.
+/// working directory, and the Claude app's file pane opens it. Any other file is a link to a copy that claude-show makes
+/// in the session's folder. A reader on a phone gets a file card, which shows on the Mac and on the phone. Made-up files.
 func fileCardsPicture() -> NSBitmapImageRep {
     let cx: CGFloat = 16, cw = W - 32
-    return frame(246) {
-        // 1. a file in the session's folders: a link in the message
-        text("A file in the session's folders: a link", cx, 12, size: 12, color: C.steel)
-        let m = NSRect(x: cx, y: 32, width: cw, height: 44)
+    func linkLine(_ label: String, _ lead: String, _ name: String, y: CGFloat) {
+        text(label, cx, y, size: 12, color: C.steel)
+        let m = NSRect(x: cx, y: y + 20, width: cw, height: 44)
         card(m, radius: 8)
-        let lead = "The press chart is ready: "
         text(lead, m.minX + 14, m.minY + 13, size: 13.5)
-        let name = "reports/press-run-chart.svg"
         let nx = m.minX + 14 + width(lead, size: 13.5)
         text(name, nx, m.minY + 13, size: 13.5, bold: true, color: C.infoText)
         C.infoText.setFill()
         NSRect(x: nx, y: m.minY + 13 + 18, width: width(name, size: 13.5, bold: true), height: 1).fill()
-        text("The Claude app opens it in its file pane", cx, 82, size: 12, color: C.steel)
-        // 2. any other file: a file card
-        text("Any other file: a file card", cx, 122, size: 12, color: C.steel)
-        let f = NSRect(x: cx, y: 142, width: cw, height: 64)
+    }
+    return frame(270) {
+        // 1. a file in the session's folders: a link in the message
+        linkLine("A file in the session's folders: a link", "The press chart is ready: ", "reports/press-run-chart.svg", y: 12)
+        // 2. any other file: a link to a copy that claude-show makes in the session's folder
+        linkLine("Any other file: a link to a copy", "The quote summary is ready: ", ".claude-show/quote-summary.md", y: 92)
+        // 3. a reader on a phone: a file card
+        text("On a phone: a file card", cx, 172, size: 12, color: C.steel)
+        let f = NSRect(x: cx, y: 192, width: cw, height: 64)
         card(f, radius: 8)
         let icon = NSRect(x: f.minX + 14, y: f.minY + 10, width: 34, height: 44)
         card(icon, fill: C.paper, border: C.infoBorder, radius: 4)
         text("PDF", icon.minX + 7, icon.minY + 15, size: 11, bold: true, color: C.infoText)
         text("ink-supplier-quote.pdf", icon.maxX + 14, f.minY + 12, size: 13.5, bold: true)
         text("84 KB", icon.maxX + 14, f.minY + 34, size: 12.5, color: C.steel)
-        text("It shows on the Mac and on your phone", cx, 214, size: 12, color: C.steel)
     }
 }
 

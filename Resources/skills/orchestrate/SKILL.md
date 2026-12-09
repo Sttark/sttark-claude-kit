@@ -101,7 +101,7 @@ When this skill set and the Sttark working rules or the Sttark app rules disagre
 - **D5, verification:** the `validator` agent checks delegated work. Only its verdict comes back to the main thread, not its logs.
 - **D6/D22, threshold:** work of more than a few tool calls, or more than about 3 files of context, goes to a background subagent. Inline: at most 2 tool calls with a result under about 2k tokens (about 8,000 characters). The inline guard hook enforces this.
 - **D7, planning:** two lines plus a step count, then start in the same turn. Giving the plan is not asking. Tests first where the repo has tests. In a Sttark app repo, `page-check` is the UI test.
-- **D8, reporting:** keep each ask in OPEN.md with `claude-open` (closed with the evidence as its answer), print no table of asks, and give OPEN.md in one way: a file card (SendUserFile) when the session has that tool, else the `claude-open link` line. Shortest reply that fully answers, ASD-STE100 Simplified Technical English, no recaps.
+- **D8, reporting:** keep each ask in OPEN.md with `claude-open`, and close it with the evidence as its answer. Print no table of asks. Give OPEN.md in one way: a file card (SendUserFile) when the session has that tool, else the `claude-open link` line. Give the shortest reply that fully answers. Write it in ASD-STE100 Simplified Technical English. Add no recap.
 - **D20, when to grill:** in Frame, call `grilling` only when acceptance criteria are unclear or there is a real design fork. Clear items get the two-line plan, then start.
 - **D21, grilling rounds:** a grilling round (numbered questions, each with a recommended answer that "yes" accepts) is a real question for the person, not a request for a go.
 
