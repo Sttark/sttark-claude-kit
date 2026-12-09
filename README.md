@@ -853,10 +853,12 @@ Rules for one kind of work are not in front of every prompt: they are Claude Cod
 | `sttark-drawings-and-cad` | it draws a diagram, plan or layout, changes or reviews a CAD model, works from photos or a map, writes a build guide for a first unit, runs a design round, or hands off an idea it drew |
 | `sttark-ui-review` | it runs or briefs a usability review or UI check of a Sttark web app, and before it says that UI work on such an app is done |
 | `sttark-suppliers` | it writes to a supplier or drafts or translates a message for one, asks for a quote, a PI, CAD or manuals, reads a supplier chat, checks a supplier order before it is paid, or answers a supplier payment or bank question |
+| `sttark-voice` | you say "learn my voice" or "update my voice": it reads your own Fieldy recordings with agents and writes `~/.claude/skills/my-voice/SKILL.md`, which `sttark-message-drafts` reads before each draft in your voice and adds your edits to |
 
 - Each skill is a folder `Resources/skills/<name>/` in this repo: its `SKILL.md`, with a description that tells Claude when to load it, and for a long skill a `references/` folder with the longer texts and a `scripts/` folder, which `SKILL.md` names and says when to read or run. The Kit installs the whole folder. To change a skill for everyone, change it there and open a pull request.
 - Each start of the Kit, so each update, puts the Kit's text in again where it differs, and takes out a Kit skill that a later version no longer has. A change made on the Mac is replaced, so make it in the repo.
 - The Kit knows its own skills by a mark in each file. It never changes or removes a skill without that mark: your own skills, and skills that other tools put there, stay as they are, also one with the same name as a Kit skill.
+- `my-voice` is your own skill, not a Kit skill: it has no mark, so the Kit never changes or removes it, and it stays on your Mac. `sttark-message-drafts` offers to build it once, after the first draft when there is none, and keeps that it offered in `~/.claude/sttark-voice-offered`.
 - Turn **Sttark working rules** off and the Kit takes its skills out too. Each change is logged, on an `app` line that starts `hooks:` and names the skills.
 
 ## Sttark app rules
