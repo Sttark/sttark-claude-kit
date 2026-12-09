@@ -891,6 +891,35 @@ Each effort check is one short call to the model picked under **Model that picks
 
 Turn **Auto effort** off to pause it. To remove it completely, run [`uninstall.sh`](uninstall.sh). It unlinks this Mac from Kit on your phone when it can reach the server and drops its key, takes the hooks out of Claude Code's settings and the Sttark skills out of `~/.claude/skills`, stops the Chrome approver, the profile sync, the night job, the file link server and the server if they were turned on here, removes the fixed copy of Claude Code and the `claude-window`, `claude-link`, `claude-limit-wait`, `claude-limit-mode` and `claude-notify` commands, and deletes the app and its folder in Application Support. The logs stay.
 
+## Linux
+
+The Kit also runs on a Linux server, with no menu bar app. The hooks are the same. A service does the work of the Mac app's timers.
+
+**What runs.** Three systemd user units, in `~/.config/systemd/user`:
+
+- `sttark-kitd.service` runs `kitd.py`. It keeps sessions running (`effort-hook.py --keep`, every 15 seconds), reads which sessions wait on you (`--track`, every minute), checks the waits (`wait.py --check`), moves sessions to Remote Control (`migrate.py --scan`), reads the archived list, the models and the usage, checks the server and the Claude Code login, and trims the logs. `kitd.py --list` shows each loop and its times. When the computer shuts down, it ends the Kit's copies of chats so that Claude Code does not archive them (`--halt-copies`). A restart of kitd alone does not end them.
+- `sttark-claude-rc.service` runs the Remote Control server: `claude rc --permission-mode bypassPermissions` in the screen `claude-rc`, in `~/src`, as on a Mac. kitd reads its screen every 30 seconds, answers its questions and starts it again when it does not connect.
+- `sttark-kit-update.timer` runs the update every hour.
+
+The Kit's folder is `~/.local/share/sttark-claude-kit` and its log is `~/.local/state/sttark-claude-kit/kit.log`. The settings that the Mac app keeps in macOS are in `kitd-settings.json` in the Kit's folder.
+
+**Notices.** A Linux server has no Mac notices and no Messages. Each notice goes by email to your address under Reach me by (else the address of your Claude Code login), through the Kit's email way (`notify.py`, from alerts@sttark.com, with `gh`). With no @sttark.com address, the Kit only logs the notice. The same rules apply as on a Mac: the Alerts switch, each session's own alerts, one Needs you reminder for each reply, and none for 30 minutes after a Reach me by message.
+
+**Install.** You need Python 3, git, screen, systemd and Claude Code at `~/.local/bin/claude`, signed in.
+
+```
+git clone -b <branch> https://github.com/Sttark/sttark-claude-kit.git ~/sttark-claude-kit
+sh ~/sttark-claude-kit/install.sh
+```
+
+`install.sh` copies the hooks into the Kit's folder, adds them to Claude Code's settings, writes the units, and starts them. It runs `loginctl enable-linger` so that the units run when nobody is signed in. When it cannot, it prints the command to run with sudo. To keep the server off, run `systemctl --user disable --now sttark-claude-rc.service`. The Kit then leaves it off.
+
+**Updates follow the branch.** `install.sh` records the folder of the checkout and its branch in `kit-linux.json`. Every hour the update runs `git pull --ff-only` on that branch. When the branch changed, it installs again and restarts kitd. So a test server that follows `linux-kit` gets each change on that branch, and no other computer gets it.
+
+**Uninstall.** `sh uninstall.sh` stops and removes the three units. It keeps the Kit's folder, its settings and the hooks in Claude Code's settings. It prints the command that removes the hooks.
+
+**Mac only.** The menu bar, the window and its pages, Kit on your phone, Mac notices and texts, Approve Claude in Chrome, Sync Claude profile instructions, the fixed copy of Claude Code, the Claude desktop app's settings, and the app's own update. The Kit does not install Claude Code on Linux, and it does not open a browser for the sign-in: it starts `claude auth login` in the screen `kit-sign-in` and tells you by email.
+
 ## How it works
 
 The app is a small Swift menu bar app. Most of the work is done by Python and shell hooks it installs into Claude Code:
@@ -992,6 +1021,12 @@ Every change to the app's code on `main` (`Sources`, `Resources`, `Helpers`, `In
 | `Resources/hooks/set-session-effort.py` | Sends an effort change to a session. Also usable by hand: `set-session-effort.py cse_… high`. |
 | `Resources/hooks/desktop-prefs.py` | Sets the Claude desktop app's settings that the Kit turns on, each only when missing; takes out the Bypass setting when the switch goes off. |
 | `Resources/hooks/install-hooks.py` | Adds the hooks to Claude Code's settings, or removes them with `--remove`. |
+| `Resources/hooks/kitplatform.py` | What differs between macOS and Linux for the hooks: the Kit's folder and log, the Claude Code login, the shell, `ps` and `/proc` reads. Each hook loads it from its own folder. |
+| `Resources/hooks/kitd.py` | Linux only: the Kit's background work, the Mac app's timers as loops (see [Linux](#linux)). `--once <loop>` runs one loop once; `--list` shows them. Also the server's unit file and the units that `install.sh` writes. |
+| `Resources/hooks/claude-window-cdp.py` | `claude-window` on Linux: the Kit's own Chrome on the server's display, through the Chrome DevTools Protocol. `claude-window.sh` runs it on Linux. |
+| `Resources/hooks/job.py` | `claude-job`: starts a heavy job so that it cannot stop the machine. On Linux each job runs in a systemd user scope with a memory limit. |
+| `Resources/linux/` | The systemd user units for Linux, with values that `kitd.py --units` fills in: `sttark-kitd.service`, `sttark-claude-rc.service`, `sttark-kit-update.service` and `sttark-kit-update.timer`. |
+| `tools/linux-test.sh`, `tools/kitd-test.py`, `tools/kitd-systemd-test.sh`, `.github/workflows/linux-kit.yml` | The Linux tests, on copies, on `linux-kit` branches only: the hooks on Linux; each kitd loop with stand-in hooks, `systemctl`, `screen` and `gh`; `install.sh`, the update and `uninstall.sh` in a temp home folder; the server unit under a real systemd user manager, with a stand-in `claude`. |
 | `Resources/hooks/bypass-hook.sh` | The Bypass permissions hook. |
 | `Resources/hooks/name-hook.py` | The session naming hook. |
 | `Resources/hooks/app-rules-hook.py` | The Sttark app rules hook and its refresh. |
