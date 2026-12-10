@@ -260,6 +260,27 @@ try:
     check('no lead, or a lead with no title: "<project> Builder"',
           b.default_title({}, REPO) == 'press-board Builder'
           and b.default_title({'cse': LEAD, 'title': ''}, REPO) == 'press-board Builder')
+    check('a lead that is a builder itself: no second " · Builder"',
+          b.default_title({'title': 'Press 2 job board · Builder'}, REPO) == 'Press 2 job board · Builder',
+          b.default_title({'title': 'Press 2 job board · Builder'}, REPO))
+    import io, importlib.util as ilu
+    nspec = ilu.spec_from_file_location('name_hook_t', os.path.join(HOOKS, 'name-hook.py'))
+    nh = ilu.module_from_spec(nspec)
+    nspec.loader.exec_module(nh)
+    named = []
+    nh.name_it = lambda data, sid: named.append(sid)
+    bcse = next(iter(TITLES))
+    for sid in (bcse, 'cse_' + 'N' * 24):
+        nh.effort.session_id = lambda tp=None, sid=sid: sid
+        nh.effort.limit_for = lambda *a: None
+        old_stdin = sys.stdin
+        sys.stdin = io.StringIO(json.dumps({'session_id': 'x', 'transcript_path': '', 'prompt': 'hi'}))
+        try:
+            nh.main()
+        finally:
+            sys.stdin = old_stdin
+    check('"Name sessions automatically" leaves a builder\'s title alone, and names another session',
+          named == ['cse_' + 'N' * 24], (named, bcse))
     lead_env = {k: os.environ.pop(k) for k in ('CLAUDE_CODE_SESSION_ID', 'CLAUDE_CODE_BRIDGE_SESSION_ID')}
     code, out, err = out_of(b.builder_main, [OTHER, 'Count the rolls on press 1.'])
     os.environ.update(lead_env)

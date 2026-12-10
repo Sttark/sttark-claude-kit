@@ -252,9 +252,11 @@ def project_of(folder):
 
 
 def default_title(lead, folder):
-    """"<lead title> · Builder" (the lead's title cut to LEAD_CHARS), else "<project> Builder"."""
+    """"<lead title> · Builder" (the lead's title cut to LEAD_CHARS; a lead that is a builder itself gives no second
+    " · Builder"), else "<project> Builder"."""
     if (lead or {}).get('title'):
-        return '%s · Builder' % one_line(lead['title'], LEAD_CHARS)
+        return '%s · Builder' % one_line(re.sub(r'(\s·\s*Builder)+$', '', lead['title'].strip()) or lead['title'],
+                                         LEAD_CHARS)
     return '%s Builder' % project_of(folder)
 
 
