@@ -226,6 +226,38 @@ try:
     with eh.state() as st:
         st['sessions'][link].pop('app')
 
+    # --- keep() keeps a new builder's first copy -------------------------------------------------------------------
+    # its first copy runs with --session-id <cid>, not --resume <cid>: keep() must see it as the Kit's copy, or after
+    # KEEP_RETRY it ends it in the middle of its work and starts a --resume copy in its place
+    real = {k: getattr(eh, k) for k in ('processes', 'all_chats', 'chat_events', 'send', 'move', 'start_alone', 'archived')}
+    woken, started = [], []
+    ps_real = real['processes']
+    eh.processes = lambda: ps_real() + '\n/Users/x/.local/share/claude/stable/claude rc --permission-mode bypassPermissions\n'
+    eh.all_chats = lambda pages=5: [{'id': x, 'title': '', 'status': 'active', 'environment_id': 'env_01TESTserver',
+                                     'environment_kind': 'bridge'} for x in state()['keep']['alone']]  # every builder
+    eh.chat_events = lambda sid, pages=5: []
+    eh.send = lambda sid, level: (woken.append(sid) or (200, 'ok', 'rid'))
+    eh.move = lambda c, seq, why='': None
+    eh.start_alone = lambda tp, model='': started.append(tp)
+    eh.archived = lambda chats: None
+    pid0 = next(p for p, _, cmd in eh.ps_rows() if FAKE in cmd and cid in cmd)
+    cmd0 = next(cmd for p, _, cmd in eh.ps_rows() if p == pid0)  # copies() also wants Claude Code's own program
+    check('copies() and keep(): the first copy (--session-id <cid>) is the Kit\'s copy',
+          bool(eh.kit_copy_re(cid).search(cmd0)) and '--resume' not in cmd0, cmd0)
+    with eh.state() as st:
+        st['keep']['alone'][link]['at'] = time.time() - eh.KEEP_RETRY - 60  # started long ago
+        st['keep']['envs'] = ['env_01TESTserver']
+    for _ in range(2):
+        eh.keep()
+    pid1 = next((p for p, _, cmd in eh.ps_rows() if FAKE in cmd and cid in cmd), None)
+    check('keep() past KEEP_RETRY: the first copy (--session-id) still runs, the same process', pid1 == pid0
+          and bool(eh.screen_ids('kit-' + cid[:8])), (pid0, pid1))
+    check('keep(): no second copy started, no wake', cid not in ' '.join(started) and link not in woken, (started, woken))
+    check('keep(): its first prompt is not lost', f'prompt lost   {link}' not in log_text() and link in state()['keep']['alone'],
+          log_text()[-300:])
+    for k, v in real.items():
+        setattr(eh, k, v)
+
     # --- claude-send ---------------------------------------------------------------------------------------------------
     sw_mod = b.load('same-work')
     sent, mode = [], {'busy': False}

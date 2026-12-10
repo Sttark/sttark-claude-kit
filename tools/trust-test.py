@@ -145,7 +145,7 @@ try:
     settings(json.loads(json.dumps(BASE)))
     check('trust: a folder with no trust is trusted', eh.trust_folder(a) is True and trusted(a))
     want = json.loads(json.dumps(BASE))
-    want['projects'][a] = {'hasTrustDialogAccepted': True}
+    want['projects'][a] = {k: True for k in eh.TRUST_KEYS}
     check('trust: every other key is kept, as it was', settings() == want, settings())
     check('trust: the file keeps its permissions', stat.S_IMODE(os.stat(CJ).st_mode) == 0o600, oct(os.stat(CJ).st_mode))
     check('trust: words in other languages stay as they were', '"café, naïve, ✓"' in open(CJ, encoding='utf-8').read())
@@ -164,7 +164,7 @@ try:
     settings(d)
     eh.trust_folder(b)
     check('trust: a folder Claude Code knows keeps its own keys', settings()['projects'][b] ==
-          {'allowedTools': ['Read'], 'hasTrustDialogAccepted': True, 'lastCost': 0.5}, settings()['projects'][b])
+          dict({'allowedTools': ['Read'], 'lastCost': 0.5}, **{k: True for k in eh.TRUST_KEYS}), settings()['projects'][b])
 
     text = open(CJ).read()
     home = os.path.expanduser('~')
@@ -254,6 +254,27 @@ try:
           bool(line) and line[-1].endswith(f"won't start, and starting it on a new link didn't work either - it waits in "
                                            f"kit-{cid[:8]} at Claude Code's question whether to trust {i}"), line)
 
+    # a copy that waits at a question nobody can answer in its screen: keep() tells the person once, after ASK_WAIT
+    told, real_tell = [], eh.tell
+    eh.tell = lambda subject, body, title, cse: told.append((subject, body, cse))
+    a, name, now = {}, 'kit-' + cid[:8], time.time()
+    eh.watch_question(sid, a, cid, name, 'Trust test B', eh.ps_rows(), now)
+    q = (a.get('ask') or {}).get('q')
+    check('question: keep() reads the question in the copy\'s screen',
+          q == 'Quick safety check: Is this a project you created or one you trust?', a)
+    check('question: it tells no one before ASK_WAIT', not told, told)
+    eh.watch_question(sid, a, cid, name, 'Trust test B', eh.ps_rows(), now + eh.ASK_WAIT + 1)
+    eh.watch_question(sid, a, cid, name, 'Trust test B', eh.ps_rows(), now + eh.ASK_WAIT + 30)
+    check('question: after ASK_WAIT it tells the person once, with the question and the screen',
+          len(told) == 1 and told[0][2] == sid and q in told[0][1] and name in told[0][1], told)
+    check('question: and logs it', any(f'keep   {sid} "Trust test B" waits at a question in {name}' in l and q in l
+                                       for l in log_lines()), log_lines()[-3:])
+    eh.quit_screen(name)
+    eh.watch_question(sid, a, cid, name, 'Trust test B', eh.ps_rows(), now + eh.ASK_WAIT + 60)
+    check('question: when the question is gone, the mark goes, and the log says so',
+          'ask' not in a and any(f'the question in {name} is gone' in l for l in log_lines()), a)
+    eh.tell = real_tell
+
     # 3. Move to Remote Control (migrate.py)
     mg = load('mg', 'migrate.py')
     j = folder('moved')
@@ -315,6 +336,28 @@ try:
     wt.bring_back({'id': 'w3', 'cse': sid, 'transcript': tp, 'cwd': k, 'title': 'Trust test F'}, 'Go on.')
     check('onboarding: with no text style, one is set (the question has none to answer)', settings().get('theme'))
     os.unlink(WIZARD)
+
+    # 6. A session that last ran in a subfolder of its repo (it cd'd there) comes back in the repo's top folder, with
+    # Claude Code's question about CLAUDE.md imports from outside the folder answered too
+    settings(BASE)
+    repo = folder('press-repo')
+    subprocess.run(['git', 'init', '-q', repo], check=True)
+    sub = os.path.join(repo, 'Resources', 'hooks')
+    os.makedirs(sub)
+    cid, sid, tp = chat('G', sub)
+    wt.bring_back({'id': 'w4', 'cse': sid, 'transcript': tp, 'cwd': sub, 'title': 'Trust test G'}, 'Go on.')
+    for _ in range(50):
+        if runs(cid):
+            break
+        time.sleep(0.1)
+    run = (runs(cid) or [{}])[-1]
+    p = (settings().get('projects') or {}).get(repo) or {}
+    check('repo root: a copy of a session in a subfolder starts in the top of its git work tree', run.get('cwd') == repo,
+          run)
+    check('repo root: that folder is trusted, and its external CLAUDE.md imports allowed',
+          all(p.get(k) is True for k in ('hasTrustDialogAccepted', 'hasClaudeMdExternalIncludesApproved',
+                                          'hasClaudeMdExternalIncludesWarningShown')) and sub not in settings()['projects'], p)
+    check('repo root: a folder in no repo starts in itself', eh.repo_root(T) == T)
 finally:
     for n in screens:
         eh.quit_screen(n)
