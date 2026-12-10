@@ -7,14 +7,26 @@
 #
 # On a pull request it checks the pages the change reaches (against the
 # base branch), and from the second push on only what changed since the
-# last run on that pull request, plus the pages that failed in it; every
-# page when it changes the workflows, the dependencies or the launcher. On a push
-# to main it checks what main gained since the merged pull request's last
-# passing run, or, without one, what changed since the last commit on main
-# that passed; every page when there is no such commit, or when the
-# workflows, the dependencies or the launcher changed. On a schedule it
+# last run on that pull request, plus the pages that failed in it. On a
+# push to main it checks what main gained since the merged pull request's
+# last passing run, or, without one, what changed since the last commit on
+# main that passed; every page when there is no such commit. Both check
+# every page when the change reaches the page check itself: the app's
+# workflow file that calls this one, this file when the app has it, the
+# launcher, the config (scripts/page-check.config.*), package.json or
+# package-lock.json. Other workflow files reach no page. On a schedule it
 # checks every page, and skips when main has not moved since the last
-# scheduled pass. A failure on main emails whoever's change failed it.
+# scheduled pass. A failure on main emails whoever's change failed it, once.
+#
+# The pages are split into shards, jobs that run side by side, each with
+# its own servers (check-pages.mjs --shard i/n), so that a check of every
+# page also finishes in about 3 minutes. The gate job works out what the
+# run checks (--plan) and how many shards: none when no page changed, else
+# one for every 150 seconds of pages by an earlier run's times, up to the
+# shards input (8). The last job, check, puts the shards' reports together
+# (--merge),
+# keeps the one report for the next run and passes only when the gate,
+# every shard and the report together pass. It is the required check.
 #
 # The check runs in the Playwright image of the app's Playwright version,
 # from its package-lock.json (mcr.microsoft.com/playwright:v<version>-noble),
@@ -73,6 +85,10 @@ on:
         description: Commands to run before the check (a build, made-up data)
         type: string
         default: ''
+      shards:
+        description: The most jobs the browser check is split into, side by side; a check of every page uses this many
+        type: number
+        default: 8
     secrets:
       STTARK_DOCS_DEPLOY_KEY:
         required: true
@@ -85,16 +101,24 @@ permissions:
   pull-requests: read
 
 jobs:
-  # A scheduled run skips when main has not moved since the last scheduled
-  # run that passed. It also reads the app's Playwright version from its
-  # package-lock.json (node_modules/@playwright/test, else
-  # node_modules/playwright), for the check's image.
+  # What the run checks, and in how many shards. A scheduled run skips when
+  # main has not moved since the last scheduled run that passed. The gate
+  # also reads the app's Playwright version from its package-lock.json
+  # (node_modules/@playwright/test, else node_modules/playwright), for the
+  # shards' image. It runs the check only as far as --plan: no install, no
+  # server, no browser.
   gate:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
       run: ${{ steps.gate.outputs.run }}
       playwright: ${{ steps.pw.outputs.playwright }}
+      full: ${{ steps.scope.outputs.full }}
+      against: ${{ steps.scope.outputs.against }}
+      n: ${{ steps.plan.outputs.n }}
+      # A list the shard job's matrix can always read, also when it is skipped.
+      shards: ${{ steps.plan.outputs.shards || '[0]' }}
+      weights: ${{ steps.plan.outputs.weights }}
     steps:
       - id: gate
         env:
@@ -108,8 +132,8 @@ jobs:
       - uses: actions/checkout@v4
         if: steps.gate.outputs.run == 'true'
         with:
-          sparse-checkout: package-lock.json
-          sparse-checkout-cone-mode: false
+          # The check works out changed pages from the merge base.
+          fetch-depth: 0
       - name: Playwright version
         id: pw
         if: steps.gate.outputs.run == 'true'
@@ -121,16 +145,160 @@ jobs:
           pw=$(jq -r '.packages["node_modules/@playwright/test"].version // .packages["node_modules/playwright"].version // empty' "$d/package-lock.json")
           [[ "$pw" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::$d/package-lock.json has no @playwright/test or playwright version"; exit 1; }
           echo "playwright=$pw" | tee -a "$GITHUB_OUTPUT"
+      - name: Fetch the page check from sttark-docs
+        if: steps.gate.outputs.run == 'true'
+        env:
+          DEPLOY_KEY: ${{ secrets.STTARK_DOCS_DEPLOY_KEY }}
+        run: |
+          test -n "$DEPLOY_KEY" || { echo "The STTARK_DOCS_DEPLOY_KEY secret is not set (page-check/setup.mjs in Sttark/sttark-docs sets it)"; exit 1; }
+          docs="$(dirname "$GITHUB_WORKSPACE")/sttark-docs"
+          { echo "STTARK_PAGE_CHECK=$docs/page-check"; echo "PAGE_CHECK_REPORT=$RUNNER_TEMP/page-check-report.json"; } >> "$GITHUB_ENV"
+          umask 077
+          printf '%s\n' "$DEPLOY_KEY" > "$RUNNER_TEMP/sttark-docs-key"
+          export GIT_SSH_COMMAND="ssh -i $RUNNER_TEMP/sttark-docs-key -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new"
+          git clone -q --filter=blob:none --sparse --branch main git@github.com:Sttark/sttark-docs.git "$docs"
+          git -C "$docs" sparse-checkout set --no-cone '/page-check/'
+          rm -f "$RUNNER_TEMP/sttark-docs-key"
+      - uses: actions/setup-node@v4
+        if: steps.gate.outputs.run == 'true'
+        with:
+          node-version: ${{ inputs.node-version }}
+      # On a pull request or a push to main: what to check. full = every
+      # page (a change to the page check itself, which no page imports);
+      # otherwise the check runs --changed, on a push against `against`.
+      - name: What this change changed
+        id: scope
+        if: steps.gate.outputs.run == 'true' && (github.event_name == 'push' || github.event_name == 'pull_request')
+        env:
+          GH_TOKEN: ${{ github.token }}
+          WORKFLOW: ${{ github.workflow }}
+          WORKFLOW_REF: ${{ github.workflow_ref }}
+          DIR: ${{ inputs.directory }}
+          BASE: ${{ github.base_ref }}
+        run: |
+          full() { echo "Checking every page: $1"; echo full=true >> "$GITHUB_OUTPUT"; exit 0; }
+          d="${DIR#./}"; d="${d%/}"; [ "$d" = . ] && d="" || d="$d/"
+          # The app's workflow file that calls this one.
+          caller="${WORKFLOW_REF#"$GITHUB_REPOSITORY"/}"; caller="${caller%%@*}"
+          reaches_all() {
+            while read -r f; do
+              case "$f" in
+                "$caller"|.github/workflows/page-check.yml|"${d}package.json"|"${d}package-lock.json"|"${d}scripts/page-check.mjs"|"${d}scripts/page-check.config."*) full "$f changed" ;;
+              esac
+            done < "$RUNNER_TEMP/changed.txt"
+          }
+          if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
+            git diff --name-only "$(git merge-base "origin/$BASE" HEAD)" HEAD > "$RUNNER_TEMP/changed.txt"
+            reaches_all
+            echo full=false >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          sha=$(gh run list -R "$GITHUB_REPOSITORY" --workflow "$WORKFLOW" --branch main --status success --event push --limit 1 --json headSha -q '.[0].headSha' || true)
+          # The merged pull request's last passing run, when there is one:
+          # only what main gained since it.
+          if node "$STTARK_PAGE_CHECK/last-run.mjs" --files > "$RUNNER_TEMP/changed.txt"; then
+            cat "$RUNNER_TEMP/changed.txt"
+            { [ -n "$sha" ] && git merge-base --is-ancestor "$sha" HEAD 2>/dev/null; } || sha=$(git rev-parse HEAD~1)
+          else
+            [ -n "$sha" ] || full "no earlier passing run on main"
+            git merge-base --is-ancestor "$sha" HEAD 2>/dev/null || full "$sha is not in main's history"
+            echo "Last passing run on main: $sha"
+            git diff --name-only "$sha" HEAD | tee "$RUNNER_TEMP/changed.txt"
+          fi
+          reaches_all
+          echo full=false >> "$GITHUB_OUTPUT"
+          echo "against=$sha" >> "$GITHUB_OUTPUT"
+      # How many shards. The report of an earlier run that checked every
+      # page says how many seconds each page took (every view and dialog
+      # added up): one shard for every 150 of them the run checks, up to
+      # the shards input; with no such report, that many for every page and
+      # one for every 2 pages. None when no page changed. Each shard's start
+      # is about a minute (the image, the checkout, the install, the
+      # servers), side by side with the others, so 150 seconds of pages,
+      # about 50 on the clock, keep a run near 2.5 minutes. The shards get
+      # the times too, to share the pages out evenly.
+      - name: How many shards
+        id: plan
+        if: steps.gate.outputs.run == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          WORKFLOW: ${{ github.workflow }}
+          FULL: ${{ steps.scope.outputs.full }}
+          AGAINST: ${{ steps.scope.outputs.against }}
+          BASE: ${{ github.base_ref }}
+          MOST: ${{ inputs.shards }}
+          DIR: ${{ inputs.directory }}
+        run: |
+          [[ "$MOST" =~ ^[0-9]+$ ]] && [ "$MOST" -ge 1 ] && [ "$MOST" -le 20 ] || { echo "::error::The shards input is $MOST; it is a number from 1 to 20"; exit 1; }
+          echo '{"every":true}' > "$RUNNER_TEMP/plan.json"
+          if [ "$FULL" = false ]; then
+            if [ "$GITHUB_EVENT_NAME" = pull_request ]; then set -- --changed --against "origin/$BASE" --since last-run
+            else set -- --changed --since last-run --against "$AGAINST"; fi
+            if ! (cd "$DIR" && node scripts/page-check.mjs "$@" --plan "$RUNNER_TEMP/plan.json" --report "$PAGE_CHECK_REPORT"); then
+              echo "::warning::The page check could not say what this run checks, so it plans for every page."
+              echo '{"every":true}' > "$RUNNER_TEMP/plan.json"
+            fi
+          fi
+          plan=$(cat "$RUNNER_TEMP/plan.json")
+          weights='{}'
+          if [ "$(jq '.every or .pages > 0 or .patterns > 0' <<<"$plan")" = true ]; then
+            # The scheduled runs first, as they check every page; one that
+            # skipped (main had not moved) left no report.
+            ids=$({ gh run list -R "$GITHUB_REPOSITORY" --workflow "$WORKFLOW" --event schedule --status success --limit 3 --json databaseId -q '.[].databaseId'
+                    gh run list -R "$GITHUB_REPOSITORY" --workflow "$WORKFLOW" --status success --limit 6 --json databaseId -q '.[].databaseId'; } 2>/dev/null | awk '!seen[$0]++' | head -n 5)
+            for id in $ids; do
+              rm -rf "$RUNNER_TEMP/earlier"
+              gh run download "$id" -R "$GITHUB_REPOSITORY" -n page-check-report -D "$RUNNER_TEMP/earlier" >/dev/null 2>&1 || continue
+              f="$RUNNER_TEMP/earlier/page-check-report.json"
+              if jq -e '.every == true and ((.times // []) | length) > 0' "$f" >/dev/null 2>&1; then
+                weights=$(jq -c '[.times[] | {key: .[0], value: ((.[1] / 1000) | ceil)}] | from_entries' "$f")
+                echo "The seconds each page took: run $id."
+                break
+              fi
+            done
+          fi
+          n=$(jq -r --argjson w "$weights" --argjson most "$MOST" '
+            ([$w[]] | sort) as $all | ($all | if length > 0 then .[length / 2 | floor] else 0 end) as $usual
+            | if (.every | not) and .pages == 0 and .patterns == 0 then 0
+              elif ($all | length) == 0 then (if .every then $most else ((.pages + 4 * .patterns + 1) / 2 | floor) end)
+              else ((if .every then ($all | add) else ([(.paths // [])[] | $w[.] // $usual] | add // 0) + 4 * .patterns * $usual end) / 150 | ceil)
+              end
+            | if . > $most then $most elif . < 0 then 0 else . end' <<<"$plan")
+          [ "$n" -gt 0 ] || [ "$(jq '.every or .pages > 0 or .patterns > 0' <<<"$plan")" = false ] || n=1
+          if [ "$(jq .every <<<"$plan")" = true ]; then echo "Every page: $n shards."
+          else echo "$(jq '.pages' <<<"$plan") pages and $(jq '.patterns' <<<"$plan") path patterns: $n shards."; fi
+          {
+            echo "n=$n"
+            echo "shards=$(jq -cn --argjson n "$n" 'if $n > 0 then [range(1; $n + 1)] else [0] end')"
+            echo "weights=$weights"
+          } >> "$GITHUB_OUTPUT"
+      # No page changed: the plan wrote this run's report, for the next run.
+      - name: Keep the page check report
+        if: steps.plan.outputs.n == '0'
+        uses: actions/upload-artifact@v4
+        with:
+          name: page-check-report
+          path: ${{ env.PAGE_CHECK_REPORT }}
+          retention-days: 30
+          if-no-files-found: ignore
+          overwrite: true
 
-  check:
+  # One shard of the pages, in the image of the app's Playwright: Chromium
+  # and its system libraries are in it, so this job installs neither. It
+  # has git, ssh, curl and Node, but no gh, which the check uses
+  # (last-run.mjs): the runner's own gh goes in, read-only. Its name has no
+  # expression, as a skipped job's name is not filled in: GitHub adds the
+  # shard's number, "pages (3)".
+  shard:
     needs: gate
-    if: needs.gate.outputs.run == 'true'
+    if: needs.gate.outputs.run == 'true' && needs.gate.outputs.n != '0'
+    name: pages
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ${{ fromJSON(needs.gate.outputs.shards) }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
-    # The image of the app's Playwright: Chromium and its system libraries
-    # are in it, so this job installs neither. It has git, ssh, curl and
-    # Node, but no gh, which the scope step and the check use (last-run.mjs,
-    # tell-failed.mjs): the runner's own gh goes in, read-only.
     container:
       image: mcr.microsoft.com/playwright:v${{ needs.gate.outputs.playwright }}-noble
       volumes:
@@ -140,6 +308,10 @@ jobs:
         # In a container the default shell is sh; this is the runner's.
         shell: bash -e {0}
         working-directory: ${{ inputs.directory }}
+    env:
+      SHARD: ${{ matrix.shard }}/${{ needs.gate.outputs.n }}
+      # The seconds each page took in an earlier run, to share the pages out.
+      CHECK_PAGES_WEIGHTS: ${{ needs.gate.outputs.weights }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -177,57 +349,12 @@ jobs:
         env:
           DEPLOY_KEY: ${{ secrets.STTARK_DOCS_DEPLOY_KEY }}
         run: |
-          test -n "$DEPLOY_KEY" || { echo "The STTARK_DOCS_DEPLOY_KEY secret is not set (page-check/setup.mjs in Sttark/sttark-docs sets it)"; exit 1; }
           umask 077
           printf '%s\n' "$DEPLOY_KEY" > "$RUNNER_TEMP/sttark-docs-key"
           export GIT_SSH_COMMAND="ssh -i $RUNNER_TEMP/sttark-docs-key -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new"
           git clone -q --filter=blob:none --sparse --branch main git@github.com:Sttark/sttark-docs.git "$DOCS"
           git -C "$DOCS" sparse-checkout set --no-cone app/src/styles/sttark-shared.css 'app/src/styles/fonts/' '/page-check/'
           rm -f "$RUNNER_TEMP/sttark-docs-key"
-      # On a pull request or a push to main: what to check. full = every
-      # page (a workflow or dependency change reaches every page though no
-      # page imports it); otherwise the check runs --changed, on a push
-      # against `against`.
-      - name: What this change changed
-        id: scope
-        if: github.event_name == 'push' || github.event_name == 'pull_request'
-        working-directory: .
-        env:
-          GH_TOKEN: ${{ github.token }}
-          WORKFLOW: ${{ github.workflow }}
-          DIR: ${{ inputs.directory }}
-          BASE: ${{ github.base_ref }}
-        run: |
-          full() { echo "Checking every page: $1"; echo full=true >> "$GITHUB_OUTPUT"; exit 0; }
-          d="${DIR#./}"; d="${d%/}"; [ "$d" = . ] && d="" || d="$d/"
-          reaches_all() {
-            while read -r f; do
-              case "$f" in
-                .github/workflows/*|"${d}package.json"|"${d}package-lock.json"|"${d}scripts/page-check.mjs") full "$f changed" ;;
-              esac
-            done < "$RUNNER_TEMP/changed.txt"
-          }
-          if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
-            git diff --name-only "$(git merge-base "origin/$BASE" HEAD)" HEAD > "$RUNNER_TEMP/changed.txt"
-            reaches_all
-            echo full=false >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-          sha=$(gh run list -R "$GITHUB_REPOSITORY" --workflow "$WORKFLOW" --branch main --status success --event push --limit 1 --json headSha -q '.[0].headSha' || true)
-          # The merged pull request's last passing run, when there is one:
-          # only what main gained since it.
-          if node "$STTARK_PAGE_CHECK/last-run.mjs" --files > "$RUNNER_TEMP/changed.txt"; then
-            cat "$RUNNER_TEMP/changed.txt"
-            { [ -n "$sha" ] && git merge-base --is-ancestor "$sha" HEAD 2>/dev/null; } || sha=$(git rev-parse HEAD~1)
-          else
-            [ -n "$sha" ] || full "no earlier passing run on main"
-            git merge-base --is-ancestor "$sha" HEAD 2>/dev/null || full "$sha is not in main's history"
-            echo "Last passing run on main: $sha"
-            git diff --name-only "$sha" HEAD | tee "$RUNNER_TEMP/changed.txt"
-          fi
-          reaches_all
-          echo full=false >> "$GITHUB_OUTPUT"
-          echo "against=$sha" >> "$GITHUB_OUTPUT"
       - uses: actions/setup-node@v4
         with:
           node-version: ${{ inputs.node-version }}
@@ -238,28 +365,29 @@ jobs:
         run: ${{ inputs.prepare }}
 
       - name: Page check, the pages this pull request changes
-        if: github.event_name == 'pull_request' && steps.scope.outputs.full == 'false'
+        if: github.event_name == 'pull_request' && needs.gate.outputs.full == 'false'
         env:
           GH_TOKEN: ${{ github.token }}
-        run: npm run check:pages -- --changed --against "origin/${{ github.base_ref }}" --since last-run --report "$PAGE_CHECK_REPORT" --shots "$PAGE_CHECK_SHOTS"
+        run: npm run check:pages -- --changed --against "origin/${{ github.base_ref }}" --since last-run --shard "$SHARD" --report "$PAGE_CHECK_REPORT" --shots "$PAGE_CHECK_SHOTS"
       - name: Page check, the pages changed since the last passing run
-        if: github.event_name == 'push' && steps.scope.outputs.full == 'false'
+        if: github.event_name == 'push' && needs.gate.outputs.full == 'false'
         env:
           GH_TOKEN: ${{ github.token }}
-        run: npm run check:pages -- --changed --since last-run --against "${{ steps.scope.outputs.against }}" --report "$PAGE_CHECK_REPORT" --shots "$PAGE_CHECK_SHOTS"
+        run: npm run check:pages -- --changed --since last-run --against "${{ needs.gate.outputs.against }}" --shard "$SHARD" --report "$PAGE_CHECK_REPORT" --shots "$PAGE_CHECK_SHOTS"
       - name: Page check, every page
-        if: steps.scope.outputs.full != 'false'
-        run: npm run check:pages -- --report "$PAGE_CHECK_REPORT" --shots "$PAGE_CHECK_SHOTS"
-      # What this run checked and what failed: the next push to the pull
-      # request checks only what changed since, and the merge only what main
-      # gained since.
+        if: needs.gate.outputs.full != 'false'
+        run: npm run check:pages -- --shard "$SHARD" --report "$PAGE_CHECK_REPORT" --shots "$PAGE_CHECK_SHOTS"
+      # One shard: its report is the run's, for the next run (the next push
+      # to the pull request checks only what changed since, and the merge
+      # only what main gained since). More: the check job puts them
+      # together.
       - name: Keep the page check report
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: page-check-report
+          name: ${{ needs.gate.outputs.n == '1' && 'page-check-report' || format('page-check-shard-{0}', matrix.shard) }}
           path: ${{ env.PAGE_CHECK_REPORT }}
-          retention-days: 30
+          retention-days: ${{ needs.gate.outputs.n == '1' && 30 || 1 }}
           if-no-files-found: ignore
           overwrite: true
       - name: Dev server logs
@@ -269,14 +397,105 @@ jobs:
         if: failure()
         uses: actions/upload-artifact@v4
         with:
-          name: page-shots
+          name: ${{ needs.gate.outputs.n == '1' && 'page-shots' || format('page-shots-{0}', matrix.shard) }}
           path: ${{ env.PAGE_CHECK_SHOTS }}
           retention-days: 7
+
+  # The required check, "page-check / check": the shards put together. It
+  # passes only when the gate, every shard and the report of all of them
+  # pass (the top bar is compared across every page here). It keeps that
+  # report for the next run, and on main emails whoever's change failed it,
+  # once for the whole run.
+  check:
+    needs: [gate, shard]
+    if: ${{ !cancelled() && (needs.gate.result != 'success' || needs.gate.outputs.run == 'true') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: ${{ inputs.directory }}
+    steps:
+      - name: The gate and the shards
+        id: shards
+        working-directory: .
+        env:
+          GATE: ${{ needs.gate.result }}
+          SHARDS: ${{ needs.shard.result }}
+          N: ${{ needs.gate.outputs.n }}
+        run: |
+          bad=""
+          if [ "$GATE" != success ]; then bad="The gate job did not pass ($GATE)."
+          elif [ "$N" = 0 ]; then echo "No page changed; nothing to check."
+          elif [ "$SHARDS" != success ]; then bad="A shard did not pass ($SHARDS): its log has what failed."; fi
+          echo "bad=$bad" >> "$GITHUB_OUTPUT"
+          [ "$GATE" = success ] && [ "${N:-0}" -gt 1 ] && echo merge=true >> "$GITHUB_OUTPUT" || echo merge=false >> "$GITHUB_OUTPUT"
+          [ -z "$bad" ] || echo "$bad"
+      # For the report of every shard together, or for the email.
+      - uses: actions/checkout@v4
+        if: steps.shards.outputs.merge == 'true' || (steps.shards.outputs.bad != '' && github.event_name != 'pull_request')
+        with:
+          fetch-depth: 0
+      - name: Fetch the page check from sttark-docs
+        if: steps.shards.outputs.merge == 'true' || (steps.shards.outputs.bad != '' && github.event_name != 'pull_request')
+        working-directory: .
+        env:
+          DEPLOY_KEY: ${{ secrets.STTARK_DOCS_DEPLOY_KEY }}
+        run: |
+          docs="$(dirname "$GITHUB_WORKSPACE")/sttark-docs"
+          { echo "DOCS=$docs"; echo "STTARK_PAGE_CHECK=$docs/page-check"; } >> "$GITHUB_ENV"
+          umask 077
+          printf '%s\n' "$DEPLOY_KEY" > "$RUNNER_TEMP/sttark-docs-key"
+          export GIT_SSH_COMMAND="ssh -i $RUNNER_TEMP/sttark-docs-key -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new"
+          git clone -q --filter=blob:none --sparse --branch main git@github.com:Sttark/sttark-docs.git "$docs"
+          git -C "$docs" sparse-checkout set --no-cone '/page-check/'
+          rm -f "$RUNNER_TEMP/sttark-docs-key"
+      - uses: actions/setup-node@v4
+        if: steps.shards.outputs.merge == 'true' || (steps.shards.outputs.bad != '' && github.event_name != 'pull_request')
+        with:
+          node-version: ${{ inputs.node-version }}
+      - name: Install
+        if: steps.shards.outputs.merge == 'true' || (steps.shards.outputs.bad != '' && github.event_name != 'pull_request')
+        run: ${{ inputs.install }}
+      - uses: actions/download-artifact@v4
+        if: steps.shards.outputs.merge == 'true'
+        with:
+          pattern: page-check-shard-*
+          path: ${{ runner.temp }}/shards
+      - name: Page check, the shards together
+        id: merge
+        if: steps.shards.outputs.merge == 'true'
+        continue-on-error: true
+        run: node scripts/page-check.mjs --merge "$RUNNER_TEMP"/shards/*/*.json --report "$RUNNER_TEMP/page-check-report.json"
+      - name: Keep the page check report
+        if: steps.shards.outputs.merge == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: page-check-report
+          path: ${{ runner.temp }}/page-check-report.json
+          retention-days: 30
+          if-no-files-found: ignore
+          overwrite: true
+      - name: The verdict
+        id: verdict
+        working-directory: .
+        env:
+          BAD: ${{ steps.shards.outputs.bad }}
+          MERGED: ${{ steps.merge.outcome }}
+        run: |
+          if [ -n "$BAD" ]; then echo "$BAD"; echo ok=false >> "$GITHUB_OUTPUT"
+          elif [ "$MERGED" = failure ]; then echo "The shards together fail: the step above has the report."; echo ok=false >> "$GITHUB_OUTPUT"
+          else echo "The page check passes."; echo ok=true >> "$GITHUB_OUTPUT"; fi
       # A failed check on main emails the authors of the commits since the
       # last pass that reach what failed. Never a Chat space, never a fixed
       # list.
+      - uses: actions/download-artifact@v4
+        if: steps.verdict.outputs.ok == 'false' && github.event_name != 'pull_request' && steps.shards.outputs.merge != 'true'
+        continue-on-error: true
+        with:
+          name: page-check-report
+          path: ${{ runner.temp }}
       - name: Email whoever's change failed this
-        if: failure() && github.event_name != 'pull_request'
+        if: steps.verdict.outputs.ok == 'false' && github.event_name != 'pull_request'
         env:
           GH_TOKEN: ${{ github.token }}
           MAIL_SMTP_HOST: smtp.sparkpostmail.com
@@ -286,4 +505,10 @@ jobs:
           MAIL_FROM: alerts@sttark.com
         run: |
           if [ -z "$MAIL_SMTP_PASS" ]; then echo "::warning::CHECK_MAIL_SMTP_PASSWORD is not set, so nobody is emailed about this failure"; exit 0; fi
-          node scripts/page-check.mjs tell-failed --report "$PAGE_CHECK_REPORT" --canonical "$DOCS" --send
+          node scripts/page-check.mjs tell-failed --report "$RUNNER_TEMP/page-check-report.json" --canonical "$DOCS" --send
+      - name: Page check
+        if: steps.verdict.outputs.ok != 'true'
+        working-directory: .
+        run: |
+          echo "::error::The page check fails: the gate, a shard or the shards together (above)."
+          exit 1
