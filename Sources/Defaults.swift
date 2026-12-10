@@ -9,6 +9,10 @@ import AppKit
 /// Claude Code's own phone notice settings (install-hooks.py --defaults) need no record: a value the person set,
 /// true or false, is never changed; only a missing one is set.
 ///
+/// "Messages from other sessions" ("crossSession") is Claude Code's crossSessionInbound: accept (install-hooks.py
+/// --cross-session), set at launch while the switch is on, only when the key is missing and the Kit did not set it
+/// before. A Mac that updates gets it once, with the "came on" notice. A "hold" the person or a repo set stays.
+///
 /// Kit on your phone ("phone") is on whenever it is not in the record (PhoneLink.on), so it needs nothing here at
 /// launch and no "came on" notice: it sends nothing until the person links the Mac, and linking has its own notice.
 enum KitDefaults {
@@ -18,7 +22,8 @@ enum KitDefaults {
     /// The switches the Kit turns on, with the names Settings shows.
     static let names = ["names": "Name sessions automatically", "profile": "Sync Claude profile instructions",
                         "fileLinks": "Links to files", "bypass": "Bypass permissions",
-                        "chrome": "Approve Claude in Chrome", "phone": "Kit on your phone"]
+                        "chrome": "Approve Claude in Chrome", "phone": "Kit on your phone",
+                        "crossSession": "Messages from other sessions"]
     static var desktopPrefs: String { hooksDir.appendingPathComponent("desktop-prefs.py").path }
 
     static func turnedOff(_ id: String) -> Bool {
@@ -54,6 +59,7 @@ enum KitDefaults {
                       claudeAppSignedIn: ProfileSync.claudeAppSignedIn)
         let bypassParts = applyBypassSettings()
         if !bypassParts.isEmpty && !ids.contains("bypass") { came.append("Bypass permissions for every session") }
+        if crossSessionOn && crossSession(true).hasPrefix("set") { came.append(names["crossSession"]!) }
         for id in ids where id != "profile" {
             if test { note("defaults: would turn on \(id) (test)"); continue }
             if id == "names" { Names.set(true) }
@@ -98,6 +104,24 @@ enum KitDefaults {
         let r = Updater.run("/usr/bin/python3", [Bypass.installer, "--bypass-defaults", "off"]).1
         let d = Updater.run("/usr/bin/python3", [desktopPrefs, "bypass-off"]).1
         note("bypass off: \(r.trimmingCharacters(in: .whitespacesAndNewlines)); Claude app \(d.trimmingCharacters(in: .whitespacesAndNewlines))")
+    }
+
+    /// "Messages from other sessions": on unless the person turned it off.
+    static var crossSessionOn: Bool { !turnedOff("crossSession") }
+
+    /// Sets crossSessionInbound to accept (only when missing and not set before), or takes out the value the Kit set.
+    @discardableResult
+    static func crossSession(_ on: Bool) -> String {
+        let r = Updater.run("/usr/bin/python3", [Bypass.installer, "--cross-session", on ? "on" : "off"]).1
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        if r != "unchanged" { note("defaults: \(r)") }
+        return r
+    }
+
+    /// The Settings switch: the person's choice is recorded, and the key follows it.
+    static func setCrossSession(_ on: Bool) {
+        chose("crossSession", on: on)
+        crossSession(on)
     }
 
     static func tell(_ came: [String]) {

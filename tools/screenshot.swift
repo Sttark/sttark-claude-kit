@@ -256,6 +256,9 @@ import SwiftUI
             // the effort-range note's picture: the Effort box, with Levels Claude can pick narrowed to Medium to Extra
             Shot.crop(folder + "/window-settings.png", NSRect(x: 245, y: 64, width: 440, height: 262),
                       to: "whats-new/effort-range" + (look ? "-dark" : "") + ".png")
+            // the messages-from-other-sessions note's picture: the Sessions box's Bypass switch and the switch below it
+            Shot.crop(folder + "/window-settings.png", NSRect(x: 700, y: 212, width: 440, height: 130),
+                      to: "whats-new/messages-from-other-sessions" + (look ? "-dark" : "") + ".png")
             model.page = .news
             Shot.redraw(w)
             Shot.capture(w, to: folder + "/window-news.png")

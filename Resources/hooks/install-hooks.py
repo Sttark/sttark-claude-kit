@@ -43,6 +43,11 @@ the person removes later stays removed, and --remove takes out only a true the K
 --bypass-defaults on sets permissions.defaultMode to bypassPermissions and skipDangerousModePermissionPrompt to
 true, each only when missing, and records what it set in kit-settings.json in the Kit's folder; --bypass-defaults off
 takes out only what it recorded, when the value is still the one it set.
+--cross-session on sets crossSessionInbound to accept (the "Messages from other sessions" switch), so Claude Code
+delivers a message that another session or the sessions API sends to a session in Bypass permissions, instead of
+holding it. It sets the key only when it is missing and the Kit did not set it before (a key the person takes out
+stays out), and records it in kit-settings.json; --cross-session off takes it out only when the Kit set it and it
+still says accept. A "hold" the person set is never changed.
 On install it also puts the tools a session could archive a session with in permissions.deny (set_no_archive):
 only the person archives a session, by hand in the Claude app.
 --status prints which are on. Other settings and hooks are left as they are, and a backup is saved
@@ -602,6 +607,26 @@ def main():
         with open(rec_path, 'w') as f:
             json.dump(rec, f)
         return save(s, before, ('set ' if on else 'removed ') + ', '.join(d.lstrip('-') for d in done) if done else 'unchanged')
+    if '--cross-session' in sys.argv:
+        on = sys.argv[sys.argv.index('--cross-session') + 1] == 'on'
+        rec_path = os.path.join(KIT_DIR, 'kit-settings.json')
+        try:
+            with open(rec_path) as f:
+                rec = json.load(f)
+        except (OSError, ValueError):
+            rec = {}
+        what = 'unchanged'
+        if on:
+            if 'crossSessionInbound' not in s and 'crossSessionInbound' not in rec:
+                s['crossSessionInbound'] = rec['crossSessionInbound'] = 'accept'
+                what = 'set crossSessionInbound'
+        elif rec.pop('crossSessionInbound', None) and s.get('crossSessionInbound') == 'accept':
+            del s['crossSessionInbound']
+            what = 'removed crossSessionInbound'
+        os.makedirs(KIT_DIR, exist_ok=True)
+        with open(rec_path, 'w') as f:
+            json.dump(rec, f)
+        return save(s, before, what)
     if '--defaults' in sys.argv:
         added = [k for k in PUSH_KEYS if k not in s]
         for k in added:

@@ -19,6 +19,7 @@ struct MenuFacts {
     var serverState: (String, Bool)? = nil
     var serverFolder: String? = nil
     var bypass = false
+    var crossSession = true
     var chromeApprover = false
     var needsAccessibility = false
     var chromeWindow = false
@@ -66,6 +67,7 @@ struct MenuFacts {
             : (Server.lastSkip.isEmpty || Server.lastSkip == "already on" || Server.lastSkip == "turned off in Settings" || (Server.turnedOff && Server.lastSkip == "Claude Code isn't installed") || Server.lastSkip.hasPrefix("a server set up")) ? nil
             : ("Not started: " + Server.lastSkip + ". The Kit tries again by itself.", true)
         f.bypass = Bypass.on
+        f.crossSession = KitDefaults.crossSessionOn
         f.chromeApprover = ChromeApprover.on
         f.needsAccessibility = ChromeApprover.needsAccessibility
         f.chromeWindow = ChromeWindow.on
@@ -433,6 +435,7 @@ final class Controller: NSObject, NSMenuDelegate {
         Bypass.set(on)
         if on { KitDefaults.applyBypassSettings() } else { KitDefaults.bypassOff() }
     }
+    @objc func toggleCrossSession() { KitDefaults.setCrossSession(!KitDefaults.crossSessionOn) }
     @objc func toggleCredits() { Limit.setCreditsAll(!Limit.creditsAll) }
 
     @objc func toggleChrome() {
