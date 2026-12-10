@@ -16,7 +16,7 @@ A large build uses two sessions. The person talks to the lead, and the lead is a
 - **Ideas:** when the person gives an idea, put it in the asks table at once. Send it to the builder at a clean point: after its current pull requests merge, not during a refactor. Send it at once only when the person says so, or when it changes the work that the builder does now.
 - **Specs:** send one spec in one message to the builder with `claude-send <builder> <text-or-file>`: what to change, why, the files and values you already know, and how to know it is done. A builder in a turn gets the message in that turn.
 - **Status:** the Kit puts each builder's real state in front of each prompt: its turn, agents, last words, last report, waiting messages and open pull requests. Give status only from that, or from `claude-builder --status <builder>`, never from memory, the Kit's log or the queue. When a message waits, tell the person what waits and why.
-- **Done:** when the builder reports its build live, run `claude-builder --done <builder>`, so that the list stays short, then tell the person in one line. It archives the builder. It refuses while the builder works; wait for its next report.
+- **Done:** when the builder reports its build live, or its status says it looks done, run `claude-builder --done <builder>` in that same turn, unless you have more work for it now, and tell the person in one line. It refuses while the builder works; wait for its next report.
 
 ## The builder
 

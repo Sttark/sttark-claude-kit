@@ -612,11 +612,41 @@ def kit_titles(s, sid):
     return out - {None, ''}
 
 
+LEAD_CHARS = 40  # a builder's title starts with its lead's title cut to this, so the work shows on a phone (builder.py)
+
+
+def lead_start(lead_title):
+    """"<lead title> · ", the lead's title on one line and cut to LEAD_CHARS: the start of its builders' titles
+    (builder.py title_start()). '' with no title."""
+    t = re.sub(r'\s+', ' ', lead_title or '').strip()
+    if len(t) > LEAD_CHARS:
+        t = t[:LEAD_CHARS - 1].rstrip() + '…'
+    return t + ' · ' if t else ''
+
+
+def builder_form(s, sid, title, leads=()):
+    """(lead title, start, work) when session `sid` is a builder and `title` has the Kit's form for it, "<its lead's
+    title, as lead_start() cuts it> · <work>", with its lead's current title, the one before it (`title_before`), the
+    one in the builder's record, or one in `leads`; else None. Such a title counts as the Kit's, also when the lead or
+    the person set it by hand (builder.py follow())."""
+    title = (title or '').strip()
+    for b in (s.get('builders') or {}).values():
+        if b.get('cse') != sid or not b.get('lead'):
+            continue
+        x = (s.get('sessions') or {}).get(b['lead']) or {}
+        for t in (*leads, x.get('title'), x.get('server_title'), x.get('title_before'), b.get('lead_title')):
+            start = lead_start(t)
+            if start and title.startswith(start) and title[len(start):].strip():
+                return t, start, title[len(start):].strip()
+    return None
+
+
 def took_title(s, sid, title):
     """Under the state lock: `title` is session `sid`'s title on the server now (fetch_title(), track()). Kept as its
-    title, and as `server_title`, the last one read. Returns it when it is not the last one read and not one the Kit
-    gave the session (kit_titles(), or the "(old link)" of move()): the person renamed the session in the Claude app.
-    Else ''. A title the Kit set and the server does not show yet reads as no change, so it never counts."""
+    title, and as `server_title`, the last one read (the one before goes in `title_before`). Returns it when it is not
+    the last one read and not one the Kit gave the session (kit_titles(), a builder's title in the Kit's form,
+    builder_form(), or the "(old link)" of move()): the person renamed the session in the Claude app. Else ''. A
+    title the Kit set and the server does not show yet reads as no change, so it never counts."""
     x = s['sessions'].setdefault(sid, {})
     title = (title or '').strip()
     x['title'] = title or x.get('title') or ''
@@ -624,7 +654,10 @@ def took_title(s, sid, title):
     if not title:
         return ''
     x['server_title'] = title
-    if not was or title == was or title in kit_titles(s, sid) or title.endswith(' (old link)'):
+    if was and title != was:
+        x['title_before'] = was
+    if (not was or title == was or title in kit_titles(s, sid) or title.endswith(' (old link)')
+            or builder_form(s, sid, title)):
         return ''
     return title
 
@@ -636,12 +669,27 @@ def follow_lead(sid, title, why):
     if not any(b.get('lead') == sid and not b.get('done_at') for b in (peek().get('builders') or {}).values()):
         return
     try:
-        spec = importlib.util.spec_from_file_location('builder', os.path.join(HERE, 'builder.py'))
-        m = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(m)
-        m.follow(sid, title, why)
+        builder_module().follow(sid, title, why)
     except Exception as e:
         log(f'builder follow {sid} "{title}": its builders could not take the new title: {e!r}'[:300])
+
+
+def builder_module():
+    spec = importlib.util.spec_from_file_location('builder', os.path.join(HERE, 'builder.py'))
+    m = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(m)
+    return m
+
+
+def check_builders():
+    """The minute check's builder work (builder.py minute()): once, the records of builders a lead renamed by hand,
+    then the archive of each builder idle 4 h with nothing left. Only when the Kit started a builder. Never raises."""
+    if not peek().get('builders'):
+        return
+    try:
+        builder_module().minute()
+    except Exception as e:
+        log(f'builder error  the minute check of the builders failed: {e!r}'[:300])
 
 
 ASKS = """You read the last reply Claude wrote in a work session. Answer YES only when Claude can't go on \
@@ -1324,7 +1372,7 @@ def track():
     decide something (judged once per reply). Archived sessions, replies that need nothing, and sessions
     you've opened or had on screen since Claude last wrote don't count.
     Saved as x['app'] for the menu's Waiting on you section and its notices. First, the ends of agents that no event
-    of their session told (close_agents())."""
+    of their session told (close_agents()); last, the builders' check (check_builders())."""
     try:
         close_agents()
     except Exception as e:  # never stop the minute check for this
@@ -1381,6 +1429,7 @@ def track():
         if renamed:
             follow_lead(sid, renamed, 'the person renamed it in the Claude app')
         by_hand(sid, 'seen on the server', d)
+    check_builders()
 
 
 KEEP_MAX = 30  # chats kept running at once; a `claude rc` server takes 32 by default
