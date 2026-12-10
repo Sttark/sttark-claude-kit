@@ -1089,7 +1089,7 @@ Every change to the app's code on `main` (`Sources`, `Resources`, `Helpers`, `In
 | `Sources/Update.swift` | Checks GitHub for a new version and installs it by itself. |
 | `Sources/Migrate.swift` | Moves settings, state and switches over from Sttark Effort on the first launch. |
 | `Resources/hooks/effort-hook.py` | The effort hook: picks the level, rechecks, Manual and pause, each pick in the session's range (its own, else the one in Settings). Also `claude-effort-range` (a link `install-hooks.py` makes in `~/.local/bin`; `--range` does the same), `--models` (the model list), `--track` (Waiting on you), `--keep` (sessions stay running, and the Archived page's list), `--archived` (that list, on a Mac with no server) and `--set <cse_…> <level> [--by window|phone]` (a level picked in the window or on the phone: the session goes to Manual; `STTARK_EFFORT_DRY=1` sends nothing). |
-| `Resources/hooks/set-session-effort.py` | Sends an effort change to a session. Also usable by hand: `set-session-effort.py cse_… high`. |
+| `Resources/hooks/set-session-effort.py` | Sends an effort change to a session, and makes, messages, reads and archives a session through the sessions API for `claude-builder` and `claude-send` (`create()`, `say()`, `events()`, `archive()`; `STTARK_SESSIONS_API` points them at a stand-in). Also usable by hand: `set-session-effort.py cse_… high`. |
 | `Resources/hooks/desktop-prefs.py` | Sets the Claude desktop app's settings that the Kit turns on, each only when missing; takes out the Bypass setting when the switch goes off. |
 | `Resources/hooks/install-hooks.py` | Adds the hooks to Claude Code's settings, or removes them with `--remove`. |
 | `Resources/hooks/bypass-hook.sh` | The Bypass permissions hook. |

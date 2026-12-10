@@ -1119,8 +1119,8 @@ def kit_copy_re(cid):
 def copies(cse, cid, rows=None):
     """The Claude Code processes that run a session now, {pid: kind}: 'server' (the server's child for it, with
     --sdk-url .../sessions/<cse> or --session-id <cse>), 'kit' (the Kit's copy in a kit- screen: kit_copy_re()), or
-    'other'
-    (another process that Claude Code's own list of running sessions, ~/.claude/sessions/<pid>.json, names for it)."""
+    'other' (another process that Claude Code's own list of running sessions, ~/.claude/sessions/<pid>.json, names
+    for it)."""
     rows = rows if rows is not None else ps_rows()
     srv = re.compile(r'(--sdk-url \S+/v1/code/sessions/|--session-id )' + re.escape(cse or '-') + r'(\s|$)')
     kit = kit_copy_re(cid)
