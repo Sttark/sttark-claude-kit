@@ -22,6 +22,8 @@ description: Sttark rules for work in a git repo, and for comments on plans and 
 
 - Run only the tests for the part you changed, and the page check on the changed pages. CI runs the full set, so a second run only makes each change slower.
 - No AGENTS.md tells agents to repeat a CI check.
+- PR CI stays under about 3 minutes of wall time. Jobs run side by side (unit tests, browser test shards, checks), and nothing installs system libraries with apt in CI: browser tests run in the Playwright image. A Sttark app calls the Kit's shared workflow, `app-tests.yml`.
+- No retry hides an unstable test: make the test wait on its real condition. When you find a slow or unstable CI, fix it, or report it to the person.
 
 ## Merge and deploy
 

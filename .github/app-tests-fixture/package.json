@@ -1,0 +1,16 @@
+{
+  "name": "app-tests-fixture",
+  "private": true,
+  "description": "A tiny app for the self-test of .github/workflows/app-tests.yml.",
+  "type": "module",
+  "engines": {
+    "node": "22"
+  },
+  "scripts": {
+    "test": "node --test \"test/*.test.mjs\"",
+    "check": "node --check src/labels.mjs"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.65.2"
+  }
+}
