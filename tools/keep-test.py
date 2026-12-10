@@ -8,6 +8,10 @@ Also that the Kit never makes Claude Code archive a chat: quit_screen() and halt
 (a small program built here, that writes a file when its terminal closes or it gets a hang-up, SIGTERM or SIGINT,
 as Claude Code archives then) with SIGKILL, so it writes nothing; and keep() leaves a chat archived when it was
 archived while halted.
+Also that keep() stops a copy only when the chat is archived for sure (the list of sessions and a read of the chat
+itself both say so, on a complete read of the list): a chat that the list does not show keeps its copy and the prompt
+typed into it, with one log line. And the reader of the list (list_chats()) on stand-in pages: a page with no list is
+a failed read, and a read at the page limit, or with far fewer chats than the last complete read, stops no copy.
 Run: /usr/bin/python3 tools/keep-test.py"""
 import importlib.util, json, os, shutil, subprocess, tempfile, time
 
@@ -37,7 +41,10 @@ chats = [{'id': A, 'title': 'Order page', 'status': 'active', 'environment_id': 
 sent, moved = [], []
 # a `claude rc` process is there (stuck at a question, say) and runs no session
 eh.processes = lambda: '/Users/x/.local/share/claude/stable/claude rc --permission-mode bypassPermissions\n'
-eh.all_chats = lambda pages=5: chats
+read_list, own, asked = eh.all_chats, {}, []  # own: what a read of one session says, else what the list says
+eh.all_chats = lambda pages=5: (chats, False)
+eh.chat_status = lambda sid: asked.append(sid) or own.get(sid, next((c.get('status') for c in chats if c['id'] == sid), ''))
+eh.api = lambda *a, **k: (_ for _ in ()).throw(AssertionError('the test called the Claude API'))
 eh.chat_events = lambda sid, pages=5: []
 eh.send = lambda sid, level: (sent.append(sid) or (200, 'ok', 'rid'))
 eh.move = lambda c, seq, why='': (moved.append(c['id']) or None)
@@ -189,6 +196,235 @@ check('stopped, on this Mac\'s server: woken through the server first, not start
 check('stopped, not on this Mac\'s server: started on its own at once, with no wake', F not in sent and starts == [tF],
       (sent, starts))
 check('it logs why', any(F in l and "not on this Mac's server" in l for l in log_lines()))
+
+# Only a session that is archived for sure is stopped: the list of sessions says archived, on a complete read, and a
+# read of the session itself says so too. One that the list does not show is not known. A copy that "runs" here is a
+# line in the stand-in process list; ending it is a stand-in too, so no real screen is touched.
+PRE = 't%03dkp' % (os.getpid() % 1000)  # screens kit-t<3 digits>kp..: real ids are hex, so these are only ours
+pdir = os.path.join(T, 'sure')
+os.makedirs(pdir)
+ended, starts, up_now = [], [], set()
+WORK = {'agents': [{'id': 'ab0000000000keep1', 'what': 'Check the plate order', 'cwd': '/sample/press'}], 'commands': [], 'monitors': []}
+eh.end_kit_copy = lambda cse, a, name: ended.append(cse) or WORK
+eh.quit_screen = lambda name: None
+eh.stood_down = lambda name: False
+eh.start_alone = lambda transcript, model='': starts.append(transcript)
+eh.point_at = lambda *a: None
+eh.processes = lambda: ('/Users/x/.local/share/claude/stable/claude rc --permission-mode bypassPermissions\n'
+                        + ''.join(f'/Users/x/.local/bin/claude --resume {c} --remote-control\n' for c in sorted(up_now)))
+try:
+    os.remove(os.path.join(KIT, 'halt'))
+except OSError:
+    pass
+
+
+def session(n, title):
+    """A session the Kit runs on its own: (its link, its conversation id, its record's path, its name)."""
+    cid = '%s1%s-0000-4000-8000-00000000000%s' % (PRE, n, n)
+    tp = os.path.join(pdir, cid + '.jsonl')
+    open(tp, 'w').close()
+    return 'cse_01TESTsure' + n, cid, tp, title
+
+
+def listed(*sessions, **status):
+    """The stand-in list: these sessions (active, or `status` by link), and two more that the Kit does not run."""
+    chats[:] = [{'id': s[0], 'title': s[3], 'status': status.get(s[0], 'active')} for s in sessions] + [
+        {'id': 'cse_01TESTother%d' % i, 'title': 'Roll stock count %d' % i, 'status': 'active'} for i in range(2)]
+
+
+def start(*sessions, typed=(), **keep):
+    """The state: these sessions run on their own since 5 minutes, and the Kit typed a prompt into each of `typed`."""
+    recs = {}
+    for s in typed:
+        path = os.path.join(T, 'typed-' + s[1][:8] + '.txt')
+        with open(path, 'w') as f:
+            f.write('Count the plates for the press 3 job.')
+        recs[s[0]] = [{'id': 'p' + s[1][:8], 'file': path, 'needle': 'Count the plates for the press 3 job.', 'at': time.time() - 60,
+                       'first_at': time.time() - 60, 'tries': 1, 'source': 'a wait', 'title': s[3], 'transcript': s[2]}]
+    with open(eh.STATE, 'w') as f:
+        json.dump({'sessions': {}, 'typed': recs, 'keep': dict({'envs': [ENV], 'woke': {}, 'alone': {
+            s[0]: {'transcript': s[2], 'title': s[3], 'at': time.time() - 300} for s in sessions}}, **keep)}, f)
+    del ended[:], starts[:], asked[:], sent[:]
+    own.clear()
+    return len(log_lines())
+
+
+def alone():
+    return eh.peek().get('keep', {}).get('alone', {})
+
+
+def lines(n, *words):
+    return [l for l in log_lines()[n:] if all(w in l for w in words)]
+
+
+def waits(s):
+    return [r for r in eh.typed_list(s[0]) if not r.get('lost')]
+
+
+# not in one read of the list
+P3, DIE = session('a', 'Press 3 job'), session('b', 'Die cutter service')
+up_now.update({P3[1], DIE[1]})
+listed(DIE)
+n = start(P3, DIE, typed=[P3])
+eh.keep()
+check('not in the list: its copy stays, and the Kit still runs it', ended == [] and P3[0] in alone() and DIE[0] in alone(), (ended, alone()))
+check('not in the list: the prompt the Kit typed into it stays, not lost', len(waits(P3)) == 1 and not lines(n, 'prompt lost'), eh.typed_list(P3[0]))
+said = lines(n, P3[0], 'not in the list of sessions')
+check('not in the list: one line in the log, which does not say archived in the Claude app',
+      len(said) == 1 and "can't tell that it is archived; left its copy" in said[0] and not lines(n, 'archived in the Claude app'), log_lines()[n:])
+check('not in the list: no read of the session itself', asked == [], asked)
+eh.keep()
+check('the next check, still not in the list: no second line, and all stays', len(lines(n, P3[0], 'not in the list')) == 1
+      and ended == [] and P3[0] in alone() and len(waits(P3)) == 1, log_lines()[n:])
+listed(P3, DIE)
+eh.keep()
+check('in the list again: the mark goes, with no line', 'unsure' not in alone()[P3[0]] and len(lines(n, P3[0])) == 1, (alone(), log_lines()[n:]))
+listed(DIE)
+eh.keep()
+check('not in the list a second time: one more line', len(lines(n, P3[0], 'not in the list')) == 2 and P3[0] in alone(), log_lines()[n:])
+
+# another status, and a copy that does not run
+listed(P3, DIE, **{P3[0]: 'paused'})
+up_now.discard(DIE[1])
+n = start(P3)
+eh.keep()
+check('a status that is not active or archived: its copy stays, one line', ended == [] and P3[0] in alone()
+      and len(lines(n, P3[0], 'status paused in the list of sessions')) == 1, log_lines()[n:])
+listed(P3)
+n = start(P3, DIE, woke={'cse_01TESTwokeNew': {'at': time.time() - 60, 'tries': 1},
+                         'cse_01TESTwokeOld': {'at': time.time() - eh.KEEP_FORGET - 60, 'tries': 1}})
+eh.keep()
+check('not in the list, and its copy does not run: it stays, and nothing starts or wakes it',
+      DIE[0] in alone() and starts == [] and sent == [] and ended == [] and len(lines(n, DIE[0], 'not in the list')) == 1, (starts, sent, log_lines()[n:]))
+check('a session the Kit woke that the list does not show keeps its count for a day',
+      list(eh.peek()['keep']['woke']) == ['cse_01TESTwokeNew'], eh.peek()['keep']['woke'])
+
+# archived in the list, and a read of the session itself
+SUP = session('c', 'Supplier quote')
+up_now.add(SUP[1])
+listed(SUP, **{SUP[0]: 'archived'})
+n = start(SUP, typed=[SUP])
+own[SUP[0]] = 'active'
+eh.keep()
+check('archived in the list, active in its own read: its copy and its prompt stay', ended == [] and SUP[0] in alone()
+      and len(waits(SUP)) == 1 and asked == [SUP[0]], (ended, asked))
+check('it says so once', len(lines(n, SUP[0], 'archived in the list of sessions, but active in a read of the session itself')) == 1
+      and not lines(n, 'archived in the Claude app'), log_lines()[n:])
+eh.keep()
+check('the next check: no second line, and no second read before %d seconds' % eh.KEEP_ASK, len(lines(n, SUP[0])) == 1 and asked == [SUP[0]]
+      and ended == [], (asked, log_lines()[n:]))
+own[SUP[0]] = ''
+with eh.state() as s:
+    s['keep']['alone'][SUP[0]]['asked']['at'] -= eh.KEEP_ASK
+eh.keep()
+check('then its own read fails: it is read again, its copy stays, and the log says no status', asked == [SUP[0]] * 2 and ended == []
+      and SUP[0] in alone() and len(lines(n, SUP[0], 'with no status from a read of the session itself')) == 1, (asked, log_lines()[n:]))
+own[SUP[0]] = 'archived'
+with eh.state() as s:
+    s['keep']['alone'][SUP[0]]['asked']['at'] -= eh.KEEP_ASK
+eh.keep()
+check('archived in both: its copy is stopped, and the Kit runs it no more', ended == [SUP[0]] and SUP[0] not in alone(), (ended, alone()))
+check('archived in both: the log line', len(lines(n, 'keep   %s "Supplier quote" archived in the Claude app; stopped it' % SUP[0])) == 1, log_lines()[n:])
+kept = (eh.peek()['sessions'].get(SUP[0]) or {}).get('stopped') or []
+check('archived in both: the work that stopped is logged and kept for the session (note_stopped)',
+      len(lines(n, 'work   kill %s "Supplier quote" archived: 1 agent (ab0000000000keep1' % SUP[0])) == 1
+      and len(kept) == 1 and 'this session was archived' in kept[0]['text'], (kept, log_lines()[n:]))
+lost = eh.typed_list(SUP[0])
+check('archived in both: the prompt is lost as archived, so the person gets its text', len(lost) == 1 and lost[0].get('lost', {}).get('why') == 'archived'
+      and len(lines(n, 'prompt lost', 'the session was archived; the Kit tells you, with its text')) == 1, (lost, log_lines()[n:]))
+
+# an incomplete read: the real reader, with stand-in pages
+LAM = session('d', 'Laminator quote')
+up_now.add(LAM[1])
+eh.all_chats = read_list
+urls = []
+
+
+def pages(*bodies):
+    """The Claude API as these bodies, one for each request."""
+    left = list(bodies)
+    del urls[:]
+    eh.api = lambda method, url, body=None, beta=None: urls.append(url) or left.pop(0)
+
+
+def page(count, cursor='', first=()):
+    return {'data': list(first) + [{'id': 'cse_01TESTfill%d%s' % (i, cursor), 'title': 'Roll stock count', 'status': 'active'}
+                                   for i in range(count - len(first))], **({'next_cursor': cursor} if cursor else {})}
+
+
+mine = {'id': LAM[0], 'title': LAM[3], 'status': 'archived'}
+pages(page(3, 'c1'), page(2))
+got = eh.list_chats('statuses=archived')
+check('the reader: every page, with the cursor, and no more left', len(got[0]) == 5 and got[1] is False
+      and urls == ['https://api.anthropic.com/v1/code/sessions?statuses=archived&limit=100',
+                   'https://api.anthropic.com/v1/code/sessions?statuses=archived&limit=100&cursor=c1'], (got[1], urls))
+for body in ({'data': []}, {'data': None}):
+    pages(body)
+    check('the reader: a page with an empty list (%s) is a complete read of no sessions' % json.dumps(body), eh.list_chats() == ([], False)
+          and urls == ['https://api.anthropic.com/v1/code/sessions?limit=100'], urls)
+for body in ({'error': {'type': 'overloaded_error'}}, {'data': 'none'}, []):
+    pages(page(3, 'c1'), body)
+    try:
+        got = eh.list_chats()
+    except eh.ShortList as e:
+        got = e
+    check('the reader: a page with no list of sessions (%s) is a failed read, not a short list' % json.dumps(body)[:30],
+          isinstance(got, eh.ShortList) and 'page 2 has no sessions' in str(got), got)
+
+own[LAM[0]] = 'archived'
+n = start(LAM, typed=[LAM])
+own[LAM[0]] = 'archived'
+pages(*[page(100, 'c%d' % i, [mine] if i == 0 else ()) for i in range(5)])
+eh.keep()
+check('the page limit with a cursor left: archived in the list and in its own read, but no stop on that read',
+      ended == [] and LAM[0] in alone() and len(waits(LAM)) == 1 and len(urls) == 5, (ended, urls))
+check('it says once that the list looks incomplete, and once why the session stays',
+      len(lines(n, 'keep   the list of sessions looks incomplete (the account has more than the 500 it read)')) == 1
+      and len(lines(n, LAM[0], 'archived in a list of sessions that looks incomplete')) == 1 and asked == [], log_lines()[n:])
+pages(*[page(100, 'c%d' % i, [mine] if i == 0 else ()) for i in range(5)])
+eh.keep()
+check('the next such read: no stop, and no second line', ended == [] and LAM[0] in alone() and len(lines(n, 'looks incomplete')) == 2, log_lines()[n:])
+
+n = start(LAM, typed=[LAM], list={'n': 40})
+own[LAM[0]] = 'archived'
+pages(page(12, first=[mine]))
+eh.keep()
+check('far fewer sessions than the last complete read: no stop on that read', ended == [] and LAM[0] in alone() and len(waits(LAM)) == 1
+      and len(lines(n, 'looks incomplete (it has 12, and the last complete read had 40)')) == 1, log_lines()[n:])
+check('the count of the last complete read stays, with when the low count came', eh.peek()['keep']['list'].get('n') == 40
+      and eh.peek()['keep']['list'].get('low', 0) > time.time() - 60 and eh.peek()['keep'].get('short') == 'fewer', eh.peek()['keep'])
+with eh.state() as s:
+    s['keep']['list']['low'] -= eh.KEEP_SETTLE
+pages(page(12, first=[mine]))
+eh.keep()
+check('the low count lasted %d seconds: it is a complete read, and the archived session is stopped' % eh.KEEP_SETTLE,
+      ended == [LAM[0]] and LAM[0] not in alone() and eh.peek()['keep']['list'] == {'n': 12} and 'short' not in eh.peek()['keep'], (ended, eh.peek()['keep']))
+
+n = start(LAM, typed=[LAM], list={'n': 40})
+pages(page(30, first=[dict(mine, status='active')]))
+eh.keep()
+check('a complete read with fewer sessions, not far fewer: its count is the new one', eh.peek()['keep']['list'] == {'n': 30}
+      and not lines(n, 'looks incomplete'), eh.peek()['keep'])
+before = json.dumps(eh.peek()['keep'], sort_keys=True)
+pages({'error': {'type': 'overloaded_error'}})
+eh.keep()
+check('a page with no list of sessions: the check does nothing, and says that it could not read the list',
+      ended == [] and json.dumps(eh.peek()['keep'], sort_keys=True) == before and len(lines(n, "keep   can't list chats: ShortList(")) == 1, log_lines()[n:])
+
+# the other readers of the list take a page with no list as a failed read too
+shown = {'at': time.time() - 100, 'sessions': [{'id': LAM[0], 'title': LAM[3], 'bucket': '', 'last': '', 'unread': False, 'level': ''}]}
+with eh.state() as s:
+    s['app_list'] = shown
+pages({'error': {'type': 'overloaded_error'}})
+eh.app_list()
+check("the Claude app's list (app_list): a page with no list of sessions leaves it as it was, and the next read waits",
+      eh.peek().get('app_list') == shown and eh.peek().get('app_list_wait', {}).get('fails') == 1, eh.peek().get('app_list_wait'))
+wrote = []
+eh.archived = lambda chats: wrote.append(chats)
+pages({'error': {'type': 'overloaded_error'}})
+check('the Archived page (--archived): a page with no list of sessions writes nothing', eh.archived_now() == 1 and wrote == [], wrote)
+pages(page(2, first=[mine]))
+check('the Archived page (--archived): a complete read is written', eh.archived_now() == 0 and len(wrote) == 1 and len(wrote[0]) == 2, wrote)
 
 shutil.rmtree(T, ignore_errors=True)
 print(f'\n{len(failed)} failed' if failed else '\nall passed')
