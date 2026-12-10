@@ -1178,6 +1178,7 @@ This repo also holds one GitHub Actions workflow that every Sttark web app calls
 - **On a schedule** it checks every page, and skips when main has not moved since the last scheduled pass.
 - A change to the workflows, the dependencies (`package.json`, `package-lock.json`) or the launcher checks every page, on a pull request or on main.
 - A failure on main emails whoever's change failed it.
+- It runs in the Playwright image of the app's Playwright version (from its `package-lock.json`), where Chromium and its system libraries already are: nothing installs them with apt.
 
 How to call it, with the secrets it needs, is at the top of the workflow file.
 

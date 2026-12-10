@@ -16,6 +16,11 @@
 # checks every page, and skips when main has not moved since the last
 # scheduled pass. A failure on main emails whoever's change failed it.
 #
+# The check runs in the Playwright image of the app's Playwright version,
+# from its package-lock.json (mcr.microsoft.com/playwright:v<version>-noble),
+# where Chromium and its system libraries already are. Nothing installs
+# them with apt.
+#
 # In the app's repo, .github/workflows/page-check.yml:
 #
 #   name: page check
@@ -81,11 +86,15 @@ permissions:
 
 jobs:
   # A scheduled run skips when main has not moved since the last scheduled
-  # run that passed.
+  # run that passed. It also reads the app's Playwright version from its
+  # package-lock.json (node_modules/@playwright/test, else
+  # node_modules/playwright), for the check's image.
   gate:
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     outputs:
       run: ${{ steps.gate.outputs.run }}
+      playwright: ${{ steps.pw.outputs.playwright }}
     steps:
       - id: gate
         env:
@@ -96,23 +105,73 @@ jobs:
           last=$(gh run list -R "$GITHUB_REPOSITORY" --workflow "$WORKFLOW" --branch main --status success --event schedule --limit 1 --json headSha -q '.[0].headSha' || true)
           if [ "$last" = "$GITHUB_SHA" ]; then echo "main is unchanged since the last scheduled pass ($last); skipping."; echo run=false >> "$GITHUB_OUTPUT"
           else echo run=true >> "$GITHUB_OUTPUT"; fi
+      - uses: actions/checkout@v4
+        if: steps.gate.outputs.run == 'true'
+        with:
+          sparse-checkout: package-lock.json
+          sparse-checkout-cone-mode: false
+      - name: Playwright version
+        id: pw
+        if: steps.gate.outputs.run == 'true'
+        env:
+          DIR: ${{ inputs.directory }}
+        run: |
+          d="${DIR#./}"; d="${d%/}"; [ -n "$d" ] || d=.
+          test -f "$d/package-lock.json" || { echo "::error::$d has no package-lock.json to read the Playwright version from"; exit 1; }
+          pw=$(jq -r '.packages["node_modules/@playwright/test"].version // .packages["node_modules/playwright"].version // empty' "$d/package-lock.json")
+          [[ "$pw" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::$d/package-lock.json has no @playwright/test or playwright version"; exit 1; }
+          echo "playwright=$pw" | tee -a "$GITHUB_OUTPUT"
 
   check:
     needs: gate
     if: needs.gate.outputs.run == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    # The image of the app's Playwright: Chromium and its system libraries
+    # are in it, so this job installs neither. It has git, ssh, curl and
+    # Node, but no gh, which the scope step and the check use (last-run.mjs,
+    # tell-failed.mjs): the runner's own gh goes in, read-only.
+    container:
+      image: mcr.microsoft.com/playwright:v${{ needs.gate.outputs.playwright }}-noble
+      volumes:
+        - /usr/bin/gh:/usr/local/bin/gh:ro
     defaults:
       run:
+        # In a container the default shell is sh; this is the runner's.
+        shell: bash -e {0}
         working-directory: ${{ inputs.directory }}
-    env:
-      STTARK_PAGE_CHECK: ${{ github.workspace }}/../sttark-docs/page-check
-      DOCS: ${{ github.workspace }}/../sttark-docs
     steps:
       - uses: actions/checkout@v4
         with:
           # The check works out changed pages from the merge base.
           fetch-depth: 0
+      # What the container does not have as the runner has it:
+      #   - the workspace belongs to the runner's user, not to root, and git
+      #     refuses it unless it is marked safe (the system config, so it
+      #     holds whatever HOME is);
+      #   - Docker's /etc/hosts gives localhost ::1 too, and Node takes ::1
+      #     first, so a dev server on localhost (astro dev) listens on ::1
+      #     only, while the check's fetch goes to 127.0.0.1 and is refused.
+      #     As on the runner, localhost here is 127.0.0.1 only;
+      #   - the github.workspace and runner.temp expressions give the
+      #     runner's paths, not the container's, so the paths below come
+      #     from the container's own variables.
+      - name: Git, gh, localhost and the paths in the container
+        working-directory: .
+        run: |
+          git config --system --add safe.directory "$GITHUB_WORKSPACE"
+          gh --version | head -n 1 || { echo "::error::The runner has no gh at /usr/bin/gh for the container"; exit 1; }
+          hosts=$(sed -E '/^::1[[:space:]]/ s/[[:space:]]localhost([[:space:]]|$)/\1/' /etc/hosts)
+          printf '%s\n' "$hosts" > /etc/hosts
+          getent ahosts localhost | head -n 1
+          docs="$(dirname "$GITHUB_WORKSPACE")/sttark-docs"
+          {
+            echo "DOCS=$docs"
+            echo "STTARK_PAGE_CHECK=$docs/page-check"
+            echo "STTARK_FONTS_DIR=$docs/app/src/styles/fonts"
+            echo "PAGE_CHECK_REPORT=$RUNNER_TEMP/page-check-report.json"
+            echo "PAGE_CHECK_SHOTS=$RUNNER_TEMP/shots"
+          } | tee -a "$GITHUB_ENV"
       - name: Fetch the page check from sttark-docs
         working-directory: .
         env:
@@ -120,13 +179,11 @@ jobs:
         run: |
           test -n "$DEPLOY_KEY" || { echo "The STTARK_DOCS_DEPLOY_KEY secret is not set (page-check/setup.mjs in Sttark/sttark-docs sets it)"; exit 1; }
           umask 077
-          mkdir -p ~/.ssh
-          printf '%s\n' "$DEPLOY_KEY" > ~/.ssh/sttark-docs
-          export GIT_SSH_COMMAND="ssh -i $HOME/.ssh/sttark-docs -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new"
+          printf '%s\n' "$DEPLOY_KEY" > "$RUNNER_TEMP/sttark-docs-key"
+          export GIT_SSH_COMMAND="ssh -i $RUNNER_TEMP/sttark-docs-key -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new"
           git clone -q --filter=blob:none --sparse --branch main git@github.com:Sttark/sttark-docs.git "$DOCS"
           git -C "$DOCS" sparse-checkout set --no-cone app/src/styles/sttark-shared.css 'app/src/styles/fonts/' '/page-check/'
-          rm -f ~/.ssh/sttark-docs
-          echo "STTARK_FONTS_DIR=$DOCS/app/src/styles/fonts" >> "$GITHUB_ENV"
+          rm -f "$RUNNER_TEMP/sttark-docs-key"
       # On a pull request or a push to main: what to check. full = every
       # page (a workflow or dependency change reaches every page though no
       # page imports it); otherwise the check runs --changed, on a push
@@ -179,35 +236,20 @@ jobs:
       - name: Prepare
         if: inputs.prepare != ''
         run: ${{ inputs.prepare }}
-      - name: Playwright version
-        id: pw
-        run: echo "version=$(node -p "require('@playwright/test/package.json').version")" >> "$GITHUB_OUTPUT"
-      - name: Cache the Playwright browser
-        id: pw-cache
-        uses: actions/cache@v4
-        with:
-          path: ~/.cache/ms-playwright
-          key: playwright-chromium-${{ runner.os }}-${{ steps.pw.outputs.version }}
-      - name: Install Chromium
-        if: steps.pw-cache.outputs.cache-hit != 'true'
-        run: npx playwright install --with-deps chromium
-      - name: Chromium's system libraries
-        if: steps.pw-cache.outputs.cache-hit == 'true'
-        run: npx playwright install-deps chromium
 
       - name: Page check, the pages this pull request changes
         if: github.event_name == 'pull_request' && steps.scope.outputs.full == 'false'
         env:
           GH_TOKEN: ${{ github.token }}
-        run: npm run check:pages -- --changed --against "origin/${{ github.base_ref }}" --since last-run --report "$RUNNER_TEMP/page-check-report.json" --shots "$RUNNER_TEMP/shots"
+        run: npm run check:pages -- --changed --against "origin/${{ github.base_ref }}" --since last-run --report "$PAGE_CHECK_REPORT" --shots "$PAGE_CHECK_SHOTS"
       - name: Page check, the pages changed since the last passing run
         if: github.event_name == 'push' && steps.scope.outputs.full == 'false'
         env:
           GH_TOKEN: ${{ github.token }}
-        run: npm run check:pages -- --changed --since last-run --against "${{ steps.scope.outputs.against }}" --report "$RUNNER_TEMP/page-check-report.json" --shots "$RUNNER_TEMP/shots"
+        run: npm run check:pages -- --changed --since last-run --against "${{ steps.scope.outputs.against }}" --report "$PAGE_CHECK_REPORT" --shots "$PAGE_CHECK_SHOTS"
       - name: Page check, every page
         if: steps.scope.outputs.full != 'false'
-        run: npm run check:pages -- --report "$RUNNER_TEMP/page-check-report.json" --shots "$RUNNER_TEMP/shots"
+        run: npm run check:pages -- --report "$PAGE_CHECK_REPORT" --shots "$PAGE_CHECK_SHOTS"
       # What this run checked and what failed: the next push to the pull
       # request checks only what changed since, and the merge only what main
       # gained since.
@@ -216,7 +258,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: page-check-report
-          path: ${{ runner.temp }}/page-check-report.json
+          path: ${{ env.PAGE_CHECK_REPORT }}
           retention-days: 30
           if-no-files-found: ignore
           overwrite: true
@@ -228,7 +270,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: page-shots
-          path: ${{ runner.temp }}/shots
+          path: ${{ env.PAGE_CHECK_SHOTS }}
           retention-days: 7
       # A failed check on main emails the authors of the commits since the
       # last pass that reach what failed. Never a Chat space, never a fixed
@@ -244,4 +286,4 @@ jobs:
           MAIL_FROM: alerts@sttark.com
         run: |
           if [ -z "$MAIL_SMTP_PASS" ]; then echo "::warning::CHECK_MAIL_SMTP_PASSWORD is not set, so nobody is emailed about this failure"; exit 0; fi
-          node scripts/page-check.mjs tell-failed --report "$RUNNER_TEMP/page-check-report.json" --canonical "$DOCS" --send
+          node scripts/page-check.mjs tell-failed --report "$PAGE_CHECK_REPORT" --canonical "$DOCS" --send
