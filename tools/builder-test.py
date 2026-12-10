@@ -1,53 +1,116 @@
 #!/usr/bin/python3
 """Tests claude-builder and claude-send (Resources/hooks/builder.py) on copies: a temp state folder and log, a temp home
-(HOME, so ~/.local/bin and ~/.claude are test folders), a copy of ~/.claude.json (STTARK_CLAUDE_JSON) and a stand-in for
-Claude Code (STTARK_CHAT_CLAUDE) that records its command line, writes the new session's conversation with its first
-prompt, and records a Remote Control link, as Claude Code does. The builders run in real screens with test ids
-(kit-<random>), quit at the end with the Kit's own quit_screen(). claude-send's start (wait.py bring_back()) is replaced
-by a recorder, so no session starts or changes. No model is called, and no real session, server or ~/.claude.json is
-touched. Prints each case; exits 1 if any fails.
+(HOME, so ~/.local/bin and ~/.claude are test folders), and a stand-in for the sessions API (STTARK_SESSIONS_API: a
+small HTTP server in this process that records each request, makes sessions, holds the messages it is told to, and
+archives). A stand-in `claude` (a small C program that only waits) runs as this Mac's Remote Control server
+(`claude rc`, in a test server folder), and the stand-in API starts it as the server's child for a session at its
+first message (--print --sdk-url .../sessions/<cse>), as the real server does. A builder from before builders ran on
+the server runs as a Kit copy in a real screen with a test id, quit at the end. The real server, the real API, the
+Keychain and the person's own processes and screens are never used. No model is called. Prints each case; exits 1 if
+any fails.
 Run: /usr/bin/python3 tools/builder-test.py"""
-import contextlib, importlib.util, io, json, os, subprocess, sys, tempfile, time
+import contextlib, http.server, importlib.util, io, json, os, re, signal, subprocess, sys, tempfile, threading, time, uuid
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 HOOKS = os.path.normpath(os.path.join(HERE, '../Resources/hooks'))
-T = os.path.realpath(tempfile.mkdtemp(prefix='builder-test-'))  # Claude Code records a folder by its real path
+T = os.path.realpath(tempfile.mkdtemp(prefix='builder-test-'))
 HOME = os.path.join(T, 'home')
-KIT, LOG, CJ = os.path.join(T, 'kit'), os.path.join(T, 'log'), os.path.join(T, 'claude.json')
+KIT, LOG = os.path.join(T, 'kit'), os.path.join(T, 'log')
 CDIR = os.path.join(HOME, '.claude')
-RUNS, FAKE = os.path.join(T, 'runs.jsonl'), os.path.join(T, 'claude')
-REPO, OTHER = os.path.join(T, 'press-board'), os.path.join(T, 'other-repo')
-for d in (KIT, os.path.join(CDIR, 'projects'), os.path.join(CDIR, 'sessions'), REPO, OTHER):
+SRV = os.path.join(T, 'src')  # the folder the stand-in server runs in, where it starts each session
+REPO, OTHER = os.path.join(SRV, 'press-board'), os.path.join(SRV, 'other-repo')
+OUTSIDE = os.path.realpath(tempfile.mkdtemp(prefix='builder-test-outside-'))
+FAKE = os.path.join(T, 'bin', 'claude')
+for d in (KIT, os.path.join(CDIR, 'projects'), os.path.join(CDIR, 'sessions'), REPO, OTHER, os.path.dirname(FAKE)):
     os.makedirs(d)
 for r in (REPO, OTHER):
     subprocess.run(['git', 'init', '-q', r], check=True)
-with open(CJ, 'w') as f:
-    json.dump({'projects': {}}, f)
+with open(os.path.join(T, 'claude.c'), 'w') as f:
+    f.write('#include <unistd.h>\nint main(void) { for (;;) pause(); }\n')
+if subprocess.run(['/usr/bin/cc', '-o', FAKE, os.path.join(T, 'claude.c')], capture_output=True).returncode:
+    print('skip  the stand-in claude could not be built (no C compiler)')
+    sys.exit(0)
+
+# --- the stand-in sessions API ----------------------------------------------------------------------------------------
+REQS, EVENTS, CHILD, ARCHIVED = [], {}, {}, set()
+HOLD = {}  # cse -> cause: the stand-in holds each message to it, as Claude Code does with a peer_message_hold
+SAY_FAIL, ARCHIVE_FAIL = set(), set()
+NO_CHILD = set()  # titles whose session the stand-in server never starts
+TITLES = {}
+
+
+def child_for(cse):
+    CHILD[cse] = subprocess.Popen([FAKE, '--print', '--sdk-url', BASE + '/v1/code/sessions/' + cse, '--session-id', cse])
+
+
+class Api(http.server.BaseHTTPRequestHandler):
+    def log_message(self, *a):
+        pass
+
+    def answer(self, code, d):
+        raw = json.dumps(d).encode()
+        self.send_response(code)
+        self.send_header('Content-Type', 'application/json')
+        self.send_header('Content-Length', str(len(raw)))
+        self.end_headers()
+        self.wfile.write(raw)
+
+    def body(self):
+        n = int(self.headers.get('Content-Length') or 0)
+        return json.loads(self.rfile.read(n) or b'null') if n else None
+
+    def do_POST(self):
+        body = self.body()
+        REQS.append({'method': 'POST', 'path': self.path, 'body': body, 'headers': dict(self.headers)})
+        if self.path == '/v1/sessions':
+            if 'Refused' in body.get('title', ''):
+                return self.answer(403, {'error': {'type': 'permission_error', 'message': 'not allowed'}})
+            x = 'session_01Test' + uuid.uuid4().hex[:16]
+            TITLES['cse_' + x[8:]] = body['title']
+            return self.answer(200, {'id': x, 'status': 'pending', 'environment_kind': 'bridge', 'title': body['title']})
+        m = re.fullmatch(r'/v1/code/sessions/(cse_\w+)/(events|archive)', self.path)
+        if not m:
+            return self.answer(404, {'error': {'message': 'no such path'}})
+        cse, what = m.groups()
+        if what == 'archive':
+            if cse in ARCHIVE_FAIL:
+                return self.answer(500, {'error': {'type': 'api_error', 'message': 'try again'}})
+            code = 409 if cse in ARCHIVED else 200
+            ARCHIVED.add(cse)
+            p = CHILD.pop(cse, None)
+            if p:
+                p.kill()
+                p.wait()
+            return self.answer(code, {})
+        if cse in SAY_FAIL:
+            return self.answer(500, {'error': {'type': 'api_error', 'message': 'overloaded'}})
+        ev = EVENTS.setdefault(cse, [])
+        for e_ in body['events']:
+            ev.insert(0, {'created_at': time.time(), 'payload': e_['payload']})
+            if cse in HOLD:
+                ev.insert(0, {'created_at': time.time(), 'payload': {
+                    'type': 'system', 'subtype': 'peer_message_hold', 'state': 'held', 'cause': HOLD[cse],
+                    'message_uuid': e_['payload']['uuid']}})
+        if cse in TITLES and cse not in CHILD and cse not in HOLD and TITLES[cse] not in NO_CHILD:
+            child_for(cse)
+        return self.answer(200, {'results': [{'event_id': uuid.uuid4().hex, 'sequence_num': len(ev)}]})
+
+    def do_GET(self):
+        REQS.append({'method': 'GET', 'path': self.path, 'headers': dict(self.headers)})
+        m = re.fullmatch(r'/v1/code/sessions/(cse_\w+)/events\?limit=(\d+)', self.path)
+        if not m:
+            return self.answer(404, {'error': {'message': 'no such path'}})
+        return self.answer(200, {'data': EVENTS.get(m.group(1), [])[:int(m.group(2))]})
+
+
+httpd = http.server.ThreadingHTTPServer(('127.0.0.1', 0), Api)
+threading.Thread(target=httpd.serve_forever, daemon=True).start()
+BASE = 'http://127.0.0.1:%d' % httpd.server_address[1]
+
 for k in ('CLAUDE_PID', 'CLAUDE_CODE_SESSION_ID', 'CLAUDE_CODE_BRIDGE_SESSION_ID'):
     os.environ.pop(k, None)
-os.environ.update(STTARK_KIT_DIR=KIT, STTARK_KIT_LOG=LOG, STTARK_CLAUDE_JSON=CJ, STTARK_CHAT_CLAUDE=FAKE,
-                  STTARK_CLAUDE_DIR=CDIR, STTARK_BUILDER_WAIT='20', HOME=HOME)
-
-with open(FAKE, 'w') as f:  # the stand-in for Claude Code
-    f.write(f'''#!/usr/bin/python3
-import json, os, re, sys, time
-args = sys.argv[1:]
-cid, cwd = args[args.index('--session-id') + 1], os.getcwd()
-with open({RUNS!r}, 'a') as f:
-    f.write(json.dumps({{'cid': cid, 'cwd': cwd, 'args': args}}) + '\\n')
-title = args[args.index('--name') + 1]
-proj = os.path.join({CDIR!r}, 'projects', re.sub(r'[^A-Za-z0-9]', '-', cwd))
-os.makedirs(proj, exist_ok=True)
-tp = os.path.join(proj, cid + '.jsonl')
-link = 'session_01Test' + cid.replace('-', '')[:16]
-with open(tp, 'a') as f:  # as Claude Code writes it: the first prompt, then the link
-    f.write(json.dumps({{'type': 'user', 'sessionId': cid, 'cwd': cwd, 'message': {{'role': 'user', 'content': args[-1]}}}}) + '\\n')
-    if 'NoLink' not in title:
-        f.write(json.dumps({{'type': 'bridge-session', 'sessionId': cid, 'bridgeSessionId': link}}, separators=(',', ':')) + '\\n')
-print('Remote Control connected', flush=True)
-time.sleep(300)
-''')
-os.chmod(FAKE, 0o755)
+os.environ.update(STTARK_KIT_DIR=KIT, STTARK_KIT_LOG=LOG, STTARK_CLAUDE_DIR=CDIR, STTARK_SESSIONS_API=BASE,
+                  STTARK_BUILDER_WAIT='10', STTARK_NOTIFY_DRY='1', HOME=HOME)
 
 
 def load(name, file):
@@ -59,6 +122,8 @@ def load(name, file):
 
 b = load('builder', 'builder.py')
 eh = b.e
+b.POLL = 0.3
+b.SEND_WAIT = 1
 
 
 def no_api(*a, **k):
@@ -66,7 +131,16 @@ def no_api(*a, **k):
 
 
 eh.api = no_api
-failed, cids = [], []
+started = []
+eh.start_screen = lambda *a, **k: started.append(a)  # a builder is never a Kit copy now
+told = []
+eh.tell = lambda subject, body, title, cse: told.append((subject, body, title, cse))
+server = subprocess.Popen([FAKE, 'rc', '--spawn', 'same-dir'], cwd=SRV)  # this Mac's server, in the test
+real_server_pid = b.server_pid
+b.server_pid = lambda rows=None: real_server_pid([r for r in (rows if rows is not None else eh.ps_rows())
+                                                  if r[2].startswith(FAKE)])  # never the person's own server
+ENV = 'env_01TestServer'
+failed, screens = [], []
 
 
 def check(name, ok, detail=''):
@@ -82,13 +156,6 @@ def log_text():
         return ''
 
 
-def runs():
-    try:
-        return [json.loads(l) for l in open(RUNS)]
-    except OSError:
-        return []
-
-
 def state():
     return json.load(open(os.path.join(KIT, 'state.json')))
 
@@ -100,12 +167,21 @@ def out_of(fn, *a):
     return code, o.getvalue(), er.getvalue()
 
 
+def posts(path_end):
+    return [r for r in REQS if r['method'] == 'POST' and r['path'].endswith(path_end)]
+
+
+def kit_screens():
+    out = subprocess.run(['/usr/bin/screen', '-ls'], capture_output=True, text=True).stdout
+    return set(re.findall(r'\d+\.(kit-\w+)', out))
+
+
 # a lead session and a target session that this Mac knows (the app's list in the state file)
 LEAD_SID, LEAD = '11111111-2222-4333-8444-555555555555', 'cse_01LeadPressBoardAbc'
 TGT_SID, TGT = 'abcdef12-3456-4789-8abc-def012345678', 'cse_01TargetJobBoardXyz'
 TWIN_SID, TWIN = 'abcdef99-0000-4000-8000-000000000000', 'cse_01TwinSessionQrs'
 sessions = {}
-for sid, cse, title in ((LEAD_SID, LEAD, 'Press 2 job board'), (TGT_SID, TGT, 'Press 2 Builder'),
+for sid, cse, title in ((LEAD_SID, LEAD, 'Press 2 job board'), (TGT_SID, TGT, 'Die line check'),
                         (TWIN_SID, TWIN, 'Supplier quote')):
     proj = os.path.join(CDIR, 'projects', '-test-' + sid[:4])
     os.makedirs(proj, exist_ok=True)
@@ -114,7 +190,7 @@ for sid, cse, title in ((LEAD_SID, LEAD, 'Press 2 job board'), (TGT_SID, TGT, 'P
         f.write(json.dumps({'type': 'user', 'cwd': REPO, 'message': {'role': 'user', 'content': 'hello'}}) + '\n')
     sessions[cse] = {'title': title, 'transcript': tp}
 with open(os.path.join(KIT, 'state.json'), 'w') as f:
-    json.dump({'sessions': sessions}, f)
+    json.dump({'sessions': sessions, 'keep': {'envs': [ENV], 'woke': {}, 'alone': {}}}, f)
 
 try:
     # --- claude-builder: the start ----------------------------------------------------------------------------------
@@ -123,56 +199,59 @@ try:
     with open(spec, 'w') as f:
         f.write('Add the roll count to the press 2 board. Done when the page shows it.\n')
     code, out, err = out_of(b.builder_main, [REPO, spec])
-    r = runs()[-1] if runs() else {}
-    cid, args = r.get('cid', ''), r.get('args', [])
-    cids.append(cid)
     title = 'Press 2 job board · Builder'
+    made = posts('/v1/sessions')
+    c = made[-1] if made else {'body': {}, 'headers': {}}
     check('the builder starts with exit 0', code == 0, out + err)
-    check('a new session: --session-id with a fresh UUID, no --resume',
-          bool(b.load('limit-hook').UUID.fullmatch(cid)) and '--resume' not in args, args)
-    check('its title is "<lead title> · Builder" when no --title, as --name and --remote-control',
-          args[args.index('--name') + 1] == title and args[args.index('--remote-control') + 1] == title, args)
-    check('it runs in the folder, with bypass permissions', r.get('cwd') == REPO
-          and args[args.index('--permission-mode') + 1] == 'bypassPermissions', r)
-    hold = json.loads(args[args.index('--settings') + 1]) if '--settings' in args else {}
-    check('its first turn waits for the connectors (connector_hold())',
-          hold == json.loads(eh.connector_hold()), args)
-    cj = json.load(open(CJ))
-    check('its folder is trusted first, and the first-run questions answered',
-          (cj['projects'].get(REPO) or {}).get('hasTrustDialogAccepted') is True and cj.get('hasCompletedOnboarding') is True, cj)
-    first = args[-1]
-    check('the first prompt: the builder, the skill, the lead id and title, claude-send, then the spec',
-          first.startswith('[Sttark Claude Kit] You are the builder. Load the sttark-lead-and-builder skill. Your lead is '
-                           f'the session "Press 2 job board" ({LEAD}); report to it with claude-send {LEAD} "<message>".')
-          and first.rstrip().endswith('Done when the page shows it.'), first)
-    link = 'cse_01Test' + cid.replace('-', '')[:16]
-    check('it prints the Remote Control id, the title and the screen', f'session: {link}' in out and title in out
-          and f'screen: kit-{cid[:8]}' in out, out)
-    check('it runs in a screen named kit-<first 8 of its id>', bool(eh.screen_ids('kit-' + cid[:8])))
+    check('it makes the session through the API: the title, this Mac\'s server env, the app\'s body',
+          len(made) == 1 and c['body'] == {'title': title, 'events': [], 'environment_id': ENV,
+                                           'session_context': {'sources': []}, 'tags': []}, c['body'])
+    h = {k.lower(): v for k, v in c['headers'].items()}
+    check('with the sessions headers and anthropic-client-feature: ccr', h.get('anthropic-client-feature') == 'ccr'
+          and h.get('anthropic-beta') == 'ccr-byoc-2025-07-29' and h.get('anthropic-version') == '2023-06-01'
+          and h.get('authorization') == 'Bearer test', h)
+    link = next((k for k, x in TITLES.items() if x == title), '')
+    said = posts('/v1/code/sessions/%s/events' % link)
+    p = (said[-1]['body']['events'][0]['payload'] if said else {})
+    check('it posts the first prompt as a user message to that session', len(said) == 1 and p.get('type') == 'user'
+          and p.get('session_id') == link and p.get('parent_tool_use_id') is None
+          and p.get('message', {}).get('role') == 'user' and bool(p.get('uuid')), p)
+    first = p.get('message', {}).get('content', '')
+    lines = first.split('\n')
+    check('its first line: work in the repo folder, cd there first, read CLAUDE.md and AGENTS.md, as the server starts '
+          'in its own folder', lines[0] == f'[Sttark Claude Kit] Work in {REPO}. This session starts in {SRV}, so run '
+          f'cd {REPO} first, and read the CLAUDE.md and AGENTS.md there: they do not load by themselves here.', lines[0])
+    check('then: the builder, the skill, the lead id and title, claude-send, then the spec',
+          lines[1].startswith('[Sttark Claude Kit] You are the builder. Load the sttark-lead-and-builder skill. Your lead '
+                              f'is the session "Press 2 job board" ({LEAD}); report to it with claude-send {LEAD} '
+                              '"<message>".') and first.rstrip().endswith('Done when the page shows it.'), first)
+    check('it prints the id, the title and the link', f'session: {link}' in out and title in out
+          and 'https://claude.ai/code/session_' + link[4:] in out, out)
+    check('it waits for the server\'s Claude Code for it (--sdk-url .../sessions/<cse>)', b.child(link) != [], link)
     s = state()
-    a = ((s.get('keep') or {}).get('alone') or {}).get(link) or {}
-    check('the Kit keeps it running on its own (keep.alone, own)', a.get('own') is True and a.get('title') == title, a)
-    bd = (s.get('builders') or {}).get(cid) or {}
-    check('the state remembers the builder, its repo and lead', bd.get('cse') == link and bd.get('repo') == REPO
-          and bd.get('lead') == LEAD and bd.get('lead_title') == 'Press 2 job board', bd)
-    check('its title is in the session record', ((s['sessions'].get(link)) or {}).get('title') == title)
-    typed = (s.get('typed') or {}).get(link) or []
-    check('its first prompt is kept until the session answers (typed)', len(typed) == 1
-          and typed[0].get('source') == 'claude-builder', typed)
-    sw = json.load(open(os.path.join(KIT, 'same-work.json')))
-    check('One session for the same work never asks in a builder', cid in sw.get('checked', {}), sw)
+    check('no Kit copy: no kit- screen started and no keep.alone entry', not started
+          and not (s.get('keep') or {}).get('alone'), (started, s.get('keep')))
+    bd = (s.get('builders') or {}).get(link) or {}
+    check('the state remembers it: cse, title, folder, repo, lead, kind server',
+          bd.get('cse') == link and bd.get('title') == title and bd.get('folder') == REPO and bd.get('repo') == REPO
+          and bd.get('lead') == LEAD and bd.get('lead_title') == 'Press 2 job board' and bd.get('kind') == 'server'
+          and bd.get('at'), bd)
+    check('its title is in the session record, so claude-send finds it by name',
+          ((s['sessions'].get(link)) or {}).get('title') == title)
     lt = log_text()
-    check('logged: builder start and builder link', f'builder start  {cid[:8]} "{title}"' in lt
-          and f'builder link   {link} "{title}" is up' in lt, lt[-600:])
+    check('logged: builder start and builder up', f'builder start  {link} "{title}" on the server ({ENV})' in lt
+          and f'builder up     {link} "{title}" runs on the server' in lt, lt[-600:])
 
-    # --title, --lead and --model
+    # --title, --lead, --model, and no lead
     code, out, err = out_of(b.builder_main, [OTHER, 'Fix the quote page.', '--title', 'Quote Builder', '--lead', TWIN,
                                             '--model', 'sonnet'])
-    r2 = runs()[-1]
-    cids.append(r2['cid'])
-    a2 = r2['args']
-    check('--title, --lead and --model go in', code == 0 and a2[a2.index('--name') + 1] == 'Quote Builder'
-          and a2[a2.index('--model') + 1] == 'sonnet' and f'"Supplier quote" ({TWIN})' in a2[-1], (code, err, a2))
+    qlink = next((k for k, x in TITLES.items() if x == 'Quote Builder'), '')
+    qfirst = posts('/v1/code/sessions/%s/events' % qlink)[-1]['body']['events'][0]['payload']['message']['content'] \
+        if qlink else ''
+    check('--title and --lead go in', code == 0 and f'"Supplier quote" ({TWIN})' in qfirst, (code, err, qfirst[:200]))
+    check('--model is not used, and says so; it is not in the spec', 'model is not used' in err and 'sonnet' not in qfirst
+          and posts('/v1/sessions')[-1]['body'] == {'title': 'Quote Builder', 'events': [], 'environment_id': ENV,
+                                                    'session_context': {'sources': []}, 'tags': []}, (err, qfirst))
     long_lead = {'title': 'Reprint the 4 by 6 shipping labels for the press 3 job and check the die line'}
     t = b.default_title(long_lead, REPO)
     check('a long lead title is cut, so " · Builder" always shows',
@@ -184,35 +263,80 @@ try:
     lead_env = {k: os.environ.pop(k) for k in ('CLAUDE_CODE_SESSION_ID', 'CLAUDE_CODE_BRIDGE_SESSION_ID')}
     code, out, err = out_of(b.builder_main, [OTHER, 'Count the rolls on press 1.'])
     os.environ.update(lead_env)
-    r3 = runs()[-1]
-    cids.append(r3['cid'])
-    a3 = r3['args']
-    check('started with no lead session: "<project> Builder"', code == 0
-          and a3[a3.index('--name') + 1] == 'other-repo Builder', (code, err, a3[:6]))
-    code, out, err = out_of(b.builder_main, [OTHER, 'x', '--model', 'bad model; rm'])
-    check('a bad model name is refused', code == 1 and 'not a model name' in err, err)
-    code, out, err = out_of(b.builder_main, [HOME, 'x'])
-    check('the home folder is refused', code == 1 and 'home folder' in err, err)
-    code, out, err = out_of(b.builder_main, [os.path.join(T, 'nope'), 'x'])
-    check('a folder that is not there is refused', code == 1 and 'no folder' in err, err)
-    code, out, err = out_of(b.builder_main, [REPO, '   '])
-    check('an empty spec is refused', code == 1 and 'empty' in err, err)
-    code, out, err = out_of(b.builder_main, [REPO, 'x', '--lead', 'cse_01NoSuchLeadSession123'])
-    check('an unknown --lead is refused', code == 1 and 'no session' in err, err)
+    check('started with no lead session: "<project> Builder", told to report to the person', code == 0
+          and posts('/v1/sessions')[-1]['body']['title'] == 'other-repo Builder'
+          and 'You have no lead session' in posts('/events')[-1]['body']['events'][0]['payload']['message']['content'],
+          (code, err))
 
-    # no link in time
-    b.LINK_WAIT = 3
-    n = len(runs())
-    code, out, err = out_of(b.builder_main, [REPO, 'x', '--title', 'NoLink Builder'])
-    cids.append(runs()[-1]['cid'] if len(runs()) > n else '')
-    check('no link in time: exit 1, says so, logs nolink', code == 1 and 'no Remote Control link' in err
-          and 'builder nolink' in log_text(), err)
-    b.LINK_WAIT = 20
+    # refusals, before any request
+    n = len(REQS)
+    for args, words, name in (([OUTSIDE, 'x'], 'is not in it', 'a folder outside the server\'s folder'),
+                              ([HOME, 'x'], 'home folder', 'the home folder'),
+                              ([os.path.join(T, 'nope'), 'x'], 'no folder', 'a folder that is not there'),
+                              ([REPO, '   '], 'empty', 'an empty spec'),
+                              ([REPO, 'x', '--lead', 'cse_01NoSuchLeadSession123'], 'no session', 'an unknown --lead')):
+        code, out, err = out_of(b.builder_main, args)
+        check(f'{name} is refused, with exit 1 and why', code == 1 and words in err
+              and 'Do the work in this session' in err, err)
+    check('a refusal makes no request', len(REQS) == n, REQS[n:])
+
+    # no server, no env, the API refuses, a held first prompt, no Claude Code in time
+    b.server_pid = lambda rows=None: 0
+    code, out, err = out_of(b.builder_main, [REPO, 'x'])
+    check('no server runs: exit 1, says so, no request', code == 1 and 'no Remote Control server' in err
+          and len(REQS) == n, err)
+    b.server_pid = lambda rows=None: real_server_pid([r for r in (rows if rows is not None else eh.ps_rows())
+                                                      if r[2].startswith(FAKE)])
+    with eh.state() as st:
+        st['keep']['envs'] = []
+    code, out, err = out_of(b.builder_main, [REPO, 'x'])
+    check('no env learned yet: exit 1, says so', code == 1 and 'not learned' in err and len(REQS) == n, err)
+    with eh.state() as st:
+        st['keep']['envs'] = ['env_01OldServer', ENV]
+    real_chats, real_ps = eh.open_chats, eh.processes
+    eh.open_chats = lambda pages=3: [
+        {'id': 'cse_01OldChat', 'environment_id': 'env_01OldServer', 'environment_kind': 'bridge',
+         'last_event_at': '2026-12-09T10:00:00Z'},
+        {'id': link, 'environment_id': ENV, 'environment_kind': 'bridge', 'last_event_at': '2026-12-01T10:00:00Z'}]
+    eh.processes = lambda: '%s rc --spawn same-dir\n%s --print --sdk-url %s/v1/code/sessions/%s --session-id %s\n' % (
+        FAKE, FAKE, BASE, link, link)
+    check('two envs: the one whose server runs a session now', b.server()[0] == ENV, b.server())
+    eh.open_chats, eh.processes = real_chats, real_ps
+    with eh.state() as st:
+        st['keep']['envs'] = [ENV]
+    code, out, err = out_of(b.builder_main, [REPO, 'x', '--title', 'Refused Builder'])
+    check('the API refuses the session: exit 1, with its answer', code == 1 and 'Claude refused the session (HTTP 403'
+          in err and 'not allowed' in err, err)
+    real_create = b.api().create
+
+    class HoldApi:  # the stand-in holds the first message of the next session, as Claude Code does
+        def __getattr__(self, k):
+            return getattr(eh.sse(), k)
+
+        def create(self, env, title):
+            code, cse, d = real_create(env, title)
+            HOLD[cse] = 'no-mode-asserted'
+            return code, cse, d
+    b.api = lambda: HoldApi()
+    code, out, err = out_of(b.builder_main, [REPO, 'x', '--title', 'Held Builder'])
+    hlink = next((k for k, x in TITLES.items() if x == 'Held Builder'), '')
+    check('Claude Code holds the first prompt: exit 1, with its reason, and the session is archived',
+          code == 1 and "Claude Code's reason: no-mode-asserted" in err and hlink in ARCHIVED
+          and hlink not in state().get('builders', {}), (err, hlink, ARCHIVED))
+    b.api = lambda: eh.sse()
+    NO_CHILD.add('Stuck Builder')
+    b.START_WAIT = 2
+    code, out, err = out_of(b.builder_main, [REPO, 'x', '--title', 'Stuck Builder'])
+    slink = next((k for k, x in TITLES.items() if x == 'Stuck Builder'), '')
+    check('no Claude Code in time: exit 1, says so, archives the session, remembers no builder',
+          code == 1 and 'started no Claude Code' in err and slink in ARCHIVED and slink not in state().get('builders', {})
+          and f'builder nostart {slink} "Stuck Builder"' in log_text(), (err, slink))
+    b.START_WAIT = 10
 
     # --- claude-builder --list ---------------------------------------------------------------------------------------
     code, out, err = out_of(b.builder_main, ['--list'])
-    check('--list prints each builder that runs, with its id and title', code == 0 and link in out and title in out
-          and 'Quote Builder' in out and ' runs ' in out, out)
+    check('--list prints each builder, with its id, title and "runs"', code == 0 and f'{link}  {title}  runs' in out
+          and 'Quote Builder' in out and 'Held Builder' not in out and 'Stuck Builder' not in out, out)
     code, out, err = out_of(b.builder_main, ['--list', REPO])
     check('--list <folder> prints only that repository\'s builders', link in out and 'Quote Builder' not in out, out)
     os.makedirs(os.path.join(REPO, 'sub'))
@@ -221,70 +345,30 @@ try:
     with eh.state() as st:
         st['sessions'].setdefault(link, {})['app'] = {'archived': True}
     code, out, err = out_of(b.builder_main, ['--list', REPO])
-    check('an archived builder is not listed', link not in out and title not in out, out)
-    check('a builder with no link yet, whose screen runs, is listed as such', '(no link yet)  NoLink Builder  runs' in out, out)
+    check('an archived builder is not listed', link not in out, out)
     with eh.state() as st:
         st['sessions'][link].pop('app')
 
-    # --- keep() keeps a new builder's first copy -------------------------------------------------------------------
-    # its first copy runs with --session-id <cid>, not --resume <cid>: keep() must see it as the Kit's copy, or after
-    # KEEP_RETRY it ends it in the middle of its work and starts a --resume copy in its place
-    real = {k: getattr(eh, k) for k in ('processes', 'all_chats', 'chat_events', 'send', 'move', 'start_alone', 'archived')}
-    woken, started = [], []
-    ps_real = real['processes']
-    eh.processes = lambda: ps_real() + '\n/Users/x/.local/share/claude/stable/claude rc --permission-mode bypassPermissions\n'
-    eh.all_chats = lambda pages=5: [{'id': x, 'title': '', 'status': 'active', 'environment_id': 'env_01TESTserver',
-                                     'environment_kind': 'bridge'} for x in state()['keep']['alone']]  # every builder
-    eh.chat_events = lambda sid, pages=5: []
-    eh.send = lambda sid, level: (woken.append(sid) or (200, 'ok', 'rid'))
-    eh.move = lambda c, seq, why='': None
-    eh.start_alone = lambda tp, model='': started.append(tp)
-    eh.archived = lambda chats: None
-    pid0 = next(p for p, _, cmd in eh.ps_rows() if FAKE in cmd and cid in cmd)
-    cmd0 = next(cmd for p, _, cmd in eh.ps_rows() if p == pid0)  # copies() also wants Claude Code's own program
-    check('copies() and keep(): the first copy (--session-id <cid>) is the Kit\'s copy',
-          bool(eh.kit_copy_re(cid).search(cmd0)) and '--resume' not in cmd0, cmd0)
-    with eh.state() as st:
-        st['keep']['alone'][link]['at'] = time.time() - eh.KEEP_RETRY - 60  # started long ago
-        st['keep']['envs'] = ['env_01TESTserver']
-    for _ in range(2):
-        eh.keep()
-    pid1 = next((p for p, _, cmd in eh.ps_rows() if FAKE in cmd and cid in cmd), None)
-    check('keep() past KEEP_RETRY: the first copy (--session-id) still runs, the same process', pid1 == pid0
-          and bool(eh.screen_ids('kit-' + cid[:8])), (pid0, pid1))
-    check('keep(): no second copy started, no wake', cid not in ' '.join(started) and link not in woken, (started, woken))
-    check('keep(): its first prompt is not lost', f'prompt lost   {link}' not in log_text() and link in state()['keep']['alone'],
-          log_text()[-300:])
-    for k, v in real.items():
-        setattr(eh, k, v)
-
     # --- claude-send ---------------------------------------------------------------------------------------------------
-    sw_mod = b.load('same-work')
-    sent, mode = [], {'busy': False}
-
-    def fake_bring_back(w, prompt):
-        if mode['busy']:
-            raise RuntimeError('busy')
-        sent.append((w, prompt))
-        return True
-    sw_mod.bring_back = fake_bring_back
-    real_load = b.load
-    b.load = lambda name: sw_mod if name == 'same-work' else real_load(name)
-    sw_mod.elsewhere = lambda cid, live: False
     me = {'sid': LEAD_SID, 'cse': LEAD, 'title': 'Press 2 job board'}
     line = f'[Sttark Claude Kit] A message from the session "Press 2 job board" ({LEAD}), not from the person. ' \
            f'Answer with claude-send {LEAD} "<message>".'
-    for form in (TGT, 'session_' + TGT[4:], TGT_SID, TGT_SID[:8], 'press 2 BUILDER'):
-        sent.clear()
+    for form in (TGT, 'session_' + TGT[4:], TGT_SID, TGT_SID[:8], 'die LINE check'):
+        n = len(posts('/v1/code/sessions/%s/events' % TGT))
         try:
-            res, why, t = b.send(form, 'The spec is live.', me)
+            res, cause, t = b.send(form, 'The spec is live.', me)
         except b.Bad as x:
             res, t = 'error: %s' % x, {}
-        w, p = sent[0] if sent else ({}, '')
-        check(f'claude-send {form}: typed into the target', res == 'typed' and w.get('cse') == TGT
-              and w.get('transcript') == sessions[TGT]['transcript'] and w.get('source') == 'claude-send', (res, w))
-    check('the message starts with the sender line (title and id), then the text',
-          p.split('\n')[0] == line and p.split('\n\n', 1)[1].strip() == 'The spec is live.', p)
+        got = posts('/v1/code/sessions/%s/events' % TGT)
+        check(f'claude-send {form}: posted to the target through the API', res == 'sent' and len(got) == n + 1, res)
+    p = got[-1]['body']['events'][0]['payload']
+    check('the message is a user message that starts with the sender line (title and id), then the text',
+          p['type'] == 'user' and p['session_id'] == TGT and p['message']['content'].split('\n')[0] == line
+          and p['message']['content'].split('\n\n', 1)[1].strip() == 'The spec is live.', p)
+    check('claude-send reads the target\'s events for a hold', any(r['method'] == 'GET' and TGT in r['path']
+                                                                  for r in REQS))
+    code, out, err = out_of(b.send_main, [link, 'Next spec: the roll count on press 3 too.'])
+    check('claude-send to the builder by its cse: exit 0, "Sent"', code == 0 and out.startswith('Sent:'), (out, err))
     for form, words in (('abcdef', 'matches 2 sessions'), ('cse_01NoSuchSessionHere999', 'no session'),
                         ('Not A Session', 'no session')):
         try:
@@ -300,89 +384,56 @@ try:
     msg = os.path.join(T, 'msg.md')
     with open(msg, 'w') as f:
         f.write('Blocked: CI fails on the lint step.\n')
-    sent.clear()
-    os.environ.update(CLAUDE_CODE_SESSION_ID=LEAD_SID, CLAUDE_CODE_BRIDGE_SESSION_ID='session_' + LEAD[4:])
     code, out, err = out_of(b.send_main, [TGT, msg])
-    check('claude-send <session> <file>: the file\'s text, the sender from this session, exit 0, "Typed in"',
-          code == 0 and out.startswith('Typed in:') and sent and sent[0][1].startswith(line)
-          and 'CI fails on the lint step.' in sent[0][1], (code, out, err))
-
-    # a session in a turn: the message waits, and the next one goes after it
-    mode['busy'] = True
-    sent.clear()
-    code, out, err = out_of(b.send_main, [TGT, 'first'])
-    code2, out2, err2 = out_of(b.send_main, [TGT, 'second'])
-    q = sw_mod.read()['queue']
-    check('a session in a turn: exit 0, "Queued", the message waits in the queue', code == 0 and out.startswith('Queued:')
-          and len([x for x in q.values() if x['target']['cse'] == TGT]) == 2, (out, q.keys()))
-    check('a message waits behind one sent before, in order', code2 == 0 and 'sent before' in out2, out2)
-    sw_mod.deliver()
-    check('the minute check holds the next message while the first waits', len(sent) == 0
-          and len(sw_mod.read()['queue']) == 2)
-    mode['busy'] = False
-    sw_mod.deliver()
-    texts = [p.split('\n\n', 1)[1].strip() for _, p in sent]
-    check('when the turn ends, the minute check sends both, in order', texts == ['first', 'second']
-          and not sw_mod.read()['queue'], texts)
-    check('logged as a message, not as a first prompt',
-          'got a message from Press 2 job board, which waited' in log_text(), log_text()[-400:])
-    sw_mod.DRY = True
-    res, why, t = b.send(TGT, 'dry', me)
-    check('STTARK_SAME_DRY sends nothing', res == 'typed' and 'dry' in why, why)
-    sw_mod.DRY = False
-
+    c = posts('/v1/code/sessions/%s/events' % TGT)[-1]['body']['events'][0]['payload']['message']['content']
+    check('claude-send <session> <file>: the file\'s text, the sender from this session, exit 0',
+          code == 0 and c.startswith(line) and 'CI fails on the lint step.' in c, (code, out, err))
+    SAY_FAIL.add(TGT)
+    code, out, err = out_of(b.send_main, [TGT, 'x'])
+    check('the API refuses the message: exit 1, with its answer', code == 1 and 'HTTP 500' in err
+          and 'overloaded' in err, err)
+    SAY_FAIL.discard(TGT)
+    HOLD[TWIN] = 'mode-mismatch'
+    told.clear()
+    code, out, err = out_of(b.send_main, [TWIN, 'Please send the die line.'])
+    check('a held message: exit 1, Claude Code\'s reason to the caller in one line', code == 1
+          and "Claude Code's reason: mode-mismatch" in err and len(err.strip().splitlines()) == 1, err)
+    check('... and to the person, once, on that session (tell())', len(told) == 1 and told[0][3] == TWIN
+          and 'mode-mismatch' in told[0][1], told)
+    check('... and logged', f'builder held   {TWIN} "Supplier quote" Claude Code holds a message from Press 2 job '
+          'board (mode-mismatch)' in log_text(), log_text()[-300:])
+    sw = b.load('same-work').read()
+    check('nothing goes in the same-work queue, and nothing is typed', not sw['queue']
+          and not (state().get('typed') or {}), (sw['queue'], state().get('typed')))
 
     # --- claude-builder --done -------------------------------------------------------------------------------------
-    b.DONE_WAIT = 5
-
-    class FakeSse:  # the Claude app shows a builder archived once no process runs it, as Claude Code does at SIGTERM
-        def session(self, cse):
-            cid_ = next((c for c, x in state().get('builders', {}).items() if x.get('cse') == cse), '')
-            return {'status': 'active' if b.runs(cid_, cse) else 'archived'}
-    eh.sse = lambda: FakeSse()
-
-    def fake_pid(c):
-        return next(p for p, _, cmd in eh.ps_rows() if FAKE in cmd and c in cmd)
-
-    def claude_record(c, status, waiting=''):  # Claude Code's own record of the copy, as it writes it
-        pid = fake_pid(c)
+    def claude_record(pid, status, waiting=''):  # Claude Code's own record of the copy, as it writes it
         with open(os.path.join(CDIR, 'sessions', '%d.json' % pid), 'w') as f:
-            json.dump({'pid': pid, 'sessionId': c, 'status': status, **({'waitingFor': waiting} if waiting else {})}, f)
+            json.dump({'pid': pid, 'sessionId': 'x', 'status': status, **({'waitingFor': waiting} if waiting else {})}, f)
 
     code, out, err = out_of(b.builder_main, ['--done', TGT])
     check('--done refuses a session that is not a builder', code == 1 and 'not a builder' in err, err)
+    pid = b.child(link)[0]
+    claude_record(pid, 'busy')
     code, out, err = out_of(b.builder_main, ['--done', link])
-    check('--done refuses while a prompt the Kit typed in has no answer', code == 1
-          and 'has not answered the prompt' in err, err)
-    eh.typed_edit(link, lambda rs: [])
-    claude_record(cid, 'busy')
-    code, out, err = out_of(b.builder_main, ['--done', link])
-    check('--done refuses while its turn runs', code == 1 and 'its turn runs' in err, err)
-    claude_record(cid, 'idle')
-    with sw_mod.record() as d:
-        d['queue']['send-test1'] = {'target': {'cse': link}, 'at': time.time()}
-    code, out, err = out_of(b.builder_main, ['--done', link])
-    check('--done refuses while a claude-send message for it is queued', code == 1 and 'in the queue' in err, err)
-    with sw_mod.record() as d:
-        d['queue'].pop('send-test1')
+    check('--done refuses while its turn runs', code == 1 and 'its turn runs' in err and link not in ARCHIVED, err)
+    claude_record(pid, 'idle')
     with eh.state() as st:
         st.setdefault('waits', {})['wtest1'] = {'id': 'wtest1', 'cse': link, 'stage': 'out'}
     code, out, err = out_of(b.builder_main, ['--done', link])
     check('--done refuses while it has an open claude-wait', code == 1 and 'open claude-wait' in err, err)
     with eh.state() as st:
         st['waits'].pop('wtest1')
-    check('a builder refused --done keeps running, kept by the Kit', b.runs(cid, link)
-          and link in state()['keep']['alone'])
-
+    n = len(posts('/archive'))
     code, out, err = out_of(b.builder_main, ['--done', title])  # by its full name, as claude-send takes it
     s = state()
-    check('--done on an idle builder: exit 0, "Archived"', code == 0 and out.startswith('Archived:'), (out, err))
-    check('it leaves keep.alone, so keep() does not start it again', link not in s['keep']['alone'], s['keep'])
-    check('its record gets done_at', bool(s['builders'][cid].get('done_at')), s['builders'][cid])
-    check('its Claude Code ended and its screen is gone', not b.runs(cid, link)
-          and not eh.screen_ids('kit-' + cid[:8]))
-    check('logged: builder done, with the archive', f'builder done   {link} "{title}"' in log_text()
-          and 'shows it archived' in log_text(), log_text()[-400:])
+    check('--done on an idle builder: exit 0, "Archived", archived through the API', code == 0
+          and out.startswith('Archived:') and posts('/archive')[n:] and posts('/archive')[-1]['path']
+          == '/v1/code/sessions/%s/archive' % link and posts('/archive')[-1]['body'] == {}, (out, err))
+    check('its record gets done_at, and the server\'s Claude Code for it ended', bool(s['builders'][link].get('done_at'))
+          and not b.child(link), s['builders'][link])
+    check('logged: builder done, archived', f'builder done   {link} "{title}" its lead ended it; archived through the '
+          'API' in log_text(), log_text()[-400:])
     code, out, err = out_of(b.builder_main, ['--list'])
     check('--list does not show a builder that is done', link not in out, out)
     try:
@@ -393,51 +444,52 @@ try:
     code, out, err = out_of(b.builder_main, ['--done', link])
     check('--done twice says it is done already', code == 1 and 'done already' in err, err)
 
-    # --force: the Quote builder works, has a queued message and an open wait
-    qcid = cids[1]
-    q = state()['builders'][qcid]
-    qlink = q['cse']
-    claude_record(qcid, 'busy')
-    with sw_mod.record() as d:
-        d['queue']['send-test2'] = {'target': {'cse': qlink}, 'at': time.time()}
-    with eh.state() as st:
-        st.setdefault('waits', {})['wtest2'] = {'id': 'wtest2', 'cse': qlink, 'stage': 'out'}
+    # --force on a builder at work, and an archive that fails
+    claude_record(b.child(qlink)[0], 'busy')
+    ARCHIVE_FAIL.add(qlink)
     code, out, err = out_of(b.builder_main, ['--done', qlink, '--force'])
-    s = state()
-    check('--force archives a builder that works', code == 0 and out.startswith('Archived:')
-          and qlink not in s['keep']['alone'] and not b.runs(qcid, qlink), (out, err))
-    check('--force drops its queued message and its open wait, so neither brings it back',
-          not any((x.get('target') or {}).get('cse') == qlink for x in sw_mod.read()['queue'].values())
-          and 'wtest2' not in s.get('waits', {}), (sw_mod.read()['queue'], s.get('waits')))
+    check('an archive the API refuses: exit 1, with why', code == 1 and 'did not archive' in err and 'HTTP 500' in err,
+          err)
+    ARCHIVE_FAIL.discard(qlink)
+    with eh.state() as st:
+        st['builders'][qlink].pop('done_at')
+    code, out, err = out_of(b.builder_main, ['--done', qlink, '--force'])
+    check('--force archives a builder that works', code == 0 and out.startswith('Archived:') and qlink in ARCHIVED,
+          (out, err))
     check('logged with --force and why', '--force (its turn runs' in log_text(), log_text()[-400:])
 
-    # keep() does not bring it back: archived, and not in keep.alone
-    ENV = 'env_01TESTserver'
-    chats = [{'id': link, 'title': title, 'status': 'archived', 'environment_id': ENV, 'environment_kind': 'bridge'}]
-    woken, moved, started = [], [], []
-    eh.processes = lambda: '/Users/x/.local/share/claude/stable/claude rc --permission-mode bypassPermissions\n'
-    eh.all_chats = lambda pages=5: chats
-    eh.chat_events = lambda sid, pages=5: []
-    eh.send = lambda sid, level: (woken.append(sid) or (200, 'ok', 'rid'))
-    eh.move = lambda c, seq, why='': (moved.append(c['id']) or None)
-    eh.start_alone = lambda tp, model='': started.append(tp)
-    eh.archived = lambda chats: None
+    # an old builder: a Kit copy in keep.alone, from before builders ran on the server
+    ocid, olink = str(uuid.uuid4()), 'cse_01OldKitCopyBuilder01'
+    otp = os.path.join(CDIR, 'projects', '-old', ocid + '.jsonl')
+    os.makedirs(os.path.dirname(otp))
+    with open(otp, 'w') as f:
+        f.write(json.dumps({'type': 'user', 'cwd': REPO, 'message': {'role': 'user', 'content': 'x'}}) + '\n')
+    oname = 'kit-' + ocid[:8]
+    screens.append(oname)
+    subprocess.run(['/usr/bin/screen', '-dmS', oname, FAKE, '--session-id', ocid, '--name', 'Old Builder',
+                    '--remote-control', 'Old Builder'])
+    time.sleep(1)
     with eh.state() as st:
-        st['keep']['envs'] = [ENV]
-    for _ in range(2):
-        eh.keep()
-    check('keep() neither wakes nor starts a builder that is done', link not in woken and link not in moved
-          and cid not in ' '.join(started) and link not in state()['keep']['alone'], (woken, moved, started))
-    check('no "archived" notice for its prompts: nothing of it in typed', link not in (state().get('typed') or {}),
-          state().get('typed'))
+        st['keep']['alone'][olink] = {'transcript': otp, 'title': 'Old Builder', 'at': time.time(), 'own': True}
+        st['sessions'][olink] = {'title': 'Old Builder', 'transcript': otp}
+        st['builders'][ocid] = {'cid': ocid, 'cse': olink, 'title': 'Old Builder', 'folder': REPO, 'repo': REPO,
+                                'lead': LEAD, 'lead_title': 'Press 2 job board', 'at': time.time(), 'transcript': otp}
+    code, out, err = out_of(b.builder_main, ['--list', REPO])
+    check('--list shows an old builder too, and that its Kit copy runs', f'{olink}  Old Builder  runs' in out, out)
+    code, out, err = out_of(b.builder_main, ['--done', olink])
+    s = state()
+    check('--done on an old builder: out of keep.alone, its Kit copy ended, archived through the API', code == 0
+          and olink not in s['keep']['alone'] and not b.runs(ocid, s['builders'][ocid]) and oname not in kit_screens()
+          and olink in ARCHIVED and s['builders'][ocid].get('done_at'), (out, err, s['keep']['alone'].keys()))
 
     # the commands' names
-    bin_ = os.path.join(T, 'bin')
+    bin_ = os.path.join(T, 'linkbin')
     os.makedirs(bin_)
     for name in ('claude-builder', 'claude-send'):
         os.symlink(os.path.join(HOOKS, 'builder.py'), os.path.join(bin_, name))
-        p = subprocess.run([os.path.join(bin_, name), '--help'], capture_output=True, text=True)
-        check(f'{name} --help prints its own usage', p.returncode == 0 and p.stdout.startswith(f'usage: {name} '), p.stdout[:80])
+        r = subprocess.run([os.path.join(bin_, name), '--help'], capture_output=True, text=True)
+        check(f'{name} --help prints its own usage', r.returncode == 0 and r.stdout.startswith(f'usage: {name} '),
+              r.stdout[:80])
 
     # --- the links in ~/.local/bin ----------------------------------------------------------------------------------
     ih = load('ih', 'install-hooks.py')
@@ -450,11 +502,14 @@ try:
     check('--remove takes them out', not any(os.path.lexists(os.path.join(hb, n)) for n in ('claude-builder', 'claude-send')),
           os.listdir(hb))
 finally:
-    for c in cids:
-        if c:
-            eh.quit_screen('kit-' + c[:8])
-    left = [c for c in cids if c and eh.screen_ids('kit-' + c[:8])]
-    check('quit_screen() ends every test screen', not left, left)
+    for name in screens:
+        eh.quit_screen(name)
+    for p in list(CHILD.values()) + [server]:
+        p.kill()
+        p.wait()
+    httpd.shutdown()
+    left = [n for n in screens if eh.screen_ids(n)]
+    check('every test screen and process ended', not left, left)
 
 print('\n%d failed' % len(failed) if failed else '\nall passed')
 sys.exit(1 if failed else 0)

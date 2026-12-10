@@ -1110,15 +1110,16 @@ def take_replied(cse, how, only=None):
 
 
 def kit_copy_re(cid):
-    """The Kit's own copy of conversation `cid` in a command line: `--resume <cid>` (start_screen() for a saved
-    conversation), or `--session-id <cid>` (start_screen() `new`, the first copy of a builder, before any restart)."""
+    """The Kit's own copy of conversation `cid` in a command line: `--resume <cid>` (start_screen()), or
+    `--session-id <cid>`, the first copy of a builder from before builders ran on the server (claude-builder started
+    it as a Kit copy), which can still run until its next restart."""
     return re.compile(r'--(?:resume|session-id) ' + re.escape(cid or '-') + r'(\s|$)')
 
 
 def copies(cse, cid, rows=None):
     """The Claude Code processes that run a session now, {pid: kind}: 'server' (the server's child for it, with
-    --sdk-url .../sessions/<cse> or --session-id <cse>), 'kit' (claude --resume <cid>, or --session-id <cid> for a new
-    session that claude-builder started (start_screen() `new`), in a kit- screen), or 'other'
+    --sdk-url .../sessions/<cse> or --session-id <cse>), 'kit' (the Kit's copy in a kit- screen: kit_copy_re()), or
+    'other'
     (another process that Claude Code's own list of running sessions, ~/.claude/sessions/<pid>.json, names for it)."""
     rows = rows if rows is not None else ps_rows()
     srv = re.compile(r'(--sdk-url \S+/v1/code/sessions/|--session-id )' + re.escape(cse or '-') + r'(\s|$)')
@@ -1648,7 +1649,7 @@ def connector_hold():
         separators=(',', ':'))
 
 
-def start_screen(cid, cwd, model='', first='', effort='', new=''):
+def start_screen(cid, cwd, model='', first='', effort=''):
     """Start saved conversation `cid` with Remote Control in a screen named kit-<first 8 of cid>, so it needs no
     Terminal window: the one way the Kit starts a chat by itself (start_alone() here, migrate.py, and wait.py's
     bring_back()). In its folder `cwd` (the top of its git work tree when it is in one, repo_root(); the home folder
@@ -1661,9 +1662,6 @@ def start_screen(cid, cwd, model='', first='', effort='', new=''):
     `model`: the model it ran on, for a chat the server never ran. `first`: a file whose text is its first message.
     `effort`: the level its first turn runs at (wait.py bring_back() picks it for the prompt it types in, so the
     effort hook need send no change through the server: see typed_waits()).
-    `new`: the title of a NEW session (builder.py, claude-builder): `cid` is then a fresh UUID that the session gets
-    as its id (--session-id), not a saved conversation to resume, and Claude Code names the session and its
-    Remote Control link with the title (--name, --remote-control <title>).
     Returns the screen's name."""
     name = 'kit-' + cid[:8]
     home = os.path.expanduser('~')
@@ -1674,9 +1672,8 @@ def start_screen(cid, cwd, model='', first='', effort='', new=''):
            'SHELL': '/bin/zsh', 'TERM': 'xterm-256color', 'LANG': 'en_US.UTF-8',
            'PATH': f'{home}/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin'}
     # a login shell reads ~/.zshenv and ~/.zprofile: a key exported there is unset right before claude starts
-    start = (f'--session-id {shlex.quote(cid)} --name {shlex.quote(new)} --remote-control {shlex.quote(new)}' if new
-             else f'--resume {shlex.quote(cid)} --remote-control')
-    cmd = (f'cd {shlex.quote(folder)} && unset {" ".join(kit_env.NO_KEYS)} && exec {shlex.quote(claude)} {start} '
+    cmd = (f'cd {shlex.quote(folder)} && unset {" ".join(kit_env.NO_KEYS)} && exec {shlex.quote(claude)} '
+           f'--resume {shlex.quote(cid)} --remote-control '
            f'--permission-mode bypassPermissions --settings {shlex.quote(connector_hold())}'
            + (f' --model {shlex.quote(model)}' if re.fullmatch(r'[\w.\[\]-]+', model or '') else '')
            + (f' --effort {effort}' if effort in LEVELS else '')

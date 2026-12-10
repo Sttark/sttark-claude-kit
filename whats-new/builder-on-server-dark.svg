@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="880" height="560" viewBox="0 0 440 280">
+<rect width="440" height="280" fill="#1c1b1a"/>
+<rect x="16" y="16" width="408" height="248" rx="6" fill="#2a2826" stroke="#3a3734"/>
+<text x="32" y="44" text-anchor="start" font-family='Helvetica Neue, Arial, sans-serif' font-size="14" font-weight="600" fill="#ece9e5">Sessions on this Mac’s server</text>
+<rect x="32" y="56" width="136" height="40" rx="6" fill="#20354d"/>
+<text x="42" y="73" text-anchor="start" font-family='Helvetica Neue, Arial, sans-serif' font-size="12" font-weight="600" fill="#8fbdf0">Press 2 job board</text>
+<text x="42" y="88" text-anchor="start" font-family='Helvetica Neue, Arial, sans-serif' font-size="12" fill="#ece9e5">You talk here</text>
+<text x="202" y="70" text-anchor="middle" font-family='Helvetica Neue, Arial, sans-serif' font-size="11" fill="#a8a29b">claude-send</text>
+<line x1="172" y1="76" x2="228" y2="76" stroke="#a8a29b" stroke-width="1.5"/>
+<path d="M228,71 L236,76 L228,81 z" fill="#a8a29b"/>
+<rect x="240" y="56" width="168" height="40" rx="6" fill="#20354d"/>
+<text x="250" y="73" text-anchor="start" font-family='Helvetica Neue, Arial, sans-serif' font-size="12" font-weight="600" fill="#8fbdf0">Press 2 job board · Builder</text>
+<text x="250" y="88" text-anchor="start" font-family='Helvetica Neue, Arial, sans-serif' font-size="12" fill="#ece9e5">In a turn</text>
+<rect x="240" y="104" width="168" height="40" rx="6" fill="#33302d"/>
+<text x="250" y="121" text-anchor="start" font-family='Helvetica Neue, Arial, sans-serif' font-size="12" fill="#a8a29b">2 agents and a Monitor run</text>
+<text x="250" y="136" text-anchor="start" font-family='Helvetica Neue, Arial, sans-serif' font-size="12" fill="#a8a29b">The message joins the turn</text>
+<text x="32" y="184" text-anchor="start" font-family='Helvetica Neue, Arial, sans-serif' font-size="12" fill="#a8a29b">The builder runs on the server, as your other sessions do.</text>
+<text x="32" y="204" text-anchor="start" font-family='Helvetica Neue, Arial, sans-serif' font-size="12" fill="#a8a29b">A message goes in at once, also while its agents work.</text>
+<text x="32" y="224" text-anchor="start" font-family='Helvetica Neue, Arial, sans-serif' font-size="12" fill="#a8a29b">When Claude Code holds a message, you get the reason.</text>
+</svg>
