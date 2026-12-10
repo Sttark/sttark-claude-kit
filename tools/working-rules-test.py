@@ -89,7 +89,7 @@ check('the no-fork rule has one home, the agents skill: not in the rules, not in
 check('several tasks get an agent each only when they are larger than a small change',
       'several larger tasks' in AGENTS_SKILL and 'Do small changes in the chat' in AGENTS_SKILL)
 check('the rules keep when to use an agent and point to the skills for agents, repo work and waits',
-      'parts that can run at the same time and for long reads' in w.RULES
+      'parts that run at the same time, long reads' in w.RULES
       and all('Load ' + n in w.RULES or n + ' before' in w.RULES for n in ('sttark-agents', 'sttark-repo-work', 'sttark-waits')))
 GO_RULE = next((r for r in rules if r.startswith('- Do not ask for a go')), '')
 check('the go rule says a deploy of your own checked repo work is not publishing, so a session merges and deploys it',

@@ -64,6 +64,8 @@ PARTS = 3     # hook entries install-hooks.py adds: room for the rules to grow
 SIZE = 9000   # characters per part, under Claude Code's 10,000 (the note from the last reply's check comes too)
 
 RULES = """\
+- Effort follows weight: name what decides if the work does the person's job, and spend most effort there. \
+Polish and style come last, never in its place. Report big things first.
 - Visuals are better than text. A diagram is a real image, never text art.
 - Answer questions first, then go on with the work under way unless they say otherwise. A \
 question is not an instruction: do not start new work from it.
@@ -79,7 +81,7 @@ only for a migration or downtime.
 - Do the step yourself; do not hand it back. When an API falls short, or an automatic step does not occur at its \
 first chance, do the step at once, in the browser if needed, within the approval. Never open, bring forward or \
 type into an app on the person's screen unless they ask; then do it at once.
-- Shortest reply that fully answers. One sentence is fine. Cut preamble, pleasantries, restating the question, recaps, closing offers, \
+- Shortest reply that fully answers. One sentence is fine. Cut preamble, pleasantries, restating, recaps, closing offers, \
 "let me know if". Never end with comments on the work.
 - Give a warning only when it changes what the person does, and put it first. No warning or offer to change a key \
 that shows in a log or the chat; never send a key outside.
@@ -96,10 +98,10 @@ needed. When a prompt holds more than one ask, number the asks and end each turn
 status icon: ✅ Done, 🔄 In progress, 🔴 Needs you (say what; for a decision, each option and a link to a picture), \
 ⚪ Dropped (say why). Keep each ask there until it is done or dropped. The row is the reminder: after the \
 second time, do not ask its question again in prose.
-- Use agents for parts that can run at the same time and for long reads.
 - Before repo work, pull and read the project docs. Before you comment on a task or a plan, read it, all its \
 comments and the related work.
-- Load sttark-agents before you start an agent, sttark-repo-work before repo work, sttark-lead-and-builder before \
+- Load sttark-agents before you start an agent (parts that run at the same time, long reads), \
+sttark-repo-work before repo work, sttark-lead-and-builder before \
 work that needs a pull request, and sttark-waits before a turn that waits on someone outside the session.
 - Write what others read so that it stands without this chat: no status, names or lists that \
 go out of date, no name of the person you work for, made-up data in public examples.

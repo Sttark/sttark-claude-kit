@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="880" height="480" viewBox="0 0 440 240">
+<rect width="440" height="240" fill="#1c1b1a"/>
+<rect x="16" y="16" width="408" height="208" rx="6" fill="#2a2826" stroke="#3a3734"/>
+<text x="32" y="44" text-anchor="start" font-family='Helvetica Neue, Arial, sans-serif' font-size="14" font-weight="600" fill="#ece9e5">A new page for the press 2 job board</text>
+<rect x="32" y="60" width="116" height="62" rx="6" fill="#20354d"/>
+<text x="42" y="79" text-anchor="start" font-family='Helvetica Neue, Arial, sans-serif' font-size="12" font-weight="600" fill="#8fbdf0">1. Design note</text>
+<text x="42" y="96" text-anchor="start" font-family='Helvetica Neue, Arial, sans-serif' font-size="12" fill="#ece9e5">The lead decides</text>
+<text x="42" y="112" text-anchor="start" font-family='Helvetica Neue, Arial, sans-serif' font-size="12" fill="#a8a29b">Jobs and pages</text>
+<rect x="162" y="60" width="116" height="62" rx="6" fill="#33302d"/>
+<text x="172" y="79" text-anchor="start" font-family='Helvetica Neue, Arial, sans-serif' font-size="12" font-weight="600" fill="#ece9e5">2. Build</text>
+<text x="172" y="96" text-anchor="start" font-family='Helvetica Neue, Arial, sans-serif' font-size="12" fill="#ece9e5">The builder</text>
+<text x="172" y="112" text-anchor="start" font-family='Helvetica Neue, Arial, sans-serif' font-size="12" fill="#a8a29b">Pull requests</text>
+<rect x="292" y="60" width="116" height="62" rx="6" fill="#20354d"/>
+<text x="302" y="79" text-anchor="start" font-family='Helvetica Neue, Arial, sans-serif' font-size="12" font-weight="600" fill="#8fbdf0">3. UX review</text>
+<text x="302" y="96" text-anchor="start" font-family='Helvetica Neue, Arial, sans-serif' font-size="12" fill="#ece9e5">A new agent</text>
+<text x="302" y="112" text-anchor="start" font-family='Helvetica Neue, Arial, sans-serif' font-size="12" fill="#a8a29b">Each job, phone</text>
+<line x1="148" y1="91" x2="156" y2="91" stroke="#a8a29b" stroke-width="1.5"/>
+<path d="M156,87 L162,91 L156,95 z" fill="#a8a29b"/>
+<line x1="278" y1="91" x2="286" y2="91" stroke="#a8a29b" stroke-width="1.5"/>
+<path d="M286,87 L292,91 L286,95 z" fill="#a8a29b"/>
+<text x="32" y="164" text-anchor="start" font-family='Helvetica Neue, Arial, sans-serif' font-size="12" fill="#a8a29b">Before the first pull request, the lead writes the design note.</text>
+<text x="32" y="184" text-anchor="start" font-family='Helvetica Neue, Arial, sans-serif' font-size="12" fill="#a8a29b">It says who uses the page, their jobs, and what each page shows first.</text>
+<text x="32" y="204" text-anchor="start" font-family='Helvetica Neue, Arial, sans-serif' font-size="12" fill="#a8a29b">When it is live, a new agent does each job and reports the gaps.</text>
+</svg>
