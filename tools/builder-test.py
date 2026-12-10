@@ -927,6 +927,165 @@ try:
           and NOW_TITLES[r4] == 'Press 2 label stock · Builder' and s['builders'][r4]['title'] == NOW_TITLES[r4]
           and len(patched(r4)) == 2, (code, err, patched(r4)))
 
+    # --- a builder title in the Kit's form, set by hand, is the Kit's ----------------------------------------------
+    eh.fetch_title(r2)  # the Kit read "Roll count · Plate sizes" from the server
+    with eh.state() as st:  # a record from before builders followed their lead: its old title, start and lead title
+        st['builders'][r2].update(title='Press 2 label stock · Plate sizes', start='Press 2 label stock · ',
+                                  lead_title='Press 2 label stock')
+    NOW_TITLES[r2] = 'Roll count · Plate checks'  # its lead renamed it by hand: "<the lead's title then> · <work>"
+    with eh.state() as st:
+        got = eh.took_title(st, r2, NOW_TITLES[r2])
+    check('a builder\'s new title in the Kit\'s form, "<its lead\'s title> · <work>", is no rename by the person',
+          got == '' and state()['sessions'][r2]['server_title'] == 'Roll count · Plate checks', got)
+    NOW_TITLES[r5] = 'Press 2 die lines · Width check'  # the lead renamed this one to its own next title, by hand
+    eh.fetch_title(r5)
+    n5 = len(patched(r5))
+    NOW_TITLES[LEAD] = 'Press 2 die lines'  # then the lead's own new title
+    eh.fetch_title(LEAD)
+    s = state()
+    check('at the lead\'s next rename, a builder renamed by hand in the Kit\'s form with the lead\'s title before '
+          'follows its lead, with the work of that title', NOW_TITLES[r2] == 'Press 2 die lines · Plate checks'
+          and s['builders'][r2]['title'] == NOW_TITLES[r2] and s['builders'][r2]['start'] == 'Press 2 die lines · '
+          and s['builders'][r2]['work'] == 'Plate checks' and s['builders'][r2]['lead_title'] == 'Press 2 die lines'
+          and 'Press 2 label stock · Plate sizes' in s['builders'][r2]['was'], s['builders'][r2])
+    check('... and one in the form with the lead\'s new title keeps it, now in its record', NOW_TITLES[r5] ==
+          'Press 2 die lines · Width check' and len(patched(r5)) == n5 and s['builders'][r5]['title'] == NOW_TITLES[r5]
+          and s['builders'][r5]['work'] == 'Width check' and s['builders'][r5]['start'] == 'Press 2 die lines · ',
+          s['builders'][r5])
+    check('... logged: the Kit takes each as its own', f'builder follow {r2} takes "Roll count · Plate checks" as its '
+          f'title from the Kit, not "Press 2 label stock · Plate sizes"' in log_text()
+          and f'builder follow {r5} takes "Press 2 die lines · Width check"' in log_text(), follows()[-6:])
+    check('... the builder the person renamed keeps its name', NOW_TITLES[r3] == 'Label sizes, by hand', NOW_TITLES[r3])
+
+    with eh.state() as st:  # from before: the lead renamed it by hand to "<its title now> · <work>", its record is old
+        st['builders'][r1].update(title='Roll count · Builder', start='Roll count · ', lead_title='Roll count')
+    NOW_TITLES[r1] = 'Press 2 die lines · Roll count check'
+    got = b.realign()
+    s = state()
+    check('once at the update: an open builder whose title on the server has the Kit\'s form gets its record in line '
+          '(title, start, work, lead_title)', got == [(r1, 'Roll count · Builder', NOW_TITLES[r1])]
+          and s['builders'][r1]['title'] == NOW_TITLES[r1] and s['builders'][r1]['start'] == 'Press 2 die lines · '
+          and s['builders'][r1]['work'] == 'Roll count check' and s['builders'][r1]['lead_title'] == 'Press 2 die lines'
+          and s['sessions'][r1]['title'] == NOW_TITLES[r1] and s.get('builders_realigned'), (got, s['builders'][r1]))
+    check('... one the person renamed is left as it is, and it runs once', s['builders'][r3]['title'] != NOW_TITLES[r3]
+          and b.realign() == [], s['builders'][r3])
+    NOW_TITLES[LEAD] = 'Press 2 roll stock'
+    eh.fetch_title(LEAD)
+    check('... so it follows its lead from then on', NOW_TITLES[r1] == 'Press 2 roll stock · Roll count check',
+          NOW_TITLES[r1])
+
+    # --- a builder whose work is done: "looks done" in its lead's status, and the Kit's own archive after 4 h -------
+    t9 = time.time()
+    eh.copy_work = lambda tp, cse='', which=None, rows=None, tasks=None: (
+        WORK.get(cse, {'agents': [], 'commands': [], 'monitors': []}), {})
+    WORK.clear()
+
+    def idle_for(cse, secs, status_='idle', pr=False):
+        """The builder's own record, conversation and events: its last turn ended `secs` ago."""
+        sid = str(uuid.uuid4())
+        cc_record(b.child(cse)[0], status_, t9 - secs, sid)
+        transcript(sid, [{'type': 'assistant', 'message': {'role': 'assistant', 'content': [{'type': 'text', 'text':
+                          'Opened https://github.com/example/press-board/pull/12' if pr else 'The page is live.'}]}}])
+        EVENTS[cse] = [ev(t9 - secs, {'type': 'result', 'subtype': 'success'}),
+                       said(t9 - secs - 10, 'The roll count check is live. Nothing is left.'),
+                       user(t9 - secs - 600, from_line('Press 2 roll counts', LEAD) + '\n\nAdd the roll count check.')]
+
+    def lines_of(cse):
+        return b.status(cse, state()['builders'][cse], False, 5, False, '', time.time())['lines']
+
+    looks = f'- Looks done: run claude-builder --done {r1}, unless you have more work for it now.'
+    idle_for(r1, 2700)
+    got = b.status(r1, state()['builders'][r1], True, 5, False, '', time.time())['lines']
+    print('\n    --- claude-builder --status, a builder idle 45 min with nothing left ---\n    ' + '\n    '.join(got) + '\n')
+    check('a builder idle 45 min with no open pull request, agent, wait or waiting message: its status says it looks '
+          'done, and when the Kit archives it', got[-1] == looks + ' If it stays so and you send it nothing, the Kit '
+          f'archives it at {eh.hm(t9 - 2700 + b.AUTO_DONE)}.', got)
+    text = b.prompt_hook(lead_data)
+    check('... in its lead\'s prompt too', looks in text, text)
+    idle_for(r1, 2700, pr=True)
+    check('not with an open pull request', not any('Looks done' in x for x in lines_of(r1)), lines_of(r1))
+    idle_for(r1, 2700)
+    wmid = str(uuid.uuid4())
+    with eh.state() as st:
+        st['held'][wmid] = {'to': LEAD, 'to_title': 'Press 2 roll counts', 'from': r1, 'from_title': NOW_TITLES[r1],
+                            'cause': 'no-mode-asserted', 'at': t9 - 120}
+    EVENTS[LEAD].insert(0, ev(t9 - 115, {'type': 'system', 'subtype': 'peer_message_hold', 'state': 'held',
+                                         'cause': 'no-mode-asserted', 'message_uuid': wmid}))
+    got = lines_of(r1)
+    check('not with a message that waits', any('A message waits' in x for x in got)
+          and not any('Looks done' in x for x in got), got)
+    with eh.state() as st:
+        st['held'].pop(wmid)
+    idle_for(r1, 2700, 'busy')
+    check('not in a turn', not any('Looks done' in x for x in lines_of(r1)), lines_of(r1))
+    idle_for(r1, 1200)
+    check('not idle under 30 min', not any('Looks done' in x for x in lines_of(r1)), lines_of(r1))
+
+    idle_for(r1, 5 * 3600)
+    lmsg = str(uuid.uuid4())
+    with eh.state() as st:
+        st['builders'][r1]['at'] = t9 - 6 * 3600
+        st['held'][lmsg] = {'to': r1, 'to_title': NOW_TITLES[r1], 'from': LEAD, 'from_title': 'Press 2 roll counts',
+                            'cause': 'no-mode-asserted', 'at': t9 - 3 * 3600}
+    n = len(posts('/archive'))
+    check('the Kit does not archive a builder idle 5 h when its lead sent it a message 3 h ago', b.idle_done() == []
+          and len(posts('/archive')) == n and r1 not in ARCHIVED and not state()['builders'][r1].get('done_at'))
+    k = len(REQS)
+    check('... and reads it in full again only after 10 min', b.idle_done() == []
+          and not any(r1 in r['path'] for r in REQS[k:]), REQS[k:])
+    with eh.state() as st:
+        st['held'].pop(lmsg)
+        st['builders'][r1]['idle_check'] = 0
+    eh.builder_module = lambda: b  # the minute check (track()) runs builder.py minute()
+    eh.check_builders()
+    s = state()
+    title1 = NOW_TITLES[r1]
+    why = 'idle 5 h with nothing left, and its lead sent it nothing in 4 h'
+    check('a builder idle 4 h or more with nothing left, and nothing from its lead in those 4 h: the minute check '
+          'archives it, as --done does', r1 in ARCHIVED and posts('/archive')[n:] and s['builders'][r1].get('done_at')
+          and s['builders'][r1].get('kit_done', {}).get('why') == why and not b.child(r1), s['builders'][r1])
+    check('... logged: builder done, the Kit did it, and why', f'builder done   {r1} "{title1}" the Kit ended it: {why}; '
+          'archived through the API' in log_text(), log_text()[-500:])
+    text = b.prompt_hook(lead_data)
+    note = f'The Kit archived builder "{title1}" ({r1}) at {eh.hm(s["builders"][r1]["done_at"])}: {why}. Tell the ' \
+           'person in one line.'
+    print('    --- the lead\'s next prompt after the Kit archived its builder ---\n    '
+          + text.replace('\n', '\n    ') + '\n')
+    check('the lead\'s next prompt says so, once', note in text and note not in b.prompt_hook(lead_data), text)
+    code, out, err = out_of(b.builder_main, ['--status', r1])
+    check('--status says the Kit archived it', f'- Done: the Kit archived it at {eh.hm(s["builders"][r1]["done_at"])}'
+          in out and why in out, out)
+
+    wt = load('wait', 'wait.py')  # the person brings it back from the Archived page
+    wt.bring_back = lambda w, why_: True
+    wt.BACK_WAIT = 0
+    atp = os.path.join(CDIR, 'projects', '-test-src-press-board', 'archived-builder.jsonl')
+    open(atp, 'w').close()
+    with open(eh.ARCHIVED, 'w') as f:
+        json.dump({'items': [{'cse': r1, 'title': title1, 'transcript': atp, 'folder': REPO}]}, f)
+    with open(os.path.join(T, 'archived-test.json'), 'w') as f:
+        json.dump({'sessions': [{'id': r1, 'status': 'archived'}]}, f)
+    os.environ['STTARK_ARCHIVED_TEST'] = os.path.join(T, 'archived-test.json')
+    try:
+        out_of(wt.unarchive, r1, 'window')
+    finally:
+        os.environ.pop('STTARK_ARCHIVED_TEST')
+    ARCHIVED.discard(r1)
+    child_for(r1)
+    idle_for(r1, 5 * 3600)
+    s = state()
+    check('Unarchive on the Archived page: it is its lead\'s builder again, and the Kit records that the person '
+          'brought it back', not s['builders'][r1].get('done_at') and s['builders'][r1].get('unarchived_at')
+          and f'builder back   {r1} "{title1}" the person brought it back from the archive (window)' in log_text(),
+          s['builders'][r1])
+    with eh.state() as st:
+        st['builders'][r1]['idle_check'] = 0
+    n = len(posts('/archive'))
+    check('... the Kit never archives it again, and its status does not say it looks done', b.idle_done() == []
+          and len(posts('/archive')) == n and r1 not in ARCHIVED and not any('Looks done' in x for x in lines_of(r1)),
+          lines_of(r1))
+    eh.copy_work = real_work
+
     # the commands' names
     bin_ = os.path.join(T, 'linkbin')
     os.makedirs(bin_)

@@ -9,7 +9,8 @@ the lead's title cut to LEAD_CHARS so the work shows on a phone, else "<project>
 SAME_WORK when that is the lead's title (work_in()). With no --work, the work is NEW_WORK until the name hook names it
 from the first prompt (name-hook.py). No title is one that another open builder of the same lead has (unique()). A
 builder in the same repo is no reason to refuse. When the lead's title changes, by the name hook or by the person in
-the Claude app, its open builders take the new start before their work (follow()).
+the Claude app, its open builders take the new start before their work (follow()). A builder's title in that form
+set by hand, by its lead or the person, counts as the Kit's (adopt(); realign() once for the records from before).
 Then it posts the first prompt (say()): a line that says to work in the repo folder (the server starts each session
 in its own folder, so the builder cds there first and reads the repo's CLAUDE.md and AGENTS.md, which do not load by
 themselves), then that it is the builder and who its lead is, then the spec. It waits START_WAIT seconds for the server's Claude Code
@@ -19,18 +20,23 @@ runs, the API refuses, the prompt is held or no Claude Code starts, it says why 
 it made, so the lead does the work itself. The Kit's effort changes, agent effort, the check-in timer, same-work and
 keep() treat the builder as any server session.
 
-claude-builder --done ends a builder whose work is done: the one archive the Kit makes (README, "Only you archive a
-session"). Only a builder the Kit started, and only when it is idle (busy(); --force skips that): it gets `done_at`
-in `builders`, loses its open waits and what the Kit still had to type into it, and is archived through the API
-(archive()). A builder from before builders ran on the server (a Kit copy in keep.alone) also leaves keep.alone
+claude-builder --done ends a builder whose work is done: one of the two archives the Kit makes (DESIGN-DECISIONS.md:
+only the person archives a session, but for these). Only a builder the Kit started, and only when it is idle
+(busy(); --force skips that): it gets `done_at` in `builders`, loses its open waits and what the Kit still had to
+type into it, and is archived through the API (archive()). A builder from before builders ran on the server (a Kit
+copy in keep.alone) also leaves keep.alone
 under keep.lock, so keep() never starts it again, and its copy is ended first. claude-send refuses a builder that
-is done.
+is done. When a lead forgets, the Kit's minute check (effort-hook.py check_builders(), minute()) does the same for a
+builder idle AUTO_DONE with nothing left and nothing from its lead (idle_done()), and its lead hears it once. A builder
+the person brings back from the Archived page is its lead's builder again, and the Kit never archives it by itself
+(unarchived()).
 
 claude-builder --status [<builder>] gives a builder's real state (status()), of each builder of this lead when left
 out, so a lead never gives status from memory or the Kit's log: in a turn or idle and since when, and the agents,
 background commands and Monitors at work (reading(): Claude Code's own records on this Mac, copy_work()); the last 3
 things it said and its last report to its lead (its events, and the lead's own record); the messages to or from it
-that wait, and why (message_waits()); and its open pull requests (gh). The same lines, shorter, go in front of each
+that wait, and why (message_waits()); its open pull requests (gh); and that it looks done, after LOOKS_DONE idle
+with none of those left. The same lines, shorter, go in front of each
 prompt of a lead (`builder.py --prompt-hook`, a UserPromptSubmit hook that install-hooks.py adds): only in a session
 that leads a builder that is not done, read again after STATUS_FRESH seconds (builder-status.json in the Kit's
 folder) and at once when the prompt is that builder's message, each request at most HOOK_TIME seconds. A message that
@@ -66,7 +72,7 @@ KIT = os.path.dirname(e.STATE)
 START_WAIT = int(os.environ.get('STTARK_BUILDER_WAIT') or 150)  # seconds to wait for the builder's Claude Code
 SEND_WAIT = 15  # seconds claude-send reads the target's events for a hold
 POLL = 2  # seconds between reads while it waits
-LEAD_CHARS = 40  # the lead's title in a builder's title is cut to this, so the work name shows on a phone
+LEAD_CHARS = e.LEAD_CHARS  # the lead's title in a builder's title is cut to this, so the work name shows on a phone
 WORK_CHARS = 40  # the work name in a builder's title is cut to this
 NEW_WORK = 'new build'  # the work in the title of a builder started with no --work, until the name hook names it
 SAME_WORK = 'Builder'  # the work in a builder's title when its work name is its lead's title (work_in())
@@ -82,6 +88,9 @@ STATUS_TIME = 10  # seconds for each request claude-builder --status makes
 WAIT_LONG = 300  # a message to or from a builder that waits longer than this goes first in its status
 UNREAD_AFTER = 60  # seconds after which a message to a builder with nothing from it after it counts as waiting
 DROPPED_SHOW = 7200  # seconds a message that Claude Code held and did not deliver stays in the status
+LOOKS_DONE = 1800  # seconds idle with nothing left after which a builder's status says it looks done
+AUTO_DONE = 4 * 3600  # seconds idle with nothing left, and nothing from its lead, after which the Kit archives it
+AUTO_EVERY = 600  # seconds between the minute check's full reads of one builder that may be done (idle_done())
 DELIVERED = re.compile(r'releas|deliver|accept|allow|resum|sent', re.I)  # a hold's end state that let the message in
 GH = os.environ.get('STTARK_GH') or 'gh'  # tests: a stand-in for gh
 
@@ -224,9 +233,10 @@ def send(who, text, me=None, wait=None):
             me = {}
     if me.get('cse') and me['cse'] == t['cse']:
         raise Bad('that is this session')
-    if record_of(t)[1].get('done_at'):
-        raise Bad('%s is a builder whose work is done: its lead archived it. Start a new builder with claude-builder'
-                  % name_of(t))
+    rec = record_of(t)[1]
+    if rec.get('done_at'):
+        raise Bad('%s is a builder whose work is done: %s archived it. Start a new builder with claude-builder'
+                  % (name_of(t), 'the Kit' if rec.get('kit_done') else 'its lead'))
     sender = me.get('title') or me.get('cse') or 'a command'
     try:
         code, mid, d = api().say(t['cse'], sender_line(me) + '\n\n' + text.strip() + '\n')
@@ -299,8 +309,9 @@ def project_of(folder):
 
 
 def title_start(lead, folder):
-    """The start of a builder's title: "<lead title> · " (the lead's title cut to LEAD_CHARS), else "<project> · "."""
-    return '%s · ' % (one_line(lead['title'], LEAD_CHARS) if (lead or {}).get('title') else project_of(folder))
+    """The start of a builder's title: "<lead title> · " (the lead's title cut to LEAD_CHARS, effort-hook.py
+    lead_start()), else "<project> · "."""
+    return e.lead_start((lead or {}).get('title')) or '%s · ' % project_of(folder)
 
 
 def work_in(work, lead_title):
@@ -343,13 +354,16 @@ def follow(lead, title, why):
     """The lead `lead` (a cse id) has the new title `title` (`why`, for the log: the name hook, or the person in the
     Claude app). Each of its open builders takes "<new lead title> · <its work>" (work_in()), unique among the lead's
     open builders, oldest first: in its record (title, lead_title, start, work; the old title goes in `was`), its
-    session and auto_names, and in the Claude app (the sessions API). Left alone, but for lead_title: a builder with a
+    session and auto_names, and in the Claude app (the sessions API). A title on the server in the Kit's form, "<the
+    lead's title, now or before> · <work>" (effort-hook.py builder_form()), counts as the Kit's, also when the lead or
+    the person set it by hand: the record takes it first (adopt()). Left alone, but for lead_title: a builder with a
     whole title from --title (no start), and one the person renamed (its title on the server is none that the Kit gave
-    it, effort-hook.py kit_titles()). Each is a line in the log. Returns [(cse, old title, new title)]."""
+    it, effort-hook.py kit_titles(), and not in the Kit's form). Each is a line in the log. Returns [(cse, old title,
+    new title)]."""
     title = one_line(title, 200)
     if not lead or not title:
         return []
-    start, now, out, kept = title_start({'title': title}, ''), time.time(), [], []
+    start, now, out, kept, took = title_start({'title': title}, ''), time.time(), [], [], []
     with e.state() as s:
         sessions = s.setdefault('sessions', {})
         auto = s.setdefault('auto_names', {})
@@ -361,9 +375,12 @@ def follow(lead, title, why):
             return []  # its builders have this title already
         go, taken_ = [], set()
         for b in mine:
-            b['lead_title'] = title
             x = sessions.get(b['cse']) or {}
             server = x.get('server_title') or ''
+            form = e.builder_form(s, b['cse'], server, (title,)) if server not in e.kit_titles(s, b['cse']) else None
+            if form:
+                took.append((b['cse'], adopt(s, b, form), server))
+            b['lead_title'] = title
             if b.get('start') and not (server and server not in e.kit_titles(s, b['cse'])):
                 go.append(b)
             else:
@@ -385,6 +402,9 @@ def follow(lead, title, why):
             if auto.get(b['cse']) == old:
                 auto[b['cse']] = new
             out.append((b['cse'], old, new))
+    for cse, old, server in took:
+        log(f'follow {cse} takes "{server}" as its title from the Kit, not "{old}": it has the Kit\'s form, set by '
+            f'hand')
     for cse, t, has_start in kept:
         log(f'follow {cse} keeps "{t}": ' + ('the person named it' if has_start else 'its whole title is from --title')
             + f'; its lead {lead} is now "{title}" ({why})')
@@ -395,6 +415,53 @@ def follow(lead, title, why):
         except Exception as x:
             log(f'follow {cse} "{old}" -> "{new}": its lead {lead} is now "{title}" ({why}); the Claude app could not '
                 f'be told: {one_line(repr(x), 160)}')
+    return out
+
+
+def adopt(s, b, form):
+    """Under the state lock: builder `b` has a title on the server in the Kit's form (`form`, effort-hook.py
+    builder_form(): (lead title, start, work)) that is not the one in its record, as its lead or the person set it by
+    hand. Its record takes it as the Kit's: title, start, work and lead_title, and its old title goes in `was`, since
+    Claude Code on this Mac may still have it. Returns the old title."""
+    lead_title, start, work = form
+    old = b.get('title') or ''
+    if old and old != start + work:
+        b['was'] = ([t for t in b.get('was') or [] if t != old] + [old])[-WAS_KEEP:]
+    b.update(title=start + work, start=start, work=work, lead_title=lead_title)
+    return old
+
+
+def realign():
+    """Once (`builders_realigned` in the state file): each open builder whose title on the server has the Kit's form
+    (effort-hook.py builder_form()) but is not the title in its record, as a lead renamed its builders by hand before
+    builders followed their lead, takes that title in its record (adopt()), so it follows its lead from now on. Its
+    title on the server comes from the sessions API, else from the Kit's last read. When a read fails, it goes again
+    at the next minute check. Returns [(cse, old title, new title)]."""
+    s = e.peek()
+    if s.get('builders_realigned'):
+        return []
+    read, failed, out = {}, False, []
+    for b in (s.get('builders') or {}).values():
+        if b.get('cse') and not b.get('done_at'):
+            try:
+                read[b['cse']] = (api().session(b['cse']).get('title') or '').strip()
+            except Exception:
+                failed = True
+    with e.state() as s:
+        for b in (s.get('builders') or {}).values():
+            if not b.get('cse') or b.get('done_at'):
+                continue
+            x = s['sessions'].setdefault(b['cse'], {})
+            server = read.get(b['cse']) or x.get('server_title') or ''
+            form = e.builder_form(s, b['cse'], server) if server not in e.kit_titles(s, b['cse']) else None
+            if form:
+                out.append((b['cse'], adopt(s, b, form), server))
+                x.update(title=server, server_title=server)
+        if not failed:
+            s['builders_realigned'] = time.time()
+    for cse, old, new in out:
+        log(f'follow {cse} takes "{new}" as its title from the Kit, not "{old}": it has the Kit\'s form, set by hand '
+            f'before builders followed their lead')
     return out
 
 
@@ -587,9 +654,10 @@ def archive(cse):
     return False, 'HTTP %d: %s' % (code, one_line(str(d.get('error') or d), 160))
 
 
-def done(who, force=False):
+def done(who, force=False, kit=''):
     """--done: archive a builder whose work is done. Returns (title, cse, archived: True, False, or None when Claude
-    could not be reached, why). Raises Bad."""
+    could not be reached, why). Raises Bad. `kit`: why the Kit does it itself (idle_done()), not the lead: then the
+    record gets `kit_done` too, for the lead's next status, and an archive that fails leaves it open, to go again."""
     t = session(who)
     key, b = record_of(t)
     if not key:
@@ -603,7 +671,7 @@ def done(who, force=False):
     if (me.get('cse') and me['cse'] == cse) or (me.get('sid') and me['sid'] == key):
         raise Bad('that is this session: its lead archives a builder')
     if b.get('done_at'):
-        raise Bad('"%s" is done already: its lead archived it' % title)
+        raise Bad('"%s" is done already: %s archived it' % (title, 'the Kit' if b.get('kit_done') else 'its lead'))
     tp = t.get('transcript') or b.get('transcript') or ''
     rows = e.ps_rows()
     why = busy(key, b, tp, rows)
@@ -615,6 +683,8 @@ def done(who, force=False):
         with e.state() as s:
             ((s.get('keep') or {}).get('alone') or {}).pop(cse, None)  # an old builder: keep() never starts it again
             s.setdefault('builders', {}).setdefault(key, b)['done_at'] = now
+            if kit:
+                s['builders'][key]['kit_done'] = {'at': now, 'why': kit}
             waits = [k for k, x in (s.get('waits') or {}).items() if cse and x.get('cse') == cse]
             for k in waits:  # an open wait would bring it back
                 s['waits'].pop(k)
@@ -629,10 +699,15 @@ def done(who, force=False):
         ended = e.end_copy(sorted(p for p, kind in e.copies(cse, key, rows).items() if kind in ('kit', 'other')), rows)
         e.quit_screen('kit-' + key[:8])
     archived, err = archive(cse) if cse else (False, 'it has no Remote Control link')
-    log(f'done   {cse or key[:8]} "{title}" its lead ended it'
+    if kit and not archived:  # the Kit's own archive: open again, so the next minute check tries again
+        with e.state() as s:
+            for k in ('done_at', 'kit_done'):
+                s['builders'][key].pop(k, None)
+    log(f'done   {cse or key[:8]} "{title}" ' + (f'the Kit ended it: {kit}' if kit else 'its lead ended it')
         + (f' with --force ({"; ".join(why)})' if why else '')
         + (f'; ended its Kit copy ({len(ended)} process{"es" if len(ended) != 1 else ""})' if ended else '')
         + ('; archived through the API' if archived else f'; not archived: {err}')
+        + ('; it tries again at a later check' if kit and not archived else '')
         + (f'; dropped {len(waits)} open wait(s)' if waits else ''))
     return title, cse, archived, err
 
@@ -889,6 +964,44 @@ def turn_words(r, f, now):
     return ('In a turn' if busy_ else 'Idle') + (' since %s' % when(since, now) if since else '') + '.'
 
 
+def idle_since(r, f):
+    """When the builder's last turn ended, while it is idle now (no turn, no question to the person, no message after
+    its last turn), else 0: from its events (`f`, facts()), else Claude Code's own record of its copy (reading())."""
+    if r['waiting'] or f['began'] or (r['pids'] and r['status'] not in ('', 'idle')):
+        return 0
+    return f['ended'] or (r['since'] if r['pids'] else 0)
+
+
+def left_in(r, waits, prs):
+    """What keeps an idle builder from done, in words, [] when nothing does: an agent, background command or Monitor
+    at work, an open claude-wait, a message that waits (message_waits()), an open pull request, or one of those that
+    could not be read."""
+    out = []
+    if r['work'] is None:
+        out.append('what runs in it could not be read')
+    elif e.work_ids(r['work']):
+        out.append(e.work_words(r['work']))
+    if r['waits']:
+        out.append('an open claude-wait')
+    if waits:
+        out.append('a message that waits')
+    if prs is None:
+        out.append('its pull requests could not be read')
+    elif prs:
+        out.append('an open pull request')
+    return out
+
+
+def lead_sent(cse, lead, f, s):
+    """When the lead `lead` last sent builder `cse` a message, as far as its events (`f`, facts()) and the state file's
+    `held` show; 0 for none. A message Claude Code held, with no sender known, counts too."""
+    needle = '(%s), not from the person' % lead
+    times = [t for t, text in f['messages'].values() if lead and needle in text.split('\n', 1)[0]]
+    times += [h[0] for mid, h in f['holds'].items() if mid not in f['messages']]
+    times += [x.get('at', 0) for x in (s.get('held') or {}).values() if x.get('to') == cse and x.get('from') == lead]
+    return max(times, default=0)
+
+
 def work_line(work, now, cut):
     """Its agents, background commands and Monitors at work, with their names and ages (copy_work())."""
     if work is None:
@@ -906,11 +1019,14 @@ def work_line(work, now, cut):
 
 def status(key, b, full=True, timeout=STATUS_TIME, prs=False, lead_tp='', now=None):
     """The builder's real state: {'lines': its status, the first line names it; 'prs': its open pull requests, or None
-    when gh failed; 'waits': [(since, words)] of its messages that wait}. The lines: the messages that waited longer
-    than WAIT_LONG first, with the reason; in a turn or idle, and since when, and the agents, background commands
-    and Monitors at work; the last 3 things it said, with times; its last report to its lead; the other messages that
-    wait; its open pull requests. From its events (one request), Claude Code's records on this Mac (reading()), the
-    state file, its lead's record (`lead_tp`, else the Kit's), and gh at the same time (`prs`, a list already read,
+    when gh failed; 'waits': [(since, words)] of its messages that wait; 'idle': since when it is idle (idle_since(),
+    0 when it is not or its events could not be read); 'left': what keeps it from done (left_in()); 'lead_sent': when
+    its lead last sent it a message (lead_sent())}. The lines: the messages that waited longer than WAIT_LONG first,
+    with the reason; in a turn or idle, and since when, and the agents, background commands and Monitors at work; the
+    last 3 things it said, with times; its last report to its lead; the other messages that wait; its open pull
+    requests; and, when it is idle LOOKS_DONE or more with nothing left, that it looks done, unless the person brought
+    it back from the archive (`unarchived_at`). From its events (one request), Claude Code's records on this Mac
+    (reading()), the state file, its lead's record (`lead_tp`, else the Kit's), and gh at the same time (`prs`, a list already read,
     skips it); each request takes at most `timeout` seconds. `full`: whole lines for the command; else short ones for
     the prompt hook."""
     now = now or time.time()
@@ -920,7 +1036,10 @@ def status(key, b, full=True, timeout=STATUS_TIME, prs=False, lead_tp='', now=No
     title = x.get('title') or b.get('title') or ''
     lines = ['Builder "%s" (%s), in %s:' % (title, cse, os.path.basename((b.get('repo') or b.get('folder') or '').rstrip('/')))]
     if b.get('done_at'):
-        return {'lines': lines + ['- Done: its lead archived it at %s.' % when(b['done_at'], now)], 'prs': [], 'waits': []}
+        kit = b.get('kit_done') or {}
+        return {'lines': lines + ['- Done: %s at %s%s.' % ('the Kit archived it' if kit else 'its lead archived it',
+                                                            when(b['done_at'], now), ': ' + kit['why'] if kit else '')],
+                'prs': [], 'waits': [], 'idle': 0, 'left': [], 'lead_sent': 0}
     rows = e.ps_rows()
     tp = transcript_of(b, x, sorted(e.copies(cse, '' if on_server(b) else key, rows)))
     lead = {'cse': b.get('lead') or '', 'title': b.get('lead_title') or ''} if b.get('lead') else None
@@ -975,7 +1094,11 @@ def status(key, b, full=True, timeout=STATUS_TIME, prs=False, lead_tp='', now=No
     if prs is not None:
         lines.append('- Open pull requests: ' + (', '.join('#%s "%s"' % (n, one_line(t, 60 if not full else 120))
                                                            for n, t in prs[:6]) or 'none') + '.')
-    return {'lines': lines, 'prs': prs, 'waits': waits}
+    idle, left, sent = 0 if err else idle_since(r, f), left_in(r, waits, prs), lead_sent(cse, b.get('lead'), f, s)
+    if idle and now - idle >= LOOKS_DONE and not left and not b.get('unarchived_at'):
+        lines.append('- Looks done: run claude-builder --done %s, unless you have more work for it now. If it stays so '
+                     'and you send it nothing, the Kit archives it at %s.' % (cse, e.hm(max(idle, sent) + AUTO_DONE)))
+    return {'lines': lines, 'prs': prs, 'waits': waits, 'idle': idle, 'left': left, 'lead_sent': sent}
 
 
 def statuses(found, full, timeout, cache=None, lead_tp='', fresh=()):
@@ -1065,15 +1188,30 @@ def me_of(data, s):
 def prompt_hook(data):
     """The lead's prompt hook: the status of each builder that this session leads and that is not done, for the
     prompt's context; '' in any other session, with no request and no ps. A status is read again after
-    STATUS_FRESH seconds, and at once for a builder whose message this prompt is."""
+    STATUS_FRESH seconds, and at once for a builder whose message this prompt is. A builder that the Kit archived
+    itself (idle_done()) is a line once, at the lead's next prompt."""
     s = e.peek()
-    leads = {b.get('lead') for b in (s.get('builders') or {}).values() if b.get('lead') and not b.get('done_at')}
+    bs = s.get('builders') or {}
+    archived = {k: b for k, b in bs.items() if b.get('lead') and b.get('done_at')
+                and (b.get('kit_done') or {}).get('at') and not b['kit_done'].get('told')}
+    leads = {b.get('lead') for b in bs.values() if b.get('lead') and not b.get('done_at')}
+    leads |= {b['lead'] for b in archived.values()}
     me = me_of(data, s) if leads else ''
     if not me or me not in leads:
         return ''
     found = [(k, b) for k, b, _ in builders() if b.get('lead') == me]
+    archived = {k: b for k, b in archived.items() if b['lead'] == me}
+    notes = ['The Kit archived builder "%s" (%s) at %s: %s. Tell the person in one line.' % (
+        (s.get('sessions') or {}).get(b.get('cse') or '', {}).get('title') or b.get('title') or '', b.get('cse') or k,
+        e.hm(b['kit_done']['at']), b['kit_done'].get('why') or 'its work was done') for k, b in archived.items()]
+    if archived:
+        with e.state() as st:
+            for k in archived:
+                ((st.get('builders') or {}).get(k) or {}).get('kit_done', {})['told'] = time.time()
+        for k, b in archived.items():
+            log(f'status {b.get("cse") or k} "{b.get("title") or ""}" its lead {me} was told: the Kit archived it')
     if not found:
-        return ''
+        return '\n'.join([HOOK_HEAD] + notes) if notes else ''
     first = (data.get('prompt') or '').lstrip().split('\n', 1)[0]
     fresh = {b.get('cse') for _, b in found if first.startswith(MARK + ' A message from the session')
              and '(%s)' % b.get('cse') in first}
@@ -1089,7 +1227,7 @@ def prompt_hook(data):
                     f'{ago(t0, time.time())}: {words}'[:400])
     cache['told'] = told[-50:]
     write_cache(cache)
-    return '\n'.join([HOOK_HEAD] + ['\n'.join(g['lines']) for g in got])
+    return '\n'.join([HOOK_HEAD] + notes + ['\n'.join(g['lines']) for g in got])
 
 
 def hook_main():
@@ -1103,6 +1241,78 @@ def hook_main():
     if text:
         print(json.dumps({'hookSpecificOutput': {'hookEventName': 'UserPromptSubmit', 'additionalContext': text}}))
     return 0
+
+
+# --- the minute check: a builder whose work is done is archived when its lead forgets -----------------------------
+
+def idle_done(now=None):
+    """The Kit archives each builder that is idle AUTO_DONE or more with nothing left (left_in(): no agent, background
+    command or Monitor at work, no open claude-wait, message that waits or open pull request), and that its lead sent
+    nothing in that time, with done(), as claude-builder --done does. Not a builder that the person brought back from
+    the archive (`unarchived_at`, unarchived()). A builder that Claude Code's own record shows at work, or idle for
+    less than AUTO_DONE, costs no request; one that may be done is read in full (status()) at most every AUTO_EVERY
+    seconds (`idle_check` in its record). Returns [(cse, title)] of those it archived."""
+    now = now or time.time()
+    sessions = e.peek().get('sessions') or {}
+    rows = e.ps_rows()
+    maybe = []
+    for k, b, _ in builders():
+        if b.get('unarchived_at') or now - b.get('idle_check', 0) < AUTO_EVERY or now - b.get('at', 0) < AUTO_DONE:
+            continue
+        pids = sorted(e.copies(b['cse'], '' if on_server(b) else k, rows))
+        r = reading(k, b, transcript_of(b, sessions.get(b['cse']) or {}, pids), rows)
+        if (r['waiting'] or r['status'] not in ('', 'idle') or r['typed'] or r['waits'] or r['work'] is None
+                or e.work_ids(r['work']) or (r['pids'] and r['since'] and now - r['since'] < AUTO_DONE)):
+            continue
+        maybe.append((k, b))
+    if not maybe:
+        return []
+    with e.state() as s:
+        for k, _ in maybe:
+            s['builders'][k]['idle_check'] = now
+    out = []
+    for (k, b), g in zip(maybe, statuses(maybe, False, STATUS_TIME, {}, '', {b['cse'] for _, b in maybe})):
+        idle = g.get('idle') or 0
+        if not idle or now - idle < AUTO_DONE or g.get('left') or now - (g.get('lead_sent') or 0) < AUTO_DONE:
+            continue
+        why = 'idle %s with nothing left, and its lead sent it nothing in %d h' % (ago(idle, now), AUTO_DONE // 3600)
+        try:
+            title, cse, archived, err = done(b['cse'], kit=why)
+        except Bad as x:
+            log(f'done   {b["cse"]} "{b.get("title") or ""}" the Kit did not archive it: {x}')
+            continue
+        if archived:
+            out.append((cse, title))
+    return out
+
+
+def unarchived(cse, by='window'):
+    """The person brought session `cse` back from the Archived page (wait.py unarchive(); `by`: window or phone). When
+    it is a builder that is done, it is its lead's builder again (no `done_at`), and `unarchived_at` records that the
+    person wants it: neither the looks-done line nor the Kit's own archive (idle_done()) touches it again. Its lead can
+    still archive it with --done. Returns whether it is a builder."""
+    hit = []
+    with e.state() as s:
+        for b in (s.get('builders') or {}).values():
+            if cse and b.get('cse') == cse:
+                b.pop('done_at', None)
+                b.pop('kit_done', None)
+                b['unarchived_at'] = time.time()
+                hit.append(b.get('title') or '')
+    for title in hit:
+        log(f'back   {cse} "{title}" the person brought it back from the archive ({by}): it is its lead\'s builder '
+            f'again, and the Kit does not archive it by itself')
+    return bool(hit)
+
+
+def minute():
+    """The minute check's builder work (effort-hook.py track(), check_builders()): once, realign(); then
+    idle_done()."""
+    try:
+        realign()
+    except Exception as x:
+        log(f'error  the records of builders a lead renamed by hand could not be set: {x!r}'[:300])
+    idle_done()
 
 
 def opt(args, name):

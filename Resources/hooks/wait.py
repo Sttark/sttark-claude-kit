@@ -889,8 +889,9 @@ def unarchive(cse, by='window'):
     """An archived session back in the person's list, on its own link with its whole conversation and no first
     message: Unarchive in the Kit window (or the phone) asks for it, on the Archived page or on an archived session
     that waits on someone else. The facts come from archived.json, which effort-hook.py archived() writes, else from
-    the session's open wait (its waits stay open); the start is bring_back(), as for a wait. Prints one line; returns the exit code:
-    0 ok, 1 not_now (Claude did not answer, the start failed, or the Claude app does not show it back yet), 2 not_here,
+    the session's open wait (its waits stay open); the start is bring_back(), as for a wait. A builder is its lead's
+    builder again, and the Kit never archives it by itself (builder.py unarchived()). Prints one line; returns the exit
+    code: 0 ok, 1 not_now (Claude did not answer, the start failed, or the Claude app does not show it back yet), 2 not_here,
     3 gone (phone/DESIGN.md, section 13).
     STTARK_ARCHIVED_TEST (a JSON file {"sessions": [...]}) stands in for the session's status; STTARK_WAIT_DRY starts
     nothing."""
@@ -948,6 +949,10 @@ def unarchive(cse, by='window'):
         print('Its conversation is not on this Mac, so this Mac cannot bring it back.')
         drop()
         return 2
+    try:  # a builder the person brought back: its lead's builder again, never archived by the Kit itself (builder.py)
+        load('builder').unarchived(cse, by)
+    except Exception as x:
+        log('%s "%s" its record as a builder could not be changed: %s' % (cse, title, str(x)[:160]))
     for _ in range(BACK_WAIT // 3):  # Claude Code unarchives the link when it reattaches it
         time.sleep(3)
         if status().get('status') == 'active':
