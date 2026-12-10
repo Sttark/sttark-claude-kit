@@ -23,7 +23,7 @@ The chapters live on docs.sttark.com, which needs sign-in. Two sources keep the 
 current, and the hook uses whichever has the higher revision:
 
 - At a session's first prompt, it reads app-rules.md on Sttark/sttark-docs main with gh
-  (4 seconds at most): the five chapters word for word, which that repo's app-rules
+  (4 seconds at most): the core chapters (CHAPTERS) word for word, which that repo's app-rules
   workflow renders from the published chapters twice a day and right after a chapter is
   published. So a newly published revision reaches the next session, not the next day.
   The parts run side by side; the first one checks while the others wait for it, and a
@@ -62,7 +62,14 @@ SCREENS = ('*.astro', '*.tsx', '*.jsx', '*.vue', '*.svelte', '*.html', '*.css', 
 SETUP = ("gh api -H 'Accept: application/vnd.github.raw' repos/Sttark/sttark-docs/contents/page-check/setup.mjs"
          " > \"$TMPDIR/sttark-setup.mjs\" && node \"$TMPDIR/sttark-setup.mjs\"")
 GUIDE = '/company/sttark-brand-and-app-guidelines/guide'
-CHAPTERS = ('building-web-apps', 'look', 'pages-and-behavior', 'sign-in-and-access', 'checks')
+CHAPTERS = ('building-web-apps', 'look', 'pages-and-behavior', 'sign-in-and-access', 'checks')  # added word for word
+# The Apps chapters for some apps only: named with what they are for, and the session reads each one that applies.
+# They are not added word for word, so the core chapters keep their room in the PARTS hook entries.
+APPLIES = (('maps-places-and-equipment', 'an app with a map, places or hardware'),
+           ('screens-at-a-machine', 'a screen that stays at a machine'),
+           ('google-chat-cards', 'an app that posts to Google Chat'))
+ALSO = ('Also read each of these Apps chapters that applies, with the Sttark Workrouter docs_read tool: '
+        + '; '.join(f'{GUIDE}/{n} ({w})' for n, w in APPLIES) + '.')
 TOOL = 'mcp__claude_ai_Sttark_Workrouter__docs_read'
 PARTS = 8           # hook entries install-hooks.py adds; room for the chapters to grow
 SIZE = 9000         # characters per part, under Claude Code's 10,000
@@ -77,10 +84,11 @@ LEAD = ("These are the rules for Sttark apps (the Apps chapters of the Sttark Br
         "docs.sttark.com, added by Sttark Claude Kit because this session works in a Sttark app repo). "
         "Follow them for any UI work, and run the Checks chapter's Before you ship list. An app without "
         "scripts/page-check.mjs has no page check yet: when the work is building a new app, or the "
-        "person asks, set one up in the repo root with " + SETUP + ".")
-POINTER = ("Sttark Claude Kit: if this session builds or changes a web app or page for Sttark, first read the "
-           "Apps chapters of the Sttark Brand and App Guidelines with the Sttark Workrouter docs_read tool: "
-           + ', '.join(f'{GUIDE}/{n}' for n in CHAPTERS) + ". Set up a new app, once it is a git repo, with "
+        "person asks, set one up in the repo root with " + SETUP + ". " + ALSO)
+POINTER = ("Sttark Claude Kit: if this session builds or changes a web app or page for Sttark, first read "
+           "each Apps chapter of the Sttark Brand and App Guidelines that applies, with the Sttark Workrouter "
+           "docs_read tool: " + ', '.join(f'{GUIDE}/{n}' for n in CHAPTERS) + ', and '
+           + '; '.join(f'{GUIDE}/{n} ({w})' for n, w in APPLIES) + ". Set up a new app, once it is a git repo, with "
            + SETUP + " (the page check, the AI review and the agent notes). Otherwise ignore this line.")
 # Code a session needs only when it builds that one thing (the logo's SVG, a Chat card's dots):
 # left out of what is added, with where to find it, so the chapters fit and stay short.
@@ -352,7 +360,7 @@ def main():
         if text and len(pieces) > 1:
             text = f'[Sttark app rules, part {part} of {min(len(pieces), PARTS)}]\n\n' + text
     elif part == 1:
-        text = (LEAD + ' Read these five chapters now with the Sttark Workrouter docs_read tool, in order: '
+        text = (LEAD + ' First read these chapters now with the Sttark Workrouter docs_read tool, in order: '
                 + ', '.join(f'{GUIDE}/{n}' for n in CHAPTERS) + '.')
     else:
         text = ''
