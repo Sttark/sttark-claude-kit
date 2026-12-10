@@ -130,7 +130,7 @@ jobs:
       playwright: ${{ steps.read.outputs.playwright }}
       shards: ${{ steps.read.outputs.shards }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           sparse-checkout: |
             package-lock.json
@@ -174,12 +174,13 @@ jobs:
       run:
         working-directory: ${{ inputs.directory }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
         with:
           node-version: ${{ needs.setup.outputs.node }}
           cache: ${{ needs.setup.outputs.lock != '' && 'npm' || '' }}
           cache-dependency-path: ${{ needs.setup.outputs.lock }}
+          package-manager-cache: false
       - name: The sttark-docs deploy key
         env:
           KEY: ${{ secrets.STTARK_DOCS_DEPLOY_KEY }}
@@ -208,12 +209,13 @@ jobs:
       run:
         working-directory: ${{ inputs.directory }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
         with:
           node-version: ${{ needs.setup.outputs.node }}
           cache: ${{ needs.setup.outputs.lock != '' && 'npm' || '' }}
           cache-dependency-path: ${{ needs.setup.outputs.lock }}
+          package-manager-cache: false
       - name: The sttark-docs deploy key
         env:
           KEY: ${{ secrets.STTARK_DOCS_DEPLOY_KEY }}
@@ -252,16 +254,17 @@ jobs:
         shell: bash
         working-directory: ${{ inputs.directory }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       # In the container the workspace belongs to the runner's user, not to
       # root, and git refuses it unless it is marked safe.
       - name: Let git read the workspace
         run: git config --global --add safe.directory "$GITHUB_WORKSPACE" || true
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: ${{ needs.setup.outputs.node }}
           cache: ${{ needs.setup.outputs.lock != '' && 'npm' || '' }}
           cache-dependency-path: ${{ needs.setup.outputs.lock }}
+          package-manager-cache: false
       - name: The sttark-docs deploy key
         env:
           KEY: ${{ secrets.STTARK_DOCS_DEPLOY_KEY }}
@@ -288,7 +291,7 @@ jobs:
         run: rm -f "$RUNNER_TEMP/sttark-docs-key"
       - name: The Playwright report and test results
         if: failure()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: playwright-shard-${{ matrix.shard }}
           path: |

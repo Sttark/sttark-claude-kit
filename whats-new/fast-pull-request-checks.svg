@@ -1,0 +1,32 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="880" height="560" viewBox="0 0 440 280">
+<rect width="440" height="280" fill="#f8f5f2"/>
+<rect x="16" y="16" width="408" height="248" rx="6" fill="#ffffff" stroke="#e6e1da"/>
+<text x="32" y="42" font-family='Helvetica Neue, Arial, sans-serif' font-size="14" font-weight="600" fill="#000000">The checks on a pull request run side by side</text>
+<text x="32" y="67" font-family='Helvetica Neue, Arial, sans-serif' font-size="11" fill="#000000">setup</text>
+<rect x="120.0" y="56" width="13.2" height="14" rx="3" fill="#f0ede9" stroke="#5b6570" stroke-width="0.75"/>
+<text x="32" y="85" font-family='Helvetica Neue, Arial, sans-serif' font-size="11" fill="#000000">unit</text>
+<rect x="133.2" y="74" width="79.2" height="14" rx="3" fill="#e8f1fb" stroke="#1d5fa8" stroke-width="0.75"/>
+<text x="32" y="103" font-family='Helvetica Neue, Arial, sans-serif' font-size="11" fill="#000000">checks</text>
+<rect x="133.2" y="92" width="57.2" height="14" rx="3" fill="#e8f1fb" stroke="#1d5fa8" stroke-width="0.75"/>
+<text x="32" y="121" font-family='Helvetica Neue, Arial, sans-serif' font-size="11" fill="#000000">browser 1/4</text>
+<rect x="133.2" y="110" width="162.8" height="14" rx="3" fill="#e8f1fb" stroke="#1d5fa8" stroke-width="0.75"/>
+<text x="139.2" y="120.5" font-family='Helvetica Neue, Arial, sans-serif' font-size="9.5" fill="#1d5fa8">in the Playwright image</text>
+<text x="32" y="139" font-family='Helvetica Neue, Arial, sans-serif' font-size="11" fill="#000000">browser 2/4</text>
+<rect x="133.2" y="128" width="154.0" height="14" rx="3" fill="#e8f1fb" stroke="#1d5fa8" stroke-width="0.75"/>
+<text x="32" y="157" font-family='Helvetica Neue, Arial, sans-serif' font-size="11" fill="#000000">browser 3/4</text>
+<rect x="133.2" y="146" width="167.2" height="14" rx="3" fill="#e8f1fb" stroke="#1d5fa8" stroke-width="0.75"/>
+<text x="32" y="175" font-family='Helvetica Neue, Arial, sans-serif' font-size="11" fill="#000000">browser 4/4</text>
+<rect x="133.2" y="164" width="158.4" height="14" rx="3" fill="#e8f1fb" stroke="#1d5fa8" stroke-width="0.75"/>
+<line x1="300.4" y1="179" x2="300.4" y2="186" stroke="#5b6570" stroke-width="1"/>
+<path d="M296.4,185 L300.4,191 L304.4,185 z" fill="#5b6570"/>
+<text x="32" y="203" font-family='Helvetica Neue, Arial, sans-serif' font-size="11" font-weight="600" fill="#000000">checks</text>
+<rect x="300.4" y="192" width="10.6" height="14" rx="3" fill="#1d5fa8"/>
+<text x="292.4" y="203" text-anchor="end" font-family='Helvetica Neue, Arial, sans-serif' font-size="11" fill="#5b6570">the one required check</text>
+<line x1="384.0" y1="52" x2="384.0" y2="220" stroke="#5b6570" stroke-width="1" stroke-dasharray="3 3"/>
+<line x1="120" y1="220" x2="384.0" y2="220" stroke="#e6e1da" stroke-width="1"/>
+<text x="120.0" y="233" text-anchor="start" font-family='Helvetica Neue, Arial, sans-serif' font-size="11" fill="#5b6570">0</text>
+<text x="208.0" y="233" text-anchor="middle" font-family='Helvetica Neue, Arial, sans-serif' font-size="11" fill="#5b6570">1 min</text>
+<text x="296.0" y="233" text-anchor="middle" font-family='Helvetica Neue, Arial, sans-serif' font-size="11" fill="#5b6570">2 min</text>
+<text x="384.0" y="233" text-anchor="end" font-family='Helvetica Neue, Arial, sans-serif' font-size="11" fill="#5b6570">3 min</text>
+<text x="32" y="254" font-family='Helvetica Neue, Arial, sans-serif' font-size="12" fill="#5b6570">No apt install in CI, and no retry that hides an unstable test.</text>
+</svg>
