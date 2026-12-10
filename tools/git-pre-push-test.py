@@ -98,6 +98,24 @@ commit('config.js', 'const tone = 1;\nconst k = "%s";  // secret-scan: allow\n' 
 r = push()
 check('the allow marker passes', r.returncode == 0 and remote_head() == head())
 
+commit('.env.default', '# secret-scan: allow\nMODE=test\n')
+r = push()
+check('a flagged file name with the marker in it passes', r.returncode == 0 and remote_head() == head())
+commit('.env.default', '# secret-scan: allow\nMODE=live\n')
+r = push()
+check('a later change to it passes, the marker from the earlier push', r.returncode == 0 and remote_head() == head())
+sent = head()
+commit('.env.default', '# secret-scan: allow\nMODE=live\nK=%s\n' % fake)
+r = push()
+check('the marker on another line does not let a key on an added line pass', r.returncode != 0
+      and '.env.default:3: Anthropic API key' in r.stderr and remote_head() == sent)
+git('reset', '-q', '--hard', sent)
+commit('.env.default', 'MODE=live\n')
+r = push()
+check('a change that takes the marker out is stopped by the name', r.returncode != 0
+      and '.env.default: file name' in r.stderr and remote_head() == sent)
+git('reset', '-q', '--hard', sent)
+
 git('checkout', '-q', '-b', 'supplier-quote')
 commit('.env', 'MODE=test\n')
 r = push('supplier-quote')

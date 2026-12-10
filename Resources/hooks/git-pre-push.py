@@ -7,7 +7,8 @@ It reads the refs git gives on stdin (`<local ref> <local sha> <remote ref> <rem
 sends <remote sha>..<local sha>; a new branch, or a remote sha this repo does not have, sends the commits that no
 remote-tracking ref has (`--not --remotes`). Each commit is read once, so a key that a later commit of the same push
 takes out again is still found. It scans the lines they add (`git diff-tree -p -U0`) and the names of the files they add
-or change. A line that holds `secret-scan: allow` passes; a flagged file name passes when the file has such a line.
+or change. A line that holds `secret-scan: allow` passes; a flagged file name passes when the file has such a line in
+a pushed commit that adds or changes it (the marker may be from an earlier push; it does not let an added line pass).
 
 A hit prints the commit, file, line, what it is and the value masked (its first 4 characters), and exits 1: nothing is
 sent. With no hit it runs the repo's own pre-push hook (<git common dir>/hooks/pre-push, when it can run) with the same
@@ -234,10 +235,17 @@ def scan(revs):
     if proc.wait():
         raise RuntimeError('git diff-tree exited with %d' % proc.returncode)
     revs.seek(0)
-    names = git(['diff-tree', '--stdin', '-r', '-M', '--root', '--no-commit-id', '--name-only', '--diff-filter=ACMRT', '-z'],
-                stdin=revs)
+    pushed = set(revs.read().decode().split())
+    revs.seek(0)
+    names = git(['diff-tree', '--stdin', '-r', '-M', '--root', '--name-only', '--diff-filter=ACMRT', '-z'], stdin=revs)
+    flagged, sha = {}, ''   # flagged name -> the commits that add or change it
     for name in names.decode('utf-8', 'replace').split('\0'):
-        if name and secret_name(name) and name not in allowed:
+        if name in pushed:
+            sha = name
+        elif name and secret_name(name) and name not in allowed:
+            flagged.setdefault(name, []).append(sha)
+    for name, shas in flagged.items():
+        if not any(ALLOW in git(['cat-file', 'blob', '%s:%s' % (s, name)]).decode('utf-8', 'replace') for s in shas):
             add('', name, None, 'file name that often holds a secret', os.path.basename(name))
     return hits
 
