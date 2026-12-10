@@ -4,11 +4,13 @@ kept up to date by the Sttark Claude Kit app (install-hooks.py links both comman
 
 claude-builder makes the builder a session on this Mac's Remote Control server, like every other session on it,
 through the sessions API with the Claude app's own request shapes (set-session-effort.py create()), in the server's
-environment: the one in keep.envs (keep() learns them) whose server runs now. Its title is "<lead title> · Builder",
-the lead's title cut to LEAD_CHARS so the end shows on a phone, else "<project> Builder". Then it posts the first
-prompt (say()): a line that says to work in the repo folder (the server starts each session in its own folder, so
-the builder cds there first and reads the repo's CLAUDE.md and AGENTS.md, which do not load by themselves), then
-that it is the builder and who its lead is, then the spec. It waits START_WAIT seconds for the server's Claude Code
+environment: the one in keep.envs (keep() learns them) whose server runs now. Its title is "<lead title> · <work>",
+the lead's title cut to LEAD_CHARS so the work shows on a phone, else "<project> · <work>", where <work> is --work.
+With no --work, the work is NEW_WORK until the name hook names it from the first prompt (name-hook.py). No title is
+one that another open builder of the same lead has (unique()). A builder in the same repo is no reason to refuse.
+Then it posts the first prompt (say()): a line that says to work in the repo folder (the server starts each session
+in its own folder, so the builder cds there first and reads the repo's CLAUDE.md and AGENTS.md, which do not load by
+themselves), then that it is the builder and who its lead is, then the spec. It waits START_WAIT seconds for the server's Claude Code
 for it (a child with --sdk-url .../sessions/<cse>), checks that Claude Code did not hold the prompt
 (peer_message_hold), and remembers it in `builders` in the state file (kind 'server') for --list. When no server
 runs, the API refuses, the prompt is held or no Claude Code starts, it says why and exits 1, and archives a session
@@ -62,7 +64,9 @@ KIT = os.path.dirname(e.STATE)
 START_WAIT = int(os.environ.get('STTARK_BUILDER_WAIT') or 150)  # seconds to wait for the builder's Claude Code
 SEND_WAIT = 15  # seconds claude-send reads the target's events for a hold
 POLL = 2  # seconds between reads while it waits
-LEAD_CHARS = 40  # the lead's title in a builder's title is cut to this, so " · Builder" shows on a phone
+LEAD_CHARS = 40  # the lead's title in a builder's title is cut to this, so the work name shows on a phone
+WORK_CHARS = 40  # the work name in a builder's title is cut to this
+NEW_WORK = 'new build'  # the work in the title of a builder started with no --work, until the name hook names it
 MARK = '[Sttark Claude Kit]'
 HELD_KEEP = 86400  # seconds a message that claude-send saw held stays in `held` in the state file
 STATUS_FILE = os.path.join(KIT, 'builder-status.json')  # the lead's prompt hook's cache: each builder's status, by cse
@@ -77,7 +81,7 @@ DROPPED_SHOW = 7200  # seconds a message that Claude Code held and did not deliv
 DELIVERED = re.compile(r'releas|deliver|accept|allow|resum|sent', re.I)  # a hold's end state that let the message in
 GH = os.environ.get('STTARK_GH') or 'gh'  # tests: a stand-in for gh
 
-BUILDER_USAGE = """usage: claude-builder <folder> <spec-file-or-text> [--title T] [--lead <session>]
+BUILDER_USAGE = """usage: claude-builder <folder> <spec-file-or-text> [--work W] [--title T] [--lead <session>]
        claude-builder --list [<folder>]
        claude-builder --done <builder> [--force]
        claude-builder --status [<builder>]
@@ -87,11 +91,14 @@ in its first prompt (Sttark Claude Kit). The first prompt tells it that it is th
 <session>, and to report with claude-send. Prints the new session's id, title and link when its Claude Code
 runs.
   <spec-file-or-text>  a file with the spec, or the spec as text
-  --title T            the session's title; "<lead title> · Builder" when left out, or "<project> Builder"
-                       when the lead has no title
+  --work W             what the builder builds, in 2 to 4 words ("Roll count"): its title is
+                       "<lead title> · W", or "<project> · W" when the lead has no title. When left out,
+                       "Name sessions automatically" names the work from the spec and keeps "<lead title> · "
+  --title T            the session's whole title, in place of the one above
   --lead <session>     the lead; this session when left out (same forms as claude-send)
---list prints the builders the Kit started that are not archived, only those of the folder's repository
-when a folder is given. Use it before you start a builder: one builder for each repository.
+Start one builder for each build. Another builder in the same repository is no reason to wait.
+--list prints the builders the Kit started that are not archived, with the work and the lead of each, only
+those of the folder's repository when a folder is given, so a lead knows of the other work in it.
 --done archives a builder the Kit started, when its work is done. <builder> takes the forms of claude-send.
 It refuses while the builder works (a turn, agents or background commands, a prompt the Kit typed in and not
 yet answered, an open claude-wait); --force skips that check.
@@ -287,13 +294,38 @@ def project_of(folder):
     return os.path.basename(r.rstrip('/')) if r else os.path.basename(folder.rstrip('/')) or 'Project'
 
 
-def default_title(lead, folder):
-    """"<lead title> · Builder" (the lead's title cut to LEAD_CHARS; a lead that is a builder itself gives no second
-    " · Builder"), else "<project> Builder"."""
-    if (lead or {}).get('title'):
-        return '%s · Builder' % one_line(re.sub(r'(\s·\s*Builder)+$', '', lead['title'].strip()) or lead['title'],
-                                         LEAD_CHARS)
-    return '%s Builder' % project_of(folder)
+def title_start(lead, folder):
+    """The start of a builder's title: "<lead title> · " (the lead's title cut to LEAD_CHARS), else "<project> · "."""
+    return '%s · ' % (one_line(lead['title'], LEAD_CHARS) if (lead or {}).get('title') else project_of(folder))
+
+
+def default_title(lead, folder, work=''):
+    """"<lead title> · <work>", else "<project> · <work>"; NEW_WORK when no work is given."""
+    return title_start(lead, folder) + (one_line(work, WORK_CHARS) or NEW_WORK)
+
+
+def taken(lead, me='', s=None):
+    """The titles of the open builders of the lead `lead` ('' for none), but the builder `me`."""
+    s = s if s is not None else e.peek()
+    sessions = s.get('sessions') or {}
+    out = set()
+    for b in (s.get('builders') or {}).values():
+        c = b.get('cse')
+        x = sessions.get(c) or {}
+        if (not c or c == me or b.get('done_at') or (b.get('lead') or '') != (lead or '')
+                or (x.get('app') or {}).get('archived')):
+            continue
+        out.add(x.get('title') or b.get('title') or '')
+    return out
+
+
+def unique(title, taken):
+    """`title`, or with " 2", " 3" … after it when another open builder of the same lead has it (taken())."""
+    taken = {x.casefold() for x in taken}
+    t, n = title, 2
+    while t.casefold() in taken:
+        t, n = '%s %d' % (title, n), n + 1
+    return t
 
 
 def where_line(folder, start):
@@ -411,10 +443,14 @@ def list_main(args):
     if not found:
         print('No builder' + (' for %s' % folder if folder else '') + '. Start one with claude-builder.')
         return 0
+    sessions = e.peek().get('sessions') or {}
     for k, b, on in found:
-        print('%s  %s  %s  %s\n    folder %s, lead %s, started %s' % (
-            b['cse'], b['title'], on, url_of(b['cse']), b.get('folder') or '',
-            b.get('lead_title') or b.get('lead') or 'none',
+        work = b.get('work') or ''  # --work, or the name hook's name for it
+        lead = b.get('lead') or ''
+        lt = (sessions.get(lead) or {}).get('title') or b.get('lead_title') or ''
+        print('%s  %s  %s  %s\n    work %s, lead %s, folder %s, started %s' % (
+            b['cse'], b['title'], on, url_of(b['cse']), '"%s"' % work if work else 'not named yet',
+            ('"%s" (%s)' % (lt, lead) if lt else lead) or 'none', b.get('folder') or '',
             time.strftime('%a %-d %b %-I:%M %p', time.localtime(b.get('at', 0)))))
     return 0
 
@@ -1017,8 +1053,9 @@ def abandon(cse, title, why):
     log(f'nostart {cse} "{title}" {why}; ' + ('archived it' if archived else f'could not archive it: {err}'))
 
 
-def start(folder, spec, title='', lead='.'):
-    """Start the builder on this Mac's server. Returns (cse, title). Raises Bad with why it did not start."""
+def start(folder, spec, title='', lead='.', work=''):
+    """Start the builder on this Mac's server. Returns (cse, title). Raises Bad with why it did not start. Its title
+    is `title`, else "<start><work>" (default_title()) made unique among the lead's open builders."""
     folder = os.path.realpath(os.path.expanduser(folder))
     if not os.path.isdir(folder):
         raise Bad('no folder %s' % folder)
@@ -1033,7 +1070,9 @@ def start(folder, spec, title='', lead='.'):
             raise
         boss = {}
         log(f'start  with no lead session: {x}')
-    title = (title or default_title(boss, folder)).strip()
+    work = one_line(work, WORK_CHARS)
+    start_ = '' if title.strip() else title_start(boss, folder)  # the name hook keeps this start when it names the work
+    title = title.strip() or unique(default_title(boss, folder, work), taken(boss.get('cse') or ''))
     env, base = server()
     if base and os.path.realpath(base) != folder and not folder.startswith(os.path.realpath(base).rstrip('/') + '/'):
         raise Bad('the server starts each session in %s, and %s is not in it, so the builder could not stay there'
@@ -1075,7 +1114,9 @@ def start(folder, spec, title='', lead='.'):
         raise Bad('the server started no Claude Code for the builder in %d s' % START_WAIT)
     now = time.time()
     rec = {'cse': cse, 'title': title, 'folder': folder, 'repo': repo_of(folder) or folder, 'lead': boss.get('cse') or '',
-           'lead_title': boss.get('title') or '', 'at': now, 'kind': 'server', 'env': env, 'message': mid}
+           'lead_title': boss.get('title') or '', 'at': now, 'kind': 'server', 'env': env, 'message': mid,
+           'start': start_, 'work': (title[len(start_):] if start_ else work) if work else '',
+           'auto': bool(start_ and not work)}  # auto: the name hook names its work (name-hook.py)
     with e.state() as s:
         s.setdefault('builders', {})[cse] = rec
         x = s.setdefault('sessions', {}).setdefault(cse, {})
@@ -1098,13 +1139,14 @@ def builder_main(args):
     args = list(args)
     try:
         title = opt(args, '--title') or ''
+        work = opt(args, '--work') or ''
         lead = opt(args, '--lead') or '.'
         if opt(args, '--model'):  # the server starts the builder on its own model: the sessions API takes none for it
             print('claude-builder: --model is not used: the builder runs on the model of the server.', file=sys.stderr)
         if len(args) < 2:
             print(BUILDER_USAGE, file=sys.stderr)
             return 2
-        cse, title = start(args[0], text_arg(' '.join(args[1:])), title, lead)
+        cse, title = start(args[0], text_arg(' '.join(args[1:])), title, lead, work)
     except Bad as x:
         print('claude-builder: %s. Do the work in this session.' % x, file=sys.stderr)
         return 1
