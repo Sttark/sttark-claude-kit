@@ -594,10 +594,54 @@ def fetch_title(sid):
                 s['sessions'].pop(sid, None)
         return
     with state() as s:
-        x = s['sessions'].setdefault(sid, {})
-        x['title'] = d.get('title') or x.get('title') or ''
+        renamed = took_title(s, sid, d.get('title'))
+        x = s['sessions'][sid]
         x['url'] = d.get('session_url') or x.get('url', '')
         x['title_at'] = time.time()
+    if renamed:
+        follow_lead(sid, renamed, 'the person renamed it in the Claude app')
+
+
+def kit_titles(s, sid):
+    """The titles the Kit gave session `sid` (state `s`): the name hook's (auto_names), and for a builder the one in its
+    record and the earlier ones in `was` (builder.py)."""
+    out = {(s.get('auto_names') or {}).get(sid)}
+    for b in (s.get('builders') or {}).values():
+        if b.get('cse') == sid:
+            out |= {b.get('title')} | set(b.get('was') or [])
+    return out - {None, ''}
+
+
+def took_title(s, sid, title):
+    """Under the state lock: `title` is session `sid`'s title on the server now (fetch_title(), track()). Kept as its
+    title, and as `server_title`, the last one read. Returns it when it is not the last one read and not one the Kit
+    gave the session (kit_titles(), or the "(old link)" of move()): the person renamed the session in the Claude app.
+    Else ''. A title the Kit set and the server does not show yet reads as no change, so it never counts."""
+    x = s['sessions'].setdefault(sid, {})
+    title = (title or '').strip()
+    x['title'] = title or x.get('title') or ''
+    was = x.get('server_title')
+    if not title:
+        return ''
+    x['server_title'] = title
+    if not was or title == was or title in kit_titles(s, sid) or title.endswith(' (old link)'):
+        return ''
+    return title
+
+
+def follow_lead(sid, title, why):
+    """Session `sid` has the new title `title` (`why`, for the log): when it leads a builder that is not done, each of
+    its builders takes the new title before its work (builder.py follow()). The name hook (name-hook.py push()) and a
+    rename by the person (took_title()) both come here. Never raises."""
+    if not any(b.get('lead') == sid and not b.get('done_at') for b in (peek().get('builders') or {}).values()):
+        return
+    try:
+        spec = importlib.util.spec_from_file_location('builder', os.path.join(HERE, 'builder.py'))
+        m = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(m)
+        m.follow(sid, title, why)
+    except Exception as e:
+        log(f'builder follow {sid} "{title}": its builders could not take the new title: {e!r}'[:300])
 
 
 ASKS = """You read the last reply Claude wrote in a work session. Answer YES only when Claude can't go on \
@@ -1332,10 +1376,10 @@ def track():
                 'archived': archived, 'unread': bool(d.get('unread')), 'seen': seen, 'needs': needs, 'why': why,
                 'judged': judged, 'last_event_at': last, 'checked': time.time()}
         with state() as s:
-            x = s['sessions'].setdefault(sid, {})
-            x['app'] = info
-            if info['title']:
-                x['title'] = info['title']
+            renamed = took_title(s, sid, info['title'])
+            s['sessions'][sid]['app'] = info
+        if renamed:
+            follow_lead(sid, renamed, 'the person renamed it in the Claude app')
         by_hand(sid, 'seen on the server', d)
 
 

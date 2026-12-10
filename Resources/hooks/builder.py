@@ -5,9 +5,11 @@ kept up to date by the Sttark Claude Kit app (install-hooks.py links both comman
 claude-builder makes the builder a session on this Mac's Remote Control server, like every other session on it,
 through the sessions API with the Claude app's own request shapes (set-session-effort.py create()), in the server's
 environment: the one in keep.envs (keep() learns them) whose server runs now. Its title is "<lead title> · <work>",
-the lead's title cut to LEAD_CHARS so the work shows on a phone, else "<project> · <work>", where <work> is --work.
-With no --work, the work is NEW_WORK until the name hook names it from the first prompt (name-hook.py). No title is
-one that another open builder of the same lead has (unique()). A builder in the same repo is no reason to refuse.
+the lead's title cut to LEAD_CHARS so the work shows on a phone, else "<project> · <work>", where <work> is --work,
+SAME_WORK when that is the lead's title (work_in()). With no --work, the work is NEW_WORK until the name hook names it
+from the first prompt (name-hook.py). No title is one that another open builder of the same lead has (unique()). A
+builder in the same repo is no reason to refuse. When the lead's title changes, by the name hook or by the person in
+the Claude app, its open builders take the new start before their work (follow()).
 Then it posts the first prompt (say()): a line that says to work in the repo folder (the server starts each session
 in its own folder, so the builder cds there first and reads the repo's CLAUDE.md and AGENTS.md, which do not load by
 themselves), then that it is the builder and who its lead is, then the spec. It waits START_WAIT seconds for the server's Claude Code
@@ -67,6 +69,8 @@ POLL = 2  # seconds between reads while it waits
 LEAD_CHARS = 40  # the lead's title in a builder's title is cut to this, so the work name shows on a phone
 WORK_CHARS = 40  # the work name in a builder's title is cut to this
 NEW_WORK = 'new build'  # the work in the title of a builder started with no --work, until the name hook names it
+SAME_WORK = 'Builder'  # the work in a builder's title when its work name is its lead's title (work_in())
+WAS_KEEP = 5  # a builder's earlier titles from the Kit, kept in `was` (follow(); effort-hook.py kit_titles())
 MARK = '[Sttark Claude Kit]'
 HELD_KEEP = 86400  # seconds a message that claude-send saw held stays in `held` in the state file
 STATUS_FILE = os.path.join(KIT, 'builder-status.json')  # the lead's prompt hook's cache: each builder's status, by cse
@@ -299,9 +303,16 @@ def title_start(lead, folder):
     return '%s · ' % (one_line(lead['title'], LEAD_CHARS) if (lead or {}).get('title') else project_of(folder))
 
 
+def work_in(work, lead_title):
+    """The work in a builder's title: SAME_WORK when the work name is the lead's title (whole, or as cut in the
+    start), so a title is never "<lead title> · <lead title>"."""
+    same = {one_line(t, 200).casefold() for t in (lead_title, one_line(lead_title, LEAD_CHARS)) if t}
+    return SAME_WORK if one_line(work, 200).casefold() in same else work
+
+
 def default_title(lead, folder, work=''):
-    """"<lead title> · <work>", else "<project> · <work>"; NEW_WORK when no work is given."""
-    return title_start(lead, folder) + (one_line(work, WORK_CHARS) or NEW_WORK)
+    """"<lead title> · <work>", else "<project> · <work>" (work_in()); NEW_WORK when no work is given."""
+    return title_start(lead, folder) + (work_in(one_line(work, WORK_CHARS), (lead or {}).get('title')) or NEW_WORK)
 
 
 def taken(lead, me='', s=None):
@@ -326,6 +337,65 @@ def unique(title, taken):
     while t.casefold() in taken:
         t, n = '%s %d' % (title, n), n + 1
     return t
+
+
+def follow(lead, title, why):
+    """The lead `lead` (a cse id) has the new title `title` (`why`, for the log: the name hook, or the person in the
+    Claude app). Each of its open builders takes "<new lead title> · <its work>" (work_in()), unique among the lead's
+    open builders, oldest first: in its record (title, lead_title, start, work; the old title goes in `was`), its
+    session and auto_names, and in the Claude app (the sessions API). Left alone, but for lead_title: a builder with a
+    whole title from --title (no start), and one the person renamed (its title on the server is none that the Kit gave
+    it, effort-hook.py kit_titles()). Each is a line in the log. Returns [(cse, old title, new title)]."""
+    title = one_line(title, 200)
+    if not lead or not title:
+        return []
+    start, now, out, kept = title_start({'title': title}, ''), time.time(), [], []
+    with e.state() as s:
+        sessions = s.setdefault('sessions', {})
+        auto = s.setdefault('auto_names', {})
+        mine = sorted((b for b in (s.get('builders') or {}).values()
+                       if b.get('cse') and (b.get('lead') or '') == lead and not b.get('done_at')
+                       and not ((sessions.get(b['cse']) or {}).get('app') or {}).get('archived')),
+                      key=lambda b: b.get('at', 0))
+        if all(b.get('lead_title') == title for b in mine):
+            return []  # its builders have this title already
+        go, taken_ = [], set()
+        for b in mine:
+            b['lead_title'] = title
+            x = sessions.get(b['cse']) or {}
+            server = x.get('server_title') or ''
+            if b.get('start') and not (server and server not in e.kit_titles(s, b['cse'])):
+                go.append(b)
+            else:
+                kept.append((b['cse'], server or x.get('title') or b.get('title') or '', bool(b.get('start'))))
+                taken_.add(kept[-1][1])
+        for b in go:
+            old, was = b.get('title') or '', b['start']
+            work = old[len(was):] if old.startswith(was) else b.get('work') or NEW_WORK
+            new = unique(start + work_in(work, title), taken_)
+            taken_.add(new)
+            b['start'] = start
+            if new == old:
+                continue
+            if b.get('work'):  # '' until the name hook names the work of a builder with no --work
+                b['work'] = new[len(start):]
+            b['was'] = ([t for t in b.get('was') or [] if t != old] + [old])[-WAS_KEEP:]
+            b['title'] = new
+            sessions.setdefault(b['cse'], {}).update(title=new, title_at=now)
+            if auto.get(b['cse']) == old:
+                auto[b['cse']] = new
+            out.append((b['cse'], old, new))
+    for cse, t, has_start in kept:
+        log(f'follow {cse} keeps "{t}": ' + ('the person named it' if has_start else 'its whole title is from --title')
+            + f'; its lead {lead} is now "{title}" ({why})')
+    for cse, old, new in out:
+        try:
+            api().rename(cse, new)
+            log(f'follow {cse} "{old}" -> "{new}": its lead {lead} is now "{title}" ({why})')
+        except Exception as x:
+            log(f'follow {cse} "{old}" -> "{new}": its lead {lead} is now "{title}" ({why}); the Claude app could not '
+                f'be told: {one_line(repr(x), 160)}')
+    return out
 
 
 def where_line(folder, start):
