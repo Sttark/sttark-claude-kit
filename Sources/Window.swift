@@ -2209,6 +2209,9 @@ struct SettingsPage: View {
             toggle("Bypass permissions for server sessions", "Lets sessions on this Mac's server run without asking. The Claude app doesn't offer it.",
                    f.bypass) { c?.toggleBypass() }
             Hairline()
+            toggle("Messages from other sessions", "Other sessions on this Mac (a lead, a builder) can send Claude a message that it acts on before you read it.",
+                   f.crossSession, help: "Sets Claude Code's crossSessionInbound to accept. Without it, a session in Bypass permissions holds such a message and drops it after 5 minutes. A hold in a repo's settings or in your organization's managed settings still wins.") { c?.toggleCrossSession() }
+            Hairline()
             toggle("Name sessions automatically", "A short handle for each session's project or area. Never changes a name you set.",
                    f.names) { c?.toggleNames() }
             Hairline()
