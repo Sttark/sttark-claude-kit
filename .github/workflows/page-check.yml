@@ -242,8 +242,10 @@ jobs:
           plan=$(cat "$RUNNER_TEMP/plan.json")
           weights='{}'
           if [ "$(jq '.every or .pages > 0 or .patterns > 0' <<<"$plan")" = true ]; then
-            ids=$({ gh run list -R "$GITHUB_REPOSITORY" --workflow "$WORKFLOW" --event schedule --status success --limit 1 --json databaseId -q '.[].databaseId'
-                    gh run list -R "$GITHUB_REPOSITORY" --workflow "$WORKFLOW" --status success --limit 8 --json databaseId -q '.[].databaseId'; } 2>/dev/null | awk '!seen[$0]++' | head -n 3)
+            # The scheduled runs first, as they check every page; one that
+            # skipped (main had not moved) left no report.
+            ids=$({ gh run list -R "$GITHUB_REPOSITORY" --workflow "$WORKFLOW" --event schedule --status success --limit 3 --json databaseId -q '.[].databaseId'
+                    gh run list -R "$GITHUB_REPOSITORY" --workflow "$WORKFLOW" --status success --limit 6 --json databaseId -q '.[].databaseId'; } 2>/dev/null | awk '!seen[$0]++' | head -n 5)
             for id in $ids; do
               rm -rf "$RUNNER_TEMP/earlier"
               gh run download "$id" -R "$GITHUB_REPOSITORY" -n page-check-report -D "$RUNNER_TEMP/earlier" >/dev/null 2>&1 || continue
