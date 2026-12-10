@@ -105,7 +105,13 @@ check('the waits skill says when and points at claude-wait --help for the forms 
       'or in the rules',
       all(s in WAITS_SKILL for s in ('claude-wait --help', 'channel that the answer comes on', 'safety net', 'handoff line'))
       and not any(s in w.RULES + WAITS_SKILL for s in ('check-script', 'check-prompt', '--query', '--mailbox', 'email-reply',
-                                                       '--why', 'weekends', 'You can archive this session')))
+                                                       'weekends', 'You can archive this session'))
+      and '--why' not in w.RULES)
+check('the waits skill: an ask that the person drops until a set time gets a claude-wait at for that time in the same '
+      'turn, as a command that runs (--why), and shows as dropped until then; the description names the case',
+      'set `claude-wait at <that time> --what "<the ask>" --why "<what to do then>"` in the same turn. Show the ask as '
+      'dropped until that time.' in WAITS_SKILL
+      and 'when the person drops an ask until a set time' in WAITS_SKILL.split('\n---\n', 1)[0])
 HEAVY_SKILL = skill.get('sttark-heavy-jobs', '')
 check('the heavy jobs skill: one run alone first, more at once only when the sum fits, memory and swap read before each '
       'start, no nohup loop, files that stay after a restart, the rule in the agent\'s brief, and what to do when the '
