@@ -14,8 +14,8 @@ description: Sttark rules for checking a web app's pages and usability. Load bef
 
 ## Then: every rule of the guide
 
-- Read the five Apps chapters of the Sttark Brand and App Guidelines yourself. When an agent says a guide page is empty, open it yourself.
-- Check every rule in the five chapters on every page, not only the Checks chapter's "Before you ship" list: pass or fail, with the evidence. Name each rule that you cannot test.
+- Read each Apps chapter of the Sttark Brand and App Guidelines yourself. When an agent says a guide page is empty, open it yourself.
+- Check every rule of each Apps chapter that applies, on every page, not only the Checks chapter's "Before you ship" list: pass or fail, with the evidence. Name each rule that you cannot test.
 - The lead spot-checks pages that the reviewer passed, not only the pages that failed.
 - When a review finds a guide rule that a script can test (for example, the width of prose, or a window that scrolls behind a card), add it to the page check, so that later reviews spend their effort on judgment.
 
