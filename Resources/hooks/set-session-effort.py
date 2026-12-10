@@ -3,14 +3,24 @@
 message the Claude app's effort picker sends. Signs in with the Claude Code
 login saved in this Mac's Keychain.
 
+It also makes and reaches a session on this Mac's Remote Control server, with the request shapes of the Claude
+app's own sessions code (claude-builder and claude-send, builder.py): create(), say(), events() and archive().
+
+STTARK_SESSIONS_API (tests): the base URL of a stand-in for https://api.anthropic.com. All requests here go to
+it, and no token is read from the Keychain.
+
 usage: set-session-effort.py <cse_... session id> <low|medium|high|xhigh|max>
 """
-import json, os, subprocess, sys, urllib.request, uuid
+import json, os, subprocess, sys, urllib.error, urllib.request, uuid
 
-API = 'https://api.anthropic.com/v1/code/sessions/'
+TEST_API = (os.environ.get('STTARK_SESSIONS_API') or '').rstrip('/')
+BASE = TEST_API or 'https://api.anthropic.com'
+API = BASE + '/v1/code/sessions/'
 
 
 def token():
+    if TEST_API:
+        return 'test'
     raw = subprocess.run(['security', 'find-generic-password', '-s',
                           'Claude Code-credentials', '-w'],
                          capture_output=True, text=True, check=True).stdout
@@ -18,6 +28,8 @@ def token():
 
 
 def org():
+    if TEST_API:
+        return 'test'
     with open(os.path.expanduser('~/.claude.json')) as f:
         return json.load(f)['oauthAccount']['organizationUuid']
 
@@ -55,11 +67,63 @@ def session(session):
 def rename(session, title):
     """Set the session's name in the Claude app. Takes the cse_ or session_ id."""
     sid = 'session_' + session.split('_', 1)[1]
-    r = urllib.request.Request('https://api.anthropic.com/v1/sessions/' + sid,
+    r = urllib.request.Request(BASE + '/v1/sessions/' + sid,
                                data=json.dumps({'title': title}).encode(),
                                method='PATCH', headers=headers())
     with urllib.request.urlopen(r, timeout=15) as resp:
         return resp.status
+
+
+def call(method, url, body=None, timeout=20):
+    """One request with the sessions headers and `anthropic-client-feature: ccr`, as the Claude app sends them:
+    (HTTP status, the answer as JSON, or {'text': ...} when it is not JSON). An HTTP error is a status, not an
+    exception; no answer at all raises."""
+    h = dict(headers(), **{'anthropic-client-feature': 'ccr'})
+    r = urllib.request.Request(url, data=None if body is None else json.dumps(body).encode(), method=method, headers=h)
+    try:
+        with urllib.request.urlopen(r, timeout=timeout) as resp:
+            code, raw = resp.status, resp.read().decode('utf-8', 'replace')
+    except urllib.error.HTTPError as e:
+        code, raw = e.code, e.read().decode('utf-8', 'replace')
+    try:
+        return code, json.loads(raw) if raw.strip() else {}
+    except ValueError:
+        return code, {'text': raw[:300]}
+
+
+def create(env, title):
+    """A new session on the Remote Control server of environment `env` (an env_ id), with `title`:
+    (status, its cse_ id or '', the answer). The server starts its Claude Code at the first message (say())."""
+    code, d = call('POST', BASE + '/v1/sessions', {'title': title, 'events': [], 'environment_id': env,
+                                                   'session_context': {'sources': []}, 'tags': []})
+    sid = d.get('id') or '' if 200 <= code < 300 else ''
+    return code, ('cse_' + sid.split('_', 1)[1] if sid.startswith('session_') else sid), d
+
+
+def say(session, text):
+    """Post `text` to the session as a user message, as the Claude app does: (status, the message's uuid, the
+    answer). A message sent in a turn joins that turn; one sent while it is idle starts a turn."""
+    cse = 'cse_' + session.split('_', 1)[1]
+    mid = str(uuid.uuid4())
+    code, d = call('POST', API + cse + '/events', {'events': [{'payload': {
+        'uuid': mid, 'session_id': cse, 'type': 'user', 'parent_tool_use_id': None,
+        'message': {'role': 'user', 'content': text}}}]})
+    return code, mid, d
+
+
+def events(session, n=50):
+    """The session's last `n` events, newest first: [{created_at, payload}]."""
+    cse = 'cse_' + session.split('_', 1)[1]
+    code, d = call('GET', API + cse + '/events?limit=%d' % n)
+    if not 200 <= code < 300:
+        raise RuntimeError('events: HTTP %d %s' % (code, json.dumps(d)[:200]))
+    return d.get('data') or []
+
+
+def archive(session):
+    """Archive the session: (status, the answer). 409 means it is archived already."""
+    cse = 'cse_' + session.split('_', 1)[1]
+    return call('POST', API + cse + '/archive', {})
 
 
 if __name__ == '__main__':

@@ -639,7 +639,8 @@ def on_answer(data):
 
 
 def what_of(sid, q):
-    """What waits, in the log: a first prompt sent here, or a message from claude-send (builder.py), which says so."""
+    """What waits, in the log: a first prompt sent here, or an item with its own words (`what`), such as a message
+    that an older claude-send queued, which says so."""
     return q.get('what') or 'the first prompt of %s' % (q.get('from_cse') or sid[:8])
 
 
