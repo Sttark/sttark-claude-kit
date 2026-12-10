@@ -181,6 +181,38 @@ def session_id(transcript=None):
     return transcript_bridge_id(transcript)
 
 
+def own_cse(local_id, transcript=None):
+    """This session's claude.ai id, also on its first prompt: session_id(), else Claude Code's own record of the
+    process with this local conversation id (~/.claude/sessions/<pid>.json): its bridgeSessionId, or the
+    --session-id cse_ its process runs with. A server session's first prompt comes before the bridge-session line
+    is in its transcript, so the transcript alone does not name it yet."""
+    sid = session_id(transcript)
+    if sid or not local_id:
+        return sid
+    folder = os.path.join(CLAUDE_DIR, 'sessions')
+    try:
+        names = os.listdir(folder)
+    except OSError:
+        return None
+    for n in names:
+        try:
+            with open(os.path.join(folder, n)) as f:
+                rec = json.load(f)
+        except (OSError, ValueError):
+            continue
+        if not isinstance(rec, dict) or rec.get('sessionId') != local_id:
+            continue
+        b = rec.get('bridgeSessionId') or ''
+        if b:
+            return 'cse_' + b.split('_', 1)[1] if b.startswith('session_') else b
+        args = subprocess.run(['ps', '-ww', '-o', 'args=', '-p', str(rec.get('pid') or '')],
+                              capture_output=True, encoding='utf-8', errors='replace').stdout
+        m = re.search(r'--session-id[= ](cse_\w+)', args)
+        if m:
+            return m.group(1)
+    return None
+
+
 def transcript_bridge_id(transcript):
     """The bridgeSessionId of the last `bridge-session` line in the transcript, as cse_."""
     if not transcript:

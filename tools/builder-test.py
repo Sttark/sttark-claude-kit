@@ -288,6 +288,31 @@ try:
             sys.stdin = old_stdin
     check('"Name sessions automatically" leaves a builder\'s title alone, and names another session',
           named == ['cse_' + 'N' * 24], (named, bcse))
+    # A server session's first prompt: the transcript has no bridge-session line yet, so session_id() names nothing,
+    # and the hook gets only the local conversation id. Claude Code's own record of the process gives the cse: its
+    # bridgeSessionId, or the --session-id that the process runs with.
+    os.makedirs(os.path.join(CDIR, 'sessions'), exist_ok=True)
+    holder = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)', '--session-id', bcse])
+    named.clear()
+    try:
+        for local, rec in (('11111111-0000-5000-8000-000000000001',
+                            {'bridgeSessionId': 'session_' + bcse[4:]}),
+                           ('11111111-0000-5000-8000-000000000002', {'pid': holder.pid}),
+                           ('11111111-0000-5000-8000-000000000003', {'bridgeSessionId': 'session_' + 'N' * 24})):
+            with open(os.path.join(CDIR, 'sessions', '%s.json' % local[-1]), 'w') as f:
+                json.dump(dict(rec, sessionId=local), f)
+            nh.effort.session_id = lambda tp=None: None
+            old_stdin = sys.stdin
+            sys.stdin = io.StringIO(json.dumps({'session_id': local, 'transcript_path': '', 'prompt': 'hi'}))
+            try:
+                nh.main()
+            finally:
+                sys.stdin = old_stdin
+    finally:
+        holder.kill()
+    check('on a builder\'s first prompt (only its local conversation id is known), the name hook still leaves it alone, '
+          'by its bridgeSessionId or by its process\'s --session-id; another session still gets a name',
+          named == ['cse_' + 'N' * 24], named)
     lead_env = {k: os.environ.pop(k) for k in ('CLAUDE_CODE_SESSION_ID', 'CLAUDE_CODE_BRIDGE_SESSION_ID')}
     code, out, err = out_of(b.builder_main, [OTHER, 'Count the rolls on press 1.'])
     os.environ.update(lead_env)

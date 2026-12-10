@@ -80,7 +80,7 @@ def main():
         return
     data = json.load(sys.stdin)
     title = (data.get('session_title') or '').strip()
-    sid = effort.session_id(data.get('transcript_path'))
+    sid = effort.own_cse(data.get('session_id'), data.get('transcript_path'))
     effort.limit_for(data.get('session_id'), data.get('transcript_path'), sid)   # this session's usage setting decides
     st = effort.peek()
     if sid and any(b.get('cse') == sid and not b.get('done_at') for b in (st.get('builders') or {}).values()):
