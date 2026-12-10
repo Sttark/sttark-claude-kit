@@ -9,7 +9,14 @@ held until Claude's connectors are in, in a screen named kit-<first 8 of its id>
 its title (--name, --remote-control <title>). Its first prompt says it is the builder and who its lead is, then the
 spec. It waits for the Remote Control link, keeps the session running as keep() keeps the sessions it starts on
 their own (keep.alone, `own`), keeps the first prompt until the session answers it (wait.py typed_in()), and
-remembers it in `builders` in the state file for --list.
+remembers it in `builders` in the state file for --list. Its title is "<lead title> · Builder", the lead's title cut
+to LEAD_CHARS so the end shows on a phone, else "<project> Builder".
+
+claude-builder --done ends a builder whose work is done: the one archive the Kit makes (README, "Only you archive a
+session"). Only a builder the Kit started, and only when it is idle (busy(); --force skips that): it leaves keep.alone
+under keep.lock, so keep() never starts it again, gets `done_at` in `builders`, loses what the Kit still had to type
+into it (typed, queued messages, open waits), and its Claude Code gets SIGTERM, so Claude Code archives the chat
+itself. claude-send refuses a builder that is done.
 
 claude-send types a message into another session on this Mac as a new prompt, with the Kit's typed-prompt path:
 same-work.py send_now(), which runs wait.py bring_back(). A session in a turn, or with agents still at work, gets it
@@ -21,7 +28,7 @@ stand-in for Claude Code) point it at copies, STTARK_CLAUDE_DIR at a test ~/.cla
 conversation is), STTARK_BUILDER_WAIT sets the seconds it waits for the link, and STTARK_SAME_DRY=1 sends no
 message. tools/builder-test.py uses them.
 """
-import fcntl, glob, importlib.util, json, os, re, sys, time, uuid
+import fcntl, glob, importlib.util, json, os, re, signal, sys, time, uuid
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 import kit_env  # no API key or auth token reaches a claude call (kit_env.py)
 
@@ -39,20 +46,27 @@ e = load('effort-hook')
 KIT = os.path.dirname(e.STATE)
 CLAUDE_DIR = os.environ.get('STTARK_CLAUDE_DIR') or os.path.expanduser('~/.claude')
 LINK_WAIT = int(os.environ.get('STTARK_BUILDER_WAIT') or 150)  # seconds to wait for the new session's link
+DONE_WAIT = 45  # seconds to wait for the Claude app to show a builder archived after --done
+LEAD_CHARS = 40  # the lead's title in a builder's title is cut to this, so " · Builder" shows on a phone
 MARK = '[Sttark Claude Kit]'
 
 BUILDER_USAGE = """usage: claude-builder <folder> <spec-file-or-text> [--title T] [--lead <session>] [--model M]
        claude-builder --list [<folder>]
+       claude-builder --done <builder> [--force]
 
 Starts a builder: a new Remote Control session on this Mac, in <folder>, with the spec as its first prompt
 (Sttark Claude Kit). The first prompt tells it that it is the builder and that its lead is <session>, and to
 report with claude-send. Prints the new session's Remote Control id and title when its link is up.
   <spec-file-or-text>  a file with the spec, or the spec as text
-  --title T            the session's title; "<project> Builder" when left out
+  --title T            the session's title; "<lead title> · Builder" when left out, or "<project> Builder"
+                       when the lead has no title
   --lead <session>     the lead; this session when left out (same forms as claude-send)
   --model M            the model; Claude Code's default when left out
 --list prints the builders the Kit started that are not archived, only those of the folder's repository
-when a folder is given. Use it before you start a builder: one builder for each repository."""
+when a folder is given. Use it before you start a builder: one builder for each repository.
+--done archives a builder the Kit started, when its work is done: the Kit stops keeping it running and ends its
+Claude Code, which archives the chat. <builder> takes the forms of claude-send. It refuses while the builder
+works (a turn, agents, a prompt or message not yet answered, an open claude-wait); --force skips that check."""
 
 SEND_USAGE = """usage: claude-send <session> <text-or-file>
 
@@ -143,6 +157,9 @@ def send(who, text, me=None):
             me = {}
     if me.get('cse') and me['cse'] == t['cse']:
         raise Bad('that is this session')
+    if record_of(t)[1].get('done_at'):
+        raise Bad('%s is a builder whose work is done: its lead archived it. Start a new builder with claude-builder'
+                  % name_of(t))
     sw = load('same-work')
     rid = uuid.uuid4().hex[:10]
     os.makedirs(sw.PROMPTS, exist_ok=True)
@@ -205,6 +222,13 @@ def repo_of(folder):
 def project_of(folder):
     r = repo_of(folder)
     return os.path.basename(r.rstrip('/')) if r else os.path.basename(folder.rstrip('/')) or 'Project'
+
+
+def default_title(lead, folder):
+    """"<lead title> · Builder" (the lead's title cut to LEAD_CHARS), else "<project> Builder"."""
+    if (lead or {}).get('title'):
+        return '%s · Builder' % one_line(lead['title'], LEAD_CHARS)
+    return '%s Builder' % project_of(folder)
 
 
 def first_prompt(lead, spec):
@@ -283,6 +307,8 @@ def builders(folder=''):
     want = (repo_of(folder) or os.path.realpath(folder)) if folder else ''
     out = []
     for cid, b in (s.get('builders') or {}).items():
+        if b.get('done_at'):  # its lead archived it (--done)
+            continue
         if not b.get('cse'):  # no link when claude-builder stopped waiting: it can come later
             tp = conversation(cid)
             got = [l for l in (links(tp) if tp else []) if l] or [record_link(cid)]
@@ -330,6 +356,136 @@ def list_main(args):
     return 0
 
 
+def record_of(t):
+    """(cid, record) of the builder that session `t` (session()) is, or ('', {}) when the Kit did not start it."""
+    for cid, b in (e.peek().get('builders') or {}).items():
+        if (t.get('cse') and b.get('cse') == t['cse']) or (t.get('sid') and cid == t['sid']):
+            return cid, b
+    return '', {}
+
+
+def busy(cid, b, rows=None):
+    """Why the builder is not idle, in words, or []: its turn runs or it waits on the person (Claude Code's own record
+    of a copy, ~/.claude/sessions/<pid>.json), its agents, background commands or Monitors run (copy_work()), a
+    prompt the Kit typed into it has no answer (typed), a claude-send message for it waits (same-work.json's queue),
+    or it has an open claude-wait."""
+    cse, tp = b.get('cse') or '', b.get('transcript') or conversation(cid)
+    rows = rows if rows is not None else e.ps_rows()
+    out = []
+    for pid in sorted(e.copies(cse, cid, rows)):
+        status, waiting = e.copy_state(pid)
+        if waiting:
+            out.append('it waits on the person (%s)' % waiting)
+            break
+        if status and status != 'idle':
+            out.append('its turn runs')
+            break
+    try:
+        work = e.copy_work(tp, cse, None, rows)[0] if tp else None
+    except Exception as x:
+        work = None
+        log(f'error  {cse} could not read what runs in it: {x!r}'[:300])
+    if e.work_ids(work):
+        out.append(e.work_words(work))
+    s = e.peek()
+    for r in e.typed_list(cse, s) if cse else []:
+        if not r.get('lost') and (not tp or e.typed_state(tp, r)[0] != 'answered'):
+            out.append('it has not answered the prompt the Kit typed in at %s' % e.hm(r.get('at', 0)))
+            break
+    n = sum(1 for q in load('same-work').read()['queue'].values() if (q.get('target') or {}).get('cse') == cse)
+    if cse and n:
+        out.append('%d claude-send message%s for it wait%s in the queue' % (n, '' if n == 1 else 's', 's' if n == 1 else ''))
+    w = [x for x in (s.get('waits') or {}).values() if cse and x.get('cse') == cse and x.get('stage') != 'back']
+    if w:
+        out.append('it has %d open claude-wait%s' % (len(w), '' if len(w) == 1 else 's'))
+    return out
+
+
+def done(who, force=False):
+    """--done: archive a builder whose work is done. Returns (title, cse, archived: True, False or None when Claude
+    could not be asked). Raises Bad."""
+    t = session(who)
+    cid, b = record_of(t)
+    if not cid:
+        raise Bad('%s is not a builder that claude-builder started' % name_of(t))
+    cse = b.get('cse') or t.get('cse') or ''
+    title = t.get('title') or b.get('title') or ''
+    try:
+        me = session('.')
+    except Bad:
+        me = {}
+    if (me.get('cse') and me['cse'] == cse) or (me.get('sid') and me['sid'] == cid):
+        raise Bad('that is this session: its lead archives a builder')
+    if b.get('done_at'):
+        raise Bad('"%s" is done already: its lead archived it' % title)
+    rows = e.ps_rows()
+    why = busy(cid, b, rows)
+    if why and not force:
+        raise Bad('"%s" still works: %s. Wait until it reports, or give --force' % (title, '; '.join(why)))
+    now = time.time()
+    with open(os.path.join(KIT, 'keep.lock'), 'w') as lock:  # keep() writes `keep` whole when it's done; wait for it
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        with e.state() as s:
+            ((s.get('keep') or {}).get('alone') or {}).pop(cse, None)  # keep() never starts it again
+            s.setdefault('builders', {}).setdefault(cid, b)['done_at'] = now
+            waits = [k for k, x in (s.get('waits') or {}).items() if cse and x.get('cse') == cse]
+            for k in waits:  # an open wait would bring it back
+                s['waits'].pop(k)
+    if cse:
+        e.typed_edit(cse, lambda rs: [])  # nothing for it to answer: no "the session was archived" notice
+        sw = load('same-work')
+        with sw.record() as d:  # a queued message would bring it back
+            for k in [k for k, q in d['queue'].items() if (q.get('target') or {}).get('cse') == cse]:
+                d['queue'].pop(k)
+    # Claude Code archives a Remote Control chat when it ends on its own: SIGTERM, not the Kit's SIGKILL (end_copy())
+    pids = sorted(p for p, kind in e.copies(cse, cid, rows).items() if kind in ('kit', 'server', 'other'))
+    for p in pids:
+        try:
+            os.kill(p, signal.SIGTERM)
+        except OSError:
+            pass
+    ended = e.gone(pids, 15) if pids else True
+    e.quit_screen('kit-' + cid[:8])  # what is left of its screen; its Claude Code ended first, so nothing archives twice
+    archived = None
+    end = time.time() + (DONE_WAIT if pids else 5)
+    while cse:
+        try:
+            archived = e.sse().session(cse).get('status') == 'archived'
+        except Exception as x:
+            log(f'error  {cse} could not read its status: {x!r}'[:300])
+        if archived or time.time() >= end:
+            break
+        time.sleep(3)
+    log(f'done   {cse or cid[:8]} "{title}" its lead ended it'
+        + (f' with --force ({"; ".join(why)})' if why else '')
+        + (f'; SIGTERM to {len(pids)} Claude Code process{"es" if len(pids) != 1 else ""}' if pids else '; no process ran it')
+        + ('' if ended else ', not all ended')
+        + ('; the Claude app shows it archived' if archived else '; the Claude app does not show it archived'
+           if archived is False else '; its status could not be read')
+        + (f'; dropped {len(waits)} open wait(s)' if waits else ''))
+    return title, cse, archived
+
+
+def done_main(args):
+    args = list(args)
+    force = '--force' in args
+    args = [a for a in args if a != '--force']
+    if len(args) != 1:
+        print(BUILDER_USAGE, file=sys.stderr)
+        return 2
+    try:
+        title, cse, archived = done(args[0], force)
+    except Bad as x:
+        print('claude-builder: %s' % x, file=sys.stderr)
+        return 1
+    if archived:
+        print('Archived: "%s" (%s). The Kit does not start it again.' % (title, cse))
+        return 0
+    print('claude-builder: "%s" (%s) ended, and the Kit does not start it again, but the Claude app does not show it '
+          'archived%s.' % (title, cse, '' if archived is False else ': Claude did not answer'), file=sys.stderr)
+    return 1
+
+
 def opt(args, name):
     if name in args:
         i = args.index(name)
@@ -360,7 +516,7 @@ def start(folder, spec, title='', lead='.', model=''):
             raise
         boss = {}
         log(f'start  with no lead session: {x}')
-    title = (title or '%s Builder' % project_of(folder)).strip()
+    title = (title or default_title(boss, folder)).strip()
     cid = str(uuid.uuid4())
     prompt = first_prompt(boss, spec)
     pf = os.path.join(KIT, 'builder')
@@ -415,6 +571,8 @@ def builder_main(args):
         return 0 if args else 2
     if args[0] == '--list':
         return list_main(args[1:])
+    if args[0] == '--done':
+        return done_main(args[1:])
     args = list(args)
     try:
         title = opt(args, '--title') or ''

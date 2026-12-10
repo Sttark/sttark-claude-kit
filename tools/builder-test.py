@@ -126,11 +126,11 @@ try:
     r = runs()[-1] if runs() else {}
     cid, args = r.get('cid', ''), r.get('args', [])
     cids.append(cid)
-    title = 'press-board Builder'
+    title = 'Press 2 job board · Builder'
     check('the builder starts with exit 0', code == 0, out + err)
     check('a new session: --session-id with a fresh UUID, no --resume',
           bool(b.load('limit-hook').UUID.fullmatch(cid)) and '--resume' not in args, args)
-    check('its title is "<project> Builder" when no --title, as --name and --remote-control',
+    check('its title is "<lead title> · Builder" when no --title, as --name and --remote-control',
           args[args.index('--name') + 1] == title and args[args.index('--remote-control') + 1] == title, args)
     check('it runs in the folder, with bypass permissions', r.get('cwd') == REPO
           and args[args.index('--permission-mode') + 1] == 'bypassPermissions', r)
@@ -173,6 +173,22 @@ try:
     a2 = r2['args']
     check('--title, --lead and --model go in', code == 0 and a2[a2.index('--name') + 1] == 'Quote Builder'
           and a2[a2.index('--model') + 1] == 'sonnet' and f'"Supplier quote" ({TWIN})' in a2[-1], (code, err, a2))
+    long_lead = {'title': 'Reprint the 4 by 6 shipping labels for the press 3 job and check the die line'}
+    t = b.default_title(long_lead, REPO)
+    check('a long lead title is cut, so " · Builder" always shows',
+          t.endswith('… · Builder') and len(t) <= b.LEAD_CHARS + len(' · Builder')
+          and t.startswith('Reprint the 4 by 6 shipping labels'), t)
+    check('no lead, or a lead with no title: "<project> Builder"',
+          b.default_title({}, REPO) == 'press-board Builder'
+          and b.default_title({'cse': LEAD, 'title': ''}, REPO) == 'press-board Builder')
+    lead_env = {k: os.environ.pop(k) for k in ('CLAUDE_CODE_SESSION_ID', 'CLAUDE_CODE_BRIDGE_SESSION_ID')}
+    code, out, err = out_of(b.builder_main, [OTHER, 'Count the rolls on press 1.'])
+    os.environ.update(lead_env)
+    r3 = runs()[-1]
+    cids.append(r3['cid'])
+    a3 = r3['args']
+    check('started with no lead session: "<project> Builder"', code == 0
+          and a3[a3.index('--name') + 1] == 'other-repo Builder', (code, err, a3[:6]))
     code, out, err = out_of(b.builder_main, [OTHER, 'x', '--model', 'bad model; rm'])
     check('a bad model name is refused', code == 1 and 'not a model name' in err, err)
     code, out, err = out_of(b.builder_main, [HOME, 'x'])
@@ -282,6 +298,106 @@ try:
     res, why, t = b.send(TGT, 'dry', me)
     check('STTARK_SAME_DRY sends nothing', res == 'typed' and 'dry' in why, why)
     sw_mod.DRY = False
+
+
+    # --- claude-builder --done -------------------------------------------------------------------------------------
+    b.DONE_WAIT = 5
+
+    class FakeSse:  # the Claude app shows a builder archived once no process runs it, as Claude Code does at SIGTERM
+        def session(self, cse):
+            cid_ = next((c for c, x in state().get('builders', {}).items() if x.get('cse') == cse), '')
+            return {'status': 'active' if b.runs(cid_, cse) else 'archived'}
+    eh.sse = lambda: FakeSse()
+
+    def fake_pid(c):
+        return next(p for p, _, cmd in eh.ps_rows() if FAKE in cmd and c in cmd)
+
+    def claude_record(c, status, waiting=''):  # Claude Code's own record of the copy, as it writes it
+        pid = fake_pid(c)
+        with open(os.path.join(CDIR, 'sessions', '%d.json' % pid), 'w') as f:
+            json.dump({'pid': pid, 'sessionId': c, 'status': status, **({'waitingFor': waiting} if waiting else {})}, f)
+
+    code, out, err = out_of(b.builder_main, ['--done', TGT])
+    check('--done refuses a session that is not a builder', code == 1 and 'not a builder' in err, err)
+    code, out, err = out_of(b.builder_main, ['--done', link])
+    check('--done refuses while a prompt the Kit typed in has no answer', code == 1
+          and 'has not answered the prompt' in err, err)
+    eh.typed_edit(link, lambda rs: [])
+    claude_record(cid, 'busy')
+    code, out, err = out_of(b.builder_main, ['--done', link])
+    check('--done refuses while its turn runs', code == 1 and 'its turn runs' in err, err)
+    claude_record(cid, 'idle')
+    with sw_mod.record() as d:
+        d['queue']['send-test1'] = {'target': {'cse': link}, 'at': time.time()}
+    code, out, err = out_of(b.builder_main, ['--done', link])
+    check('--done refuses while a claude-send message for it is queued', code == 1 and 'in the queue' in err, err)
+    with sw_mod.record() as d:
+        d['queue'].pop('send-test1')
+    with eh.state() as st:
+        st.setdefault('waits', {})['wtest1'] = {'id': 'wtest1', 'cse': link, 'stage': 'out'}
+    code, out, err = out_of(b.builder_main, ['--done', link])
+    check('--done refuses while it has an open claude-wait', code == 1 and 'open claude-wait' in err, err)
+    with eh.state() as st:
+        st['waits'].pop('wtest1')
+    check('a builder refused --done keeps running, kept by the Kit', b.runs(cid, link)
+          and link in state()['keep']['alone'])
+
+    code, out, err = out_of(b.builder_main, ['--done', title])  # by its full name, as claude-send takes it
+    s = state()
+    check('--done on an idle builder: exit 0, "Archived"', code == 0 and out.startswith('Archived:'), (out, err))
+    check('it leaves keep.alone, so keep() does not start it again', link not in s['keep']['alone'], s['keep'])
+    check('its record gets done_at', bool(s['builders'][cid].get('done_at')), s['builders'][cid])
+    check('its Claude Code ended and its screen is gone', not b.runs(cid, link)
+          and not eh.screen_ids('kit-' + cid[:8]))
+    check('logged: builder done, with the archive', f'builder done   {link} "{title}"' in log_text()
+          and 'shows it archived' in log_text(), log_text()[-400:])
+    code, out, err = out_of(b.builder_main, ['--list'])
+    check('--list does not show a builder that is done', link not in out, out)
+    try:
+        b.send(link, 'one more spec', me)
+        check('claude-send refuses a builder that is done', False, 'it went')
+    except b.Bad as x:
+        check('claude-send refuses a builder that is done', 'work is done' in str(x), str(x))
+    code, out, err = out_of(b.builder_main, ['--done', link])
+    check('--done twice says it is done already', code == 1 and 'done already' in err, err)
+
+    # --force: the Quote builder works, has a queued message and an open wait
+    qcid = cids[1]
+    q = state()['builders'][qcid]
+    qlink = q['cse']
+    claude_record(qcid, 'busy')
+    with sw_mod.record() as d:
+        d['queue']['send-test2'] = {'target': {'cse': qlink}, 'at': time.time()}
+    with eh.state() as st:
+        st.setdefault('waits', {})['wtest2'] = {'id': 'wtest2', 'cse': qlink, 'stage': 'out'}
+    code, out, err = out_of(b.builder_main, ['--done', qlink, '--force'])
+    s = state()
+    check('--force archives a builder that works', code == 0 and out.startswith('Archived:')
+          and qlink not in s['keep']['alone'] and not b.runs(qcid, qlink), (out, err))
+    check('--force drops its queued message and its open wait, so neither brings it back',
+          not any((x.get('target') or {}).get('cse') == qlink for x in sw_mod.read()['queue'].values())
+          and 'wtest2' not in s.get('waits', {}), (sw_mod.read()['queue'], s.get('waits')))
+    check('logged with --force and why', '--force (its turn runs' in log_text(), log_text()[-400:])
+
+    # keep() does not bring it back: archived, and not in keep.alone
+    ENV = 'env_01TESTserver'
+    chats = [{'id': link, 'title': title, 'status': 'archived', 'environment_id': ENV, 'environment_kind': 'bridge'}]
+    woken, moved, started = [], [], []
+    eh.processes = lambda: '/Users/x/.local/share/claude/stable/claude rc --permission-mode bypassPermissions\n'
+    eh.all_chats = lambda pages=5: chats
+    eh.chat_events = lambda sid, pages=5: []
+    eh.send = lambda sid, level: (woken.append(sid) or (200, 'ok', 'rid'))
+    eh.move = lambda c, seq, why='': (moved.append(c['id']) or None)
+    eh.start_alone = lambda tp, model='': started.append(tp)
+    eh.archived = lambda chats: None
+    with eh.state() as st:
+        st['keep']['envs'] = [ENV]
+    for _ in range(2):
+        eh.keep()
+    check('keep() neither wakes nor starts a builder that is done', link not in woken and link not in moved
+          and cid not in ' '.join(started) and link not in state()['keep']['alone'], (woken, moved, started))
+    check('no "archived" notice for its prompts: nothing of it in typed', link not in (state().get('typed') or {}),
+          state().get('typed'))
 
     # the commands' names
     bin_ = os.path.join(T, 'bin')
