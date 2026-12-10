@@ -64,6 +64,8 @@ PARTS = 3     # hook entries install-hooks.py adds: room for the rules to grow
 SIZE = 9000   # characters per part, under Claude Code's 10,000 (the note from the last reply's check comes too)
 
 RULES = """\
+- Effort follows weight: name what decides if the work does the person's job, and spend most effort there. \
+Polish and style come last, never in its place. Report big things first.
 - Visuals are better than text. A diagram is a real image, never text art.
 - Answer questions first, then go on with the work under way unless they say otherwise. A \
 question is not an instruction: do not start new work from it.
@@ -100,7 +102,8 @@ second time, do not ask its question again in prose.
 - Before repo work, pull and read the project docs. Before you comment on a task or a plan, read it, all its \
 comments and the related work.
 - Load sttark-agents before you start an agent, sttark-repo-work before repo work, sttark-lead-and-builder before \
-work that needs a pull request, and sttark-waits before a turn that waits on someone outside the session.
+work that needs a pull request, sttark-design before you plan a feature, and sttark-waits before a turn that waits \
+on someone outside the session.
 - Write what others read so that it stands without this chat: no status, names or lists that \
 go out of date, no name of the person you work for, made-up data in public examples.
 - Asana tasks: the full URL, https://app.asana.com/0/0/[task_gid].
