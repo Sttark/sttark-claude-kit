@@ -7,7 +7,8 @@ passes the name in `session_title` once one is set, by you or by this hook), a q
 prompt and the conversation so far and picks a handle. It reuses one of your existing handles when the
 session belongs to the same area. If it can't tell yet what the session is about, it waits for a later
 prompt. It looks again at a name it chose after the 3rd, 6th and 12th prompt and every 12th after that,
-and renames the session when the work has moved to another topic. It never changes a name you set.
+and renames the session when the work has moved to another topic. It never changes a name you set, or a
+builder's (claude-builder gives it its title on the server, and Claude Code does not pass that title here).
 
 Every handle it sees on a named session is remembered, so new names follow your own. Decisions go to the
 same log as the effort checks, ~/Library/Logs/sttark-claude-kit.log.
@@ -81,7 +82,10 @@ def main():
     title = (data.get('session_title') or '').strip()
     sid = effort.session_id(data.get('transcript_path'))
     effort.limit_for(data.get('session_id'), data.get('transcript_path'), sid)   # this session's usage setting decides
-    mine = effort.peek().get('auto_names', {}).get(sid) if sid else None
+    st = effort.peek()
+    if sid and any(b.get('cse') == sid and not b.get('done_at') for b in (st.get('builders') or {}).values()):
+        return  # a builder: claude-builder gave it its title on the server, which Claude Code does not pass here
+    mine = st.get('auto_names', {}).get(sid) if sid else None
     if title and title == mine:
         # A name this hook chose: look again now and then, in case the session moved to another topic.
         with effort.state() as s:
