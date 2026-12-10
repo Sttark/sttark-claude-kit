@@ -243,7 +243,7 @@ jobs:
           weights='{}'
           if [ "$(jq '.every or .pages > 0 or .patterns > 0' <<<"$plan")" = true ]; then
             ids=$({ gh run list -R "$GITHUB_REPOSITORY" --workflow "$WORKFLOW" --event schedule --status success --limit 1 --json databaseId -q '.[].databaseId'
-                    gh run list -R "$GITHUB_REPOSITORY" --workflow "$WORKFLOW" --status success --limit 8 --json databaseId -q '.[].databaseId'; } 2>/dev/null | awk '!seen[$0]++' | head -n 4)
+                    gh run list -R "$GITHUB_REPOSITORY" --workflow "$WORKFLOW" --status success --limit 8 --json databaseId -q '.[].databaseId'; } 2>/dev/null | awk '!seen[$0]++' | head -n 3)
             for id in $ids; do
               rm -rf "$RUNNER_TEMP/earlier"
               gh run download "$id" -R "$GITHUB_REPOSITORY" -n page-check-report -D "$RUNNER_TEMP/earlier" >/dev/null 2>&1 || continue
@@ -284,11 +284,13 @@ jobs:
   # One shard of the pages, in the image of the app's Playwright: Chromium
   # and its system libraries are in it, so this job installs neither. It
   # has git, ssh, curl and Node, but no gh, which the check uses
-  # (last-run.mjs): the runner's own gh goes in, read-only.
+  # (last-run.mjs): the runner's own gh goes in, read-only. Its name has no
+  # expression, as a skipped job's name is not filled in: GitHub adds the
+  # shard's number, "pages (3)".
   shard:
     needs: gate
     if: needs.gate.outputs.run == 'true' && needs.gate.outputs.n != '0'
-    name: pages ${{ matrix.shard }} of ${{ needs.gate.outputs.n }}
+    name: pages
     strategy:
       fail-fast: false
       matrix:
