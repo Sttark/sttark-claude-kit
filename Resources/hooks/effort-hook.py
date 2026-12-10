@@ -2237,15 +2237,22 @@ def typed_state(tp, rec, before=None):
     return found, seen
 
 
-def copy_state(pid):
-    """What Claude Code's own record of a copy says (~/.claude/sessions/<pid>.json): (its status, such as 'idle' or
-    'busy', and what it waits on from the person, such as a permission), or ('', '') with no record."""
+def copy_record(pid):
+    """Claude Code's own record of a copy (~/.claude/sessions/<pid>.json: status, statusUpdatedAt in ms, waitingFor,
+    sessionId, ...), or {} with none."""
     try:
         with open(os.path.join(CLAUDE_DIR, 'sessions', '%d.json' % pid)) as f:
             d = json.load(f)
-        return str(d.get('status') or ''), str(d.get('waitingFor') or '')
-    except (OSError, ValueError, AttributeError, TypeError):
-        return '', ''
+        return d if isinstance(d, dict) else {}
+    except (OSError, ValueError, TypeError):
+        return {}
+
+
+def copy_state(pid):
+    """What Claude Code's own record of a copy says (copy_record()): (its status, such as 'idle' or 'busy', and what it
+    waits on from the person, such as a permission), or ('', '') with no record."""
+    d = copy_record(pid)
+    return str(d.get('status') or ''), str(d.get('waitingFor') or '')
 
 
 def kit_copy_works(cse, a, cid, rows=None, now=None):

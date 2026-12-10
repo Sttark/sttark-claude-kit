@@ -111,10 +111,10 @@ def say(session, text):
     return code, mid, d
 
 
-def events(session, n=50):
+def events(session, n=50, timeout=20):
     """The session's last `n` events, newest first: [{created_at, payload}]."""
     cse = 'cse_' + session.split('_', 1)[1]
-    code, d = call('GET', API + cse + '/events?limit=%d' % n)
+    code, d = call('GET', API + cse + '/events?limit=%d' % n, timeout=timeout)
     if not 200 <= code < 300:
         raise RuntimeError('events: HTTP %d %s' % (code, json.dumps(d)[:200]))
     return d.get('data') or []
