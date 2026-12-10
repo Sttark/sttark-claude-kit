@@ -29,9 +29,9 @@ only when it is ours (--status calls it "secret_scan"). Its old Claude hook entr
 The same work check (same-work.py) also goes in with the effort hook, always: a UserPromptSubmit entry (it looks only
 at a session's first prompt) and a PostToolUse entry for AskUserQuestion (the answer to its question). It reads the
 "One session for the same work" switch itself on each call, for the same reason.
-The lead's builder status (builder.py --prompt-hook) also goes in with the effort hook, always: a UserPromptSubmit
-entry that adds the real state of each builder a session leads (claude-builder --status) to its prompts, and nothing in
-any other session.
+The lead's builder status (builder.py --prompt-hook) goes in with the Sttark working rules, under their switch, as the
+sttark-lead-and-builder skill does: a UserPromptSubmit entry that adds the real state of each builder a session leads
+(claude-builder --status) to its prompts, and nothing in any other session.
 The check-in timer hook (checkin-timer.py) also goes in with the effort hook, always: a PostToolUse entry for Agent,
 Bash, CronCreate and CronDelete (it asks the session to set its own check-in timer when its work goes to the
 background, and records the timer), and a UserPromptSubmit entry (what runs, when the timer's check-in comes). It reads
@@ -680,6 +680,7 @@ def main():
             os.makedirs(os.path.dirname(WORKING_OFF), exist_ok=True)
             open(WORKING_OFF, 'w').close()
         set_working(hooks, on)
+        set_lead(hooks, on)
         return save(s, before, 'working ' + ('on' if on else 'off'), skills_note(set_skills(on)))
     if remove:
         set_bypass(hooks, False)
@@ -692,7 +693,7 @@ def main():
     git_note = set_git_hooks(not remove)
     set_same(hooks, not remove)
     set_timer(hooks, not remove)
-    set_lead(hooks, not remove)
+    set_lead(hooks, not remove and not os.path.exists(WORKING_OFF))
     set_links(not remove)
     set_working(hooks, not remove and not os.path.exists(WORKING_OFF))
     skills = skills_note(set_skills(not remove and not os.path.exists(WORKING_OFF)))

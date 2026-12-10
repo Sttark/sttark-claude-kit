@@ -277,13 +277,24 @@ check('a skill without the Kit\'s mark is the person\'s: left as it is, also wit
 os.remove(os.path.join(own, names[1], 'SKILL.md'))
 install()
 check('an empty folder with a Kit skill\'s name gets the Kit skill', snapshot().get(names[1] + '/SKILL.md') == kit(names[1]))
+def lead_hook():
+    try:
+        s = json.load(open(os.path.join(home, '.claude', 'settings.json')))
+    except (OSError, ValueError):
+        return False
+    return any('--prompt-hook' in h.get('command', '') for g in s.get('hooks', {}).get('UserPromptSubmit', [])
+               for h in g.get('hooks', []))
+check('the lead\'s builder status hook is in while the working rules are on', lead_hook())
 out = install('--working', 'off')
 got = snapshot()
+check('the working rules switch off takes out the lead\'s builder status hook too, as it is part of the lead and '
+      'builder feature', not lead_hook())
 check('the working rules switch off takes out the Kit skills only (%s)' % out,
       not any(k.split('/')[0] in names for k in got) and 'youtube-picks/SKILL.md' in got and 'synced/abc/SKILL.md' in got)
 check('a start while the switch is off adds no skills', install() == 'unchanged' and snapshot() == got)
 out = install('--working', 'on')
 check('the switch on puts them back (%s)' % out, all(snapshot().get(n + '/SKILL.md') == kit(n) for n in names))
+check('the switch on puts the lead\'s builder status hook back', lead_hook())
 install('--remove')
 check('--remove (uninstall) takes out the Kit skills and leaves the person\'s',
       sorted({k.split('/')[0] for k in snapshot()}) == ['synced', 'youtube-picks'])

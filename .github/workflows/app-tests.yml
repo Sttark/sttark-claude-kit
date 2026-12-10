@@ -61,6 +61,23 @@
 #         STTARK_DOCS_DEPLOY_KEY: ${{ secrets.STTARK_DOCS_DEPLOY_KEY }}
 # and each job sets GIT_SSH_COMMAND to use it.
 #
+# A job that needs the app's production environment or its secrets (a roster
+# check on main with a sync token) stays in the caller's checks.yml, next to
+# the tests job, so this workflow never gets a production secret. Add it to
+# the needs of "checks", and let "checks" pass when it is skipped:
+#     roster:
+#       if: github.event_name == 'push'
+#       environment: production
+#       runs-on: ubuntu-latest
+#       steps: ...
+#     checks:
+#       needs: [tests, roster]
+#       if: always()
+#       runs-on: ubuntu-latest
+#       steps:
+#         - run: test "${{ needs.tests.result }}" = success
+#         - run: test "${{ needs.roster.result }}" != failure && test "${{ needs.roster.result }}" != cancelled
+#
 # Then make "checks" the one required check on main: the job in the caller
 # passes only when every job here passed or was skipped for an empty input.
 name: app tests
