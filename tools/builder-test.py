@@ -10,7 +10,8 @@ open pull requests for claude-builder --status and the lead's prompt hook, which
 stand-in API. The real server, the real API, gh, the Keychain and the person's own processes and screens are never
 used. No model is called. Prints each case and the status texts; exits 1 if any fails.
 Run: /usr/bin/python3 tools/builder-test.py"""
-import contextlib, http.server, importlib.util, io, json, os, re, signal, subprocess, sys, tempfile, threading, time, uuid
+import contextlib, http.server, importlib.util, io, json, os, re, signal, subprocess, sys, tempfile, threading, time, \
+    types, uuid
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 HOOKS = os.path.normpath(os.path.join(HERE, '../Resources/hooks'))
@@ -37,7 +38,8 @@ REQS, EVENTS, CHILD, ARCHIVED = [], {}, {}, set()
 HOLD = {}  # cse -> cause: the stand-in holds each message to it, as Claude Code does with a peer_message_hold
 SAY_FAIL, ARCHIVE_FAIL = set(), set()
 NO_CHILD = set()  # titles whose session the stand-in server never starts
-TITLES = {}
+TITLES = {}  # cse -> the title each session was made with
+NOW_TITLES = {}  # cse -> each session's title in the Claude app now: made with, or renamed to (PATCH /v1/sessions/<id>)
 
 
 def child_for(cse):
@@ -67,7 +69,7 @@ class Api(http.server.BaseHTTPRequestHandler):
             if 'Refused' in body.get('title', ''):
                 return self.answer(403, {'error': {'type': 'permission_error', 'message': 'not allowed'}})
             x = 'session_01Test' + uuid.uuid4().hex[:16]
-            TITLES['cse_' + x[8:]] = body['title']
+            TITLES['cse_' + x[8:]] = NOW_TITLES['cse_' + x[8:]] = body['title']
             return self.answer(200, {'id': x, 'status': 'pending', 'environment_kind': 'bridge', 'title': body['title']})
         m = re.fullmatch(r'/v1/code/sessions/(cse_\w+)/(events|archive)', self.path)
         if not m:
@@ -96,8 +98,22 @@ class Api(http.server.BaseHTTPRequestHandler):
             child_for(cse)
         return self.answer(200, {'results': [{'event_id': uuid.uuid4().hex, 'sequence_num': len(ev)}]})
 
+    def do_PATCH(self):  # a rename, as set-session-effort.py rename() sends it
+        body = self.body()
+        REQS.append({'method': 'PATCH', 'path': self.path, 'body': body, 'headers': dict(self.headers)})
+        m = re.fullmatch(r'/v1/sessions/session_(\w+)', self.path)
+        if not m:
+            return self.answer(404, {'error': {'message': 'no such path'}})
+        NOW_TITLES['cse_' + m.group(1)] = body['title']
+        return self.answer(200, {})
+
     def do_GET(self):
         REQS.append({'method': 'GET', 'path': self.path, 'headers': dict(self.headers)})
+        m = re.fullmatch(r'/v1/code/sessions/(cse_\w+)', self.path)
+        if m:  # the session, as set-session-effort.py session() reads it (fetch_title())
+            cse = m.group(1)
+            return self.answer(200, {'id': cse, 'title': NOW_TITLES.get(cse, ''), 'session_url': BASE + '/s/' + cse,
+                                     'status': 'archived' if cse in ARCHIVED else 'active'})
         m = re.fullmatch(r'/v1/code/sessions/(cse_\w+)/events\?limit=(\d+)', self.path)
         if not m:
             return self.answer(404, {'error': {'message': 'no such path'}})
@@ -190,6 +206,7 @@ TWIN_SID, TWIN = 'abcdef99-0000-4000-8000-000000000000', 'cse_01TwinSessionQrs'
 sessions = {}
 for sid, cse, title in ((LEAD_SID, LEAD, 'Press 2 job board'), (TGT_SID, TGT, 'Die line check'),
                         (TWIN_SID, TWIN, 'Supplier quote')):
+    NOW_TITLES[cse] = title
     proj = os.path.join(CDIR, 'projects', '-test-' + sid[:4])
     os.makedirs(proj, exist_ok=True)
     tp = os.path.join(proj, sid + '.jsonl')
@@ -801,6 +818,114 @@ try:
     code, out, err = out_of(b.builder_main, ['--list', REPO])
     check('--list shows the work names the hook gave', f'{r2}  Press 2 job board · Die lines  runs' in out
           and 'work "Die lines"' in out and 'work "Label sizes 2"' in out, out)
+
+    # --- a work name that is the lead's title; builders follow their lead's new title ---------------------------------
+    check('a work name that is the lead\'s title, whole or as cut, gives "<lead title> · Builder"',
+          b.default_title({'title': 'Press 2 job board'}, REPO, 'press 2  JOB board') == 'Press 2 job board · Builder'
+          and b.default_title(long_lead, REPO, b.one_line(long_lead['title'], b.LEAD_CHARS))
+          == b.title_start(long_lead, REPO) + 'Builder', b.default_title(long_lead, REPO, long_lead['title']))
+    code, out, err = out_of(b.builder_main, [REPO, 'Run the whole press 2 board.', '--work', 'Press 2 job board'])
+    r4 = list(TITLES)[-1]
+    check('... at the start (claude-builder --work)', code == 0 and TITLES[r4] == 'Press 2 job board · Builder'
+          and state()['builders'][r4]['work'] == 'Builder', (TITLES[r4], err))
+    code, out, err = out_of(b.builder_main, [REPO, 'Move the press 2 board to its new page.'])
+    r5 = list(TITLES)[-1]
+    answers[:] = ['Press 2 job board']
+    got = hook(r5, first_of(r5))
+    check('... when the name hook names the work, made unique among the lead\'s open builders too',
+          got == 'Press 2 job board · Builder 2' and state()['builders'][r5]['work'] == 'Builder 2', got)
+
+    def patched(cse):
+        return [r['body']['title'] for r in REQS if r['method'] == 'PATCH' and r['path'] == '/v1/sessions/session_'
+                + cse[4:]]
+
+    def follows():
+        return [l for l in log_text().splitlines() if ' builder follow ' in l]
+
+    eh.fetch_title(LEAD)
+    check('the Kit keeps the title it last read from the server', state()['sessions'][LEAD].get('server_title')
+          == 'Press 2 job board', state()['sessions'][LEAD])
+    with eh.state() as st:  # the name hook named the lead, and this is its 3rd prompt: a second look
+        st.setdefault('auto_names', {})[LEAD] = 'Press 2 job board'
+        st.setdefault('name_prompts', {})[LEAD] = 2
+    answers[:] = ['Press 2 roll counts']
+    pushed.clear()
+    got = hook(LEAD, 'Now only the roll counts, for each shift.', 'Press 2 job board')
+    check('the name hook renames the lead, whose work moved', got == 'Press 2 roll counts'
+          and pushed == [(LEAD, got)], (got, pushed))
+    reads = []
+
+    def nap(secs):  # while push() waits to set the lead's name in the app, the minute check reads the lead's title
+        eh.fetch_title(LEAD)
+        reads.append(state()['sessions'][LEAD]['server_title'])
+    nh.time = types.SimpleNamespace(sleep=nap, time=time.time)
+    try:
+        nh.push(LEAD, 'Press 2 roll counts')  # the name hook's --push process
+    finally:
+        nh.time = time
+    s = state()
+    want = {r1: 'Press 2 roll counts · Roll count', r2: 'Press 2 roll counts · Die lines',
+            r3: 'Press 2 roll counts · Label sizes 2', r4: 'Press 2 roll counts · Builder',
+            r5: 'Press 2 roll counts · Builder 2'}
+    print('\n    --- the name hook renames the lead "Press 2 job board" to "Press 2 roll counts" ---\n    '
+          + '\n    '.join(l.split(' builder ', 1)[-1] for l in follows()) + '\n')
+    check('the name hook renames a lead: each open builder takes "<new lead title> · <its work>", in the Claude app',
+          all(NOW_TITLES[c] == t and patched(c) == [t] for c, t in want.items()), {c: NOW_TITLES[c] for c in want})
+    check('... and in its record (title, lead_title, start; the old title in `was`) and its session',
+          all(s['builders'][c]['title'] == t and s['builders'][c]['lead_title'] == 'Press 2 roll counts'
+              and s['builders'][c]['start'] == 'Press 2 roll counts · ' and s['sessions'][c]['title'] == t
+              and s['builders'][c]['was'] == ['Press 2 job board' + t[len('Press 2 roll counts'):]]
+              for c, t in want.items())
+          and s['builders'][r2]['work'] == 'Die lines' and s['auto_names'][r2] == want[r2], s['builders'][r2])
+    check('... logged, a line starting "builder follow" for each', len(follows()) == 5 and all(
+        f'builder follow {c} "Press 2 job board{t[len("Press 2 roll counts"):]}" -> "{t}": its lead {LEAD} is now '
+        f'"Press 2 roll counts" (the name hook renamed it)' in log_text() for c, t in want.items()), follows())
+    check('a builder that is done is not renamed', patched(link) == [] and NOW_TITLES[link] == title
+          and s['builders'][link]['title'] == title and s['builders'][link]['lead_title'] == 'Press 2 job board',
+          s['builders'][link])
+    check('the lead\'s new name reaches the Claude app; the old title the app still showed meanwhile, and the Kit\'s '
+          'own new one, are no rename by the person', NOW_TITLES[LEAD] == 'Press 2 roll counts'
+          and reads == ['Press 2 job board', 'Press 2 roll counts'] and len(follows()) == 5, (reads, follows()))
+
+    with eh.state() as st:
+        st['name_prompts'][r2] = 5
+    answers[:] = ['Plate sizes']
+    got = hook(r2, from_line('Press 2 roll counts', LEAD) + '\n\nNow the plate sizes.', 'Press 2 job board · Die lines')
+    check('a builder\'s work name still changes when its work moves, with the new start; the title Claude Code still '
+          'has from before its lead\'s rename is the Kit\'s, not one set by hand',
+          got == 'Press 2 roll counts · Plate sizes' and asks[-1][0] == nh.BUILDER_RENAMER
+          and 'Current name: Die lines' in asks[-1][1], (got, asks[-1:]))
+
+    NOW_TITLES[r3] = 'Label sizes, by hand'
+    eh.fetch_title(r3)  # the person renamed this builder in the Claude app, and the Kit read it
+    NOW_TITLES[LEAD] = 'Press 2 label stock'  # then the person renames the lead in the Claude app
+    eh.fetch_title(LEAD)
+    s = state()
+    want = {r1: 'Press 2 label stock · Roll count', r2: 'Press 2 label stock · Plate sizes',
+            r4: 'Press 2 label stock · Builder', r5: 'Press 2 label stock · Builder 2'}
+    check('the person renames a lead in the Claude app (a title the Kit did not give it): its builders follow, in the '
+          'app and in their records', all(NOW_TITLES[c] == t and s['builders'][c]['title'] == t
+                                          and s['builders'][c]['lead_title'] == 'Press 2 label stock'
+                                          for c, t in want.items()), {c: NOW_TITLES[c] for c in want})
+    check('... logged as the person\'s rename', f'builder follow {r1} "Press 2 roll counts · Roll count" -> '
+          f'"Press 2 label stock · Roll count": its lead {LEAD} is now "Press 2 label stock" (the person renamed it in '
+          'the Claude app)' in log_text(), follows()[-5:])
+    check('a builder the person renamed keeps its name', NOW_TITLES[r3] == 'Label sizes, by hand'
+          and patched(r3) == ['Press 2 roll counts · Label sizes 2'] and s['builders'][r3]['lead_title']
+          == 'Press 2 label stock' and f'builder follow {r3} keeps "Label sizes, by hand": the person named it'
+          in log_text(), (patched(r3), s['builders'][r3]))
+
+    code, out, err = out_of(b.builder_main, ['--done', r4, '--force'])
+    NOW_TITLES[LEAD] = 'Roll count'
+    eh.fetch_title(LEAD)
+    s = state()
+    check('at a lead\'s rename, a builder whose work is the new lead title gets "<lead title> · Builder"',
+          NOW_TITLES[r1] == 'Roll count · Builder' and s['builders'][r1]['work'] == 'Builder'
+          and NOW_TITLES[r5] == 'Roll count · Builder 2' and NOW_TITLES[r2] == 'Roll count · Plate sizes',
+          {c: NOW_TITLES[c] for c in (r1, r2, r5)})
+    check('... and the builder that is done now keeps its title', code == 0
+          and NOW_TITLES[r4] == 'Press 2 label stock · Builder' and s['builders'][r4]['title'] == NOW_TITLES[r4]
+          and len(patched(r4)) == 2, (code, err, patched(r4)))
 
     # the commands' names
     bin_ = os.path.join(T, 'linkbin')

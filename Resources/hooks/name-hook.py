@@ -7,12 +7,14 @@ passes the name in `session_title` once one is set, by you or by this hook), a q
 prompt and the conversation so far and picks a handle. It reuses one of your existing handles when the
 session belongs to the same area. If it can't tell yet what the session is about, it waits for a later
 prompt. It looks again at a name it chose after the 3rd, 6th and 12th prompt and every 12th after that,
-and renames the session when the work has moved to another topic. It never changes a name you set.
+and renames the session when the work has moved to another topic. It never changes a name you set. When it names
+or renames a lead, the lead's open builders take the new name before their work (push(), builder.py follow()).
 
 A builder (claude-builder, builder.py) gets its title on the server, "<lead title> · <work>", which Claude Code does
 not pass here. When its lead gave no --work, this hook names the work from the builder's first prompt (the spec)
-and looks again as above, always with the same "<lead title> · " start, and never with a title that another open
-builder of the same lead has. Other builders it leaves alone.
+and looks again as above, always with its lead's "<lead title> · " start (the new one after a lead's rename), and
+never with a title that another open builder of the same lead has. A work name that is the lead's title gives
+"<lead title> · Builder" (builder.py work_in()). Other builders it leaves alone.
 
 Every handle it sees on a named session is remembered, so new names follow your own. Decisions go to the
 same log as the effort checks, ~/Library/Logs/sttark-claude-kit.log.
@@ -80,7 +82,8 @@ def known_handles(state):
 def push(sid, name):
     """Claude Code keeps the name on this Mac, and the Claude app sets its own automatic title a few seconds
     after the first prompt, which replaces it there. So set the name on the server too, after that title lands,
-    and once more in case it lands late."""
+    and once more in case it lands late. A lead's open builders take the new name at once (effort follow_lead())."""
+    effort.follow_lead(sid, name, 'the name hook renamed it')
     for wait in (15, 45):
         time.sleep(wait)
         try:
@@ -228,8 +231,8 @@ def name_builder(data, sid, title, b):
     if not b.get('auto') or not b.get('start'):
         return  # its lead named its work (--work), or gave it its whole title (--title)
     mine = effort.peek().get('auto_names', {}).get(sid)
-    if title and title not in (mine, b.get('title')):
-        return  # a name set by hand
+    if title and title not in (mine, b.get('title'), *(b.get('was') or [])):
+        return  # a name set by hand (`was`: its titles before its lead's renames, which Claude Code here still has)
     if mine:
         with effort.state() as s:
             n = s.setdefault('name_prompts', {}).get(sid, 0) + 1
@@ -257,8 +260,9 @@ def name_builder(data, sid, title, b):
         effort.log(f'name   {sid[4:12]} builder name failed: {x!r}')
         return
     work = work.rsplit(' · ', 1)[-1].strip()  # the work alone, also when the model gave the start too
-    name = bh.unique(start + work, taken)
-    if not work or work.upper() in ('KEEP', 'WAIT') or len(work) > bh.WORK_CHARS or name == mine:
+    name = bh.unique(start + bh.work_in(work, b.get('lead_title')), taken)
+    if (not work or work.upper() in ('KEEP', 'WAIT') or len(work) > bh.WORK_CHARS
+            or name in (mine, b.get('title'))):
         effort.log(f'name   {sid[4:12]} builder ' + (f'keeps "{mine}"' if mine else 'wait') +
                    f' ({time.time() - t0:.1f}s)')
         return
