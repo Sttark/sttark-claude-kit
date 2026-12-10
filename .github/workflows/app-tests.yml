@@ -1,0 +1,298 @@
+# The shared Sttark app tests, as one workflow every Sttark web app calls for
+# its pull request CI, so each app runs its tests fast in the same way
+# instead of writing its own. The aim is under about 3 minutes of wall time.
+#
+# Its jobs run side by side:
+#   - "setup" reads the Node version (the node-version input, else the app's
+#     .nvmrc, else engines.node in its package.json, else 22) and the
+#     Playwright version from the app's package-lock.json
+#     (node_modules/@playwright/test, else node_modules/playwright), and
+#     makes the list of shards;
+#   - "unit" runs the unit input (the server and unit tests);
+#   - "checks" runs the checks input (word, people, style and lint checks);
+#   - "browser i/n" runs the browser-command in shards (Playwright's
+#     --shard=i/n), each in the Playwright image of that version
+#     (mcr.microsoft.com/playwright:v<version>-noble), where Chromium and
+#     its system libraries already are. Nothing installs them with apt.
+# Each job installs with the npm cache, then runs prepare. A browser shard
+# that fails uploads its playwright-report and test-results folders. No job
+# tries a failed test again: make the test wait on its real condition.
+#
+# Anything one shard needs of its own (its own server, port or data folder)
+# goes in the app's Playwright config, from the shard Playwright gives it.
+# An environment variable for the tests goes in front of the command, as in
+# browser-command: PWTEST_SHARD_WEIGHTS=35:75:98:90 npm run test:e2e --
+#
+# In the app's repo, .github/workflows/checks.yml:
+#
+#   name: checks
+#   on:
+#     pull_request:
+#     push:
+#       branches: [main]
+#   concurrency:
+#     group: ${{ github.workflow }}-${{ github.ref }}
+#     cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+#   jobs:
+#     tests:
+#       uses: Sttark/sttark-claude-kit/.github/workflows/app-tests.yml@main
+#       with:
+#         unit: npm test
+#         browser: true
+#     checks:
+#       needs: tests
+#       if: always()
+#       runs-on: ubuntu-latest
+#       steps:
+#         - run: test "${{ needs.tests.result }}" = success
+#
+# More inputs, all optional:
+#   directory: web                    the app's folder, when it is not the repo root
+#   node-version: '22'                else .nvmrc, engines.node, or 22
+#   install: npm ci                   how to install the app's dependencies
+#   prepare: npm run build            run in each job after install
+#   checks: npm run check:words && npm run check:style
+#   browser-command: npm run test:e2e --   the job adds --shard=i/n
+#   playwright-config: e2e/playwright.config.mjs
+#   shards: 4
+# A check that reads the private Sttark/sttark-docs repo over git (a style
+# check) needs its read-only deploy key: add to the tests job
+#       secrets:
+#         STTARK_DOCS_DEPLOY_KEY: ${{ secrets.STTARK_DOCS_DEPLOY_KEY }}
+# and each job sets GIT_SSH_COMMAND to use it.
+#
+# Then make "checks" the one required check on main: the job in the caller
+# passes only when every job here passed or was skipped for an empty input.
+name: app tests
+
+on:
+  workflow_call:
+    inputs:
+      directory:
+        description: The app's folder (where package.json is), from the repo root
+        type: string
+        default: .
+      node-version:
+        description: The Node version; when empty, the app's .nvmrc, else engines.node in package.json, else 22
+        type: string
+        default: ''
+      install:
+        description: How to install the app's dependencies
+        type: string
+        default: npm ci
+      prepare:
+        description: Commands each job runs after install (a build, made-up data)
+        type: string
+        default: ''
+      unit:
+        description: The server and unit tests; the unit job is skipped when empty
+        type: string
+        default: ''
+      checks:
+        description: The word, people, style and lint checks; the checks job is skipped when empty
+        type: string
+        default: ''
+      browser:
+        description: The app has Playwright tests
+        type: boolean
+        default: false
+      browser-command:
+        description: The Playwright command; the job adds --shard=<i>/<n>, and --config when playwright-config is given
+        type: string
+        default: npx playwright test
+      playwright-config:
+        description: The Playwright config file, from the app's folder; when empty, Playwright finds it
+        type: string
+        default: ''
+      shards:
+        description: How many browser jobs share the Playwright tests
+        type: number
+        default: 4
+    secrets:
+      STTARK_DOCS_DEPLOY_KEY:
+        description: The read-only deploy key for Sttark/sttark-docs, for a check that reads it over git
+        required: false
+
+permissions:
+  contents: read
+
+env:
+  npm_config_audit: 'false'
+  npm_config_fund: 'false'
+
+jobs:
+  setup:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      node: ${{ steps.read.outputs.node }}
+      lock: ${{ steps.read.outputs.lock }}
+      playwright: ${{ steps.read.outputs.playwright }}
+      shards: ${{ steps.read.outputs.shards }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: |
+            package-lock.json
+            package.json
+            .nvmrc
+          sparse-checkout-cone-mode: false
+      - name: Node version, Playwright version and shards
+        id: read
+        env:
+          DIR: ${{ inputs.directory }}
+          NODE: ${{ inputs.node-version }}
+          BROWSER: ${{ inputs.browser }}
+          SHARDS: ${{ inputs.shards }}
+        run: |
+          d="${DIR#./}"; d="${d%/}"; [ -n "$d" ] || d=.
+          cd "$d"
+          v="$NODE"
+          [ -n "$v" ] || [ ! -f .nvmrc ] || v=$(tr -d '[:space:]' < .nvmrc)
+          [ -n "$v" ] || [ ! -f package.json ] || v=$(jq -r '.engines.node // empty' package.json)
+          [ -n "$v" ] || v=22
+          echo "node=$v" | tee -a "$GITHUB_OUTPUT"
+          if [ -f package-lock.json ]; then
+            [ "$d" = . ] && lock=package-lock.json || lock="$d/package-lock.json"
+            echo "lock=$lock" | tee -a "$GITHUB_OUTPUT"
+          fi
+          if [ "$BROWSER" = true ]; then
+            test -f package-lock.json || { echo "::error::browser is true, but $d has no package-lock.json to read the Playwright version from"; exit 1; }
+            pw=$(jq -r '.packages["node_modules/@playwright/test"].version // .packages["node_modules/playwright"].version // empty' package-lock.json)
+            [[ "$pw" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::$d/package-lock.json has no @playwright/test or playwright version"; exit 1; }
+            echo "playwright=$pw" | tee -a "$GITHUB_OUTPUT"
+          fi
+          [[ "$SHARDS" =~ ^[1-9][0-9]*$ ]] || { echo "::error::shards must be 1 or more, not $SHARDS"; exit 1; }
+          echo "shards=[$(seq -s, 1 "$SHARDS")]" | tee -a "$GITHUB_OUTPUT"
+
+  unit:
+    needs: setup
+    if: inputs.unit != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: ${{ inputs.directory }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ needs.setup.outputs.node }}
+          cache: ${{ needs.setup.outputs.lock != '' && 'npm' || '' }}
+          cache-dependency-path: ${{ needs.setup.outputs.lock }}
+      - name: The sttark-docs deploy key
+        env:
+          KEY: ${{ secrets.STTARK_DOCS_DEPLOY_KEY }}
+        run: |
+          [ -n "$KEY" ] || exit 0
+          umask 077
+          printf '%s\n' "$KEY" > "$RUNNER_TEMP/sttark-docs-key"
+          echo "GIT_SSH_COMMAND=ssh -i $RUNNER_TEMP/sttark-docs-key -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new -o BatchMode=yes" >> "$GITHUB_ENV"
+      - name: Install
+        run: ${{ inputs.install }}
+      - name: Prepare
+        if: inputs.prepare != ''
+        run: ${{ inputs.prepare }}
+      - name: Unit tests
+        run: ${{ inputs.unit }}
+      - name: Remove the deploy key
+        if: always()
+        run: rm -f "$RUNNER_TEMP/sttark-docs-key"
+
+  checks:
+    needs: setup
+    if: inputs.checks != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: ${{ inputs.directory }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ needs.setup.outputs.node }}
+          cache: ${{ needs.setup.outputs.lock != '' && 'npm' || '' }}
+          cache-dependency-path: ${{ needs.setup.outputs.lock }}
+      - name: The sttark-docs deploy key
+        env:
+          KEY: ${{ secrets.STTARK_DOCS_DEPLOY_KEY }}
+        run: |
+          [ -n "$KEY" ] || exit 0
+          umask 077
+          printf '%s\n' "$KEY" > "$RUNNER_TEMP/sttark-docs-key"
+          echo "GIT_SSH_COMMAND=ssh -i $RUNNER_TEMP/sttark-docs-key -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new -o BatchMode=yes" >> "$GITHUB_ENV"
+      - name: Install
+        run: ${{ inputs.install }}
+      - name: Prepare
+        if: inputs.prepare != ''
+        run: ${{ inputs.prepare }}
+      - name: Checks
+        run: ${{ inputs.checks }}
+      - name: Remove the deploy key
+        if: always()
+        run: rm -f "$RUNNER_TEMP/sttark-docs-key"
+
+  browser:
+    name: browser ${{ matrix.shard }}/${{ inputs.shards }}
+    needs: setup
+    if: inputs.browser
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    # The image of the app's Playwright: Chromium and its system libraries
+    # are in it, so this job installs neither.
+    container:
+      image: mcr.microsoft.com/playwright:v${{ needs.setup.outputs.playwright }}-noble
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ${{ fromJSON(needs.setup.outputs.shards) }}
+    defaults:
+      run:
+        shell: bash
+        working-directory: ${{ inputs.directory }}
+    steps:
+      - uses: actions/checkout@v4
+      # In the container the workspace belongs to the runner's user, not to
+      # root, and git refuses it unless it is marked safe.
+      - name: Let git read the workspace
+        run: git config --global --add safe.directory "$GITHUB_WORKSPACE" || true
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ needs.setup.outputs.node }}
+          cache: ${{ needs.setup.outputs.lock != '' && 'npm' || '' }}
+          cache-dependency-path: ${{ needs.setup.outputs.lock }}
+      - name: The sttark-docs deploy key
+        env:
+          KEY: ${{ secrets.STTARK_DOCS_DEPLOY_KEY }}
+        run: |
+          [ -n "$KEY" ] || exit 0
+          umask 077
+          printf '%s\n' "$KEY" > "$RUNNER_TEMP/sttark-docs-key"
+          echo "GIT_SSH_COMMAND=ssh -i $RUNNER_TEMP/sttark-docs-key -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new -o BatchMode=yes" >> "$GITHUB_ENV"
+      - name: Install
+        run: ${{ inputs.install }}
+      - name: Prepare
+        if: inputs.prepare != ''
+        run: ${{ inputs.prepare }}
+      - name: Browser tests, shard ${{ matrix.shard }} of ${{ inputs.shards }}
+        env:
+          # The image runs as root, and Firefox does not start when HOME
+          # (GitHub's /github/home) belongs to another user.
+          HOME: /root
+          SHARD: ${{ matrix.shard }}/${{ inputs.shards }}
+          CONFIG: ${{ inputs.playwright-config }}
+        run: ${{ inputs.browser-command }} --shard="$SHARD" ${CONFIG:+--config "$CONFIG"}
+      - name: Remove the deploy key
+        if: always()
+        run: rm -f "$RUNNER_TEMP/sttark-docs-key"
+      - name: The Playwright report and test results
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: playwright-shard-${{ matrix.shard }}
+          path: |
+            ${{ inputs.directory }}/playwright-report
+            ${{ inputs.directory }}/test-results
+          retention-days: 7
+          if-no-files-found: ignore
