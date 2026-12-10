@@ -2524,27 +2524,30 @@ def typed_waits(sid):
 
 
 def list_short(chats, more, seen, now):
-    """Whether a read of the list of sessions looks incomplete: (kind, words, seen). kind 'more': the account has
-    more chats than the pages read. 'fewer': far fewer chats than the last complete read had (`seen`: {n, low}, in
-    keep.list in the state file), until that count has lasted KEEP_SETTLE. '' when it is complete; its count is then
-    the one to compare the next reads with."""
+    """Whether a read of the list of sessions is not all of it: (kind, words for the log, seen). kind 'more': the
+    account has more chats than the pages read, so a chat that is not in the read is not known, and the chats in it
+    are as the server lists them. 'fewer': far fewer chats than the last complete read had (`seen`: {n, low}, in
+    keep.list in the state file), until that count has lasted KEEP_SETTLE: the read looks incomplete, and keep()
+    stops no copy on it. '' when it is complete; its count is then the one to compare the next reads with."""
     if more:
-        return 'more', f'the account has more than the {len(chats)} it read', seen
+        return 'more', (f'the account has more sessions than the {len(chats)} in the list that the Kit reads: a '
+                        'session that is not in the list is not known, and stays as it is'), seen
     n, low = seen.get('n', 0), seen.get('low') or now
     if len(chats) * KEEP_FEWER < n and now - low < KEEP_SETTLE:
-        return 'fewer', f'it has {len(chats)}, and the last complete read had {n}', {'n': n, 'low': low}
+        return 'fewer', (f'the list of sessions looks incomplete (it has {len(chats)}, and the last complete read had '
+                         f'{n}): the Kit stops no copy as archived on such a read'), {'n': n, 'low': low}
     return '', '', {'n': len(chats)}
 
 
 def not_sure(sid, a, st, listed, short, now):
     """Why keep() can't tell that the person archived a session it runs on its own; '' when it is archived for sure.
-    For sure: a complete read of the list of sessions gives it the status archived, and a read of the session itself
-    (chat_status()) says archived too. Not in the list, another status, an incomplete read (`short`), a read of the
-    session that fails or says active: not known. After a read of the session that did not say archived, the next
-    one is KEEP_ASK later (`asked` on the session in keep.alone)."""
+    For sure: the list of sessions gives it the status archived, and a read of the session itself (chat_status())
+    says archived too. Not in the list, another status, a list that looks incomplete (`short` is 'fewer':
+    list_short()), a read of the session that fails or says active: not known. After a read of the session that did
+    not say archived, the next one is KEEP_ASK later (`asked` on the session in keep.alone)."""
     if st != 'archived':
         return f'status {st or "none"} in the list of sessions' if listed else 'not in the list of sessions'
-    if short:
+    if short == 'fewer':
         return 'archived in a list of sessions that looks incomplete'
     asked = a.get('asked') or {}
     if now - asked.get('at', 0) < KEEP_ASK:
@@ -2600,10 +2603,10 @@ def keep(dry=False, server_down=False):
     envs.discard('')
     now, woke, alone = time.time(), k.get('woke', {}), k.get('alone', {})
     status = {c['id']: c.get('status') for c in chats}
-    # A read that looks incomplete stops no copy, and is logged once for each run of such reads.
+    # A read that is not all of the list is logged once for each run of such reads (list_short()).
     short, words, listed = list_short(chats, more, k.get('list') or {}, now)
     if short and short != k.get('short') and not dry:
-        log(f'keep   the list of sessions looks incomplete ({words}): the Kit stops no copy as archived on such a read')
+        log(f'keep   {words}')
 
     # chats running on their own. The Kit ends a copy with end_copy(), which never archives the chat, and before
     # the Mac shuts down it ends them all that way (halt_copies(), which marks them `halted`). Only the person

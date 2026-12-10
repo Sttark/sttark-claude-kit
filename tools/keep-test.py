@@ -11,7 +11,8 @@ archived while halted.
 Also that keep() stops a copy only when the chat is archived for sure (the list of sessions and a read of the chat
 itself both say so, on a complete read of the list): a chat that the list does not show keeps its copy and the prompt
 typed into it, with one log line. And the reader of the list (list_chats()) on stand-in pages: a page with no list is
-a failed read, and a read at the page limit, or with far fewer chats than the last complete read, stops no copy.
+a failed read; a read with far fewer chats than the last complete read stops no copy; and at the page limit a chat
+that is archived in the read and in its own read is stopped, and one that is not in the read is kept.
 Run: /usr/bin/python3 tools/keep-test.py"""
 import importlib.util, json, os, shutil, subprocess, tempfile, time
 
@@ -371,19 +372,26 @@ for body in ({'error': {'type': 'overloaded_error'}}, {'data': 'none'}, []):
     check('the reader: a page with no list of sessions (%s) is a failed read, not a short list' % json.dumps(body)[:30],
           isinstance(got, eh.ShortList) and 'page 2 has no sessions' in str(got), got)
 
-own[LAM[0]] = 'archived'
-n = start(LAM, typed=[LAM])
+# the page limit with a cursor left: the account has more sessions than the read. What the read shows counts; what it
+# does not show is not known
+up_now.add(DIE[1])
+n = start(LAM, DIE, typed=[LAM, DIE])
 own[LAM[0]] = 'archived'
 pages(*[page(100, 'c%d' % i, [mine] if i == 0 else ()) for i in range(5)])
 eh.keep()
-check('the page limit with a cursor left: archived in the list and in its own read, but no stop on that read',
-      ended == [] and LAM[0] in alone() and len(waits(LAM)) == 1 and len(urls) == 5, (ended, urls))
-check('it says once that the list looks incomplete, and once why the session stays',
-      len(lines(n, 'keep   the list of sessions looks incomplete (the account has more than the 500 it read)')) == 1
-      and len(lines(n, LAM[0], 'archived in a list of sessions that looks incomplete')) == 1 and asked == [], log_lines()[n:])
-pages(*[page(100, 'c%d' % i, [mine] if i == 0 else ()) for i in range(5)])
+check('the page limit with a cursor left: archived in the list and in its own read, so it is stopped as before',
+      ended == [LAM[0]] and LAM[0] not in alone() and asked == [LAM[0]] and len(urls) == 5
+      and len(lines(n, 'keep   %s "Laminator quote" archived in the Claude app; stopped it' % LAM[0])) == 1, (ended, asked, urls))
+check('the page limit: a session that is not in the list keeps its copy and its prompt, with one line',
+      DIE[0] in alone() and len(waits(DIE)) == 1 and len(lines(n, DIE[0], 'not in the list of sessions')) == 1, log_lines()[n:])
+check('it says once that the account has more sessions than the list, and does not call the list incomplete',
+      len(lines(n, 'keep   the account has more sessions than the 500 in the list that the Kit reads')) == 1
+      and not lines(n, 'looks incomplete') and eh.peek()['keep'].get('short') == 'more', log_lines()[n:])
+pages(*[page(100, 'c%d' % i) for i in range(5)])
 eh.keep()
-check('the next such read: no stop, and no second line', ended == [] and LAM[0] in alone() and len(lines(n, 'looks incomplete')) == 2, log_lines()[n:])
+check('the next such read: no second line, and the session that is not in the list stays', ended == [LAM[0]] and DIE[0] in alone()
+      and len(lines(n, 'the account has more sessions')) == 1 and len(lines(n, DIE[0], 'not in the list')) == 1, log_lines()[n:])
+up_now.discard(DIE[1])
 
 n = start(LAM, typed=[LAM], list={'n': 40})
 own[LAM[0]] = 'archived'
