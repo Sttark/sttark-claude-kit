@@ -205,12 +205,13 @@ try:
     spec = os.path.join(T, 'spec.md')
     with open(spec, 'w') as f:
         f.write('Add the roll count to the press 2 board. Done when the page shows it.\n')
-    code, out, err = out_of(b.builder_main, [REPO, spec])
-    title = 'Press 2 job board · Builder'
+    code, out, err = out_of(b.builder_main, [REPO, spec, '--work', 'Roll count'])
+    title = 'Press 2 job board · Roll count'
     made = posts('/v1/sessions')
     c = made[-1] if made else {'body': {}, 'headers': {}}
     check('the builder starts with exit 0', code == 0, out + err)
-    check('it makes the session through the API: the title, this Mac\'s server env, the app\'s body',
+    check('it makes the session through the API: the title "<lead title> · <work>" (--work), this Mac\'s server env, '
+          'the app\'s body',
           len(made) == 1 and c['body'] == {'title': title, 'events': [], 'environment_id': ENV,
                                            'session_context': {'sources': []}, 'tags': []}, c['body'])
     h = {k.lower(): v for k, v in c['headers'].items()}
@@ -239,10 +240,11 @@ try:
     check('no Kit copy: no kit- screen started and no keep.alone entry', not started
           and not (s.get('keep') or {}).get('alone'), (started, s.get('keep')))
     bd = (s.get('builders') or {}).get(link) or {}
-    check('the state remembers it: cse, title, folder, repo, lead, kind server',
+    check('the state remembers it: cse, title, folder, repo, lead, kind server, the start and the work',
           bd.get('cse') == link and bd.get('title') == title and bd.get('folder') == REPO and bd.get('repo') == REPO
           and bd.get('lead') == LEAD and bd.get('lead_title') == 'Press 2 job board' and bd.get('kind') == 'server'
-          and bd.get('at'), bd)
+          and bd.get('at') and bd.get('start') == 'Press 2 job board · ' and bd.get('work') == 'Roll count'
+          and bd.get('auto') is False, bd)
     check('its title is in the session record, so claude-send finds it by name',
           ((s['sessions'].get(link)) or {}).get('title') == title)
     lt = log_text()
@@ -250,26 +252,26 @@ try:
           and f'builder up     {link} "{title}" runs on the server' in lt, lt[-600:])
 
     # --title, --lead, --model, and no lead
-    code, out, err = out_of(b.builder_main, [OTHER, 'Fix the quote page.', '--title', 'Quote Builder', '--lead', TWIN,
+    code, out, err = out_of(b.builder_main, [OTHER, 'Fix the quote page.', '--title', 'Quote page fix', '--lead', TWIN,
                                             '--model', 'sonnet'])
-    qlink = next((k for k, x in TITLES.items() if x == 'Quote Builder'), '')
+    qlink = next((k for k, x in TITLES.items() if x == 'Quote page fix'), '')
     qfirst = posts('/v1/code/sessions/%s/events' % qlink)[-1]['body']['events'][0]['payload']['message']['content'] \
         if qlink else ''
     check('--title and --lead go in', code == 0 and f'"Supplier quote" ({TWIN})' in qfirst, (code, err, qfirst[:200]))
     check('--model is not used, and says so; it is not in the spec', 'model is not used' in err and 'sonnet' not in qfirst
-          and posts('/v1/sessions')[-1]['body'] == {'title': 'Quote Builder', 'events': [], 'environment_id': ENV,
+          and posts('/v1/sessions')[-1]['body'] == {'title': 'Quote page fix', 'events': [], 'environment_id': ENV,
                                                     'session_context': {'sources': []}, 'tags': []}, (err, qfirst))
     long_lead = {'title': 'Reprint the 4 by 6 shipping labels for the press 3 job and check the die line'}
-    t = b.default_title(long_lead, REPO)
-    check('a long lead title is cut, so " · Builder" always shows',
-          t.endswith('… · Builder') and len(t) <= b.LEAD_CHARS + len(' · Builder')
+    t = b.default_title(long_lead, REPO, 'Roll count')
+    check('a long lead title is cut, so the work always shows',
+          t.endswith('… · Roll count') and len(t) <= b.LEAD_CHARS + len(' · Roll count')
           and t.startswith('Reprint the 4 by 6 shipping labels'), t)
-    check('no lead, or a lead with no title: "<project> Builder"',
-          b.default_title({}, REPO) == 'press-board Builder'
-          and b.default_title({'cse': LEAD, 'title': ''}, REPO) == 'press-board Builder')
-    check('a lead that is a builder itself: no second " · Builder"',
-          b.default_title({'title': 'Press 2 job board · Builder'}, REPO) == 'Press 2 job board · Builder',
-          b.default_title({'title': 'Press 2 job board · Builder'}, REPO))
+    check('no lead, or a lead with no title: "<project> · <work>"',
+          b.default_title({}, REPO, 'Roll count') == 'press-board · Roll count'
+          and b.default_title({'cse': LEAD, 'title': ''}, REPO, 'Roll count') == 'press-board · Roll count')
+    check('no --work: "<lead title> · new build" until the name hook names it',
+          b.default_title({'title': 'Press 2 job board'}, REPO) == 'Press 2 job board · new build',
+          b.default_title({'title': 'Press 2 job board'}, REPO))
     import io, importlib.util as ilu
     nspec = ilu.spec_from_file_location('name_hook_t', os.path.join(HOOKS, 'name-hook.py'))
     nh = ilu.module_from_spec(nspec)
@@ -286,8 +288,8 @@ try:
             nh.main()
         finally:
             sys.stdin = old_stdin
-    check('"Name sessions automatically" leaves a builder\'s title alone, and names another session',
-          named == ['cse_' + 'N' * 24], (named, bcse))
+    check('"Name sessions automatically" leaves alone a builder whose lead named its work (--work), and names another '
+          'session', named == ['cse_' + 'N' * 24], (named, bcse))
     # A server session's first prompt: the transcript has no bridge-session line yet, so session_id() names nothing,
     # and the hook gets only the local conversation id. Claude Code's own record of the process gives the cse: its
     # bridgeSessionId, or the --session-id that the process runs with.
@@ -310,14 +312,14 @@ try:
                 sys.stdin = old_stdin
     finally:
         holder.kill()
-    check('on a builder\'s first prompt (only its local conversation id is known), the name hook still leaves it alone, '
-          'by its bridgeSessionId or by its process\'s --session-id; another session still gets a name',
+    check('on a builder\'s first prompt (only its local conversation id is known), the name hook still knows it, by '
+          'its bridgeSessionId or by its process\'s --session-id; another session still gets a name',
           named == ['cse_' + 'N' * 24], named)
     lead_env = {k: os.environ.pop(k) for k in ('CLAUDE_CODE_SESSION_ID', 'CLAUDE_CODE_BRIDGE_SESSION_ID')}
     code, out, err = out_of(b.builder_main, [OTHER, 'Count the rolls on press 1.'])
     os.environ.update(lead_env)
-    check('started with no lead session: "<project> Builder", told to report to the person', code == 0
-          and posts('/v1/sessions')[-1]['body']['title'] == 'other-repo Builder'
+    check('started with no lead session: "<project> · new build", told to report to the person', code == 0
+          and posts('/v1/sessions')[-1]['body']['title'] == 'other-repo · new build'
           and 'You have no lead session' in posts('/events')[-1]['body']['events'][0]['payload']['message']['content'],
           (code, err))
 
@@ -357,7 +359,7 @@ try:
     eh.open_chats, eh.processes = real_chats, real_ps
     with eh.state() as st:
         st['keep']['envs'] = [ENV]
-    code, out, err = out_of(b.builder_main, [REPO, 'x', '--title', 'Refused Builder'])
+    code, out, err = out_of(b.builder_main, [REPO, 'x', '--title', 'Refused start'])
     check('the API refuses the session: exit 1, with its answer', code == 1 and 'Claude refused the session (HTTP 403'
           in err and 'not allowed' in err, err)
     real_create = b.api().create
@@ -371,27 +373,27 @@ try:
             HOLD[cse] = 'no-mode-asserted'
             return code, cse, d
     b.api = lambda: HoldApi()
-    code, out, err = out_of(b.builder_main, [REPO, 'x', '--title', 'Held Builder'])
-    hlink = next((k for k, x in TITLES.items() if x == 'Held Builder'), '')
+    code, out, err = out_of(b.builder_main, [REPO, 'x', '--title', 'Held start'])
+    hlink = next((k for k, x in TITLES.items() if x == 'Held start'), '')
     check('Claude Code holds the first prompt: exit 1, with its reason, and the session is archived',
           code == 1 and "Claude Code's reason: no-mode-asserted" in err and hlink in ARCHIVED
           and hlink not in state().get('builders', {}), (err, hlink, ARCHIVED))
     b.api = lambda: eh.sse()
-    NO_CHILD.add('Stuck Builder')
+    NO_CHILD.add('Stuck start')
     b.START_WAIT = 2
-    code, out, err = out_of(b.builder_main, [REPO, 'x', '--title', 'Stuck Builder'])
-    slink = next((k for k, x in TITLES.items() if x == 'Stuck Builder'), '')
+    code, out, err = out_of(b.builder_main, [REPO, 'x', '--title', 'Stuck start'])
+    slink = next((k for k, x in TITLES.items() if x == 'Stuck start'), '')
     check('no Claude Code in time: exit 1, says so, archives the session, remembers no builder',
           code == 1 and 'started no Claude Code' in err and slink in ARCHIVED and slink not in state().get('builders', {})
-          and f'builder nostart {slink} "Stuck Builder"' in log_text(), (err, slink))
+          and f'builder nostart {slink} "Stuck start"' in log_text(), (err, slink))
     b.START_WAIT = 10
 
     # --- claude-builder --list ---------------------------------------------------------------------------------------
     code, out, err = out_of(b.builder_main, ['--list'])
     check('--list prints each builder, with its id, title and "runs"', code == 0 and f'{link}  {title}  runs' in out
-          and 'Quote Builder' in out and 'Held Builder' not in out and 'Stuck Builder' not in out, out)
+          and 'Quote page fix' in out and 'Held start' not in out and 'Stuck start' not in out, out)
     code, out, err = out_of(b.builder_main, ['--list', REPO])
-    check('--list <folder> prints only that repository\'s builders', link in out and 'Quote Builder' not in out, out)
+    check('--list <folder> prints only that repository\'s builders', link in out and 'Quote page fix' not in out, out)
     os.makedirs(os.path.join(REPO, 'sub'))
     code, out, err = out_of(b.builder_main, ['--list', os.path.join(REPO, 'sub')])
     check('--list <a folder inside the repository> finds it too', link in out, out)
@@ -559,11 +561,11 @@ try:
     transcript(QSID, [])
     with open(sessions[TWIN]['transcript'], 'a') as f:
         f.write(json.dumps({'type': 'user', 'timestamp': iso(now - 240), 'message': {'role': 'user', 'content':
-                from_line('Quote Builder', qlink) + '\n\nThe quote page is live.'}}) + '\n')
+                from_line('Quote page fix', qlink) + '\n\nThe quote page is live.'}}) + '\n')
     EVENTS[qlink] = [user(now - 120, from_line('Supplier quote', TWIN) + '\n\nAdd the freight line.'),
                      ev(now - 180, {'type': 'result', 'subtype': 'success'}),
                      said(now - 200, 'The quote page is live.')]
-    code, out, err = out_of(b.builder_main, ['--status', 'Quote Builder'])
+    code, out, err = out_of(b.builder_main, ['--status', 'Quote page fix'])
     print('    --- claude-builder --status, an idle builder with a message that waits ---\n    '
           + out.rstrip().replace('\n', '\n    ') + '\n')
     check('an idle builder: idle since its last turn ended, nothing at work',
@@ -589,7 +591,7 @@ try:
           + out.rstrip().replace('\n', '\n    ') + '\n')
     lines = out.splitlines()
     check('--status with no builder: each builder of this lead, no other', code == 0 and link in out
-          and qlink not in out and 'other-repo Builder' not in out, out)
+          and qlink not in out and 'other-repo · new build' not in out, out)
     check('a message that waits more than 5 min goes first, with the reason: one to the builder that Claude Code holds',
           lines[1:2] == [f'- A message waits 6 min, more than 5 min: a message from "Press 2 job board" to it: Claude '
                          f'Code holds it (mode-mismatch); since {eh.hm(now - 410)}.'], lines[:3])
@@ -704,21 +706,101 @@ try:
         f.write(json.dumps({'type': 'user', 'cwd': REPO, 'message': {'role': 'user', 'content': 'x'}}) + '\n')
     oname = 'kit-' + ocid[:8]
     screens.append(oname)
-    subprocess.run(['/usr/bin/screen', '-dmS', oname, FAKE, '--session-id', ocid, '--name', 'Old Builder',
-                    '--remote-control', 'Old Builder'])
+    subprocess.run(['/usr/bin/screen', '-dmS', oname, FAKE, '--session-id', ocid, '--name', 'Old copy builder',
+                    '--remote-control', 'Old copy builder'])
     time.sleep(1)
     with eh.state() as st:
-        st['keep']['alone'][olink] = {'transcript': otp, 'title': 'Old Builder', 'at': time.time(), 'own': True}
-        st['sessions'][olink] = {'title': 'Old Builder', 'transcript': otp}
-        st['builders'][ocid] = {'cid': ocid, 'cse': olink, 'title': 'Old Builder', 'folder': REPO, 'repo': REPO,
+        st['keep']['alone'][olink] = {'transcript': otp, 'title': 'Old copy builder', 'at': time.time(), 'own': True}
+        st['sessions'][olink] = {'title': 'Old copy builder', 'transcript': otp}
+        st['builders'][ocid] = {'cid': ocid, 'cse': olink, 'title': 'Old copy builder', 'folder': REPO, 'repo': REPO,
                                 'lead': LEAD, 'lead_title': 'Press 2 job board', 'at': time.time(), 'transcript': otp}
     code, out, err = out_of(b.builder_main, ['--list', REPO])
-    check('--list shows an old builder too, and that its Kit copy runs', f'{olink}  Old Builder  runs' in out, out)
+    check('--list shows an old builder too, and that its Kit copy runs', f'{olink}  Old copy builder  runs' in out, out)
     code, out, err = out_of(b.builder_main, ['--done', olink])
     s = state()
     check('--done on an old builder: out of keep.alone, its Kit copy ended, archived through the API', code == 0
           and olink not in s['keep']['alone'] and not b.runs(ocid, s['builders'][ocid]) and oname not in kit_screens()
           and olink in ARCHIVED and s['builders'][ocid].get('done_at'), (out, err, s['keep']['alone'].keys()))
+
+    # --- one builder for each build: more builders in one repo, and the name hook names the work ------------------
+    def first_of(cse):
+        return posts('/v1/code/sessions/%s/events' % cse)[0]['body']['events'][0]['payload']['message']['content']
+
+    code, out, err = out_of(b.builder_main, [REPO, 'Show the roll count on the press 2 board.', '--work', 'Roll count'])
+    r1 = list(TITLES)[-1]
+    check('the title of a builder that is done is free again', code == 0 and TITLES[r1] == title, (TITLES[r1], err))
+    code, out, err = out_of(b.builder_main, [REPO, 'Add the label sizes to the press 2 board.'])
+    r2 = list(TITLES)[-1]
+    check('a second builder in the same repository starts, with no refusal and no warning', code == 0 and err == ''
+          and out.startswith('Builder started: Press 2 job board · new build\n'), (code, out, err))
+    code, out, err = out_of(b.builder_main, [REPO, 'Fix the width of the label size column.'])
+    r3 = list(TITLES)[-1]
+    check('a third, with no --work too: its title is not the title of the second',
+          code == 0 and err == '' and TITLES[r3] == 'Press 2 job board · new build 2', (TITLES[r3], err))
+    s = state()
+    check('a builder with no --work: the name hook names it (auto), with the lead\'s start',
+          s['builders'][r2].get('auto') is True and s['builders'][r2].get('start') == 'Press 2 job board · '
+          and s['builders'][r2].get('work') == '', s['builders'][r2])
+    code, out, err = out_of(b.builder_main, ['--list', REPO])
+    print('\n    --- claude-builder --list <repo> with three builders of one lead ---\n    '
+          + out.rstrip().replace('\n', '\n    ') + '\n')
+    check('--list shows the work and the lead of each builder', code == 0
+          and f'{r1}  Press 2 job board · Roll count  runs' in out
+          and f'    work "Roll count", lead "Press 2 job board" ({LEAD}), folder {REPO}' in out
+          and f'{r2}  Press 2 job board · new build  runs' in out
+          and f'    work not named yet, lead "Press 2 job board" ({LEAD}), folder {REPO}' in out, out)
+
+    asks, answers, pushed = [], [], []
+    nh.ask_model = lambda system, ask: (asks.append((system, ask)), answers.pop(0))[1]
+    nh.push_later = lambda sid, name: pushed.append((sid, name))
+    nh.BUILDER_WAIT = 1
+
+    def hook(cse, prompt, title=''):  # the name hook as Claude Code runs it in the builder: its sessionTitle
+        nh.effort.session_id = lambda tp=None: cse
+        old_stdin = sys.stdin
+        sys.stdin = io.StringIO(json.dumps({'session_id': 'x', 'transcript_path': '', 'prompt': prompt,
+                                            'session_title': title}))
+        try:
+            code, out, err = out_of(nh.main)
+        finally:
+            sys.stdin = old_stdin
+        return json.loads(out)['hookSpecificOutput']['sessionTitle'] if out.strip() else ''
+
+    answers[:] = ['Label sizes']
+    got = hook(r2, first_of(r2))
+    s = state()
+    check('no --work: the name hook names the work from the first prompt (the spec, not the Kit\'s lines), and keeps '
+          'the lead\'s start', got == 'Press 2 job board · Label sizes' and len(asks) == 1
+          and asks[0][0] == nh.BUILDER_NAMER and 'Add the label sizes to the press 2 board.' in asks[0][1]
+          and '[Sttark Claude Kit]' not in asks[0][1], (got, asks))
+    check('... in the builder\'s record, its session, and the Claude app', s['builders'][r2]['title'] == got
+          and s['builders'][r2]['work'] == 'Label sizes' and s['sessions'][r2]['title'] == got
+          and pushed == [(r2, got)], (s['builders'][r2], pushed))
+    answers[:] = ['Label sizes']
+    got3 = hook(r3, first_of(r3))
+    check('no two open builders of one lead get the same title: the hook picks another name, with the same start',
+          got3 == 'Press 2 job board · Label sizes 2' and 'Press 2 job board · Label sizes' in asks[-1][1]
+          and state()['builders'][r3]['work'] == 'Label sizes 2', (got3, asks[-1][1][:300]))
+    with eh.state() as st:
+        st.setdefault('name_prompts', {})[r2] = 1
+    n = len(asks)
+    hook(r2, from_line('Press 2 job board', LEAD) + '\n\nAlso the die lines.', got)
+    check('a builder the hook named: no second look on its 2nd prompt', len(asks) == n, asks[n:])
+    answers[:] = ['Press 2 job board · Die lines']
+    got = hook(r2, from_line('Press 2 job board', LEAD) + '\n\nNow only the die lines.', got)
+    check('... on its 3rd, a second look: it renames it when the work moved, and keeps the start',
+          got == 'Press 2 job board · Die lines' and asks[-1][0] == nh.BUILDER_RENAMER
+          and 'Current name: Label sizes' in asks[-1][1] and state()['builders'][r2]['work'] == 'Die lines',
+          (got, asks[-1:]))
+    n = len(asks)
+    check('it leaves alone a builder whose lead gave --work: no model call',
+          hook(r1, first_of(r1)) == '' and len(asks) == n)
+    t0 = time.time()
+    check('a builder\'s first prompt with no record of the builder in time: left alone, no model call',
+          hook('cse_01NotRecordedYet00000', first_of(r1)) == '' and len(asks) == n and time.time() - t0 >= 1)
+    code, out, err = out_of(b.builder_main, ['--list', REPO])
+    check('--list shows the work names the hook gave', f'{r2}  Press 2 job board · Die lines  runs' in out
+          and 'work "Die lines"' in out and 'work "Label sizes 2"' in out, out)
 
     # the commands' names
     bin_ = os.path.join(T, 'linkbin')

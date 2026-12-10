@@ -6,7 +6,7 @@ description: Sttark rules for work that runs in two sessions, a lead that the pe
 
 # Lead and builder
 
-A large build uses two sessions. The person talks to the lead, and the lead is always free to answer in a few minutes. The builder does all the repo work as quickly as possible, with agents, and talks to the lead.
+A large build uses two sessions. The person talks to the lead, and the lead is always free to answer in a few minutes. A builder does the repo work as quickly as possible, with agents, and talks to the lead.
 
 ## The lead
 
@@ -16,22 +16,21 @@ A large build uses two sessions. The person talks to the lead, and the lead is a
 - **Ideas:** when the person gives an idea, put it in the asks table at once. Send it to the builder at a clean point: after its current pull requests merge, not during a refactor. Send it at once only when the person says so, or when it changes the work that the builder does now.
 - **Specs:** send one spec in one message to the builder with `claude-send <builder> <text-or-file>`: what to change, why, the files and values you already know, and how to know it is done. A builder in a turn gets the message in that turn.
 - **Status:** the Kit puts each builder's real state in front of each prompt: its turn, agents, last words, last report, waiting messages and open pull requests. Give status only from that, or from `claude-builder --status <builder>`, never from memory, the Kit's log or the queue. When a message waits, tell the person what waits and why.
-- **Done:** when the builder reports its last spec live and the asks table holds no more work for that repo, run `claude-builder --done <builder>`, then tell the person in one line. It archives the builder. It refuses while the builder works; wait for its next report. A new spec later gets a new builder.
+- **Done:** when the builder reports its build live, run `claude-builder --done <builder>`, so that the list stays short, then tell the person in one line. It archives the builder. It refuses while the builder works; wait for its next report.
 
 ## The builder
 
-- **Does:** the specs from the lead, in the order they come. It follows the `sttark-agents` skill. It merges, deploys and checks the live result.
+- **Does:** the specs from its own lead, in the order they come. It follows the `sttark-agents` skill. On its own branches and worktrees, it rebases before it merges, then deploys and checks the live result.
 - **Small fixes ride together:** put the small specs that wait (text fixes, one value) into one pull request, so that one CI run covers them all.
-- **Reports:** when a spec is live, or when it is blocked, send the lead one short message with `claude-send <lead> <text>`: what is live, with the link, or what blocks it. When you have nothing left (no open pull request, no spec in the queue), say so plainly in the report. The first prompt of the builder gives the lead's id and the repo folder, which it says to `cd` to first. The builder does not decide what to build. A question about what to build goes to the lead.
+- **Reports:** when a spec is live, or when it is blocked, send the lead one short message with `claude-send <lead> <text>`: what is live, with the link, or what blocks it. When you have nothing left (no open pull request, no spec in the queue), say so in the report. Your first prompt gives the lead's id and the repo folder to `cd` to first. The builder does not decide what to build. A question about what to build goes to the lead.
 
 ## Starting
 
-- **The person starts nothing.** When your plan needs more than one pull request or a wait on CI, you are the lead. Start the builder yourself with `claude-builder <repo folder> <spec-file-or-text>`. It starts a session on this Mac's server, tells it that you are its lead, gives it the first spec, and prints its id and title. Then tell the person in one line that a builder does the work and that you stay free to talk.
-- **One builder for each repo.** Before you start one, run `claude-builder --list <repo folder>`. When it shows a builder, send the spec to that builder with `claude-send`.
-- **Work already under way in this session:** let the agents that run now finish and merge here. Send each new spec to the builder.
-- Use `--title` only for a second area of work in the same repo.
+- **The person starts nothing.** When your plan needs more than one pull request or a wait on CI, you are the lead. Start the builder yourself with `claude-builder <repo> <spec> --work "<2 to 4 words>"`. It starts a session on this Mac's server with the first spec, and prints its id and title, `<your title> · <work>`. Then tell the person in one line that a builder does the work and that you stay free to talk.
+- **One builder for each build.** Start a new builder for each build that is not connected to a builder's current work. Send a spec only to your own builder, and only when it continues that builder's work. `claude-builder --list <repo>` also shows the builders of other leads in the repo.
+- **Work already under way in this session:** let the agents that run now finish and merge here. Send each new spec to a builder.
 - Do not use the `create_session` or `send_message` tools: the server does not approve them on this Mac.
-- If `claude-builder` cannot start the builder, do the work in this session as before, and tell the person why in one line.
+- If `claude-builder` cannot start the builder, do the work in this session, and tell the person why in one line.
 
 ## Messages
 

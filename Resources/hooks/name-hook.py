@@ -7,8 +7,12 @@ passes the name in `session_title` once one is set, by you or by this hook), a q
 prompt and the conversation so far and picks a handle. It reuses one of your existing handles when the
 session belongs to the same area. If it can't tell yet what the session is about, it waits for a later
 prompt. It looks again at a name it chose after the 3rd, 6th and 12th prompt and every 12th after that,
-and renames the session when the work has moved to another topic. It never changes a name you set, or a
-builder's (claude-builder gives it its title on the server, and Claude Code does not pass that title here).
+and renames the session when the work has moved to another topic. It never changes a name you set.
+
+A builder (claude-builder, builder.py) gets its title on the server, "<lead title> · <work>", which Claude Code does
+not pass here. When its lead gave no --work, this hook names the work from the builder's first prompt (the spec)
+and looks again as above, always with the same "<lead title> · " start, and never with a title that another open
+builder of the same lead has. Other builders it leaves alone.
 
 Every handle it sees on a named session is remembered, so new names follow your own. Decisions go to the
 same log as the effort checks, ~/Library/Logs/sttark-claude-kit.log.
@@ -52,6 +56,23 @@ what the session is mostly about now. If the current name still fits, answer KEE
 name.\n\nIf the conversation doesn't yet show") + " Or KEEP."
 
 
+BUILDER_NAMER = """You name a builder: a Claude Code session that does one build in a repo for a lead session. \
+The name says what it builds, in 2 to 4 words, in sentence case, like a short task name: "Roll count", "Label \
+sizes", "Quote form fix". Name the build, not the repo, the lead's topic or the steps. Keep names, product names \
+and acronyms as they are written. Never use a name that one of the lead's other builders has.
+
+If the text doesn't yet show what the builder builds, answer WAIT.
+
+Answer with the name alone on one line, or WAIT."""
+
+BUILDER_RENAMER = BUILDER_NAMER.replace("If the text doesn't yet show", "The builder already has a name this tool \
+chose earlier. If it still fits what the builder builds now, answer KEEP. If the work moved to another build, \
+answer the new name.\n\nIf the text doesn't yet show") + " Or KEEP."
+
+KIT_LINE = '[Sttark Claude Kit] '  # the start of each line that claude-builder and claude-send put before a text
+BUILDER_WAIT = 10  # seconds the hook waits on a builder's first prompt for claude-builder to record the builder
+
+
 def known_handles(state):
     return state.get('handles', [])
 
@@ -83,8 +104,12 @@ def main():
     sid = effort.own_cse(data.get('session_id'), data.get('transcript_path'))
     effort.limit_for(data.get('session_id'), data.get('transcript_path'), sid)   # this session's usage setting decides
     st = effort.peek()
-    if sid and any(b.get('cse') == sid and not b.get('done_at') for b in (st.get('builders') or {}).values()):
-        return  # a builder: claude-builder gave it its title on the server, which Claude Code does not pass here
+    bld = builder_of(st, sid)
+    if bld is None and sid and (data.get('prompt') or '').startswith(KIT_LINE + 'Work in '):
+        # a builder's first prompt: claude-builder records it when its Claude Code runs; none in time: leave it alone
+        bld = wait_builder(sid) or {}
+    if bld is not None:
+        return name_builder(data, sid, title, bld)
     mine = st.get('auto_names', {}).get(sid) if sid else None
     if title and title == mine:
         # A name this hook chose: look again now and then, in case the session moved to another topic.
@@ -120,7 +145,7 @@ def ask_model(system, ask):
     return (r.stdout.strip().splitlines() or [''])[0].strip().strip('"').strip()
 
 
-def first_prompts(path, n=2):
+def first_prompts(path, n=2, cut=400):
     out = []
     try:
         for line in open(path):
@@ -128,7 +153,7 @@ def first_prompts(path, n=2):
             if e.get('type') == 'user' and not e.get('isMeta'):
                 t = effort.clean(effort.text_of((e.get('message') or {}).get('content')))
                 if t and not t.startswith('<'):
-                    out.append(t[:400])
+                    out.append(t[:cut])
                     if len(out) >= n:
                         break
     except (OSError, ValueError):
@@ -157,17 +182,96 @@ def rename(data, sid, current):
     apply(sid, name)
 
 
-def apply(sid, name):
+def apply(sid, name, work=None):
     print(json.dumps({'hookSpecificOutput': {'hookEventName': 'UserPromptSubmit', 'sessionTitle': name}}))
     if not sid:
         return
-    import subprocess
     with effort.state() as s:
         s['sessions'].setdefault(sid, {}).update(title=name, title_at=time.time())
         s.setdefault('auto_names', {})[sid] = name
+        if work is not None and sid in (s.get('builders') or {}):
+            s['builders'][sid].update(title=name, work=work)
+    push_later(sid, name)
+
+
+def push_later(sid, name):
+    import subprocess
     subprocess.Popen([sys.executable, os.path.abspath(__file__), '--push', sid, name],
                      stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                      stderr=subprocess.DEVNULL, start_new_session=True)
+
+
+def builder_of(st, sid):
+    """The record of the builder that session `sid` is, when it is not done, else None (builder.py, `builders`)."""
+    return next((b for b in (st.get('builders') or {}).values()
+                 if sid and b.get('cse') == sid and not b.get('done_at')), None)
+
+
+def wait_builder(sid):
+    end = time.time() + BUILDER_WAIT
+    while time.time() < end:
+        time.sleep(0.5)
+        b = builder_of(effort.peek(), sid)
+        if b is not None:
+            return b
+    return None
+
+
+def spec_of(text):
+    """A builder's prompt without the Kit's own lines (where it works, that it is the builder, who sent it)."""
+    return '\n'.join(l for l in effort.clean(text).splitlines() if not l.startswith(KIT_LINE)).strip()
+
+
+def name_builder(data, sid, title, b):
+    """Name the work of a builder that its lead started with no --work (`auto`), and look again now and then, as for
+    any session: "<start><work>", where the start ("<lead title> · ") stays, unique among the lead's open builders."""
+    if not b.get('auto') or not b.get('start'):
+        return  # its lead named its work (--work), or gave it its whole title (--title)
+    mine = effort.peek().get('auto_names', {}).get(sid)
+    if title and title not in (mine, b.get('title')):
+        return  # a name set by hand
+    if mine:
+        with effort.state() as s:
+            n = s.setdefault('name_prompts', {}).get(sid, 0) + 1
+            s['name_prompts'][sid] = n
+        if not (n in RECHECK_EVERY or (n > 12 and n % 12 == 0)):
+            return
+    prompt = spec_of(data.get('prompt'))
+    if not prompt:
+        return
+    bh = builder_module()
+    start, taken = b['start'], bh.taken(b.get('lead') or '', sid)
+    others = sorted(t for t in taken if t)
+    first = spec_of('\n'.join(first_prompts(data.get('transcript_path', ''), 1, 3000))) if mine else ''
+    ask = ((f'Current name: {b.get("work") or ""}\n\n' if mine else '') +
+           f'The lead\'s title: {b.get("lead_title") or "(none)"}\n\n'
+           f'Titles of the lead\'s other builders: {", ".join(others) or "(none)"}\n\n' +
+           (f'The first spec:\n{first}\n\n' if first else '') +
+           (f'Recent conversation:\n{effort.recent(data.get("transcript_path", ""), prompt, turns=10) or "(none)"}\n\n'
+            if mine else '') +
+           f'Latest message:\n{prompt[:3000]}\n\n' + ('KEEP or new name?' if mine else 'Name?'))
+    t0 = time.time()
+    try:
+        work = ask_model(BUILDER_RENAMER if mine else BUILDER_NAMER, ask)
+    except Exception as x:
+        effort.log(f'name   {sid[4:12]} builder name failed: {x!r}')
+        return
+    work = work.rsplit(' · ', 1)[-1].strip()  # the work alone, also when the model gave the start too
+    name = bh.unique(start + work, taken)
+    if not work or work.upper() in ('KEEP', 'WAIT') or len(work) > bh.WORK_CHARS or name == mine:
+        effort.log(f'name   {sid[4:12]} builder ' + (f'keeps "{mine}"' if mine else 'wait') +
+                   f' ({time.time() - t0:.1f}s)')
+        return
+    effort.log(f'name   {sid[4:12]} builder ' + (f'"{mine}" -> ' if mine else '-> ') + f'"{name}" '
+               f'({time.time() - t0:.1f}s)')
+    apply(sid, name, name[len(start):])
+
+
+def builder_module():
+    spec_ = importlib.util.spec_from_file_location('builder', os.path.join(HERE, 'builder.py'))
+    m = importlib.util.module_from_spec(spec_)
+    spec_.loader.exec_module(m)
+    return m
 
 
 def name_it(data, sid):
