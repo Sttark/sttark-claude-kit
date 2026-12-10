@@ -2515,9 +2515,11 @@ def keep(dry=False, server_down=False):
         if up or now - a.get('at', 0) < KEEP_RETRY:
             continue
         tries = a.get('tries', 0)
-        if tries < KEEP_MOVE and not a.get('own'):  # stopped (a restart): the server first, like any other chat
-            # (`own`: moved here from this Mac only with migrate.py; the server never ran it, so it starts on its own)
-            c = by_id.get(sid, {})
+        c = by_id.get(sid, {})
+        if tries < KEEP_MOVE and not a.get('own') and c.get('environment_id') in envs:
+            # stopped (a restart): the server first, like any other chat. Not for one the server can't run: `own`
+            # (moved here from this Mac only with migrate.py) or a chat with no environment of this Mac's server (a
+            # builder from before builders ran on the server): it starts on its own at once
             meta, cfg = c.get('external_metadata') or {}, c.get('config') or {}
             level = meta.get('effort_level') or cfg.get('effort_level') or 'high'
             if dry:
@@ -2539,7 +2541,9 @@ def keep(dry=False, server_down=False):
         a.update(at=now, tries=0)
         a.pop('halted', None)
         log(f'start  {sid} "{title}" ran on its own, had stopped, and '
-            + ('it was moved from this Mac only, so the server doesn\'t run it' if a.get('own') else f'{KEEP_MOVE} wakes didn\'t start it')
+            + ('it was moved from this Mac only, so the server doesn\'t run it' if a.get('own')
+               else 'it is not on this Mac\'s server, so the server doesn\'t run it' if c.get('environment_id') not in envs
+               else f'{KEEP_MOVE} wakes didn\'t start it')
             + '; started it on its own again')
 
     mine = [c for c in chats if c.get('environment_id') in envs and c.get('environment_kind') == 'bridge']

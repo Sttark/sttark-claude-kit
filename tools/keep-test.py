@@ -164,6 +164,32 @@ else:
     check('archived after a copy ended another way: keep() starts it again (its own end may have archived it)', starts == [other], starts)
     check('it logs that it left the halted one archived', any('while it was stopped; left it so' in l for l in log_lines()))
 
+# A chat that runs on its own and stopped: one on this Mac's server is woken through the server first; one the
+# server can't run (no environment of this Mac's server: a builder from before builders ran on the server) starts on
+# its own at once, with no wake.
+E, F = 'cse_01TESTonServer', 'cse_01TESTnoServer'
+tE, tF = os.path.join(T, 'e0000000-0000.jsonl'), os.path.join(T, 'f0000000-0000.jsonl')
+for f in (tE, tF):
+    open(f, 'w').close()
+starts, sent[:] = [], []
+eh.start_alone = lambda transcript, model='': starts.append(transcript)
+eh.point_at = lambda *a: None
+eh.processes = lambda: '/Users/x/.local/share/claude/stable/claude rc --permission-mode bypassPermissions\n'
+try:
+    os.unlink(os.path.join(KIT, 'halt'))
+except OSError:
+    pass
+chats[:] = [{'id': E, 'title': 'On the server', 'status': 'active', 'environment_id': ENV, 'environment_kind': 'bridge'},
+            {'id': F, 'title': 'Old builder', 'status': 'active', 'environment_id': '', 'environment_kind': 'bridge'}]
+state({'envs': [ENV], 'woke': {}, 'alone': {E: {'transcript': tE, 'title': 'On the server', 'at': 1},
+                                            F: {'transcript': tF, 'title': 'Old builder', 'at': 1}}})
+eh.keep(server_down=False)
+check('stopped, on this Mac\'s server: woken through the server first, not started', E in sent and tE not in starts,
+      (sent, starts))
+check('stopped, not on this Mac\'s server: started on its own at once, with no wake', F not in sent and starts == [tF],
+      (sent, starts))
+check('it logs why', any(F in l and "not on this Mac's server" in l for l in log_lines()))
+
 shutil.rmtree(T, ignore_errors=True)
 print(f'\n{len(failed)} failed' if failed else '\nall passed')
 raise SystemExit(1 if failed else 0)
