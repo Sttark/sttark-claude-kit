@@ -21,9 +21,10 @@
 # The pages are split into shards, jobs that run side by side, each with
 # its own servers (check-pages.mjs --shard i/n), so that a check of every
 # page also finishes in about 3 minutes. The gate job works out what the
-# run checks (--plan) and how many shards: none when no page changed, the
-# shards input (8) for every page, else one shard for every 2 pages, up to
-# that. The last job, check, puts the shards' reports together (--merge),
+# run checks (--plan) and how many shards: none when no page changed, else
+# one for every 150 seconds of pages by an earlier run's times, up to the
+# shards input (8). The last job, check, puts the shards' reports together
+# (--merge),
 # keeps the one report for the next run and passes only when the gate,
 # every shard and the report together pass. It is the required check.
 #
@@ -117,6 +118,7 @@ jobs:
       n: ${{ steps.plan.outputs.n }}
       # A list the shard job's matrix can always read, also when it is skipped.
       shards: ${{ steps.plan.outputs.shards || '[0]' }}
+      weights: ${{ steps.plan.outputs.weights }}
     steps:
       - id: gate
         env:
@@ -206,16 +208,21 @@ jobs:
           reaches_all
           echo full=false >> "$GITHUB_OUTPUT"
           echo "against=$sha" >> "$GITHUB_OUTPUT"
-      # How many shards: the most (the shards input) for every page; none
-      # when no page changed; else one for every 2 pages the change reaches
-      # (a path pattern counts as 4), up to the most. Each shard's start is
-      # about a minute (the image, the checkout, the install, the servers),
-      # side by side with the others; the pages are the rest.
+      # How many shards. The report of an earlier run that checked every
+      # page says how many seconds each page took (every view and dialog
+      # added up): one shard for every 150 of them the run checks, up to
+      # the shards input; with no such report, that many for every page and
+      # one for every 2 pages. None when no page changed. Each shard's start
+      # is about a minute (the image, the checkout, the install, the
+      # servers), side by side with the others, so 150 seconds of pages,
+      # about 50 on the clock, keep a run near 2.5 minutes. The shards get
+      # the times too, to share the pages out evenly.
       - name: How many shards
         id: plan
         if: steps.gate.outputs.run == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
+          WORKFLOW: ${{ github.workflow }}
           FULL: ${{ steps.scope.outputs.full }}
           AGAINST: ${{ steps.scope.outputs.against }}
           BASE: ${{ github.base_ref }}
@@ -223,25 +230,46 @@ jobs:
           DIR: ${{ inputs.directory }}
         run: |
           [[ "$MOST" =~ ^[0-9]+$ ]] && [ "$MOST" -ge 1 ] && [ "$MOST" -le 20 ] || { echo "::error::The shards input is $MOST; it is a number from 1 to 20"; exit 1; }
-          n=$MOST
-          if [ "$FULL" != false ]; then
-            echo "Every page: $n shards."
-          else
+          echo '{"every":true}' > "$RUNNER_TEMP/plan.json"
+          if [ "$FULL" = false ]; then
             if [ "$GITHUB_EVENT_NAME" = pull_request ]; then set -- --changed --against "origin/$BASE" --since last-run
             else set -- --changed --since last-run --against "$AGAINST"; fi
-            if (cd "$DIR" && node scripts/page-check.mjs "$@" --plan "$RUNNER_TEMP/plan.json" --report "$PAGE_CHECK_REPORT"); then
-              read -r every pages patterns < <(jq -r '"\(.every) \(.pages) \(.patterns)"' "$RUNNER_TEMP/plan.json")
-              if [ "$every" = true ]; then echo "Every page: $n shards."
-              else
-                n=$(( (pages + 4 * patterns + 1) / 2 )); [ "$n" -le "$MOST" ] || n=$MOST
-                echo "$pages pages and $patterns path patterns: $n shards."
-              fi
-            else
-              echo "::warning::The page check could not say what this run checks, so it checks in $n shards."
+            if ! (cd "$DIR" && node scripts/page-check.mjs "$@" --plan "$RUNNER_TEMP/plan.json" --report "$PAGE_CHECK_REPORT"); then
+              echo "::warning::The page check could not say what this run checks, so it plans for every page."
+              echo '{"every":true}' > "$RUNNER_TEMP/plan.json"
             fi
           fi
-          echo "n=$n" >> "$GITHUB_OUTPUT"
-          echo "shards=$(jq -cn --argjson n "$n" 'if $n > 0 then [range(1; $n + 1)] else [0] end')" >> "$GITHUB_OUTPUT"
+          plan=$(cat "$RUNNER_TEMP/plan.json")
+          weights='{}'
+          if [ "$(jq '.every or .pages > 0 or .patterns > 0' <<<"$plan")" = true ]; then
+            ids=$({ gh run list -R "$GITHUB_REPOSITORY" --workflow "$WORKFLOW" --event schedule --status success --limit 1 --json databaseId -q '.[].databaseId'
+                    gh run list -R "$GITHUB_REPOSITORY" --workflow "$WORKFLOW" --status success --limit 8 --json databaseId -q '.[].databaseId'; } 2>/dev/null | awk '!seen[$0]++' | head -n 4)
+            for id in $ids; do
+              rm -rf "$RUNNER_TEMP/earlier"
+              gh run download "$id" -R "$GITHUB_REPOSITORY" -n page-check-report -D "$RUNNER_TEMP/earlier" >/dev/null 2>&1 || continue
+              f="$RUNNER_TEMP/earlier/page-check-report.json"
+              if jq -e '.every == true and ((.times // []) | length) > 0' "$f" >/dev/null 2>&1; then
+                weights=$(jq -c '[.times[] | {key: .[0], value: ((.[1] / 1000) | ceil)}] | from_entries' "$f")
+                echo "The seconds each page took: run $id."
+                break
+              fi
+            done
+          fi
+          n=$(jq -r --argjson w "$weights" --argjson most "$MOST" '
+            ([$w[]] | sort) as $all | ($all | if length > 0 then .[length / 2 | floor] else 0 end) as $usual
+            | if (.every | not) and .pages == 0 and .patterns == 0 then 0
+              elif ($all | length) == 0 then (if .every then $most else ((.pages + 4 * .patterns + 1) / 2 | floor) end)
+              else ((if .every then ($all | add) else ([(.paths // [])[] | $w[.] // $usual] | add // 0) + 4 * .patterns * $usual end) / 150 | ceil)
+              end
+            | if . > $most then $most elif . < 0 then 0 else . end' <<<"$plan")
+          [ "$n" -gt 0 ] || [ "$(jq '.every or .pages > 0 or .patterns > 0' <<<"$plan")" = false ] || n=1
+          if [ "$(jq .every <<<"$plan")" = true ]; then echo "Every page: $n shards."
+          else echo "$(jq '.pages' <<<"$plan") pages and $(jq '.patterns' <<<"$plan") path patterns: $n shards."; fi
+          {
+            echo "n=$n"
+            echo "shards=$(jq -cn --argjson n "$n" 'if $n > 0 then [range(1; $n + 1)] else [0] end')"
+            echo "weights=$weights"
+          } >> "$GITHUB_OUTPUT"
       # No page changed: the plan wrote this run's report, for the next run.
       - name: Keep the page check report
         if: steps.plan.outputs.n == '0'
@@ -278,6 +306,8 @@ jobs:
         working-directory: ${{ inputs.directory }}
     env:
       SHARD: ${{ matrix.shard }}/${{ needs.gate.outputs.n }}
+      # The seconds each page took in an earlier run, to share the pages out.
+      CHECK_PAGES_WEIGHTS: ${{ needs.gate.outputs.weights }}
     steps:
       - uses: actions/checkout@v4
         with:

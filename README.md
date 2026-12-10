@@ -1177,8 +1177,9 @@ This repo also holds one GitHub Actions workflow that every Sttark web app calls
 - **On a pull request** it checks the pages the change reaches, and from the second push on only what changed since the last run, plus the pages that failed in it.
 - **On a push to main** it checks what main gained since the last passing run.
 - **On a schedule** it checks every page, and skips when main has not moved since the last scheduled pass.
-- A change to the workflows, the dependencies (`package.json`, `package-lock.json`) or the launcher checks every page, on a pull request or on main.
-- A failure on main emails whoever's change failed it.
+- A change to the page check itself checks every page, on a pull request or on main: the app's workflow file that calls `page-check.yml`, the launcher, the config (`scripts/page-check.config.*`) and the dependencies (`package.json`, `package-lock.json`). Other workflow files reach no page.
+- **Shards.** The pages are split into jobs that run side by side, each with its own servers, so a check of every page also takes about 3 minutes. The `gate` job works out what the run checks and picks the number: none when no page changed, else one for every 150 seconds of pages by the times of an earlier run that checked every page, up to the `shards` input (8); with no such run, 8 for every page and one for every 2 pages. The shards share the pages out by those times. The last job, `check`, puts the shards' reports together and passes only when the gate, every shard and the whole report pass. It is the one required check, `page-check / check`.
+- A failure on main emails whoever's change failed it, once for the whole run.
 - It runs in the Playwright image of the app's Playwright version (from its `package-lock.json`), where Chromium and its system libraries already are: nothing installs them with apt.
 
 How to call it, with the secrets it needs, is at the top of the workflow file.
