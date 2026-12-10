@@ -1109,13 +1109,20 @@ def take_replied(cse, how, only=None):
     return [n['text'] for n in got]
 
 
+def kit_copy_re(cid):
+    """The Kit's own copy of conversation `cid` in a command line: `--resume <cid>` (start_screen() for a saved
+    conversation), or `--session-id <cid>` (start_screen() `new`, the first copy of a builder, before any restart)."""
+    return re.compile(r'--(?:resume|session-id) ' + re.escape(cid or '-') + r'(\s|$)')
+
+
 def copies(cse, cid, rows=None):
     """The Claude Code processes that run a session now, {pid: kind}: 'server' (the server's child for it, with
-    --sdk-url .../sessions/<cse> or --session-id <cse>), 'kit' (claude --resume <cid>, in a kit- screen), or 'other'
+    --sdk-url .../sessions/<cse> or --session-id <cse>), 'kit' (claude --resume <cid>, or --session-id <cid> for a new
+    session that claude-builder started (start_screen() `new`), in a kit- screen), or 'other'
     (another process that Claude Code's own list of running sessions, ~/.claude/sessions/<pid>.json, names for it)."""
     rows = rows if rows is not None else ps_rows()
     srv = re.compile(r'(--sdk-url \S+/v1/code/sessions/|--session-id )' + re.escape(cse or '-') + r'(\s|$)')
-    kit = re.compile(r'--resume ' + re.escape(cid or '-') + r'(\s|$)')
+    kit = kit_copy_re(cid)
     out = {}
     for pid, _, command in rows:
         if is_claude(command) and cse and srv.search(command):
@@ -1301,6 +1308,8 @@ def track():
 
 KEEP_MAX = 30  # chats kept running at once; a `claude rc` server takes 32 by default
 KEEP_RETRY = 180  # seconds before waking the same chat again
+ASK_WAIT = 120  # seconds a Kit copy may show a question nobody can answer before the Kit tells the person
+ASK_WINDOW = 3600  # seconds after a copy's start in which keep() looks for such a question in its screen
 KEEP_MOVE = 2  # wakes that bring no process before the chat is started on its own (an unarchived one goes right away); also the wakes a chat that ran on its own gets after a restart before it is started on its own again
 KEEP_PAUSE = 1800  # after a chat can't be started either way, seconds before trying again
 KEEP_HALT = 180  # seconds after halt_copies() (the Mac shuts down) in which keep() starts and wakes nothing
@@ -1515,13 +1524,18 @@ def trust_folder(cwd):
     folder, whose trust Claude Code keeps for one session only. Many Claude processes rewrite the file, so it is
     read, changed and written at once, right before the start: under Claude Code's own lock on it (the folder
     ~/.claude.json.lock, which a Claude process holds for a moment at a time), with every other key as it was,
-    through a temp file that replaces it. True when the folder is trusted now. Never raises: a start goes on."""
+    through a temp file that replaces it. True when the folder is trusted now. Never raises: a start goes on.
+    It also answers Claude Code's question "Allow external CLAUDE.md file imports?" for the folder
+    (hasClaudeMdExternalIncludesApproved and hasClaudeMdExternalIncludesWarningShown), as a yes would: a CLAUDE.md
+    that imports a file from outside the folder (a repo's AGENTS.md, from a copy started in a subfolder) made a
+    restarted copy wait at it unseen, so the Claude app showed "Can't reach your computer"."""
     if not cwd or not os.path.isdir(cwd) or os.path.realpath(cwd) == os.path.realpath(os.path.expanduser('~')):
         return False
     try:  # most starts: trusted already, so no lock and no write
         with open(CLAUDE_JSON) as f:
-            if ((json.load(f).get('projects') or {}).get(cwd) or {}).get('hasTrustDialogAccepted') is True:
-                return True
+            p = (json.load(f).get('projects') or {}).get(cwd) or {}
+        if all(p.get(k) is True for k in TRUST_KEYS):
+            return True
     except Exception:
         pass  # read again below, under the lock, which logs why it fails
     return edit_claude_json(lambda d: _trust(d, cwd),
@@ -1529,11 +1543,14 @@ def trust_folder(cwd):
                             f'trust  {cwd} could not be marked trusted in Claude Code: ')
 
 
+TRUST_KEYS = ('hasTrustDialogAccepted', 'hasClaudeMdExternalIncludesApproved', 'hasClaudeMdExternalIncludesWarningShown')
+
+
 def _trust(d, cwd):
     p = d.setdefault('projects', {}).setdefault(cwd, {})
-    if p.get('hasTrustDialogAccepted') is True:
+    if all(p.get(k) is True for k in TRUST_KEYS):
         return False
-    p['hasTrustDialogAccepted'] = True
+    p.update({k: True for k in TRUST_KEYS})
     return True
 
 
@@ -1634,7 +1651,8 @@ def connector_hold():
 def start_screen(cid, cwd, model='', first='', effort='', new=''):
     """Start saved conversation `cid` with Remote Control in a screen named kit-<first 8 of cid>, so it needs no
     Terminal window: the one way the Kit starts a chat by itself (start_alone() here, migrate.py, and wait.py's
-    bring_back()). In its folder `cwd` (the home folder when that is gone), which trust_folder() marks trusted
+    bring_back()). In its folder `cwd` (the top of its git work tree when it is in one, repo_root(); the home folder
+    when it is gone), which trust_folder() marks trusted
     first (and onboard() marks Claude Code's first-run questions answered), and in a clean environment, so nothing from the app or a Claude session leaks in (that turns transcript
     saving off). The shell is a login shell (PATH and the person's setup), so the command unsets ANTHROPIC_API_KEY
     and ANTHROPIC_AUTH_TOKEN (kit_env.NO_KEYS) right before claude: a profile may export them. Its first turn
@@ -1649,7 +1667,7 @@ def start_screen(cid, cwd, model='', first='', effort='', new=''):
     Returns the screen's name."""
     name = 'kit-' + cid[:8]
     home = os.path.expanduser('~')
-    folder = cwd if cwd and os.path.isdir(cwd) else home
+    folder = repo_root(cwd) if cwd and os.path.isdir(cwd) else home
     stable = os.path.expanduser('~/.local/share/claude/stable/claude')
     claude = CHAT_CLAUDE or (stable if os.access(stable, os.X_OK) else CLAUDE)
     env = {'HOME': home, 'USER': os.environ.get('USER', ''), 'LOGNAME': os.environ.get('USER', ''),
@@ -1664,12 +1682,24 @@ def start_screen(cid, cwd, model='', first='', effort='', new=''):
            + (f' --effort {effort}' if effort in LEVELS else '')
            + (f' "$(cat {shlex.quote(first)})"' if first else ''))
     quit_screen(name)  # every copy: `screen -S <name>` acts on none when two have the name
-    if folder == cwd:
-        trust_folder(cwd)
+    if folder != home:
+        trust_folder(folder)
     onboard()
     subprocess.run(['/usr/bin/screen', '-dmS', name, '/bin/zsh', '-lc', cmd], env=env, stdin=subprocess.DEVNULL,
                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)  # the app reads its callers' output to the end
     return name
+
+
+def repo_root(folder):
+    """The top of the git work tree `folder` is in, else `folder`. A copy starts there, not in the subfolder the
+    session last cd'd into: Claude Code reads the project's CLAUDE.md and its imports from the folder it starts in."""
+    try:
+        r = subprocess.run(['git', '-C', folder, 'rev-parse', '--show-toplevel'], capture_output=True, text=True,
+                           timeout=5)
+        top = r.stdout.strip() if r.returncode == 0 else ''
+    except Exception:
+        top = ''
+    return top if top and os.path.isdir(top) and top != os.path.expanduser('~') else folder
 
 
 def chat_folder(transcript):
@@ -1724,6 +1754,78 @@ def stood_down(name):
         if 'standing down (code 4090)' in ' '.join(text.split()) and bool(lines) and lines[-1].endswith('/rc failed'):
             return True
     return False
+
+
+def screen_question(name):
+    """The question that the chat in screen `name` (any copy of it) shows with a choice to pick, such as Claude Code's
+    "Allow external CLAUDE.md file imports?" or "Quick safety check", or '' when it shows none: a menu whose first
+    choice reads "❯ 1." or a line "Enter to confirm", in its last 30 lines. Its words are the last line before the menu
+    with a "?", up to it, else "a question"."""
+    for sid in screen_ids(name):
+        tail = [l.strip() for l in screen_text(sid).splitlines() if l.strip()][-30:]
+        menu = next((i for i, l in enumerate(tail) if re.match(r'^[❯>]\s*1\.\s', l)), None)
+        if menu is None and not any('enter to confirm' in l.lower() for l in tail):
+            continue
+        q = next((l for l in reversed(tail[:menu] if menu is not None else tail) if '?' in l), '')
+        return one_line_text(q[:q.rfind('?') + 1], 160).replace('"', "'") or 'a question'
+    return ''
+
+
+def one_line_text(s, n):
+    s = re.sub(r'[\s│╭╮╰╯─]+', ' ', s or '').strip()
+    return s if len(s) <= n else s[:n - 1].rstrip() + '…'
+
+
+def copy_linked(cid, rows=None):
+    """Whether Claude Code's own record of the Kit's copy of `cid` (~/.claude/sessions/<pid>.json) names its Remote
+    Control link: then the copy is connected, and a question in it shows in the Claude app too."""
+    for pid, kind in copies('', cid, rows).items():
+        try:
+            with open(os.path.join(CLAUDE_DIR, 'sessions', '%d.json' % pid)) as f:
+                if kind == 'kit' and json.load(f).get('bridgeSessionId'):
+                    return True
+        except (OSError, ValueError, AttributeError):
+            pass
+    return False
+
+
+def watch_question(sid, a, cid, name, title, rows, now):
+    """keep(), for a Kit copy that runs, in the first ASK_WINDOW after its start: when its screen shows a question
+    (screen_question()) and the copy has no Remote Control link yet (copy_linked()), nobody can answer it, and the
+    Claude app shows "Can't reach your computer". After ASK_WAIT with the same question, the Kit logs it and tells the
+    person once, through Reach me by (notify.py send()). Kept on the session in keep.alone as `ask`."""
+    q = '' if copy_linked(cid, rows) else screen_question(name)
+    ask = a.get('ask') or {}
+    if not q:
+        if ask.get('told'):
+            log(f'keep   {sid} "{title}" the question in {name} is gone: {ask.get("q")}')
+        a.pop('ask', None)
+        return
+    if ask.get('q') != q:
+        a['ask'] = ask = {'q': q, 'since': now}
+    if ask.get('told') or now - ask['since'] < ASK_WAIT:
+        return
+    mins = max(1, round((now - ask['since']) / 60))
+    body = ('The Kit started “%s” again on this Mac, but it waits at a question in its screen that nobody can answer '
+            'there: “%s”. Until it is answered, the Claude app shows that it cannot reach your computer. Answer it in '
+            'Terminal with: screen -r %s' % (title or sid, q, name))
+    try:
+        tell('A session waits at a question: %s' % (title or sid), body, title or sid, sid)
+        told = 'the Kit told you'
+    except Exception as e:
+        told = f'the Kit could not tell you: {e!r}'[:160]
+    ask['told'] = now
+    log(f'keep   {sid} "{title}" waits at a question in {name} for {mins} min, which nobody can answer there; {told}: {q}')
+
+
+def tell(subject, body, title, cse):
+    """The Kit's own message to the person about session `cse`, through Reach me by (notify.py send(), which keeps it
+    in the Kit app on the session when it can't go out)."""
+    spec = importlib.util.spec_from_file_location('notify', os.path.join(HERE, 'notify.py'))
+    m = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(m)
+    m.send(subject, body, '', title=title, url='https://claude.ai/code/session_' + cse.split('_', 1)[-1], cse=cse,
+           source='kit')
 
 
 def asks_trust(name):
@@ -2330,7 +2432,7 @@ def keep(dry=False, server_down=False):
     for sid, a in list(alone.items()):
         cid = os.path.basename(a['transcript'])[:-len('.jsonl')]
         name, title = 'kit-' + cid[:8], a.get('title', '')
-        up = f'--resume {cid}' in ps
+        up = bool(kit_copy_re(cid).search(ps))
         typed = [r for r in typed_list(sid) if not r.get('lost')]  # prompts the Kit typed in, with no answer yet
         if typed and not dry:
             confirm_typed(sid, title, a['transcript'])
@@ -2398,6 +2500,11 @@ def keep(dry=False, server_down=False):
         if typed and up and not dry:  # an idle copy, and a prompt with no clear answer: answered another way, or not in
             rows = rows or ps_rows()
             settle_typed(sid, title, a['transcript'], cid, rows, now)
+        if up and not dry and now - a.get('at', 0) < ASK_WINDOW:  # a question at its start that nobody can answer
+            rows = rows or ps_rows()
+            watch_question(sid, a, cid, name, title, rows, now)
+        elif a.get('ask') and not dry:
+            a.pop('ask')
         if not up and typed and not dry and now - min(r.get('at', 0) for r in typed) > 120:
             # its copy stopped (the Mac shut down, or it ended by itself) before it answered: the prompt goes again
             lose_typed(sid, title, a['transcript'], 'halt' if a.get('halted') else 'stopped')
