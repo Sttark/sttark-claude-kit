@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="880" height="560" viewBox="0 0 440 280">
+<rect width="440" height="280" fill="#1c1b1a"/>
+<rect x="16" y="16" width="408" height="248" rx="6" fill="#2a2826" stroke="#3a3734"/>
+<text x="32" y="44" text-anchor="start" font-family='Helvetica Neue, Arial, sans-serif' font-size="14" font-weight="600" fill="#ece9e5">The lead gets its builder’s real state</text>
+<rect x="32" y="56" width="136" height="40" rx="6" fill="#20354d"/>
+<text x="42" y="73" text-anchor="start" font-family='Helvetica Neue, Arial, sans-serif' font-size="12" font-weight="600" fill="#8fbdf0">Press 2 job board</text>
+<text x="42" y="88" text-anchor="start" font-family='Helvetica Neue, Arial, sans-serif' font-size="12" fill="#ece9e5">You ask for status</text>
+<text x="204" y="70" text-anchor="middle" font-family='Helvetica Neue, Arial, sans-serif' font-size="11" fill="#a8a29b">each prompt</text>
+<line x1="180" y1="76" x2="236" y2="76" stroke="#a8a29b" stroke-width="1.5"/>
+<path d="M180,71 L172,76 L180,81 z" fill="#a8a29b"/>
+<rect x="240" y="56" width="168" height="40" rx="6" fill="#20354d"/>
+<text x="250" y="73" text-anchor="start" font-family='Helvetica Neue, Arial, sans-serif' font-size="12" font-weight="600" fill="#8fbdf0">Press 2 job board · Builder</text>
+<text x="250" y="88" text-anchor="start" font-family='Helvetica Neue, Arial, sans-serif' font-size="12" fill="#ece9e5">In a turn</text>
+<rect x="32" y="108" width="376" height="140" rx="6" fill="#33302d"/>
+<rect x="40" y="116" width="360" height="24" rx="4" fill="#2b2512"/>
+<text x="48" y="132" text-anchor="start" font-family='Helvetica Neue, Arial, sans-serif' font-size="12" fill="#e8c547">A message waits 6 min: Claude Code holds it (mode-mismatch).</text>
+<text x="48" y="160" text-anchor="start" font-family='Helvetica Neue, Arial, sans-serif' font-size="12" fill="#ece9e5">In a turn since 2:44 PM. At work: 1 agent, 1 Monitor.</text>
+<text x="48" y="180" text-anchor="start" font-family='Helvetica Neue, Arial, sans-serif' font-size="12" fill="#a8a29b">It said at 3:03 PM: Opening the pull request.</text>
+<text x="48" y="200" text-anchor="start" font-family='Helvetica Neue, Arial, sans-serif' font-size="12" fill="#a8a29b">Last report at 2:54 PM: Spec 4 is live.</text>
+<text x="48" y="220" text-anchor="start" font-family='Helvetica Neue, Arial, sans-serif' font-size="12" fill="#a8a29b">Open pull requests: #12 Roll count on the press 2 board.</text>
+<text x="48" y="240" text-anchor="start" font-family='Helvetica Neue, Arial, sans-serif' font-size="11" fill="#a8a29b">More: claude-builder --status</text>
+</svg>

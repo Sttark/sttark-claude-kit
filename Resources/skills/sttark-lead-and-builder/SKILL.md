@@ -15,7 +15,7 @@ A large build uses two sessions. The person talks to the lead, and the lead is a
 - **Short turns:** a turn ends in a few minutes. No command waits in the foreground. A long read goes to an agent in the background.
 - **Ideas:** when the person gives an idea, put it in the asks table at once. Send it to the builder at a clean point: after its current pull requests merge, not during a refactor. Send it at once only when the person says so, or when it changes the work that the builder does now.
 - **Specs:** send one spec in one message to the builder with `claude-send <builder> <text-or-file>`: what to change, why, the files and values you already know, and how to know it is done. A builder in a turn gets the message in that turn.
-- **Status:** before you tell the person where the work is, read the builder's real state with `get_session` and `list_events` (kinds `assistant` and `result`). Never give status from memory.
+- **Status:** the Kit puts the real state of each of your builders in front of each prompt, also of a message from a builder: its turn and since when, its agents, the last things it said, its last report, the messages that wait and why, and its open pull requests. Give status from that. For more, run `claude-builder --status <builder>`. Never give status from memory, from the Kit's log or from the queue. When a message waits, tell the person in one line what waits and why.
 - **Done:** when the builder reports its last spec live and the asks table holds no more work for that repo, run `claude-builder --done <builder>`, then tell the person in one line. It archives the builder, and the Kit does not start it again. It refuses while the builder still works; wait for its next report. A new spec later gets a new builder.
 
 ## The builder

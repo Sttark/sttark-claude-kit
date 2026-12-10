@@ -29,6 +29,9 @@ only when it is ours (--status calls it "secret_scan"). Its old Claude hook entr
 The same work check (same-work.py) also goes in with the effort hook, always: a UserPromptSubmit entry (it looks only
 at a session's first prompt) and a PostToolUse entry for AskUserQuestion (the answer to its question). It reads the
 "One session for the same work" switch itself on each call, for the same reason.
+The lead's builder status (builder.py --prompt-hook) also goes in with the effort hook, always: a UserPromptSubmit
+entry that adds the real state of each builder a session leads (claude-builder --status) to its prompts, and nothing in
+any other session.
 The check-in timer hook (checkin-timer.py) also goes in with the effort hook, always: a PostToolUse entry for Agent,
 Bash, CronCreate and CronDelete (it asks the session to set its own check-in timer when its work goes to the
 background, and records the timer), and a UserPromptSubmit entry (what runs, when the timer's check-in comes). It reads
@@ -415,6 +418,28 @@ def set_timer(hooks, on):
             hooks.pop(event, None)
 
 
+LEAD = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'builder.py')
+
+
+def is_lead(cmd):
+    return 'builder.py' in cmd and '--prompt-hook' in cmd
+
+
+def set_lead(hooks, on):
+    """The lead's builder status: on every message, the real state of each builder that the session leads (builder.py
+    --prompt-hook; it adds nothing in a session that leads no builder)."""
+    groups = hooks.get('UserPromptSubmit', [])
+    for g in groups:
+        g['hooks'] = [h for h in g.get('hooks', []) if not is_lead(h.get('command', ''))]
+    groups = [g for g in groups if g.get('hooks')]
+    if on:
+        groups.append({'hooks': [{'type': 'command', 'command': f'"{LEAD}" --prompt-hook', 'timeout': 10}]})
+    if groups:
+        hooks['UserPromptSubmit'] = groups
+    else:
+        hooks.pop('UserPromptSubmit', None)
+
+
 def set_links(on):
     """claude-limit-wait and claude-limit-mode (links to limit-hook.py), claude-notify (notify.py), claude-wait (wait.py),
     claude-migrate (migrate.py), claude-mail (mail.py), claude-effort-range (effort-hook.py), and claude-builder and
@@ -570,6 +595,7 @@ def main():
                           'secret_scan': (git_hooks_path() or ('', False))[1],
                           'same_work': has(s, 'UserPromptSubmit', is_same) and has(s, 'PostToolUse', is_same),
                           'checkin_timer': has(s, 'UserPromptSubmit', is_timer) and has(s, 'PostToolUse', is_timer),
+                          'lead_status': has(s, 'UserPromptSubmit', is_lead),
                           'remote_control_at_startup': s.get('remoteControlAtStartup'),
                           'no_archive': all(t in ((s.get('permissions') or {}).get('deny') or []) for t in NO_ARCHIVE)}))
         return
@@ -666,6 +692,7 @@ def main():
     git_note = set_git_hooks(not remove)
     set_same(hooks, not remove)
     set_timer(hooks, not remove)
+    set_lead(hooks, not remove)
     set_links(not remove)
     set_working(hooks, not remove and not os.path.exists(WORKING_OFF))
     skills = skills_note(set_skills(not remove and not os.path.exists(WORKING_OFF)))

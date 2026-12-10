@@ -5,9 +5,10 @@ small HTTP server in this process that records each request, makes sessions, hol
 archives). A stand-in `claude` (a small C program that only waits) runs as this Mac's Remote Control server
 (`claude rc`, in a test server folder), and the stand-in API starts it as the server's child for a session at its
 first message (--print --sdk-url .../sessions/<cse>), as the real server does. A builder from before builders ran on
-the server runs as a Kit copy in a real screen with a test id, quit at the end. The real server, the real API, the
-Keychain and the person's own processes and screens are never used. No model is called. Prints each case; exits 1 if
-any fails.
+the server runs as a Kit copy in a real screen with a test id, quit at the end. A stand-in `gh` (STTARK_GH) gives the
+open pull requests for claude-builder --status and the lead's prompt hook, which read the builders' events from the
+stand-in API. The real server, the real API, gh, the Keychain and the person's own processes and screens are never
+used. No model is called. Prints each case and the status texts; exits 1 if any fails.
 Run: /usr/bin/python3 tools/builder-test.py"""
 import contextlib, http.server, importlib.util, io, json, os, re, signal, subprocess, sys, tempfile, threading, time, uuid
 
@@ -103,6 +104,12 @@ class Api(http.server.BaseHTTPRequestHandler):
         return self.answer(200, {'data': EVENTS.get(m.group(1), [])[:int(m.group(2))]})
 
 
+GH = os.path.join(T, 'bin', 'gh')  # a stand-in for gh: the open pull requests of this Mac's GitHub user
+with open(GH, 'w') as f:
+    f.write('#!/bin/sh\necho \'[{"number": 12, "title": "Roll count on the press 2 board", "headRefName": '
+            '"claude/roll-count"}, {"number": 13, "title": "Supplier quote form", "headRefName": "fix/quote-form"}]\'\n')
+os.chmod(GH, 0o755)
+
 httpd = http.server.ThreadingHTTPServer(('127.0.0.1', 0), Api)
 threading.Thread(target=httpd.serve_forever, daemon=True).start()
 BASE = 'http://127.0.0.1:%d' % httpd.server_address[1]
@@ -110,7 +117,7 @@ BASE = 'http://127.0.0.1:%d' % httpd.server_address[1]
 for k in ('CLAUDE_PID', 'CLAUDE_CODE_SESSION_ID', 'CLAUDE_CODE_BRIDGE_SESSION_ID'):
     os.environ.pop(k, None)
 os.environ.update(STTARK_KIT_DIR=KIT, STTARK_KIT_LOG=LOG, STTARK_CLAUDE_DIR=CDIR, STTARK_SESSIONS_API=BASE,
-                  STTARK_BUILDER_WAIT='10', STTARK_NOTIFY_DRY='1', HOME=HOME)
+                  STTARK_BUILDER_WAIT='10', STTARK_NOTIFY_DRY='1', STTARK_GH=GH, HOME=HOME)
 
 
 def load(name, file):
@@ -405,6 +412,189 @@ try:
     sw = b.load('same-work').read()
     check('nothing goes in the same-work queue, and nothing is typed', not sw['queue']
           and not (state().get('typed') or {}), (sw['queue'], state().get('typed')))
+    held_rec = [x for x in (state().get('held') or {}).values() if x.get('to') == TWIN]
+    check('... and kept in `held` in the state file, for the sender\'s status', len(held_rec) == 1
+          and held_rec[0]['from'] == LEAD and held_rec[0]['cause'] == 'mode-mismatch', state().get('held'))
+    HOLD.pop(TWIN)
+
+    # --- claude-builder --status, and the lead's prompt hook ---------------------------------------------------------
+    now = time.time()
+
+    def iso(t):  # the API's created_at
+        return time.strftime('%Y-%m-%dT%H:%M:%S', time.gmtime(t)) + '.482913Z'
+
+    def ev(t, payload):
+        return {'created_at': iso(t), 'payload': payload}
+
+    def said(t, text):
+        return ev(t, {'type': 'assistant', 'message': {'role': 'assistant', 'content': [{'type': 'text', 'text': text}]}})
+
+    def bash(t, command):
+        return ev(t, {'type': 'assistant', 'message': {'role': 'assistant', 'content': [
+            {'type': 'tool_use', 'id': 'toolu_' + uuid.uuid4().hex[:8], 'name': 'Bash', 'input': {'command': command}}]}})
+
+    def user(t, text, mid=None):
+        return ev(t, {'type': 'user', 'uuid': mid or str(uuid.uuid4()), 'message': {'role': 'user', 'content': text}})
+
+    def from_line(title, cse):
+        return f'[Sttark Claude Kit] A message from the session "{title}" ({cse}), not from the person. ' \
+               f'Answer with claude-send {cse} "<message>".'
+
+    def cc_record(pid, status, since, sid):  # Claude Code's own record of the copy, as it writes it
+        with open(os.path.join(CDIR, 'sessions', '%d.json' % pid), 'w') as f:
+            json.dump({'pid': pid, 'sessionId': sid, 'status': status, 'statusUpdatedAt': int(since * 1000)}, f)
+
+    def transcript(sid, lines):
+        tp = os.path.join(CDIR, 'projects', '-test-src-press-board', sid + '.jsonl')
+        os.makedirs(os.path.dirname(tp), exist_ok=True)
+        with open(tp, 'w') as f:
+            f.write(''.join(json.dumps(x) + '\n' for x in lines))
+        return tp
+
+    check('an event\'s time: the API\'s ISO time, or a number', abs(b.at_of({'created_at': iso(now)}) - int(now)) < 1
+          and b.at_of({'created_at': 1700000000.5}) == 1700000000.5)
+    for cmd, want, name in (
+            (f'claude-send {LEAD} "Spec 4 is live." && echo sent', 'Spec 4 is live.', 'quoted, then && echo'),
+            (f"claude-send {LEAD} \"$(cat <<'EOF'\nBlocked: CI fails.\nThe lint step.\nEOF\n)\"",
+             'Blocked: CI fails.\nThe lint step.', 'a heredoc'),
+            (f'claude-send {LEAD} {msg}', 'Blocked: CI fails on the lint step.', 'a file'),
+            (f'cd {REPO} && claude-send "Press 2 job board" \'By its name.\'', 'By its name.', 'the lead by its name'),
+            (f'claude-send {LEAD[:10]} "By a start of its id."', 'By a start of its id.', 'a start of the id')):
+        got = b.sent_by(cmd, {'cse': LEAD, 'title': 'Press 2 job board'})
+        check(f'a claude-send to the lead in a Bash call ({name}): its message', got == want, repr(got))
+    check('a claude-send to another session is not a report to the lead',
+          b.sent_by(f'claude-send {TGT} "x"', {'cse': LEAD, 'title': 'Press 2 job board'}) is None)
+
+    # the builder in a turn, with agents: its own record says busy; its events and its conversation on this Mac
+    BSID, QSID = str(uuid.uuid4()), str(uuid.uuid4())
+    bpid, qpid = b.child(link)[0], b.child(qlink)[0]
+    cc_record(bpid, 'busy', now - 1190, BSID)
+    transcript(BSID, [{'type': 'assistant', 'message': {'role': 'assistant', 'content': [
+        {'type': 'text', 'text': 'Opened https://github.com/example/press-board/pull/12'}]}}])
+    EVENTS[link] = [
+        said(now - 60, 'Opening the pull request for the roll count.'),
+        bash(now - 600, f'claude-send {LEAD} "Spec 4 is live: the roll count shows on the press 2 board." && echo ok'),
+        said(now - 700, 'Tests pass on the roll count.'),
+        said(now - 900, 'Starting the roll count spec.'),
+        said(now - 1000, 'An older line that is not in the status.'),
+        user(now - 1200, from_line('Press 2 job board', LEAD) + '\n\nNext spec: the roll count on press 3 too.'),
+        ev(now - 1300, {'type': 'result', 'subtype': 'success'}),
+        said(now - 1400, 'Done with the last spec.')]
+    WORK = {link: {'agents': [{'id': 'a1b2c3', 'what': 'Build the roll count column', 'start': now - 480}],
+                   'commands': [{'id': 'b7x2', 'what': 'Run the board tests', 'start': now - 120}],
+                   'monitors': [{'id': 'm4k9', 'what': 'CI on pull request 12', 'start': now - 300}]}}
+    real_work = eh.copy_work
+    eh.copy_work = lambda tp, cse='', which=None, rows=None, tasks=None: (
+        WORK.get(cse, {'agents': [], 'commands': [], 'monitors': []}), {})
+    code, out, err = out_of(b.builder_main, ['--status', link])
+    print('\n    --- claude-builder --status, a builder in a turn with agents ---\n    '
+          + out.rstrip().replace('\n', '\n    ') + '\n')
+    lines = out.splitlines()
+    check('--status <builder>: exit 0, the builder named first', code == 0 and lines
+          and lines[0] == f'Builder "{title}" ({link}), in press-board:', (code, out, err))
+    check('... in a turn, since its first message after its last turn ended (20 min)',
+          f'- In a turn since {eh.hm(now - 1200)} (20 min ago).' in out, out)
+    check('... the agents, background commands and Monitors at work, with their names and ages',
+          'At work: 1 agent: "Build the roll count column" (8 min); 1 background command: "Run the board tests" '
+          '(2 min); 1 Monitor: "CI on pull request 12" (5 min).' in out, out)
+    check('... the last 3 things it said, with times, newest last',
+          f'    {eh.hm(now - 900)}: Starting the roll count spec.\n    {eh.hm(now - 700)}: Tests pass on the roll count.'
+          f'\n    {eh.hm(now - 60)}: Opening the pull request for the roll count.' in out
+          and 'older line' not in out, out)
+    check('... its last report to its lead, from its claude-send call',
+          f'- Its last report to its lead, {eh.hm(now - 600)} (10 min ago): Spec 4 is live: the roll count shows on '
+          'the press 2 board.' in out, out)
+    check('... its open pull requests: only those its conversation names (gh)',
+          '- Open pull requests: #12 "Roll count on the press 2 board".' in out and '#13' not in out, out)
+    check('... no message waits', 'waits' not in out, out)
+
+    # an idle builder: its last report came to the lead's own conversation; a message to it waits 2 min
+    cc_record(qpid, 'idle', now - 175, QSID)
+    transcript(QSID, [])
+    with open(sessions[TWIN]['transcript'], 'a') as f:
+        f.write(json.dumps({'type': 'user', 'timestamp': iso(now - 240), 'message': {'role': 'user', 'content':
+                from_line('Quote Builder', qlink) + '\n\nThe quote page is live.'}}) + '\n')
+    EVENTS[qlink] = [user(now - 120, from_line('Supplier quote', TWIN) + '\n\nAdd the freight line.'),
+                     ev(now - 180, {'type': 'result', 'subtype': 'success'}),
+                     said(now - 200, 'The quote page is live.')]
+    code, out, err = out_of(b.builder_main, ['--status', 'Quote Builder'])
+    print('    --- claude-builder --status, an idle builder with a message that waits ---\n    '
+          + out.rstrip().replace('\n', '\n    ') + '\n')
+    check('an idle builder: idle since its last turn ended, nothing at work',
+          f'- Idle since {eh.hm(now - 180)} (3 min ago). No agent, background command or Monitor runs in it.' in out, out)
+    check('... its last report, from the lead\'s own conversation', f'- Its last report to its lead, {eh.hm(now - 240)} '
+          '(4 min ago): The quote page is live.' in out, out)
+    check('... a message to it that waits, and why', f'- A message waits, since {eh.hm(now - 120)} (2 min ago): a '
+          'message from "Supplier quote" to it has no answer: Claude Code started no turn for it.' in out, out)
+    check('... no pull request of its own', '- Open pull requests: none.' in out, out)
+
+    # messages that wait more than 5 minutes: one to the builder that Claude Code holds, one from it to its lead
+    hmid, lmid = str(uuid.uuid4()), str(uuid.uuid4())
+    EVENTS[link][5:5] = [ev(now - 410, {'type': 'system', 'subtype': 'peer_message_hold', 'state': 'held',
+                                        'cause': 'mode-mismatch', 'message_uuid': hmid}),
+                         user(now - 420, from_line('Press 2 job board', LEAD) + '\n\nAlso the die line.', hmid)]
+    EVENTS[LEAD] = [ev(now - 380, {'type': 'system', 'subtype': 'peer_message_hold', 'state': 'held',
+                                   'cause': 'no-mode-asserted', 'message_uuid': lmid})]
+    with eh.state() as st:
+        st['held'][lmid] = {'to': LEAD, 'to_title': 'Press 2 job board', 'from': link, 'from_title': title,
+                            'cause': 'no-mode-asserted', 'at': now - 385}
+    code, out, err = out_of(b.builder_main, ['--status'])  # this lead's builders
+    print('    --- claude-builder --status, with messages that wait more than 5 min ---\n    '
+          + out.rstrip().replace('\n', '\n    ') + '\n')
+    lines = out.splitlines()
+    check('--status with no builder: each builder of this lead, no other', code == 0 and link in out
+          and qlink not in out and 'other-repo Builder' not in out, out)
+    check('a message that waits more than 5 min goes first, with the reason: one to the builder that Claude Code holds',
+          lines[1:2] == [f'- A message waits 6 min, more than 5 min: a message from "Press 2 job board" to it: Claude '
+                         f'Code holds it (mode-mismatch); since {eh.hm(now - 410)}.'], lines[:3])
+    check('... and one from the builder to its lead, still held in the lead\'s events',
+          lines[2:3] == [f'- A message waits 6 min, more than 5 min: its message to "Press 2 job board": Claude Code '
+                         f'holds it (no-mode-asserted); since {eh.hm(now - 380)}.'], lines[:3])
+
+    # the lead's prompt hook
+    lead_data = {'hook_event_name': 'UserPromptSubmit', 'session_id': LEAD_SID, 'prompt': 'What is the status?',
+                 'transcript_path': sessions[LEAD]['transcript']}
+    bridge = os.environ.pop('CLAUDE_CODE_BRIDGE_SESSION_ID')
+    n = len(REQS)
+    text = b.prompt_hook(lead_data)
+    print('    --- the text the prompt hook adds in the lead ---\n    ' + text.replace('\n', '\n    ') + '\n')
+    check('the hook adds the status of each builder the session leads', text.startswith(b.HOOK_HEAD)
+          and f'Builder "{title}" ({link})' in text and qlink not in text, text)
+    check('... short: a few lines for each builder, the long waits first', len(text.splitlines()) <= 9
+          and text.splitlines()[2].startswith('- A message waits 6 min, more than 5 min') and 'It said: ' in text, text)
+    check('... the long waits logged once', log_text().count(f'builder status {link}') == 2, log_text()[-600:])
+    k = len(REQS)
+    b.prompt_hook(lead_data)
+    check('a prompt within 30 s gives it again with no request', len(REQS) == k and k > n, REQS[k:])
+    b.prompt_hook(dict(lead_data, prompt=from_line(title, link) + '\n\nSpec 5 is live.'))
+    check('... but a message from the builder reads it again at once',
+          any(r['method'] == 'GET' and link in r['path'] for r in REQS[k:]), REQS[k:])
+    check('... and the long waits are not logged again', log_text().count(f'builder status {link}') == 2)
+    k = len(REQS)
+    got = b.prompt_hook({'hook_event_name': 'UserPromptSubmit', 'session_id': TGT_SID, 'prompt': 'hi',
+                         'transcript_path': sessions[TGT]['transcript']})
+    check('the hook adds nothing in a session that leads no builder, and makes no request', got == ''
+          and len(REQS) == k, got)
+    got = b.prompt_hook({'hook_event_name': 'UserPromptSubmit', 'session_id': TWIN_SID, 'prompt': 'hi',
+                         'transcript_path': sessions[TWIN]['transcript']})
+    check('... and a lead gets its own builders only', f'({qlink})' in got and link not in got, got)
+    os.remove(b.STATUS_FILE)
+    eh.copy_work = real_work
+    t0 = time.time()
+    r = subprocess.run([os.path.join(HOOKS, 'builder.py'), '--prompt-hook'], input=json.dumps(lead_data),
+                       capture_output=True, text=True, timeout=20)
+    took = time.time() - t0
+    hs = json.loads(r.stdout or '{}').get('hookSpecificOutput') or {}
+    check('builder.py --prompt-hook as Claude Code runs it: the status as additionalContext, in under 2 s',
+          r.returncode == 0 and hs.get('hookEventName') == 'UserPromptSubmit'
+          and f'Builder "{title}"' in hs.get('additionalContext', '') and took < 2, (took, r.stdout[:300], r.stderr))
+    r = subprocess.run([os.path.join(HOOKS, 'builder.py'), '--prompt-hook'], capture_output=True, text=True,
+                       input=json.dumps({'session_id': TGT_SID, 'prompt': 'hi',
+                                         'transcript_path': sessions[TGT]['transcript']}), timeout=20)
+    check('... and nothing at all in another session', r.returncode == 0 and r.stdout == '', r.stdout)
+    os.environ['CLAUDE_CODE_BRIDGE_SESSION_ID'] = bridge
+    del EVENTS[link][5:7]  # no message waits for it now
+    cc_record(bpid, 'idle', now, BSID)
 
     # --- claude-builder --done -------------------------------------------------------------------------------------
     def claude_record(pid, status, waiting=''):  # Claude Code's own record of the copy, as it writes it
@@ -443,6 +633,8 @@ try:
         check('claude-send refuses a builder that is done', 'work is done' in str(x), str(x))
     code, out, err = out_of(b.builder_main, ['--done', link])
     check('--done twice says it is done already', code == 1 and 'done already' in err, err)
+    got = b.prompt_hook(lead_data)
+    check('the hook adds nothing in a lead whose builder is done', got == '', got)
 
     # --force on a builder at work, and an archive that fails
     claude_record(b.child(qlink)[0], 'busy')
@@ -498,6 +690,14 @@ try:
     check('install puts claude-builder and claude-send in ~/.local/bin, linked to builder.py',
           all(os.path.realpath(os.path.join(hb, n)) == os.path.realpath(os.path.join(HOOKS, 'builder.py'))
               for n in ('claude-builder', 'claude-send')), os.listdir(hb))
+    hooks = {}
+    ih.set_lead(hooks, True)
+    ih.set_lead(hooks, True)
+    entry = [h for g in hooks.get('UserPromptSubmit', []) for h in g['hooks']]
+    check('install adds the lead\'s prompt hook once: builder.py --prompt-hook', len(entry) == 1
+          and entry[0]['command'] == '"%s" --prompt-hook' % os.path.join(HOOKS, 'builder.py'), entry)
+    ih.set_lead(hooks, False)
+    check('... and --remove takes it out', not hooks, hooks)
     ih.set_links(False)
     check('--remove takes them out', not any(os.path.lexists(os.path.join(hb, n)) for n in ('claude-builder', 'claude-send')),
           os.listdir(hb))

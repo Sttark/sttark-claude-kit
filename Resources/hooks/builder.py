@@ -22,16 +22,28 @@ in `builders`, loses its open waits and what the Kit still had to type into it, 
 under keep.lock, so keep() never starts it again, and its copy is ended first. claude-send refuses a builder that
 is done.
 
+claude-builder --status [<builder>] gives a builder's real state (status()), of each builder of this lead when left
+out, so a lead never gives status from memory or the Kit's log: in a turn or idle and since when, and the agents,
+background commands and Monitors at work (reading(): Claude Code's own records on this Mac, copy_work()); the last 3
+things it said and its last report to its lead (its events, and the lead's own record); the messages to or from it
+that wait, and why (message_waits()); and its open pull requests (gh). The same lines, shorter, go in front of each
+prompt of a lead (`builder.py --prompt-hook`, a UserPromptSubmit hook that install-hooks.py adds): only in a session
+that leads a builder that is not done, read again after STATUS_FRESH seconds (builder-status.json in the Kit's
+folder) and at once when the prompt is that builder's message, each request at most HOOK_TIME seconds. A message that
+waits longer than WAIT_LONG goes first, with the reason.
+
 claude-send posts a message to another session through the API (say()), as the Claude app does: a session in a
 turn gets it in that turn, an idle one starts a turn. Its first line says which session sent it, so the receiver
 knows it is a peer session, not the person. Then it reads the session's events for SEND_WAIT seconds: when Claude
-Code holds the message (peer_message_hold, with its cause), it tells the caller and the person in one line.
+Code holds the message (peer_message_hold, with its cause), it tells the caller and the person in one line, and
+keeps it in `held` in the state file for the sender's status.
 
 Logged with lines starting "builder". STTARK_KIT_DIR, STTARK_KIT_LOG and STTARK_CLAUDE_DIR point it at copies,
-STTARK_SESSIONS_API at a stand-in for the sessions API (set-session-effort.py), and STTARK_BUILDER_WAIT sets the
-seconds it waits for the builder's Claude Code. tools/builder-test.py uses them.
+STTARK_SESSIONS_API at a stand-in for the sessions API (set-session-effort.py), STTARK_GH at a stand-in for gh, and
+STTARK_BUILDER_WAIT sets the seconds it waits for the builder's Claude Code. tools/builder-test.py uses them.
 """
-import fcntl, importlib.util, os, re, shlex, subprocess, sys, time
+import fcntl, glob, importlib.util, json, os, re, shlex, subprocess, sys, time
+from concurrent.futures import ThreadPoolExecutor
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 import kit_env  # no API key or auth token reaches a claude call (kit_env.py)
 
@@ -52,10 +64,23 @@ SEND_WAIT = 15  # seconds claude-send reads the target's events for a hold
 POLL = 2  # seconds between reads while it waits
 LEAD_CHARS = 40  # the lead's title in a builder's title is cut to this, so " · Builder" shows on a phone
 MARK = '[Sttark Claude Kit]'
+HELD_KEEP = 86400  # seconds a message that claude-send saw held stays in `held` in the state file
+STATUS_FILE = os.path.join(KIT, 'builder-status.json')  # the lead's prompt hook's cache: each builder's status, by cse
+STATUS_FRESH = 30  # seconds the prompt hook gives a builder's status again before it reads it again
+PULLS_FRESH = 120  # seconds the prompt hook uses a builder's list of open pull requests again
+STATUS_EVENTS = 100  # the builder's newest events that its status reads
+HOOK_TIME = 1.5  # seconds for each request the prompt hook makes (the sessions API, gh): the prompt waits on it
+STATUS_TIME = 10  # seconds for each request claude-builder --status makes
+WAIT_LONG = 300  # a message to or from a builder that waits longer than this goes first in its status
+UNREAD_AFTER = 60  # seconds after which a message to a builder with nothing from it after it counts as waiting
+DROPPED_SHOW = 7200  # seconds a message that Claude Code held and did not deliver stays in the status
+DELIVERED = re.compile(r'releas|deliver|accept|allow|resum|sent', re.I)  # a hold's end state that let the message in
+GH = os.environ.get('STTARK_GH') or 'gh'  # tests: a stand-in for gh
 
 BUILDER_USAGE = """usage: claude-builder <folder> <spec-file-or-text> [--title T] [--lead <session>]
        claude-builder --list [<folder>]
        claude-builder --done <builder> [--force]
+       claude-builder --status [<builder>]
 
 Starts a builder: a new session on this Mac's Remote Control server, which works in <folder>, with the spec
 in its first prompt (Sttark Claude Kit). The first prompt tells it that it is the builder and that its lead is
@@ -69,7 +94,11 @@ runs.
 when a folder is given. Use it before you start a builder: one builder for each repository.
 --done archives a builder the Kit started, when its work is done. <builder> takes the forms of claude-send.
 It refuses while the builder works (a turn, agents or background commands, a prompt the Kit typed in and not
-yet answered, an open claude-wait); --force skips that check."""
+yet answered, an open claude-wait); --force skips that check.
+--status prints the builder's real state, from its conversation and the Kit: in a turn or idle and since
+when, its agents, background commands and Monitors, the last 3 things it said, its last report to its lead,
+the messages that wait and why, and its open pull requests. Without <builder>: each builder of this session.
+Use it for status, never the Kit's log or a queue."""
 
 SEND_USAGE = """usage: claude-send <session> <text-or-file>
 
@@ -207,6 +236,13 @@ def send(who, text, me=None, wait=None):
         return 'sent', '', t
     line = 'Claude Code holds the message from %s to %s, so it does not get it now. Claude Code\'s reason: %s.' % (
         sender, name_of(t), cause)
+    now = time.time()
+    with e.state() as s:  # claude-builder --status and the lead's prompt hook name it while it waits
+        h = s.setdefault('held', {})
+        for k in [k for k, x in h.items() if now - (x or {}).get('at', 0) > HELD_KEEP]:
+            h.pop(k)
+        h[mid] = {'to': t['cse'], 'to_title': t['title'], 'from': me.get('cse') or '', 'from_title': me.get('title') or '',
+                  'cause': cause, 'at': now}
     try:
         e.tell('A message waits: %s' % (t['title'] or t['cse']), line, t['title'] or t['cse'], t['cse'])
         told = 'the Kit told you'
@@ -381,38 +417,53 @@ def list_main(args):
     return 0
 
 
-def busy(key, b, tp, rows=None):
-    """Why the builder is not idle, in words, or []: its turn runs or it waits on the person (Claude Code's own record
-    of the copy that runs it, ~/.claude/sessions/<pid>.json), its agents, background commands or Monitors run
-    (copy_work()), a prompt the Kit typed into it has no answer (typed, when a wait brought it back), or it has an
-    open claude-wait."""
+def reading(key, b, tp, rows=None):
+    """What the Kit reads of a builder on this Mac now, with no request: {'pids': the Claude Code processes that run
+    it (copies()), 'status': Claude Code's own status of the copy (~/.claude/sessions/<pid>.json: 'idle', 'busy', ...;
+    '' with no record), 'since': when that status began (its statusUpdatedAt), 'waiting': what it waits on from the
+    person, 'work': its agents, background commands and Monitors (copy_work(); None when they can't be read), 'typed':
+    the time of a prompt the Kit typed into it with no answer (when a wait brought it back), 'waits': its open
+    claude-waits}."""
     cse = b.get('cse') or ''
     cid = '' if on_server(b) else key
     rows = rows if rows is not None else e.ps_rows()
-    out = []
-    for pid in sorted(e.copies(cse, cid, rows)):
-        status, waiting = e.copy_state(pid)
-        if waiting:
-            out.append('it waits on the person (%s)' % waiting)
-            break
-        if status and status != 'idle':
-            out.append('its turn runs')
+    out = {'pids': sorted(e.copies(cse, cid, rows)), 'status': '', 'since': 0, 'waiting': '', 'work': None,
+           'typed': 0, 'waits': []}
+    for pid in out['pids']:
+        r = e.copy_record(pid)
+        status, waiting = str(r.get('status') or ''), str(r.get('waitingFor') or '')
+        if status or waiting:
+            out.update(status=status, waiting=waiting, since=(r.get('statusUpdatedAt') or 0) / 1000.0)
+        if waiting or (status and status != 'idle'):
             break
     try:
-        work = e.copy_work(tp, cse, None, rows)[0] if tp else None
+        out['work'] = e.copy_work(tp, cse, None, rows)[0] if tp else None
     except Exception as x:
-        work = None
         log(f'error  {cse} could not read what runs in it: {x!r}'[:300])
-    if e.work_ids(work):
-        out.append(e.work_words(work))
     s = e.peek()
     for r in e.typed_list(cse, s) if cse else []:
         if not r.get('lost') and (not tp or e.typed_state(tp, r)[0] != 'answered'):
-            out.append('it has not answered the prompt the Kit typed in at %s' % e.hm(r.get('at', 0)))
+            out['typed'] = r.get('at', 0)
             break
-    w = [x for x in (s.get('waits') or {}).values() if cse and x.get('cse') == cse and x.get('stage') != 'back']
-    if w:
-        out.append('it has %d open claude-wait%s' % (len(w), '' if len(w) == 1 else 's'))
+    out['waits'] = [x for x in (s.get('waits') or {}).values() if cse and x.get('cse') == cse and x.get('stage') != 'back']
+    return out
+
+
+def busy(key, b, tp, rows=None):
+    """Why the builder is not idle, in words, or []: its turn runs or it waits on the person, its agents, background
+    commands or Monitors run, a prompt the Kit typed into it has no answer, or it has an open claude-wait (reading())."""
+    r = reading(key, b, tp, rows)
+    out = []
+    if r['waiting']:
+        out.append('it waits on the person (%s)' % r['waiting'])
+    elif r['status'] and r['status'] != 'idle':
+        out.append('its turn runs')
+    if e.work_ids(r['work']):
+        out.append(e.work_words(r['work']))
+    if r['typed']:
+        out.append('it has not answered the prompt the Kit typed in at %s' % e.hm(r['typed']))
+    if r['waits']:
+        out.append('it has %d open claude-wait%s' % (len(r['waits']), '' if len(r['waits']) == 1 else 's'))
     return out
 
 
@@ -496,6 +547,454 @@ def done_main(args):
     print('claude-builder: "%s" (%s) is done, and the Kit does not start it again, but Claude did not archive it: %s.'
           % (title, cse, err), file=sys.stderr)
     return 1
+
+
+# --- claude-builder --status, and the lead's prompt hook ----------------------------------------------------------
+
+def ago(t, now):
+    """'under 1 min', '12 min', '2 h 5 min'."""
+    m = int(max(0, now - t) // 60)
+    if m < 1:
+        return 'under 1 min'
+    if m < 60:
+        return '%d min' % m
+    return '%d h %d min' % (m // 60, m % 60) if m % 60 else '%d h' % (m // 60)
+
+
+def when(t, now):
+    return '%s (%s ago)' % (e.hm(t), ago(t, now))
+
+
+def at_of(ev):
+    """An event's time as a Unix time: the API's created_at (ISO, UTC), or a number as it is."""
+    v = ev.get('created_at')
+    if isinstance(v, (int, float)):
+        return float(v)
+    return float(e.iso_time(v)) if isinstance(v, str) else 0.0
+
+
+def blocks(p):
+    """The content blocks of a user or assistant event's message; plain text is one text block."""
+    c = (p.get('message') or {}).get('content')
+    if isinstance(c, str):
+        return [{'type': 'text', 'text': c}]
+    return [x for x in c if isinstance(x, dict)] if isinstance(c, list) else []
+
+
+def text_of(bl):
+    return '\n'.join(x.get('text') or '' for x in bl if x.get('type') == 'text').strip()
+
+
+def is_message(p):
+    """A user event that is a message (a prompt, a claude-send), not a tool's result."""
+    bl = blocks(p)
+    return bool(text_of(bl)) and not any(x.get('type') == 'tool_result' for x in bl)
+
+
+def to_names(to, x):
+    """Whether `to`, a claude-send target, names session x ({cse, title}), in the forms claude-send takes."""
+    to = to.strip()
+    c = 'cse_' + to[len('session_'):] if to.startswith('session_') else to
+    return bool(to and x.get('cse')) and (c == x['cse'] or (len(c) >= 6 and x['cse'].startswith(c))
+                                          or to.lower() == (x.get('title') or '').strip().lower())
+
+
+SEND_CALL = re.compile(r'(?:^|[\s;&|(])claude-send\s+')
+
+
+def sent_by(command, to=None):
+    """The message of a claude-send in a Bash command, when it goes to session `to` ({cse, title}; any session when
+    None), else None: the text, a heredoc's text, or the text of the file it names."""
+    m = SEND_CALL.search(command or '')
+    if not m:
+        return None
+    rest = command[m.end():]
+    try:
+        words = shlex.split(rest)
+    except ValueError:
+        words = rest.split()
+    if len(words) < 2 or (to is not None and not to_names(words[0], to)):
+        return None
+    msg = []
+    for w in words[1:]:
+        if w in ('&&', '||', ';', '|', '&') or re.match(r'\d?>', w):
+            break
+        msg.append(w)
+    text = ' '.join(msg).strip()
+    h = re.search(r'<<-?\s*[\'"]?(\w+)[\'"]?[^\n]*\n(.*?)\n\s*\1\b', text, re.S)
+    if h:
+        return h.group(2).strip()
+    f = re.fullmatch(r'\$\(cat\s+([^)\s]+)\)', text)
+    p = os.path.expanduser(f.group(1) if f else text)
+    if p and '\n' not in p and os.path.isfile(p):
+        try:
+            return text_arg(p)[:2000].strip()
+        except OSError:
+            pass
+    return text
+
+
+def facts(evs, lead=None):
+    """What a session's events (newest first, events()) tell, with no model: 'said', the last 3 texts it wrote,
+    [(time, text)] newest first; 'report', (time, text) of its newest claude-send (a Bash call) to `lead` ({cse,
+    title}; to any session when None); 'ended', when its newest turn ended (a result event); 'began', when the turn
+    after that end began (its first message); 'unread', (time, text, uuid) of the oldest message to it with nothing
+    from it after; 'holds', {message uuid: [time of its first hold, its newest state, cause]} from peer_message_hold;
+    'messages', {uuid: (time, text)} of the messages to it."""
+    f = {'said': [], 'report': None, 'ended': 0, 'began': 0, 'unread': None, 'holds': {}, 'messages': {}}
+    answered = False
+    for ev in evs:
+        p = ev.get('payload') or {}
+        t, kind = at_of(ev), p.get('type')
+        if kind == 'assistant':
+            answered = True
+            for x in reversed(blocks(p)):
+                if x.get('type') == 'text' and (x.get('text') or '').strip() and len(f['said']) < 3:
+                    f['said'].append((t, x['text'].strip()))
+                elif x.get('type') == 'tool_use' and x.get('name') == 'Bash' and not f['report']:
+                    m = sent_by(str((x.get('input') or {}).get('command') or ''), lead)
+                    if m:
+                        f['report'] = (t, m)
+        elif kind == 'result':
+            answered = True
+            f['ended'] = f['ended'] or t
+        elif kind == 'user' and is_message(p):
+            text = text_of(blocks(p))
+            f['messages'][p.get('uuid') or ''] = (t, text)
+            if not f['ended']:
+                f['began'] = t
+            if not answered and not text.startswith('<'):  # not Claude Code's own note, such as a task's end
+                f['unread'] = (t, text, p.get('uuid') or '')
+        elif kind == 'system' and p.get('subtype') == 'peer_message_hold' and p.get('message_uuid'):
+            h = f['holds'].setdefault(p['message_uuid'], [t, p.get('state') or '', p.get('cause') or ''])
+            if p.get('state') == 'held':
+                h[0] = t
+    return f
+
+
+def report_in(tp, cse):
+    """(time, text) of the newest message from session `cse` in a conversation's record (a claude-send it got: its
+    first line names the sender), or None."""
+    needle = ('(%s), not from the person' % cse).encode()
+    for line in reversed(e.tail_bytes(tp, 4 * 1024 * 1024).split(b'\n') if tp and cse else []):
+        if needle not in line:
+            continue
+        try:
+            d = json.loads(line)
+        except ValueError:
+            continue
+        text = text_of(blocks(d)) if d.get('type') == 'user' else ''
+        if text.startswith(MARK + ' A message from the session') and needle.decode() in text.split('\n', 1)[0]:
+            return e.iso_time(d.get('timestamp')) or 0, (text.split('\n', 1) + [''])[1].strip()
+    return None
+
+
+def sender_of(text):
+    """Who sent a message, from its first line: '"<title>"', 'a session', or 'the person or the app'."""
+    m = re.match(re.escape(MARK) + r' A message from the session "([^"]*)"', text or '')
+    return '"%s"' % m.group(1) if m else 'a session' if (text or '').startswith(MARK + ' A message from') \
+        else 'the person or the app'
+
+
+def message_waits(cse, f, r, s, now, events_of):
+    """The messages to or from builder `cse` that wait, [(since, words)], oldest first: one to it that Claude Code holds
+    or held and did not deliver (peer_message_hold in its events, `f`), one it has not read UNREAD_AFTER on (and why),
+    one from it that claude-send saw held (`held` in the state file) and that its target's events (`events_of(cse)`,
+    None when they can't be read) still show held, and a prompt the Kit typed into it with no answer."""
+    out, seen = [], set()
+
+    def hold(t0, state, cause, words):
+        if state == 'held':
+            out.append((t0, '%s: Claude Code holds it (%s)' % (words, cause or 'no cause given')))
+        elif not DELIVERED.search(state) and now - t0 < DROPPED_SHOW:
+            out.append((t0, '%s did not arrive: its hold ended as "%s" (%s)' % (words, state, cause or 'no cause given')))
+    for mid, (t0, state, cause) in f['holds'].items():
+        seen.add(mid)
+        hold(t0, state, cause, 'a message from %s to it' % sender_of(f['messages'].get(mid, (0, ''))[1]))
+    u = f['unread']
+    if u and u[2] not in seen and now - u[0] > UNREAD_AFTER:
+        why = ('no Claude Code runs it now' if not r['pids'] else 'it waits on the person (%s)' % r['waiting']
+               if r['waiting'] else 'its turn runs a step and has not read it yet' if r['status'] not in ('', 'idle')
+               else 'Claude Code started no turn for it')
+        out.append((u[0], 'a message from %s to it has no answer: %s' % (sender_of(u[1]), why)))
+    for mid, x in sorted((s.get('held') or {}).items(), key=lambda kv: (kv[1] or {}).get('at', 0)):
+        if mid in seen or (x or {}).get('from') != cse or now - x.get('at', 0) > HELD_KEEP:
+            continue
+        evs = events_of(x.get('to') or '')
+        words = 'its message to "%s"' % (x.get('to_title') or x.get('to'))
+        if evs is None:
+            out.append((x['at'], '%s: Claude Code held it (%s); its state could not be read now' % (words, x.get('cause'))))
+            continue
+        h = facts(evs)['holds'].get(mid)
+        if h:
+            hold(h[0], h[1], h[2], words)
+    if r['typed']:
+        out.append((r['typed'], 'the prompt the Kit typed into it has no answer'))
+    return sorted(out)
+
+
+def pulls(b, tp, timeout):
+    """Its open pull requests, [(number, title)]: those of this Mac's GitHub user in its repository (gh pr list in its
+    folder) that its conversation names (a /pull/<n> link, or the branch after -b, -c or origin); all of them when its
+    conversation can't be read. None when gh fails or takes longer than `timeout` seconds."""
+    try:
+        r = subprocess.run([GH, 'pr', 'list', '--state', 'open', '--author', '@me', '--limit', '30', '--json',
+                            'number,title,headRefName'], cwd=b.get('folder') or b.get('repo') or None,
+                           capture_output=True, text=True, timeout=timeout)
+        prs = json.loads(r.stdout) if r.returncode == 0 else None
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return None
+    if not isinstance(prs, list):
+        return None
+    known = bool(tp) and os.path.isfile(tp)
+    data = e.tail_bytes(tp, 16 * 1024 * 1024) if known else b''
+    nums = {int(n) for n in re.findall(rb'/pull/(\d+)', data)}
+
+    def its(p):
+        br = (p.get('headRefName') or '').encode()
+        return not known or p.get('number') in nums or bool(br and re.search(
+            rb'(?:-[bcB]|origin)\s+' + re.escape(br) + rb'(?![\w/.-])', data))
+    return [(p.get('number'), p.get('title') or '') for p in prs if isinstance(p, dict) and its(p)]
+
+
+def transcript_of(b, x, pids):
+    """The builder's conversation record on this Mac: from the Kit's state, else the one Claude Code's own record of
+    the copy that runs it names (~/.claude/projects/*/<sessionId>.jsonl); '' when there is none."""
+    tp = b.get('transcript') or x.get('transcript') or ''
+    if tp or not pids:
+        return tp
+    sid = str(e.copy_record(pids[0]).get('sessionId') or '')
+    found = glob.glob(os.path.join(e.CLAUDE_DIR, 'projects', '*', sid + '.jsonl')) if sid else []
+    return found[0] if found else ''
+
+
+def turn_words(r, f, now):
+    """In a turn or idle, and since when: Claude Code's own record of its copy (reading()), with the times from its
+    events (`f`), else from that record."""
+    if not r['pids']:
+        return 'No Claude Code runs it now; the server starts it at its next message.' + (
+            ' Its last turn ended at %s.' % when(f['ended'], now) if f['ended'] else '')
+    if r['waiting']:
+        return 'It waits on the person (%s)%s.' % (r['waiting'], ' since %s' % when(r['since'], now) if r['since'] else '')
+    busy_ = r['status'] not in ('', 'idle') or (not r['status'] and f['began'])
+    since = (f['began'] or r['since']) if busy_ else (f['ended'] or r['since'])
+    return ('In a turn' if busy_ else 'Idle') + (' since %s' % when(since, now) if since else '') + '.'
+
+
+def work_line(work, now, cut):
+    """Its agents, background commands and Monitors at work, with their names and ages (copy_work())."""
+    if work is None:
+        return 'What runs in it could not be read.'
+    parts = []
+    for key, one in (('agents', 'agent'), ('commands', 'background command'), ('monitors', 'Monitor')):
+        items = work.get(key) or []
+        if items:
+            names = ', '.join('"%s"%s' % (one_line(w.get('what') or w.get('id') or '', cut).replace('"', "'"),
+                                          ' (%s)' % ago(w['start'], now) if w.get('start') else '') for w in items[:4])
+            parts.append('%d %s%s: %s%s' % (len(items), one, '' if len(items) == 1 else 's', names,
+                                            ', ...' if len(items) > 4 else ''))
+    return ('At work: %s.' % '; '.join(parts)) if parts else 'No agent, background command or Monitor runs in it.'
+
+
+def status(key, b, full=True, timeout=STATUS_TIME, prs=False, lead_tp='', now=None):
+    """The builder's real state: {'lines': its status, the first line names it; 'prs': its open pull requests, or None
+    when gh failed; 'waits': [(since, words)] of its messages that wait}. The lines: the messages that waited longer
+    than WAIT_LONG first, with the reason; in a turn or idle, and since when, and the agents, background commands
+    and Monitors at work; the last 3 things it said, with times; its last report to its lead; the other messages that
+    wait; its open pull requests. From its events (one request), Claude Code's records on this Mac (reading()), the
+    state file, its lead's record (`lead_tp`, else the Kit's), and gh at the same time (`prs`, a list already read,
+    skips it); each request takes at most `timeout` seconds. `full`: whole lines for the command; else short ones for
+    the prompt hook."""
+    now = now or time.time()
+    s = e.peek()
+    cse = b.get('cse') or ''
+    x = (s.get('sessions') or {}).get(cse) or {}
+    title = x.get('title') or b.get('title') or ''
+    lines = ['Builder "%s" (%s), in %s:' % (title, cse, os.path.basename((b.get('repo') or b.get('folder') or '').rstrip('/')))]
+    if b.get('done_at'):
+        return {'lines': lines + ['- Done: its lead archived it at %s.' % when(b['done_at'], now)], 'prs': [], 'waits': []}
+    rows = e.ps_rows()
+    tp = transcript_of(b, x, sorted(e.copies(cse, '' if on_server(b) else key, rows)))
+    lead = {'cse': b.get('lead') or '', 'title': b.get('lead_title') or ''} if b.get('lead') else None
+    pool = ThreadPoolExecutor(3)
+    asked = pool.submit(api().events, cse, STATUS_EVENTS, timeout) if cse else None
+    pr_job = pool.submit(pulls, b, tp, timeout) if prs is False else None
+    r = reading(key, b, tp, rows)
+    try:
+        evs, err = (asked.result() if asked else []), ''
+    except Exception as y:
+        evs, err = [], one_line(str(y) or type(y).__name__, 120)
+    f = facts(evs, lead)
+    other = {}
+
+    def events_of(c):
+        if c not in other:
+            try:
+                other[c] = api().events(c, 50, timeout) if c else None
+            except Exception:
+                other[c] = None
+        return other[c]
+    waits = message_waits(cse, f, r, s, now, events_of)
+    got = report_in(lead_tp or ((s.get('sessions') or {}).get(b.get('lead') or '') or {}).get('transcript') or '', cse)
+    report = max([y for y in (f['report'], got) if y], key=lambda y: y[0], default=None)
+    prs = pr_job.result() if pr_job else prs
+    pool.shutdown(wait=False)
+    cut = 400 if full else 110
+    for t0, words in waits:
+        if now - t0 > WAIT_LONG:
+            lines.append('- A message waits %s, more than %d min: %s; since %s.' % (
+                ago(t0, now), WAIT_LONG // 60, words, e.hm(t0)))
+    open_waits = len(r['waits'])
+    lines.append('- %s %s%s' % (turn_words(r, f, now), work_line(r['work'], now, 200 if full else 50),
+                                ' It has %d open claude-wait%s.' % (open_waits, '' if open_waits == 1 else 's')
+                                if open_waits else ''))
+    if err:
+        lines.append('- Its conversation could not be read now (%s), so what it said and its messages are not here.' % err)
+    elif f['said'] and full:
+        lines.append('- What it said last, newest last:')
+        lines += ['    %s: %s' % (e.hm(t), one_line(text, cut)) for t, text in reversed(f['said'])]
+    elif f['said']:
+        lines.append('- It said: ' + '; '.join('%s "%s"' % (e.hm(t), one_line(text, cut).replace('"', "'"))
+                                               for t, text in reversed(f['said'])))
+    if report:
+        lines.append('- Its last report to its lead, %s: %s' % (when(report[0], now) if report[0] else 'time not known',
+                                                                 one_line(report[1], 600 if full else 200)))
+    elif not err:
+        lines.append('- No report to its lead in its newest events.')
+    for t0, words in waits:
+        if now - t0 <= WAIT_LONG:
+            lines.append('- A message waits, since %s: %s.' % (when(t0, now), words))
+    if prs is not None:
+        lines.append('- Open pull requests: ' + (', '.join('#%s "%s"' % (n, one_line(t, 60 if not full else 120))
+                                                           for n, t in prs[:6]) or 'none') + '.')
+    return {'lines': lines, 'prs': prs, 'waits': waits}
+
+
+def statuses(found, full, timeout, cache=None, lead_tp='', fresh=()):
+    """status() of each builder in `found` [(key, record)] at the same time, in their order. `cache` ({cse: {at,
+    lines, prs, prs_at}}, the prompt hook's): a status read less than STATUS_FRESH ago is given again, unless its cse
+    is in `fresh`, and a list of pull requests less than PULLS_FRESH old is used again; each new status goes in it."""
+    now = time.time()
+    cache = cache if cache is not None else {}
+
+    def one(kb):
+        key, b = kb
+        c = cache.get(b.get('cse') or '') or {}
+        if c.get('lines') and now - c.get('at', 0) < STATUS_FRESH and b.get('cse') not in fresh:
+            return c
+        prs = c.get('prs') if c.get('prs') is not None and now - c.get('prs_at', 0) < PULLS_FRESH else False
+        got = status(key, b, full, timeout, prs, lead_tp, now)
+        entry = dict(got, at=now, prs_at=now if prs is False and got['prs'] is not None else c.get('prs_at', 0))
+        cache[b.get('cse') or ''] = entry
+        return entry
+    with ThreadPoolExecutor(max(1, min(4, len(found)))) as pool:
+        return list(pool.map(one, found))
+
+
+def read_cache():
+    try:
+        with open(STATUS_FILE) as f:
+            d = json.load(f)
+        return d if isinstance(d, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def write_cache(d):
+    try:
+        e.write_json(STATUS_FILE, d)
+    except OSError:
+        pass
+
+
+def status_main(args):
+    try:
+        if args:
+            t = session(args[0])
+            key, b = record_of(t)
+            if not key:
+                raise Bad('%s is not a builder that claude-builder started' % name_of(t))
+            found = [(key, b)]
+        else:
+            try:
+                me = session('.')
+            except Bad:
+                me = {}
+            found = [(k, b) for k, b, _ in builders() if not me.get('cse') or b.get('lead') == me['cse']]
+            if not found:
+                print('No builder of this session' if me.get('cse') else 'No builder', end='')
+                print('. claude-builder --list shows every builder.')
+                return 0
+    except Bad as x:
+        print('claude-builder: %s' % x, file=sys.stderr)
+        return 1
+    cache = read_cache()
+    got = statuses(found, True, STATUS_TIME, cache, fresh={b.get('cse') for _, b in found})
+    print('\n\n'.join('\n'.join(g['lines']) for g in got))
+    for c in list(cache):  # the hook's own short lines go there: the command's long ones are not for a prompt
+        if c in {b.get('cse') for _, b in found}:
+            cache[c] = {'prs': cache[c].get('prs'), 'prs_at': cache[c].get('prs_at', 0)}
+    write_cache(cache)
+    return 0
+
+
+HOOK_HEAD = ('%s Your builders now, as the Kit read them from each builder\'s conversation and from Claude Code on '
+             'this Mac. Give status from this, never from memory, the Kit\'s log or a queue. claude-builder --status '
+             '<builder> gives more.' % MARK)
+
+
+def me_of(data, s):
+    """The cse of the session a hook runs in: from the state file's record of its conversation, else
+    effort-hook.py session_id()."""
+    tp, sid = data.get('transcript_path') or '', data.get('session_id') or ''
+    for c, x in (s.get('sessions') or {}).items():
+        t = (x.get('transcript') or '') if isinstance(x, dict) else ''
+        if t and (t == tp or (sid and os.path.basename(t) == sid + '.jsonl')):
+            return c
+    return e.session_id(tp) or ''
+
+
+def prompt_hook(data):
+    """The lead's prompt hook: the status of each builder that this session leads and that is not done, for the
+    prompt's context; '' in any other session, with no request and no ps. A status is read again after
+    STATUS_FRESH seconds, and at once for a builder whose message this prompt is."""
+    s = e.peek()
+    leads = {b.get('lead') for b in (s.get('builders') or {}).values() if b.get('lead') and not b.get('done_at')}
+    me = me_of(data, s) if leads else ''
+    if not me or me not in leads:
+        return ''
+    found = [(k, b) for k, b, _ in builders() if b.get('lead') == me]
+    if not found:
+        return ''
+    first = (data.get('prompt') or '').lstrip().split('\n', 1)[0]
+    fresh = {b.get('cse') for _, b in found if first.startswith(MARK + ' A message from the session')
+             and '(%s)' % b.get('cse') in first}
+    cache = read_cache()
+    got = statuses(found, False, HOOK_TIME, cache, data.get('transcript_path') or '', fresh)
+    told = cache.setdefault('told', [])
+    for (_, b), g in zip(found, got):
+        for t0, words in g.get('waits') or []:
+            k = '%s %d %s' % (b.get('cse'), t0, words[:60])
+            if time.time() - t0 > WAIT_LONG and k not in told:
+                told.append(k)
+                log(f'status {b.get("cse")} "{b.get("title") or ""}" its lead {me} was told: a message waits '
+                    f'{ago(t0, time.time())}: {words}'[:400])
+    cache['told'] = told[-50:]
+    write_cache(cache)
+    return '\n'.join([HOOK_HEAD] + ['\n'.join(g['lines']) for g in got])
+
+
+def hook_main():
+    """UserPromptSubmit: never stops a prompt."""
+    try:
+        data = json.load(sys.stdin)
+        text = prompt_hook(data) if isinstance(data, dict) else ''
+    except Exception as x:
+        log(f'error  status for a lead\'s prompt: {x!r}'[:300])
+        text = ''
+    if text:
+        print(json.dumps({'hookSpecificOutput': {'hookEventName': 'UserPromptSubmit', 'additionalContext': text}}))
+    return 0
 
 
 def opt(args, name):
@@ -592,6 +1091,8 @@ def builder_main(args):
         return list_main(args[1:])
     if args[0] == '--done':
         return done_main(args[1:])
+    if args[0] == '--status':
+        return status_main(args[1:])
     args = list(args)
     try:
         title = opt(args, '--title') or ''
@@ -612,6 +1113,8 @@ def builder_main(args):
 def main():
     me = os.path.basename(sys.argv[0])
     args = sys.argv[1:]
+    if args[:1] == ['--prompt-hook']:  # the lead's prompt hook (install-hooks.py)
+        return hook_main()
     if me == 'claude-send' or (args[:1] == ['send']):
         return send_main(args[1:] if me != 'claude-send' else args)
     if me == 'claude-builder' or (args[:1] == ['builder']):
