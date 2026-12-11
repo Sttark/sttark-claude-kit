@@ -681,7 +681,9 @@ def done(who, force=False, kit=''):
     with open(os.path.join(KIT, 'keep.lock'), 'w') as lock:  # keep() writes `keep` whole when it's done; wait for it
         fcntl.flock(lock, fcntl.LOCK_EX)
         with e.state() as s:
-            ((s.get('keep') or {}).get('alone') or {}).pop(cse, None)  # an old builder: keep() never starts it again
+            # keep() never starts it again: an old builder, or one on the server that runs in a Kit copy now (after
+            # claude-wait, or two wakes that brought nothing)
+            alone = ((s.get('keep') or {}).get('alone') or {}).pop(cse, None) or {}
             s.setdefault('builders', {}).setdefault(key, b)['done_at'] = now
             if kit:
                 s['builders'][key]['kit_done'] = {'at': now, 'why': kit}
@@ -694,10 +696,14 @@ def done(who, force=False, kit=''):
         with sw.record() as d:  # a message queued for it before would bring it back
             for k in [k for k, q in d['queue'].items() if (q.get('target') or {}).get('cse') == cse]:
                 d['queue'].pop(k)
+    # A Kit copy ends first (SIGKILL, which never archives), then the archive: an old builder's, or a server builder's
+    # copy in a kit- screen (its conversation's id); the server ends its own child at the archive
+    ctp = alone.get('transcript') or tp
+    cid = key if not on_server(b) else os.path.basename(ctp)[:-len('.jsonl')] if ctp.endswith('.jsonl') else ''
     ended = []
-    if not on_server(b):  # an old builder: the Kit's copy ends first (SIGKILL, which never archives), then the archive
-        ended = e.end_copy(sorted(p for p, kind in e.copies(cse, key, rows).items() if kind in ('kit', 'other')), rows)
-        e.quit_screen('kit-' + key[:8])
+    if cid:
+        ended = e.end_copy(sorted(p for p, kind in e.copies(cse, cid, rows).items() if kind in ('kit', 'other')), rows)
+        e.quit_screen('kit-' + cid[:8])
     archived, err = archive(cse) if cse else (False, 'it has no Remote Control link')
     if kit and not archived:  # the Kit's own archive: open again, so the next minute check tries again
         with e.state() as s:

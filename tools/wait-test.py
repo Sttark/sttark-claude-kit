@@ -89,6 +89,23 @@ assert not os.path.exists(CALLS), 'a merged or a closed wait reads nothing when 
 assert run('at', '+0m', '--why', 'time one')[0] == 0
 code, out = run('email-reply', 'abc', '--by', '+1d', '--what', "Sample Co's reply", '--why', 'reply one')
 assert code == 0 and 'handoff line' in out and "Sample Co's reply" in out, out
+assert 'I am watching' not in out.replace('never write "I am watching"', ''), out
+assert 'from 7 AM to 9 PM only, every 10 minutes for 3 hours, then every 30 minutes, then every hour after a day' in out, out
+assert 'claude-mail sign-in' in out, 'a wait on your own mailbox through the model check prints the sign-in step: ' + out
+assert "this session's alerts are off" in out and 'turn on the bell' in out and 'keeps a note for you in the Kit app' in out, out
+s = json.load(open(os.path.join(d, 'state.json')))
+own = [v for v in s['waits'].values() if v['why'] == 'reply one'][0]['cse']
+s.setdefault('alerts', {})[own] = {'on': True}
+s['reach'] = {'ways': ['chat'], 'chat': 'https://chat.example/hook'}
+json.dump(s, open(os.path.join(d, 'state.json'), 'w'))
+code, out = run('pr', REPO + '#7', 'merged', '--by', '+1d', '--why', 'alerts on')
+assert code == 0 and 'pull request %s#7 on GitHub every 5 minutes' % REPO in out and 'alerts you by Google Chat' in out, out
+assert 'turn on the bell' not in out and 'claude-mail' not in out, out
+s = json.load(open(os.path.join(d, 'state.json')))
+s['alerts'].pop(own)
+s.pop('reach')
+s['waits'] = {k: v for k, v in s['waits'].items() if v['why'] != 'alerts on'}
+json.dump(s, open(os.path.join(d, 'state.json'), 'w'))
 s = json.load(open(os.path.join(d, 'state.json')))
 late = [k for k, v in s['waits'].items() if v['why'] == 'reply one'][0]
 s['waits'][late]['by'] = time.time() - 1
