@@ -669,9 +669,10 @@ try:
     code, out, err = out_of(b.builder_main, ['--done', TGT])
     check('--done refuses a session that is not a builder', code == 1 and 'not a builder' in err, err)
     pid = b.child(link)[0]
-    claude_record(pid, 'busy')
+    claude_record(pid, 'busy', 'a tool permission')
     code, out, err = out_of(b.builder_main, ['--done', link])
-    check('--done refuses while its turn runs', code == 1 and 'its turn runs' in err and link not in ARCHIVED, err)
+    check('--done refuses while it waits on the person', code == 1 and 'waits on the person' in err
+          and link not in ARCHIVED and not state()['builders'][link].get('done_pending'), err)
     claude_record(pid, 'idle')
     with eh.state() as st:
         st.setdefault('waits', {})['wtest1'] = {'id': 'wtest1', 'cse': link, 'stage': 'out'}
@@ -714,6 +715,97 @@ try:
     check('--force archives a builder that works', code == 0 and out.startswith('Archived:') and qlink in ARCHIVED,
           (out, err))
     check('logged with --force and why', '--force (its turn runs' in log_text(), log_text()[-400:])
+
+    # --done in the builder's turn, as a lead runs it at the builder's last report: archived when the turn ends
+    def started_builder(spec, work):
+        out_of(b.builder_main, [REPO, spec, '--work', work])
+        c = list(TITLES)[-1]
+        return c, NOW_TITLES[c], b.child(c)[0]
+
+    def in_turn(pid, since, cse, agents=()):  # its own record, and its conversation on this Mac for copy_work()
+        sid = str(uuid.uuid4())
+        cc_record(pid, 'busy', since, sid)
+        transcript(sid, [{'type': 'assistant', 'message': {'role': 'assistant', 'content': [
+            {'type': 'text', 'text': 'Reported to the lead.'}]}}])
+        WORK[cse] = {'agents': [{'id': 'p' + str(i), 'what': w, 'start': time.time()} for i, w in enumerate(agents)],
+                     'commands': [], 'monitors': []}
+        return sid
+
+    eh.copy_work = lambda tp, cse='', which=None, rows=None, tasks=None: (
+        WORK.get(cse, {'agents': [], 'commands': [], 'monitors': []}), {})
+    plink, ptitle, ppid = started_builder('Fix the label count on the press 2 board.', 'Label count')
+    psid = in_turn(ppid, time.time() - 300, plink)
+    n = len(posts('/archive'))
+    code, out, err = out_of(b.builder_main, ['--done', plink])
+    rec = state()['builders'][plink]
+    check('--done while only its turn runs: exit 0, it ends its turn now and the Kit archives it at the turn\'s end',
+          code == 0 and out == f'"{ptitle}" ends its turn now; the Kit archives it when the turn ends.\n' and err == ''
+          and plink not in ARCHIVED and len(posts('/archive')) == n, (code, out, err))
+    check('... its record gets done_pending {at, by: lead}, no done_at', rec.get('done_pending', {}).get('by') == 'lead'
+          and rec['done_pending'].get('at') and not rec.get('done_at'), rec)
+    check('... logged: builder pend', f'builder pend   {plink} "{ptitle}" its lead ended it while its turn runs: the '
+          'Kit archives it when the turn ends' in log_text(), log_text()[-400:])
+    pat = eh.hm(rec['done_pending']['at'])
+    code, out, err = out_of(b.builder_main, ['--status', plink])
+    check('--status says it archives when its turn ends', f'- Archives when its turn ends: its lead ran claude-builder '
+          f'--done at {pat}.' in out, out)
+    got = b.prompt_hook(lead_data)
+    check('... the builder line in front of the lead\'s prompt too', f'Builder "{ptitle}"' in got
+          and f'- Archives when its turn ends: its lead ran claude-builder --done at {pat}.' in got, got)
+    check('the minute check leaves it while its turn runs', b.pending_done() == [] and plink not in ARCHIVED
+          and state()['builders'][plink].get('done_pending'), state()['builders'][plink])
+    cc_record(ppid, 'idle', time.time(), psid)
+    ARCHIVE_FAIL.add(plink)
+    check('its turn ends and the archive fails: still open with done_pending, to go at the next check',
+          b.pending_done() == [] and plink not in ARCHIVED and state()['builders'][plink].get('done_pending')
+          and not state()['builders'][plink].get('done_at'), state()['builders'][plink])
+    ARCHIVE_FAIL.discard(plink)
+    real_realign, b.realign = b.realign, lambda: []
+    b.minute()
+    b.realign = real_realign
+    rec = state()['builders'][plink]
+    check('the next minute check archives it, with no 4 h wait: done_at, no done_pending, as its lead\'s archive',
+          plink in ARCHIVED and rec.get('done_at') and not rec.get('done_pending') and not rec.get('kit_done')
+          and not b.child(plink), rec)
+    check('... logged: its lead ended it when its turn ended', f'builder done   {plink} "{ptitle}" its lead ended it at '
+          f'{pat}, when its turn ended; archived through the API' in log_text(), log_text()[-500:])
+    check('... and the lead gets no note that the Kit archived it', 'The Kit archived builder' not in b.prompt_hook(lead_data))
+
+    p2, p2title, p2pid = started_builder('Show the roll width on the press 2 board.', 'Roll width')
+    p2sid = in_turn(p2pid, time.time() - 300, p2, ['Build the roll width column'])
+    code, out, err = out_of(b.builder_main, ['--done', p2])
+    check('--done while its turn runs and an agent works: refused as before', code == 1 and 'still works: its turn '
+          'runs; 1 agent' in err and not state()['builders'][p2].get('done_pending') and p2 not in ARCHIVED, err)
+    in_turn(p2pid, time.time() - 300, p2)
+    code, out, err = out_of(b.builder_main, ['--done', p2])
+    WORK[p2] = {'agents': [{'id': 'p9', 'what': 'Check the roll width page', 'start': time.time()}], 'commands': [],
+                'monitors': []}
+    check('pending, then a new agent: done_pending goes, not archived', code == 0 and b.pending_done() == []
+          and not state()['builders'][p2].get('done_pending') and p2 not in ARCHIVED, state()['builders'][p2])
+    check('... logged with the new work', f'builder pend   {p2} "{p2title}" not archived at its turn\'s end: new work: '
+          '1 agent' in log_text(), log_text()[-400:])
+    WORK.pop(p2)
+    code, out, err = out_of(b.builder_main, ['--done', p2])
+    later = time.time() + 2
+    cc_record(p2pid, 'busy', later, p2sid)
+    check('pending, then a new turn after the --done: done_pending goes, not archived', code == 0
+          and b.pending_done() == [] and not state()['builders'][p2].get('done_pending') and p2 not in ARCHIVED
+          and f'not archived at its turn\'s end: new work: a new turn since {eh.hm(later)}' in log_text(),
+          (state()['builders'][p2], log_text()[-300:]))
+    in_turn(p2pid, time.time() - 300, p2)
+    code, out, err = out_of(b.builder_main, ['--done', p2])
+    b.send(p2, 'One more spec: the roll width on press 3 too.', me)
+    check('pending, then a message from its lead: done_pending goes', code == 0
+          and not state()['builders'][p2].get('done_pending') and f'builder pend   {p2} "{p2title}" not archived at '
+          f'its turn\'s end: it got a message from Press 2 job board' in log_text(), log_text()[-400:])
+    out_of(b.builder_main, ['--done', p2])
+    code, out, err = out_of(b.builder_main, ['--done', p2, '--force'])
+    rec = state()['builders'][p2]
+    check('--force on a pending builder in its turn archives it now, as before', code == 0 and out.startswith('Archived:')
+          and p2 in ARCHIVED and rec.get('done_at') and not rec.get('done_pending'), (out, err, rec))
+    WORK.pop(p2, None)
+    WORK.pop(plink, None)
+    eh.copy_work = real_work
 
     # an old builder: a Kit copy in keep.alone, from before builders ran on the server
     ocid, olink = str(uuid.uuid4()), 'cse_01OldKitCopyBuilder01'
