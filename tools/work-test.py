@@ -374,6 +374,7 @@ wm = load('wait')
 e2 = load('effort-hook')
 real_load = wm.load
 wm.load = lambda name: e2 if name == 'effort-hook' else real_load(name)
+wm.at_limit = lambda w: False  # the account's real usage limit is not this test's
 STATUS = {'status': 'active', 'worker_status': 'idle', 'status_bucket': 'idle'}
 
 
