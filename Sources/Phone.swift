@@ -240,7 +240,12 @@ enum Phone {
         let given = (raw?["what"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         if !given.isEmpty { return given }
         switch w.kind {
-        case "pr": return raw?["want"] as? String == "closed" ? "Pull request closed" : "Pull request merged"
+        case "pr":
+            switch raw?["want"] as? String {
+            case "closed": return "Pull request closed"
+            case "updated": return "Pull request updated"
+            default: return "Pull request merged"
+            }
         case "email-reply": return "Email reply"
         case "check-prompt": return "A yes/no check"
         case "check-script": return "Its check script"
