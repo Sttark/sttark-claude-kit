@@ -354,7 +354,8 @@ enum Events {
             if tag == "keep", main.contains("\"") {
                 e.kind = .restart; e.routine = false
                 if levelWords[String(lv)] != nil { e.text = "Started again at \(level(lv)) effort" }
-                else if main.contains("archived or deleted") {
+                else if main.contains("archived in the Claude app") || main.contains("archived or deleted in the Claude app") {
+                    // the second wording is in lines that a log still holds
                     e.text = main.contains("while it was stopped") ? "Archived in the Claude app while it was stopped, so the Kit left it archived"
                         : "Archived in the Claude app, so the Kit stopped it"
                 }

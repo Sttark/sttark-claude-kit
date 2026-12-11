@@ -225,7 +225,8 @@ def up(cid):
 
 ENV = 'env_01TESTwork'
 chats = []
-eh.all_chats = lambda pages=5: chats
+eh.all_chats = lambda pages=5: (chats, False)
+eh.chat_status = lambda sid: next((c.get('status') for c in chats if c['id'] == sid), '')  # its own read says the same
 eh.chat_events = lambda sid, pages=5: []
 eh.send = lambda sid, level: (200, 'ok', 'rid')
 eh.archived = lambda chats: None
@@ -373,6 +374,7 @@ wm = load('wait')
 e2 = load('effort-hook')
 real_load = wm.load
 wm.load = lambda name: e2 if name == 'effort-hook' else real_load(name)
+wm.at_limit = lambda w: False  # the account's real usage limit is not this test's
 STATUS = {'status': 'active', 'worker_status': 'idle', 'status_bucket': 'idle'}
 
 
@@ -507,6 +509,10 @@ WORK['now'] = {'agents': [AGENT], 'commands': [], 'monitors': []}
 r = try_back()
 check("archived: the Kit's copy that still runs ends, and the message says the session was archived", r is True
       and 'this session was archived' in STARTS[-1] and any(l.startswith('work   kill %s "Labels quote" archived' % CSE6) for l in log_lines()))
+STATUS.update(status='')  # a read of the session with no status: not known, so it is not taken for archived
+n2, n3 = len(STARTS), len(ENDED)
+check('no status from the read of the session: no copy starts and none ends', try_back() == 'Claude gave no status for it'
+      and len(STARTS) == n2 and len(ENDED) == n3, (STARTS[n2:], ENDED[n3:]))
 STATUS.update(status='active')
 
 # claude-wait --now while the work runs: it comes back when the work ends, and the person reads why

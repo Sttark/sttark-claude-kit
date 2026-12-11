@@ -555,6 +555,13 @@ def live(sid):
         return {}
 
 
+def chat_status(sid):
+    """The session's status from a read of that one session: 'active' or 'archived'. '' when the read fails or gives
+    neither: the status is not known."""
+    st = live(sid).get('status')
+    return st if st in ('active', 'archived') else ''
+
+
 def by_hand(sid, why, d=None):
     """Whether the person picked this session's level in the Claude app; if so the session goes to Manual and
     the level is returned, else ''. The server knows the moment they pick it; the session's own steps only show
@@ -1299,6 +1306,29 @@ def copy_work(tp, cse='', which=None, rows=None, tasks=None):
     return running_work(tp, tasks=tasks, entry=kinds, since=since), procs
 
 
+class ShortList(Exception):
+    """A page of the list of sessions came back with no list in it: the read failed."""
+
+
+def list_chats(query='', pages=5):
+    """The account's Claude Code chats, newest first, as the server lists them, at most `pages` pages of 100:
+    (chats, more). `query` selects them, as 'statuses=archived'. `more`: the last page read names a next one, so the
+    account has chats that are not in `chats`. A page with no `data` (an error body, or another shape) raises
+    ShortList, so no reader takes a part of the list for all of it; an empty `data` is a page with no chats. A chat
+    that is not in `chats` is not known: only a `status` in the list says that a chat is archived."""
+    out, cursor = [], ''
+    for n in range(pages):
+        d = api('GET', 'https://api.anthropic.com/v1/code/sessions?' + (query + '&' if query else '') + 'limit=100'
+                + (f'&cursor={cursor}' if cursor else ''))
+        if not isinstance(d, dict) or 'data' not in d or not isinstance(d['data'] or [], list):
+            raise ShortList(f'page {n + 1} has no sessions: {json.dumps(d)[:120]}')
+        out += d['data'] or []
+        cursor = d.get('next_cursor')
+        if not cursor:
+            break
+    return out, bool(cursor)
+
+
 def open_chats(pages=3):
     """The account's Claude Code chats that are not archived, newest first: the same short list the Claude app reads
     (statuses active and paused). One small request in most cases, so the Kit can read it every few seconds.
@@ -1307,15 +1337,7 @@ def open_chats(pages=3):
     if test:
         with open(test) as f:
             return [c for c in json.load(f).get('sessions') or [] if c.get('status') in ('active', 'paused')]
-    out, cursor = [], ''
-    for _ in range(pages):
-        d = api('GET', 'https://api.anthropic.com/v1/code/sessions?statuses=active&statuses=paused&limit=100'
-                + (f'&cursor={cursor}' if cursor else ''))
-        out += d.get('data') or []
-        cursor = d.get('next_cursor')
-        if not cursor:
-            break
-    return out
+    return list_chats('statuses=active&statuses=paused', pages)[0]
 
 
 LIST_WAIT_MAX = 600  # the longest wait after failed reads of the list, in seconds
@@ -1324,7 +1346,8 @@ LIST_WAIT_MAX = 600  # the longest wait after failed reads of the list, in secon
 def app_list():
     """The sessions the Claude app lists (not archived, and not a run of a scheduled task, which the app shows
     under Scheduled), newest first, for the Kit window. Saved as app_list in the state file; kept as it was when
-    the list can't be read. After a failed read (too many requests, or no network) every reader on this Mac waits:
+    the list can't be read. After a failed read (too many requests, no network, or a page with no list of sessions:
+    list_chats()) every reader on this Mac waits:
     the wait is in the state file (app_list_wait), honors Retry-After and grows to LIST_WAIT_MAX. Only the first
     failure of a run of them is logged."""
     now = time.time()
@@ -1439,6 +1462,10 @@ ASK_WINDOW = 3600  # seconds after a copy's start in which keep() looks for such
 KEEP_MOVE = 2  # wakes that bring no process before the chat is started on its own (an unarchived one goes right away); also the wakes a chat that ran on its own gets after a restart before it is started on its own again
 KEEP_PAUSE = 1800  # after a chat can't be started either way, seconds before trying again
 KEEP_HALT = 180  # seconds after halt_copies() (the Mac shuts down) in which keep() starts and wakes nothing
+KEEP_FEWER = 2  # a read of the list looks incomplete when the last complete read had more than this many times its chats
+KEEP_SETTLE = 600  # seconds a count that low must last before it is the count of a complete read (chats were deleted)
+KEEP_ASK = 120  # seconds before keep() reads again a session that the list calls archived and its own read does not
+KEEP_FORGET = 86400  # seconds a chat's wakes are remembered while the list does not show it
 TRIGGERS = 'https://api.anthropic.com/v1/code/triggers'
 
 
@@ -1464,15 +1491,9 @@ def api(method, url, body=None, beta=None):
 
 
 def all_chats(pages=5):
-    """The account's recent Claude Code chats, newest first, as the server lists them."""
-    out, cursor = [], ''
-    for _ in range(pages):
-        d = api('GET', 'https://api.anthropic.com/v1/code/sessions?limit=100' + (f'&cursor={cursor}' if cursor else ''))
-        out += d.get('data') or []
-        cursor = d.get('next_cursor')
-        if not cursor:
-            break
-    return out
+    """The account's recent Claude Code chats, newest first, as the server lists them (`GET /v1/code/sessions`), and
+    whether the account has more than these: (chats, more), as list_chats()."""
+    return list_chats(pages=pages)
 
 
 def screen_ids(name):
@@ -2242,6 +2263,7 @@ def write_archived(items, now=None, force=False):
 def archived_now():
     """effort-hook.py --archived: on a Mac with no server (keep() writes the list where one runs), every 10 minutes
     and when the Archived page opens. It asks only for the archived sessions (statuses=archived, up to 5 pages of 100).
+    A read that fails (list_chats()) writes nothing: the list stays as it was.
     STTARK_ARCHIVED_TEST: a JSON file {"sessions": [...]} in place of Claude's list."""
     test = os.environ.get('STTARK_ARCHIVED_TEST')
     try:
@@ -2249,13 +2271,7 @@ def archived_now():
             with open(test) as f:
                 chats = json.load(f).get('sessions') or []
         else:
-            chats, cursor = [], ''
-            for _ in range(5):
-                d = api('GET', 'https://api.anthropic.com/v1/code/sessions?statuses=archived&limit=100' + (f'&cursor={cursor}' if cursor else ''))
-                chats += d.get('data') or []
-                cursor = d.get('next_cursor')
-                if not cursor:
-                    break
+            chats = list_chats('statuses=archived')[0]
     except Exception as e:
         log(f'error  archived sessions: can\'t list sessions: {e!r}'[:200])
         return 1
@@ -2507,6 +2523,43 @@ def typed_waits(sid):
     return rec
 
 
+def list_short(chats, more, seen, now):
+    """Whether a read of the list of sessions is not all of it: (kind, words for the log, seen). kind 'more': the
+    account has more chats than the pages read, so a chat that is not in the read is not known, and the chats in it
+    are as the server lists them. 'fewer': far fewer chats than the last complete read had (`seen`: {n, low}, in
+    keep.list in the state file), until that count has lasted KEEP_SETTLE: the read looks incomplete, and keep()
+    stops no copy on it. '' when it is complete; its count is then the one to compare the next reads with."""
+    if more:
+        return 'more', (f'the account has more sessions than the {len(chats)} in the list that the Kit reads: a '
+                        'session that is not in the list is not known, and stays as it is'), seen
+    n, low = seen.get('n', 0), seen.get('low') or now
+    if len(chats) * KEEP_FEWER < n and now - low < KEEP_SETTLE:
+        return 'fewer', (f'the list of sessions looks incomplete (it has {len(chats)}, and the last complete read had '
+                         f'{n}): the Kit stops no copy as archived on such a read'), {'n': n, 'low': low}
+    return '', '', {'n': len(chats)}
+
+
+def not_sure(sid, a, st, listed, short, now):
+    """Why keep() can't tell that the person archived a session it runs on its own; '' when it is archived for sure.
+    For sure: the list of sessions gives it the status archived, and a read of the session itself (chat_status())
+    says archived too. Not in the list, another status, a list that looks incomplete (`short` is 'fewer':
+    list_short()), a read of the session that fails or says active: not known. After a read of the session that did
+    not say archived, the next one is KEEP_ASK later (`asked` on the session in keep.alone)."""
+    if st != 'archived':
+        return f'status {st or "none"} in the list of sessions' if listed else 'not in the list of sessions'
+    if short == 'fewer':
+        return 'archived in a list of sessions that looks incomplete'
+    asked = a.get('asked') or {}
+    if now - asked.get('at', 0) < KEEP_ASK:
+        return asked.get('why', '')
+    own = chat_status(sid)
+    if own == 'archived':
+        return ''
+    why = 'archived in the list of sessions, but ' + ('active in' if own else 'with no status from') + ' a read of the session itself'
+    a['asked'] = {'at': now, 'why': why}
+    return why
+
+
 def keep(dry=False, server_down=False):
     """Every 15 seconds, from the app: keep every chat on this Mac running unless it's archived, in one copy.
     A Mac restart ends every chat, and the server only starts a chat again when something reaches it. Each stopped
@@ -2540,7 +2593,7 @@ def keep(dry=False, server_down=False):
     if running is None:
         return
     try:
-        chats = all_chats()
+        chats, more = all_chats()
     except Exception as e:
         log(f'keep   can\'t list chats: {e!r}'[:300])
         return
@@ -2550,12 +2603,19 @@ def keep(dry=False, server_down=False):
     envs.discard('')
     now, woke, alone = time.time(), k.get('woke', {}), k.get('alone', {})
     status = {c['id']: c.get('status') for c in chats}
+    # A read that is not all of the list is logged once for each run of such reads (list_short()).
+    short, words, listed = list_short(chats, more, k.get('list') or {}, now)
+    if short and short != k.get('short') and not dry:
+        log(f'keep   {words}')
 
     # chats running on their own. The Kit ends a copy with end_copy(), which never archives the chat, and before
     # the Mac shuts down it ends them all that way (halt_copies(), which marks them `halted`). Only the person
     # archives: archived while it's still running, or while it was halted, means the person archived it, so it's
     # stopped and forgotten. A copy that ended any other way (a forced shutdown, a crash) may have archived the
     # chat as it ended, so that one is started again even when it shows as archived: the same link comes back.
+    # Archived means archived for sure (not_sure()). A chat that the list does not show, or shows with another
+    # status, is not known: its copy and the prompts the Kit typed in stay, nothing is started, and it is logged
+    # once (`unsure` on it), until the list shows it again.
     by_id = {c['id']: c for c in chats}
     rows = []  # every process, read once, when a copy's work is looked at
     for sid, a in list(alone.items()):
@@ -2611,17 +2671,31 @@ def keep(dry=False, server_down=False):
             log(f'keep   {sid} "{title}" the other copy ended, so the Kit\'s copy runs it on its own again')
             if not dry and typed:  # and what it writes from now on counts again
                 typed_edit(sid, lambda rs: [{k: v for k, v in r.items() if k != 'taken'} for r in rs])
-        if status.get(sid) not in ('active', 'archived') or (status.get(sid) == 'archived' and (
-                (up and now - a.get('at', 0) > 120) or (not up and a.get('halted')))):
-            if not dry:
+        st = status.get(sid)
+        stop = st == 'archived' and ((up and now - a.get('at', 0) > 120) or (not up and a.get('halted')))
+        why = not_sure(sid, a, st, sid in status, short, now) if stop or st not in ('active', 'archived') else ''
+        if why:
+            if dry:
+                print(f'would leave {sid} "{title}" as it is: {why}')
+            elif a.get('unsure') != why:
+                log(f'keep   {sid} "{title}" {why}, so the Kit can\'t tell that it is archived; left its copy and '
+                    'the prompts typed into it as they are')
+                a['unsure'] = why
+            continue
+        a.pop('unsure', None)
+        a.pop('asked', None)
+        if stop:
+            if dry:
+                print(f'would stop {sid} "{title}": archived in the Claude app')
+            else:
                 work = None
                 if up:
                     work = end_kit_copy(sid, a, name)
                 else:
                     quit_screen(name)
-                log(f'keep   {sid} "{title}" archived or deleted in the Claude app'
+                log(f'keep   {sid} "{title}" archived in the Claude app'
                     + ('; stopped it' if up else ' while it was stopped; left it so'))
-                if work and status.get(sid) == 'archived':  # it may come back (a wait, the Archived page)
+                if work:  # it may come back (a wait, the Archived page)
                     note_stopped(sid, title, work, 'archived')
                 lose_typed(sid, title, a['transcript'], 'archived')
             alone.pop(sid)
@@ -2640,7 +2714,7 @@ def keep(dry=False, server_down=False):
         if up or now - a.get('at', 0) < KEEP_RETRY:
             continue
         tries = a.get('tries', 0)
-        c = by_id.get(sid, {})
+        c = by_id[sid]  # in the list: one that is not was left as it is above
         if tries < KEEP_MOVE and not a.get('own') and c.get('environment_id') in envs:
             # stopped (a restart): the server first, like any other chat. Not for one the server can't run: `own`
             # (moved here from this Mac only with migrate.py) or a chat with no environment of this Mac's server (a
@@ -2712,13 +2786,18 @@ def keep(dry=False, server_down=False):
         woke[sid] = {'at': now, 'tries': 1 if w.get('failed') else w.get('tries', 0) + 1}
         log(f'wake   {sid} "{c.get("title", "")}" stopped, not archived; sent {level} to start it'
             + ('' if 200 <= code < 300 else f' (failed {code}: {text[:120]})'))
-    for sid in list(woke):  # running again, or archived: start counting from zero next time
-        if sid in running or status.get(sid) != 'active':
+    for sid, w in list(woke.items()):  # running again, or archived: start counting from zero next time
+        # one that the list does not show keeps its count for KEEP_FORGET: a short read says nothing about it
+        if sid in running or status.get(sid) == 'archived' or (
+                status.get(sid) != 'active' and now - w.get('at', 0) > KEEP_FORGET):
             woke.pop(sid)
     if not dry:
         with state() as s:
-            s['keep'] = {'envs': sorted(envs), 'woke': woke, 'alone': alone, **({'held': True} if held else {})}
+            s['keep'] = {'envs': sorted(envs), 'woke': woke, 'alone': alone, 'list': listed,
+                         **({'held': True} if held else {}), **({'short': short} if short else {})}
         lock.close()  # the Archived page's list, from the same read, after keep.lock is free: its first scan can take a while
+        if short == 'fewer':  # a list with chats missing would take archived sessions off the page: it stays as it was
+            return
         try:
             archived(chats)
         except Exception as e:

@@ -653,6 +653,8 @@ def bring_back(w, prompt=None):
         raise busy()  # the Kit started it moments ago (a wait, the reply watch): its first prompt may not run yet
     d = e.sse().session(cse)
     ended, why = None, 'bring-back'
+    if not d.get('status'):  # not known: it may run in the server, so the Kit starts no copy and ends none
+        raise RuntimeError('Claude gave no status for it')
     if d.get('status') == 'active':
         if d.get('worker_status') == 'running' or d.get('status_bucket') == 'working':
             raise busy()  # a turn runs now (ending its copy would end it); the next check tries again
@@ -920,7 +922,7 @@ def unarchive(cse, by='window'):
         e.write_archived([x for x in items if x.get('cse') != cse], force=True)
     d = status()
     title = (item or {}).get('title') or (d.get('title') or '').strip() or 'Session ' + cse[-6:]
-    if not d:  # unknown: never start one that may be running (bring_back ends the copy of an active session first)
+    if not d.get('status'):  # unknown: never start one that may be running (bring_back ends the copy of an active session first)
         print('Claude did not answer, so the Kit did not bring it back. Try again in a minute.')
         log('%s "%s" not brought back from the archive (%s): its status could not be read' % (cse, title, by))
         return 1

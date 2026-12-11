@@ -134,6 +134,8 @@ import Foundation
             at(3) + " reattach cse_01AAAtest3 \"Facility map\" the server won't start it (it was archived, then unarchived), so it runs on its own on the same link, from 9",
             at(2) + " keep   cse_01AAAtest4 \"Rivian claims\" archived or deleted in the Claude app while it was stopped; left it so",
             at(1) + " move   cse_01AAAtest5 \"JetFly\" the server won't start it (2 wakes did not start it), so it runs on its own as cse_01AAAtest6; 0 Routine(s) moved, old entry renamed \"(old link)\" and left in the list",
+            at(1) + " keep   cse_01AAAtest7 \"Press 4 plates\" archived in the Claude app; stopped it",
+            at(1) + " keep   cse_01AAAtest8 \"Supplier quote\" not in the list of sessions, so the Kit can't tell that it is archived; left its copy and the prompts typed into it as they are",
         ]
         let klog = dir.appendingPathComponent("kept.log")
         try! (noArchive.joined(separator: "\n") + "\n").write(to: klog, atomically: true, encoding: .utf8)
@@ -146,6 +148,10 @@ import Foundation
               "an unarchived session still reads as unarchived")
         check(kev.first { $0.name == "Rivian claims" }?.text == "Archived in the Claude app while it was stopped, so the Kit left it archived",
               "a session archived while stopped is left archived")
+        check(kev.first { $0.name == "Press 4 plates" }?.text == "Archived in the Claude app, so the Kit stopped it",
+              "a session archived while its copy ran reads as stopped")
+        check(kev.first { $0.name == "Supplier quote" }?.text == "Not in the list of sessions, so the Kit can't tell that it is archived; left its copy and the prompts typed into it as they are",
+              "a session that the list does not show is not called archived")
         check(kev.first { $0.name == "JetFly" }?.text == "Moved to a new link; the old entry stays in your list",
               "a move leaves the old entry in the list")
 
