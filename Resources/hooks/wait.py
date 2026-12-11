@@ -1427,6 +1427,59 @@ def order(item):
     return (w.get('by') or w.get('at') or inf, w.get('set_at') or inf, w.get('title') or 'A session', wid)
 
 
+def how_checked(w):
+    """How the Kit checks a wait, in words for the person (the handoff line): the same schedule as due() and
+    model_due(), and as Inbox.swift checks() shows in the window."""
+    what = describe(w)
+    if w['kind'] == 'at':
+        return 'The Kit runs no check, only the clock'
+    if w['kind'] == 'pr':
+        return 'The Kit reads pull request %s on GitHub every %d minutes, for %s' % (w['target'], PR_EVERY // 60, what)
+    if w['kind'] == 'check-script':
+        return 'The Kit runs the check script every %s, for %s' % (span(w.get('every') or 600), what)
+    if w['kind'] == 'email-reply' and w.get('via') == 'mail':
+        return 'The Kit reads %s itself every %s, at any hour, for %s' % (
+            mailbox(w), span(max(w.get('every') or 0, MAIL_EVERY)), what)
+    if w['kind'] == 'email-reply' and w.get('via') == 'sign-in':
+        return 'The Kit reads %s every %s, at any hour, once this Mac signs in to it, for %s' % (
+            w['mailbox'], span(MAIL_EVERY), what)
+    first = max(w.get('every') or 600, 600)
+    steps = ['every %s for 3 hours' % span(first)]
+    if first < 1800:
+        steps.append('then every 30 minutes')
+    if first < 3600:
+        steps.append('then every hour after a day')
+    where = ('%s with a short model check' % (mailbox(w) or 'your email')) if w['kind'] == 'email-reply' \
+        else 'with a short model check'
+    return 'The Kit checks %s from 7 AM to 9 PM only, %s, for %s' % (where, ', '.join(steps), what)
+
+
+def span(secs):
+    """'5 minutes', '1 hour', '2 hours'."""
+    secs = int(secs)
+    if secs >= 3600 and secs % 3600 == 0:
+        n = secs // 3600
+        return '%d hour%s' % (n, '' if n == 1 else 's')
+    n = max(1, secs // 60)
+    return '%d minute%s' % (n, '' if n == 1 else 's')
+
+
+def then_words(cse):
+    """(what the person gets when the Kit brings the session back, whether this session's own alerts are off): the
+    same decision as notify.py held(), which every message the Kit sends goes through."""
+    try:
+        n = load('notify')
+        why = n.held(cse)
+        if not why:
+            names = [n.NAMES.get(x, x) for x in n.settings()['ways'] if x in n.WAYS]
+            return 'alerts you by %s' % ' and '.join(names), False
+    except Exception:
+        return 'alerts you the ways set under Reach me by in the Kit', False
+    if why == "this session's alerts are off":
+        return 'keeps a note for you in the Kit app, since this session\'s alerts are off', True
+    return 'keeps a note for you in the Kit app, since %s' % why, False
+
+
 def main():
     args = sys.argv[1:]
     if not args or args[0] in ('-h', '--help'):
@@ -1580,18 +1633,30 @@ def main():
     if w['kind'] == 'pr' and w['want'] == 'updated':
         print('The Kit reads the pull request every %d minutes and compares it with what it holds now. The first '
               'change ends the wait, so set it again while you still watch the pull request.' % (PR_EVERY // 60))
-    if w.get('via') == 'mail':
-        print('The Kit reads %s itself every %d minutes, at any hour, with no model call.' % (mailbox(w), MAIL_EVERY // 60))
-    elif w.get('via') == 'sign-in':
+    if w.get('via') == 'sign-in':
         print('This Mac cannot read %s yet, so the check fails until someone who can open that mailbox signs in once '
               'on this Mac: run claude-mail sign-in %s and give the person the link it prints, to open on this Mac '
               '(select %s, click Allow). The deadline still brings this session back.' % ((w['mailbox'],) * 3))
+    elif w.get('via') == 'model':  # one sign-in makes it a read every 5 minutes at any hour, with no model call
+        box = mailbox(w) or '<their address>'
+        print('The Kit can read %s only through a model check, from 7 AM to 9 PM, so a reply that comes at night '
+              'brings this session back at 7 AM at the earliest. One sign-in on this Mac makes it a read every %d '
+              'minutes, at any hour: run claude-mail sign-in %s and give the person the link it prints, to open on '
+              'this Mac (select %s, click Allow). The wait goes on as it is until then.'
+              % (box, MAIL_EVERY // 60, box, box))
     if not ses['cse']:
         print('This session has no Claude app link, so it can\'t come back by itself: the person gets the message.')
-    else:
-        print('End your turn with one handoff line for the person, for example: "I am watching for %s. If none by %s, '
-              'I bring this session back and ask if we follow up. You can archive this session."'
-              % (describe(w), clock(w['by']) if w.get('by') else clock(w.get('at') or time.time())))
+        return 0
+    then, off = then_words(ses['cse'])
+    if off:
+        print('This session\'s alerts are off, so when the Kit brings it back the person gets no push, email or other '
+              'alert, only a note in the Kit app. Ask the person to turn on the bell on this session\'s row in the Kit '
+              'window (or the Alerts switch on its page on the phone) if they want to hear when it comes back.')
+    deadline = (' If nothing by %s, the Kit starts this session again then.' % clock(w['by'])) if w.get('by') else ''
+    when_ = ('At %s' % clock(w['at'])) if w['kind'] == 'at' else 'When it comes'
+    print('End your turn with one handoff line for the person that says what really happens. No task runs in this '
+          'session, so never write "I am watching". For example: "%s. %s, the Kit starts this session again and %s.%s '
+          'You can archive this session."' % (how_checked(w), when_, then, deadline))
     return 0
 
 

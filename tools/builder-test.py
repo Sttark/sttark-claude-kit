@@ -739,6 +739,31 @@ try:
           and olink not in s['keep']['alone'] and not b.runs(ocid, s['builders'][ocid]) and oname not in kit_screens()
           and olink in ARCHIVED and s['builders'][ocid].get('done_at'), (out, err, s['keep']['alone'].keys()))
 
+    # a builder on the server that runs in a Kit copy now (claude-wait, or two wakes that brought nothing)
+    scid, slink = str(uuid.uuid4()), 'cse_01ServerBuilderKitCopy1'
+    stp = os.path.join(CDIR, 'projects', '-srv', scid + '.jsonl')
+    os.makedirs(os.path.dirname(stp))
+    with open(stp, 'w') as f:
+        f.write(json.dumps({'type': 'user', 'cwd': REPO, 'message': {'role': 'user', 'content': 'x'}}) + '\n')
+    sname = 'kit-' + scid[:8]
+    screens.append(sname)
+    subprocess.run(['/usr/bin/screen', '-dmS', sname, FAKE, '--resume', scid, '--remote-control', 'Server builder'])
+    time.sleep(1)
+    with eh.state() as st:
+        st['keep']['alone'][slink] = {'transcript': stp, 'title': 'Server builder', 'at': time.time()}
+        st['sessions'][slink] = {'title': 'Server builder', 'transcript': stp}
+        st['builders'][slink] = {'cse': slink, 'title': 'Server builder', 'folder': REPO, 'repo': REPO, 'kind': 'server',
+                                 'lead': LEAD, 'lead_title': 'Press 2 job board', 'at': time.time(), 'transcript': stp}
+    check('a server builder in a Kit copy: its copy runs before --done', sname in kit_screens()
+          and eh.copies(slink, scid), kit_screens())
+    code, out, err = out_of(b.builder_main, ['--done', slink])
+    s = state()
+    check('--done on a server builder in a Kit copy: out of keep.alone, its Kit copy ended, archived through the API',
+          code == 0 and slink not in s['keep']['alone'] and not eh.copies(slink, scid) and sname not in kit_screens()
+          and slink in ARCHIVED and s['builders'][slink].get('done_at'), (out, err, kit_screens()))
+    check('... and logged with the copy it ended', f'builder done   {slink} "Server builder" its lead ended it; ended its '
+          'Kit copy (1 process)' in log_text(), log_text()[-400:])
+
     # --- one builder for each build: more builders in one repo, and the name hook names the work ------------------
     def first_of(cse):
         return posts('/v1/code/sessions/%s/events' % cse)[0]['body']['events'][0]['payload']['message']['content']
