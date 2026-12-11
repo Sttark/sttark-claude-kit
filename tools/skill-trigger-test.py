@@ -276,6 +276,23 @@ check('a denied call records no skill, so the skill goes in at the next start th
       loaded(run({'tool_name': 'Agent', 'tool_input': {}})) == ['sttark-agents', 'sttark-lead-and-builder'])
 check('each deny is logged with the tag "memory"',
       re.search(r'memory sess-1 stopped Agent: memory pressure critical', open(LOG).read()), open(LOG).read()[-300:])
+L_CRIT = {'os': 'linux', 'avail_pct': 4, 'full_avg10': 0, 'swap_used_mb': 0, 'swap_total_mb': 0}
+L_CRIT_STALL = {'os': 'linux', 'avail_pct': 30, 'full_avg10': 30.0, 'swap_used_mb': 0, 'swap_total_mb': 0}
+L_STALL_20 = {'os': 'linux', 'avail_pct': 30, 'full_avg10': 20.0, 'swap_used_mb': 0, 'swap_total_mb': 0}
+for name, r, deny in (('critical pressure', CRIT, True), ('warning with 8% free', LOW, False),
+                      ('warning with 8 GB swap or more', WARN_SWAP, False), ('normal', NORMAL, False),
+                      ('Linux: 10% available', L_LOW, False), ('Linux: 5% available or less', L_CRIT, True),
+                      ('Linux: full stalls 25% or more', L_CRIT_STALL, True), ('Linux: full stalls 20%', L_STALL_20, False),
+                      ('no reading', None, False)):
+    check('guard set to critical only, %s: %s' % (name, 'deny' if deny else 'allow'),
+          bool(h.near_limit(r, critical_only=True)) == deny, h.near_limit(r, critical_only=True))
+json.dump({'memory_guard': 'critical'}, open(os.path.join(tmp, 'state.json'), 'w'))
+out = run(bash('./sim &', agent_id='agent-c9'), reading=WARN_SWAP)
+check('with the Memory guard set to critical only, a start at warning pressure goes through (only its skill deny)',
+      denied_once(out) and 'memory limit' not in out['permissionDecisionReason'], out)
+out = run({'tool_name': 'Agent', 'tool_input': {'prompt': 'y'}, 'agent_id': 'agent-c9'}, reading=CRIT)
+check('with the Memory guard set to critical only, a start at critical pressure is denied',
+      out.get('permissionDecision') == 'deny' and 'memory limit' in out.get('permissionDecisionReason', ''), out)
 json.dump({'memory_guard': False}, open(os.path.join(tmp, 'state.json'), 'w'))
 out = run(bash('make'), reading=CRIT)
 check('with the Memory guard switch off, the guard denies nothing (make gets only its skill deny)',

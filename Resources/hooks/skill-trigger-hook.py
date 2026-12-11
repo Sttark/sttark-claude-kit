@@ -28,8 +28,9 @@ The memory guard: before an Agent start, or a Bash call that starts a background
 Mac's memory (one sysctl call, kept CACHE seconds in memory-reading.json) and denies the call when the machine is near
 its limit (near_limit() has the thresholds). The reason tells the session to wait for running jobs to end or to run
 fewer at the same time. A guard reading cannot see jobs that start in the same few seconds: the sttark-heavy-jobs skill
-is the rule, and the guard is the last stop. The guard reads memory_guard in the state file on each call and lets
-everything through when it is false (the "Memory guard" switch), as a running session keeps the hooks it started with.
+is the rule, and the guard is the last stop. The guard reads memory_guard in the state file on each call (the
+"Memory guard" choice in Settings), as a running session keeps the hooks it started with: false lets everything
+through, "critical" stops a start only at critical pressure (near_limit(critical_only=True)), anything else is on.
 
 The working-rules.off marker (the working rules switch off) turns off both parts in a session that started before.
 Any error lets the call through. Logged to ~/Library/Logs/sttark-claude-kit.log with the tags "skills" and "memory".
@@ -353,10 +354,13 @@ MAC_WARN_SWAP_MB = 8192  # swap in use at or above this while the pressure level
 LINUX_AVAIL_MIN = 10     # %: MemAvailable of MemTotal at or below
 LINUX_FULL_MAX = 10.0    # /proc/pressure/memory full avg10 at or above: all tasks stalled on memory 10% of the time
 LINUX_SWAP_PCT = 80      # %: swap in use of the swap total at or above, while MemAvailable is at or below 20%
+# "Critical only": the last readings before the system starts to kill or restart. On a Mac, pressure level 4.
+LINUX_CRITICAL_AVAIL = 5        # %: MemAvailable of MemTotal at or below
+LINUX_CRITICAL_FULL = 25.0      # full avg10 at or above
 
 
-def near_limit(r):
-    """Why the machine is near its memory limit, or '' when a start is fine."""
+def near_limit(r, critical_only=False):
+    """Why the machine is near its memory limit, or '' when a start is fine. critical_only: only at critical pressure."""
     if not isinstance(r, dict):
         return ''
     swap = '%.1f GB swap in use' % (r.get('swap_used_mb', 0) / 1024.0)
@@ -364,11 +368,19 @@ def near_limit(r):
         level, free = r.get('level', 1), r.get('free_pct', 100)
         if level >= 4:
             return 'memory pressure critical, %d%% free, %s' % (free, swap)
+        if critical_only:
+            return ''
         if level >= 2 and (free <= MAC_WARN_FREE_MIN or r.get('swap_used_mb', 0) >= MAC_WARN_SWAP_MB):
             return 'memory pressure warning, %d%% free, %s' % (free, swap)
         return ''
     if r.get('os') == 'linux':
         avail = r.get('avail_pct', 100)
+        if critical_only:
+            if avail <= LINUX_CRITICAL_AVAIL:
+                return '%d%% memory available, %s' % (avail, swap)
+            if r.get('full_avg10', 0) >= LINUX_CRITICAL_FULL:
+                return 'memory stalls at %.0f%% (pressure full avg10), %d%% available' % (r['full_avg10'], avail)
+            return ''
         if avail <= LINUX_AVAIL_MIN:
             return '%d%% memory available, %s' % (avail, swap)
         if r.get('full_avg10', 0) >= LINUX_FULL_MAX:
@@ -387,8 +399,9 @@ def on_tool(data):
         return
     sid = (data.get('session_id') or '')[:8]
     who = sid + ('.' + str(data.get('agent_id'))[:8] if data.get('agent_id') else '')
-    if heavy and peek().get('memory_guard') is not False:
-        why = near_limit(read_memory())
+    mode = peek().get('memory_guard')
+    if heavy and mode is not False:
+        why = near_limit(read_memory(), critical_only=mode == 'critical')
         if why:
             log('%s stopped %s: %s' % (who, data.get('tool_name'), why), 'memory ')
             print(json.dumps({'hookSpecificOutput': {'hookEventName': 'PreToolUse', 'permissionDecision': 'deny',

@@ -2045,6 +2045,14 @@ struct SettingsPage: View {
     }
 
     /// A switch, saved at once through the menu's own action.
+    func memoryGuardWords(_ m: MemoryGuard.Mode) -> String {
+        switch m {
+        case .on: return "Stops a new agent or heavy job while this Mac is near its memory limit."
+        case .critical: return "Stops a new agent or heavy job only at critical memory pressure."
+        case .off: return "Stops nothing. A full swap can restart this Mac."
+        }
+    }
+
     func toggle(_ title: String, _ desc: String?, _ on: Bool, enabled: Bool = true, help: String = "", _ act: @escaping () -> Void) -> some View {
         SettingRow(title: title, desc: desc) {
             Toggle(title, isOn: Binding(get: { on }, set: { _ in act(); model.changed() }))
@@ -2229,8 +2237,16 @@ struct SettingsPage: View {
             toggle("Sttark working rules", "Rules in front of every prompt; a Simplified Technical English check on every reply.",
                    f.workingRules, help: "Also puts the Sttark skills in ~/.claude/skills: rules for agents, repo work, waits, heavy jobs, purchases, message drafts, docs.sttark.com pages, drawings and CAD, UI reviews and supplier work, which Claude loads when that work starts. Off takes them out.") { c?.toggleWorkingRules() }
             Hairline()
-            toggle("Memory guard", "Stops a new agent or heavy job while this Mac is near its memory limit.",
-                   f.memoryGuard, help: "Part of the Sttark working rules. Before a session or an agent starts an agent, a background command or a heavy job such as a build or a solver, the Kit reads memory pressure and swap. Near the limit, it stops the start and tells the session to wait for running jobs or run fewer, so the swap does not fill and restart the Mac.") { c?.toggleMemoryGuard() }
+            SettingRow(title: "Memory guard", desc: memoryGuardWords(f.memoryGuard)) {
+                Picker("Memory guard", selection: Binding(get: { f.memoryGuard },
+                                                          set: { c?.setMemoryGuard($0); model.changed() })) {
+                    Text("On").tag(MemoryGuard.Mode.on)
+                    Text("Critical only").tag(MemoryGuard.Mode.critical)
+                    Text("Off").tag(MemoryGuard.Mode.off)
+                }
+                .labelsHidden().pickerStyle(.menu).fixedSize()
+            }
+            .help("Part of the Sttark working rules, for this Mac and your user. Before a session or an agent starts an agent, a background command or a heavy job such as a build or a solver, the Kit reads memory pressure and swap. Near the limit, it stops the start and tells the session to wait for running jobs or run fewer, so the swap does not fill and restart the Mac. Critical only stops a start only at critical pressure, the last level before macOS restarts the Mac.")
             Hairline()
             toggle("Sync Claude profile instructions",
                    f.profileSettingUp ? "Setting up…" : f.profile ? (f.profileLast.map { "Last sync: " + $0 } ?? "On") : "Copies your Claude profile instructions into Claude Code.",
