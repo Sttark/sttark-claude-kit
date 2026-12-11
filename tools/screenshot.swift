@@ -259,6 +259,19 @@ import SwiftUI
             // the messages-from-other-sessions note's picture: the Sessions box's Bypass switch and the switch below it
             Shot.crop(folder + "/window-settings.png", NSRect(x: 700, y: 212, width: 440, height: 130),
                       to: "whats-new/messages-from-other-sessions" + (look ? "-dark" : "") + ".png")
+            // the memory-guard-critical note's picture: Sttark working rules, and the Memory guard menu set to Critical only
+            var critical = facts
+            critical.memoryGuard = .critical
+            model.fixedFacts = critical
+            model.reloadFacts()
+            ShotWindow.key = true
+            Shot.redraw(w)
+            Shot.capture(w, to: NSTemporaryDirectory() + "kit-shot-memory-guard.png")
+            ShotWindow.key = false
+            Shot.crop(NSTemporaryDirectory() + "kit-shot-memory-guard.png", NSRect(x: 712, y: 596, width: 440, height: 130),
+                      to: "whats-new/memory-guard-critical" + (look ? "-dark" : "") + ".png")
+            model.fixedFacts = facts
+            model.reloadFacts()
             model.page = .news
             Shot.redraw(w)
             Shot.capture(w, to: folder + "/window-news.png")

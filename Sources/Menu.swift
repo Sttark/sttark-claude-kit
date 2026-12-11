@@ -35,7 +35,7 @@ struct MenuFacts {
     var checkins = true
     var checkinsChat = true
     var sameWork = true
-    var memoryGuard = true
+    var memoryGuard = MemoryGuard.Mode.on
     /// What's new: how many notes there are, and how many this person hasn't seen.
     var whatsNew = 0
     var whatsNewUnseen = 0
@@ -83,7 +83,7 @@ struct MenuFacts {
         f.checkins = Checkins.on
         f.checkinsChat = Checkins.chatOn
         f.sameWork = SameWork.on
-        f.memoryGuard = MemoryGuard.on
+        f.memoryGuard = MemoryGuard.mode
         f.whatsNew = WhatsNew.shown.count
         f.whatsNewUnseen = WhatsNew.unseen.count
         f.paused = State.paused
@@ -453,7 +453,7 @@ final class Controller: NSObject, NSMenuDelegate {
     @objc func toggleCheckins() { Checkins.set(!Checkins.on) }
     @objc func toggleCheckinsChat() { Checkins.setChat(!Checkins.chatOn) }
     @objc func toggleSameWork() { SameWork.set(!SameWork.on) }
-    @objc func toggleMemoryGuard() { MemoryGuard.set(!MemoryGuard.on) }
+    func setMemoryGuard(_ m: MemoryGuard.Mode) { MemoryGuard.set(m) }
 
     @objc func toggleProfile() {
         if ProfileSync.on { ProfileSync.stop(); KitDefaults.chose("profile", on: false); return }
