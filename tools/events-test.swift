@@ -134,6 +134,8 @@ import Foundation
             at(3) + " reattach cse_01AAAtest3 \"Facility map\" the server won't start it (it was archived, then unarchived), so it runs on its own on the same link, from 9",
             at(2) + " keep   cse_01AAAtest4 \"Rivian claims\" archived or deleted in the Claude app while it was stopped; left it so",
             at(1) + " move   cse_01AAAtest5 \"JetFly\" the server won't start it (2 wakes did not start it), so it runs on its own as cse_01AAAtest6; 0 Routine(s) moved, old entry renamed \"(old link)\" and left in the list",
+            at(1) + " keep   cse_01AAAtest7 \"Press 4 plates\" archived in the Claude app; stopped it",
+            at(1) + " keep   cse_01AAAtest8 \"Supplier quote\" not in the list of sessions, so the Kit can't tell that it is archived; left its copy and the prompts typed into it as they are",
         ]
         let klog = dir.appendingPathComponent("kept.log")
         try! (noArchive.joined(separator: "\n") + "\n").write(to: klog, atomically: true, encoding: .utf8)
@@ -146,6 +148,10 @@ import Foundation
               "an unarchived session still reads as unarchived")
         check(kev.first { $0.name == "Rivian claims" }?.text == "Archived in the Claude app while it was stopped, so the Kit left it archived",
               "a session archived while stopped is left archived")
+        check(kev.first { $0.name == "Press 4 plates" }?.text == "Archived in the Claude app, so the Kit stopped it",
+              "a session archived while its copy ran reads as stopped")
+        check(kev.first { $0.name == "Supplier quote" }?.text == "Not in the list of sessions, so the Kit can't tell that it is archived; left its copy and the prompts typed into it as they are",
+              "a session that the list does not show is not called archived")
         check(kev.first { $0.name == "JetFly" }?.text == "Moved to a new link; the old entry stays in your list",
               "a move leaves the old entry in the list")
 
@@ -262,6 +268,33 @@ import Foundation
         let ownSent = Events.kitLine(f.string(from: Date()) + " watch  replied cse_01AAAtes \"Press color\" in the email thread \"Ink quote\", 2:30 PM: Tuesday works | not told: it sent this mail itself with claude-window at 2:30 PM", names)
         check(ownSent?.routine == true && ownSent?.detail.last == "Not told: it sent this mail itself with claude-window at 2:30 PM.",
               "a mail the session sent itself: routine, and it says so")
+        // The person sent a session's draft with changes: a line learned for the voice file is a row with the line and
+        // the file; the same draft, or only facts changed, is routine; a check that failed is a problem.
+        let voice = Events.kitLine(f.string(from: Date()) + " watch  voice cse_01AAAtes \"Press color\" in the email thread \"Ink quote\": learned: Opened with a greeting; open with the name | added to ~/.claude/skills/my-voice/SKILL.md, made from the drafts skill", names)
+        check(voice?.name == "Press color" && voice?.kind == .check && voice?.routine == false
+              && voice?.text == "Learned from your edit of its draft"
+              && voice?.detail == ["Learned: Opened with a greeting; open with the name",
+                                   "The Kit made your voice file and added this line to it: ~/.claude/skills/my-voice/SKILL.md."],
+              "a line learned from the person's edit of a draft: one row, with the line and the voice file")
+        let voiceSame = Events.kitLine(f.string(from: Date()) + " watch  voice cse_01AAAtes \"Press color\" on its Asana task 1200000000000001: same as the draft, nothing to learn | Done, it ships", names)
+        let voiceFail = Events.kitLine(f.string(from: Date()) + " watch  voice cse_01AAAtes \"Press color\" in a Chat space it posted in: check failed (RuntimeError: exit 1: ); tried again on a later minute", names)
+        check(voiceSame?.routine == true && voiceSame?.text == "You sent its draft with no change: nothing to learn"
+              && voiceFail?.kind == .problem && voiceFail?.text == "The Kit could not learn from your edit of its draft",
+              "a draft sent with no change is routine; a voice check that failed is a problem")
+        // A mail whose start matched a draft is read whole first: a whole mail that matches no draft, and a whole read
+        // that failed (the start is compared), are routine rows, not problems.
+        let voiceNone = Events.kitLine(f.string(from: Date()) + " watch  voice cse_01AAAtes \"Press color\" in the email thread \"Ink quote\": the whole message matches no draft, nothing to learn | Hi Lee, a new plan", names)
+        let voiceStart = Events.kitLine(f.string(from: Date()) + " watch  voice cse_01AAAtes \"Press color\" in the email thread \"Ink quote\": could not read the whole message (Gmail answered 404: message not found); compared its start", names)
+        check(voiceNone?.routine == true && voiceNone?.kind == .check
+              && voiceNone?.text == "Your whole mail is not an edit of its draft: nothing to learn"
+              && voiceStart?.routine == true && voiceStart?.kind == .check
+              && voiceStart?.text == "Compared only the start of your mail with its draft"
+              && voiceStart?.detail.last == "The Kit could not read the whole mail: Gmail answered 404: message not found",
+              "a whole mail that matches no draft, and a whole read that failed: routine rows that say so")
+        let voiceRewrote = Events.kitLine(f.string(from: Date()) + " watch  voice cse_01AAAtes \"Press color\" in the email thread \"Ink quote\": rewrote most of the draft; learned from the whole message", names)
+        check(voiceRewrote?.routine == true && voiceRewrote?.kind == .check
+              && voiceRewrote?.text == "You rewrote most of its draft: learning from your whole mail",
+              "a draft the person rewrote most of: a routine row that says the Kit learns from the whole mail")
         let ownOld = Events.kitLine(f.string(from: Date()) + " watch  replied cse_01AAAtes \"Press color\" in a Chat space it posted in, Nov 18 4:10 PM: ok | not told: it had a turn since your reply", names)
         check(ownOld?.detail.last == "Not told: it had a turn since your reply.", "an older log line still reads")
         let ownTold = Events.kitLine(f.string(from: Date()) + " watch  replied cse_01AAAtes \"Press color\" in the email thread \"Ink quote\", 2:30 PM: Tuesday works | noted for its next prompt: its records do not show your reply", names)
@@ -456,6 +489,15 @@ import Foundation
         check(kt?.name == "Press color" && kt?.text == "Told the session what work stopped" && kt?.level == .info, "the session told is a row of its own")
         let kn = Events.kitLine(now + " work   done cse_01AAAtest1 \"Press color\" bring-back waited 12 min; its work ended", names)
         check(kn?.routine == true, "the end of a wait for the work is a routine row")
+        let skl = Events.kitLine(now + " skills 1a2b3c4d.agent-a1 loaded sttark-repo-work (git push), sttark-heavy-jobs (make)", names)
+        check(skl?.kind == .check && skl?.routine == true && skl?.text == "Skill loaded: sttark-repo-work (git push), sttark-heavy-jobs (make)"
+              && skl?.detail == ["For an agent of the session."], "a skill the trigger hook loads is a routine row, with the agent noted")
+        let ske = Events.kitLine(now + " skills error KeyError: 'x'", names)
+        check(ske?.kind == .problem && ske?.level == .warn, "an error of the skill trigger hook is a warning")
+        let mgd = Events.kitLine(now + " memory 1a2b3c4d stopped Agent: memory pressure critical, 30% free, 0.9 GB swap in use", names)
+        check(mgd?.kind == .problem && mgd?.level == .warn && mgd?.text == "Memory guard stopped a start"
+              && mgd?.detail.first == "This Mac: memory pressure critical, 30% free, 0.9 GB swap in use.",
+              "a start the memory guard stopped is a warning, with the reading")
         check(![kd, kk, kh, kb, ka, kt, kn].contains { ($0?.text ?? "").contains("cse_") || ($0?.detail ?? []).joined().contains("a1b2c3d4e5f6a7b8c") },
               "no session, agent or command id in the rows")
 

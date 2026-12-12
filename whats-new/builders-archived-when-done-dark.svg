@@ -1,0 +1,26 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="880" height="560" viewBox="0 0 440 280">
+<rect width="440" height="280" fill="#1c1b1a"/>
+<rect x="16" y="16" width="408" height="248" rx="6" fill="#2a2826" stroke="#3a3734"/>
+<text x="32" y="42" text-anchor="start" font-family='Helvetica Neue, Arial, sans-serif' font-size="14" font-weight="600" fill="#ece9e5">A builder whose work is done goes to the archive</text>
+<rect x="32" y="56" width="136" height="40" rx="6" fill="#20354d"/>
+<text x="42" y="73" text-anchor="start" font-family='Helvetica Neue, Arial, sans-serif' font-size="12" font-weight="600" fill="#8fbdf0">Press 2 roll counts</text>
+<text x="42" y="88" text-anchor="start" font-family='Helvetica Neue, Arial, sans-serif' font-size="12" fill="#ece9e5">Lead</text>
+<rect x="176" y="56" width="232" height="40" rx="6" fill="#20354d"/>
+<text x="186" y="73" text-anchor="start" font-family='Helvetica Neue, Arial, sans-serif' font-size="12" font-weight="600" fill="#8fbdf0">Press 2 roll counts · Label sizes</text>
+<text x="186" y="88" text-anchor="start" font-family='Helvetica Neue, Arial, sans-serif' font-size="12" fill="#ece9e5">Builder: no pull request or agent</text>
+<line x1="292" y1="98" x2="292" y2="120" stroke="#a8a29b" stroke-width="1.5"/>
+<path d="M287,120 L292,128 L297,120 z" fill="#a8a29b"/>
+<text x="282" y="117" text-anchor="end" font-family='Helvetica Neue, Arial, sans-serif' font-size="12" fill="#a8a29b">Idle 30 min, nothing left</text>
+<rect x="32" y="130" width="376" height="40" rx="6" fill="#20354d"/>
+<text x="42" y="147" text-anchor="start" font-family='Helvetica Neue, Arial, sans-serif' font-size="12" font-weight="600" fill="#8fbdf0">Status of the lead: Looks done</text>
+<text x="42" y="162" text-anchor="start" font-family='Helvetica Neue, Arial, sans-serif' font-size="12" fill="#ece9e5">The lead runs claude-builder --done and tells you.</text>
+<line x1="292" y1="172" x2="292" y2="194" stroke="#a8a29b" stroke-width="1.5"/>
+<path d="M287,194 L292,202 L297,194 z" fill="#a8a29b"/>
+<text x="282" y="191" text-anchor="end" font-family='Helvetica Neue, Arial, sans-serif' font-size="12" fill="#a8a29b">4 h idle, no message from the lead</text>
+<rect x="32" y="204" width="136" height="40" rx="6" fill="#20354d"/>
+<text x="42" y="221" text-anchor="start" font-family='Helvetica Neue, Arial, sans-serif' font-size="12" font-weight="600" fill="#8fbdf0">Press 2 roll counts</text>
+<text x="42" y="236" text-anchor="start" font-family='Helvetica Neue, Arial, sans-serif' font-size="12" fill="#ece9e5">Tells you in one line</text>
+<rect x="176" y="204" width="232" height="40" rx="6" fill="#33302d"/>
+<text x="186" y="221" text-anchor="start" font-family='Helvetica Neue, Arial, sans-serif' font-size="12" font-weight="600" fill="#a8a29b">Press 2 roll counts · Label sizes</text>
+<text x="186" y="236" text-anchor="start" font-family='Helvetica Neue, Arial, sans-serif' font-size="12" fill="#a8a29b">Archived by the Kit</text>
+</svg>

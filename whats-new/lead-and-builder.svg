@@ -1,0 +1,33 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="880" height="560" viewBox="0 0 440 280">
+<rect width="440" height="280" fill="#f8f5f2"/>
+<rect x="16" y="16" width="408" height="248" rx="6" fill="#ffffff" stroke="#e6e1da"/>
+<defs><marker id="a" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0,0 L8,4 L0,8 z" fill="#5b6570"/></marker></defs>
+<rect x="32" y="40" width="104" height="56" rx="6" fill="#e8f1fb"/>
+<text x="84.0" y="64" text-anchor="middle" font-family='Helvetica Neue, Arial, sans-serif' font-size="14" font-weight="600" fill="#1d5fa8">You</text>
+<text x="84.0" y="82" text-anchor="middle" font-family='Helvetica Neue, Arial, sans-serif' font-size="12" fill="#000000">ideas, questions</text>
+<rect x="168" y="40" width="104" height="56" rx="6" fill="#e8f1fb"/>
+<text x="220.0" y="64" text-anchor="middle" font-family='Helvetica Neue, Arial, sans-serif' font-size="14" font-weight="600" fill="#1d5fa8">Lead</text>
+<text x="220.0" y="82" text-anchor="middle" font-family='Helvetica Neue, Arial, sans-serif' font-size="12" fill="#000000">free in minutes</text>
+<rect x="304" y="40" width="104" height="56" rx="6" fill="#e8f1fb"/>
+<text x="356.0" y="64" text-anchor="middle" font-family='Helvetica Neue, Arial, sans-serif' font-size="14" font-weight="600" fill="#1d5fa8">Builder</text>
+<text x="356.0" y="82" text-anchor="middle" font-family='Helvetica Neue, Arial, sans-serif' font-size="12" fill="#000000">PRs, CI, merge</text>
+<line x1="136" y1="68" x2="166" y2="68" stroke="#5b6570" stroke-width="1.5" marker-end="url(#a)"/>
+<text x="0" y="0" text-anchor="middle" font-family='Helvetica Neue, Arial, sans-serif' font-size="12" fill="#5b6570"></text>
+<line x1="272" y1="60" x2="302" y2="60" stroke="#5b6570" stroke-width="1.5" marker-end="url(#a)"/>
+<text x="287" y="52" text-anchor="middle" font-family='Helvetica Neue, Arial, sans-serif' font-size="12" fill="#5b6570">specs</text>
+<line x1="304" y1="84" x2="274" y2="84" stroke="#5b6570" stroke-width="1.5" marker-end="url(#a)"/>
+<text x="0" y="0" text-anchor="middle" font-family='Helvetica Neue, Arial, sans-serif' font-size="12" fill="#5b6570"></text>
+<text x="289" y="102" text-anchor="middle" font-family='Helvetica Neue, Arial, sans-serif' font-size="12" fill="#5b6570">live</text>
+<line x1="356" y1="96" x2="356" y2="136" stroke="#e6e1da" stroke-width="1.5"/>
+<rect x="316" y="136" width="80" height="26" rx="13" fill="#e8f1fb"/>
+<text x="356" y="153" text-anchor="middle" font-family='Helvetica Neue, Arial, sans-serif' font-size="12" font-weight="600" fill="#1d5fa8">Agent A</text>
+<line x1="356" y1="96" x2="356" y2="172" stroke="#e6e1da" stroke-width="1.5"/>
+<rect x="316" y="172" width="80" height="26" rx="13" fill="#e8f1fb"/>
+<text x="356" y="189" text-anchor="middle" font-family='Helvetica Neue, Arial, sans-serif' font-size="12" font-weight="600" fill="#1d5fa8">Agent B</text>
+<line x1="356" y1="96" x2="356" y2="208" stroke="#e6e1da" stroke-width="1.5"/>
+<rect x="316" y="208" width="80" height="26" rx="13" fill="#e8f1fb"/>
+<text x="356" y="225" text-anchor="middle" font-family='Helvetica Neue, Arial, sans-serif' font-size="12" font-weight="600" fill="#1d5fa8">Agent C</text>
+<text x="32" y="140" font-family='Helvetica Neue, Arial, sans-serif' font-size="13" font-weight="600" fill="#000000">The lead never waits on CI.</text>
+<text x="32" y="160" font-family='Helvetica Neue, Arial, sans-serif' font-size="12" fill="#5b6570">A text fix is a spec to the builder,</text>
+<text x="32" y="176" font-family='Helvetica Neue, Arial, sans-serif' font-size="12" fill="#5b6570">and small fixes share one pull request.</text>
+</svg>

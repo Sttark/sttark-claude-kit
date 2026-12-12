@@ -5,8 +5,8 @@ it hasn't, brings the session back: it unarchives it on the same link with a pro
 session goes on and tells the person through Reach me by (claude-notify).
 
 The commands and how a session uses them: USAGE below, which claude-wait --help (or no arguments) prints. The
-working rules say when to set a wait, and to read USAGE before the first one, so the syntax costs no room in front
-of every prompt.
+sttark-waits skill says when to set a wait, and to read USAGE before the first one, so the syntax costs no room in
+front of every prompt.
 
 Waits are "waits" in the shared state file, keyed by a short id, with the session's link (cse_...), its saved
 conversation and its folder, so they outlast archiving, a Mac restart and an app restart.
@@ -34,6 +34,8 @@ Logged with lines starting "wait". STTARK_KIT_DIR and STTARK_KIT_LOG point it at
 STTARK_WAIT_DRY=1 checks and decides but brings nothing back and sends nothing.
 """
 import datetime as dt, fcntl, importlib.util, json, os, re, subprocess, sys, time, uuid
+sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+import kit_env  # no API key or auth token reaches a claude call (kit_env.py)
 
 import importlib.util as _ilu
 _spec = _ilu.spec_from_file_location('kitplatform', os.path.join(os.path.dirname(os.path.realpath(__file__)),
@@ -52,10 +54,12 @@ FALLBACK = 900      # seconds after bringing a session back with no claude-notif
                     # (kept in the Kit app instead when alerts are off: notify.py held())
 MAIL_EVERY = 300    # seconds between reads of a mailbox the Kit reads directly (claude-mail): free, at any hour
 STARTING = 120      # seconds after the Kit starts a session in which it is not started again: its first prompt runs
+STARTED_CHECK = 240  # seconds after a bring-back in which its first prompt should show in the conversation (a turn began)
+BACK_TRIES = 3      # brought back this many times with no turn started: then the Kit tells the person
 HOLD_MAX = 7200     # seconds a bring-back waits at most for a session's agents, background commands and Monitors
                     # (DESIGN-DECISIONS.md): longer than 95% of background agents ran in one Mac's records
 
-# What claude-wait --help prints: the forms, and which one to use on each channel. The working rules keep only when
+# What claude-wait --help prints: the forms, and which one to use on each channel. The sttark-waits skill keeps only when
 # to set a wait and tell the session to read this before its first one.
 USAGE = '''\
 claude-wait: hand a wait on someone or something outside this session to Sttark Claude Kit, so the person can
@@ -65,6 +69,11 @@ it happens, or at the deadline when it has not.
 Set the wait on the channel that the answer comes on. Prefer pr, at and check-script.
     claude-wait pr <owner/repo#n> merged|closed --by <deadline> --why "<deadline and reason, one line>"
           a pull request that someone else merges.
+    claude-wait pr <owner/repo#n> updated --by <deadline> --why "<deadline and reason, one line>"
+          a pull request that you watch for changes, such as your own while someone reviews it. It ends at the
+          first change after you set it: a new commit, a comment, a review, a review comment, checks that turn to
+          failed, a merge or a close. A commit or a comment that this session made or read already does not end
+          it. It ends one time: set it again while you still watch the pull request.
     claude-wait email-reply <Gmail thread id> [--from <sender or domain>] [--mailbox <address>] --by <deadline> --why "<...>"
           a reply on an email thread. After an email or a draft: claude-wait email-reply <thread id> --from <sender>.
     claude-wait email-reply --query "<Gmail search>" [--mailbox <address>] --by <deadline> --why "<...>"
@@ -247,11 +256,14 @@ def this_session():
 # --- checks: each says whether its thing happened, and what happened -----------------------------------------
 
 def gh():
-    return load('notify').gh()
+    """The gh command. STTARK_WAIT_GH names a stand-in for tests, which answers from files."""
+    return os.environ.get('STTARK_WAIT_GH') or load('notify').gh()
 
 
 def check_pr(w):
     """(happened, words) for a pull request wait, with gh; no model call."""
+    if w['want'] == 'updated':
+        return check_pr_updated(w)
     repo, num = w['target'].split('#')
     out = subprocess.run([gh(), 'pr', 'view', num, '-R', repo, '--json', 'state,mergedAt,mergedBy,closedAt,url,title'],
                          capture_output=True, text=True, timeout=30)
@@ -267,6 +279,155 @@ def check_pr(w):
     if w['want'] == 'closed' and p.get('state') == 'MERGED':
         return True, 'pull request %s was merged' % w['target']
     return False, ''
+
+
+PR_FAILED = ('FAILURE', 'ERROR', 'TIMED_OUT', 'ACTION_REQUIRED', 'STARTUP_FAILURE')  # a check that ended so failed
+PR_PARTS = ('commits', 'comments', 'reviews', 'inline')
+PR_SAID = 6  # an updated wait names this many changes one by one, and counts the rest
+
+
+def gh_read(args):
+    out = subprocess.run([gh()] + args, capture_output=True, text=True, timeout=60)
+    if out.returncode:
+        raise RuntimeError('gh: ' + (out.stderr or out.stdout).strip()[:160])
+    return out.stdout
+
+
+def pr_read(target):
+    """A pull request as an updated wait reads it, with two gh reads and no model call: its state, its last commit
+    (head), and its commits, comments, reviews, review comments (inline: those on lines of the diff, which gh pr view
+    leaves out) and checks. Each commit, comment and review is {id, who, text}; a comment and a review comment also
+    have their link. A review that its writer has not sent yet (PENDING) is left out: it keeps its id when it is sent.
+    RuntimeError when a read fails."""
+    repo, num = target.split('#')
+    p = json.loads(gh_read(['pr', 'view', num, '-R', repo, '--json',
+                            'state,mergedBy,url,title,headRefOid,commits,comments,reviews,statusCheckRollup']))
+    rows = gh_read(['api', '--paginate', 'repos/%s/pulls/%s/comments?per_page=100' % (repo, num),
+                    '--jq', '.[] | {id, who: .user.login, text: .body[0:400], url: .html_url}']).splitlines()
+
+    def who(x):
+        return (x.get('author') or {}).get('login') or ''
+    checks, failed = pr_checks(p.get('statusCheckRollup'))
+    return {'state': p.get('state') or '', 'head': p.get('headRefOid') or '', 'title': p.get('title') or '',
+            'url': p.get('url') or '', 'merged_by': (p.get('mergedBy') or {}).get('login') or '',
+            'commits': [{'id': c.get('oid') or '', 'text': c.get('messageHeadline') or '',
+                         'who': next((a.get('login') or a.get('name') for a in c.get('authors') or []
+                                      if a.get('login') or a.get('name')), '')} for c in p.get('commits') or []],
+            'comments': [{'id': str(c.get('id') or c.get('url') or ''), 'who': who(c), 'text': c.get('body') or '',
+                          'url': c.get('url') or ''} for c in p.get('comments') or []],
+            'reviews': [{'id': str(r.get('id') or ''), 'who': who(r), 'text': r.get('body') or '',
+                         'state': r.get('state') or ''} for r in p.get('reviews') or [] if r.get('state') != 'PENDING'],
+            'inline': [{'id': str(c.get('id') or ''), 'who': c.get('who') or '', 'text': c.get('text') or '',
+                        'url': c.get('url') or ''} for c in (json.loads(r) for r in rows if r.strip())],
+            'checks': checks, 'failed': failed}
+
+
+def pr_checks(rollup):
+    """(the combined state of a pull request's checks, the names of those that failed): 'failure' when one failed,
+    else 'pending' when one has not ended, else 'success'; 'none' with no checks. A check that ran more than one time
+    counts as its newest run."""
+    last = {}
+    for c in rollup or []:
+        key = (c.get('workflowName') or '', c.get('name') or c.get('context') or '')
+        if key not in last or (c.get('startedAt') or '') >= (last[key].get('startedAt') or ''):
+            last[key] = c
+    failed, pending = [], False
+    for (_, name), c in last.items():
+        end = (c.get('conclusion') or c.get('state') or '').upper()  # a check run's conclusion, a status's state
+        if end in PR_FAILED:
+            failed.append(name or 'a check')
+        elif end in ('', 'PENDING', 'EXPECTED'):
+            pending = True
+    return ('failure' if failed else 'pending' if pending else 'success' if last else 'none'), failed
+
+
+def pr_base(now):
+    """What an updated wait keeps of a read (pr_read()), to compare the next read with: the state, the last commit,
+    the state of the checks, and the id of each commit, comment, review and review comment. Ids, never counts."""
+    return dict({k: [x['id'] for x in now[k]] for k in PR_PARTS}, state=now['state'], head=now['head'],
+                checks=now['checks'])
+
+
+def pr_own(w, new):
+    """The ids of the new commits and comments that are in the waiting session's own conversation already: the
+    session made them, or read them, so they are not news to it. A commit: 7 or more characters of its SHA, as a word
+    (git commit and git push print it so). A comment or a review comment: the end of its link (issuecomment-<n>,
+    discussion_r<n>), which gh prints when it posts one. The gh login is not used: the session and its person share
+    it. A review is never the session's own here, since gh prints no id for it; nor is a branch that went back to
+    an older commit. Nothing when the conversation can't be read."""
+    try:
+        with open(w['transcript'], 'rb') as f:
+            f.seek(0, 2)
+            f.seek(max(0, f.tell() - 3000000))
+            text = f.read().decode('utf-8', 'replace')
+    except (OSError, KeyError, TypeError):
+        return set()
+    own = set()
+    if new['commits']:  # as a word: the file is full of other hex (the ids of its lines), so no match inside one.
+        # A line break in the file is the two characters \n, so those count as a space: a SHA can start a line
+        words = set(re.findall(r'(?<![0-9A-Za-z])[0-9a-f]{7,40}(?![0-9A-Za-z])', re.sub(r'\\[nrt]', ' ', text)))
+        own.update(c['id'] for c in new['commits'] if not c.get('moved')  # an older commit is in there from before
+                   and any(c['id'][:n] in words for n in range(7, len(c['id']) + 1)))
+    for c in new['comments'] + new['inline']:
+        mark = c['url'].rsplit('#', 1)[-1] if '#' in c['url'] else ''
+        if mark and re.search(re.escape(mark) + r'(?!\d)', text):
+            own.add(c['id'])
+    return own
+
+
+def check_pr_updated(w):
+    """(happened, words) for an updated wait: the first change after the wait was set, against what it kept then
+    (w['base'], pr_base()). A change is a new commit, comment, review or review comment (by id, and not the session's
+    own: pr_own()), checks that turned to failed, or a merge, a close or a reopening. The words name each change:
+    who, what, a short part of its text and the link. A read with no such change becomes what the wait compares the
+    next read with, so the session's own activity is judged one time, and checks that fail after they ran again count
+    as a change. A read that fails raises, and changes nothing."""
+    now = pr_read(w['target'])
+    base = w.get('base') or pr_base(now)
+    w['url'] = now['url'] or w.get('url', '')
+    new = {k: [x for x in now[k] if x['id'] not in (base.get(k) or [])] for k in PR_PARTS}
+    if now['head'] != base.get('head') and not new['commits']:  # no new commit, yet its last one is another: the
+        new['commits'] = [{'id': now['head'], 'who': '', 'text': '', 'moved': True}]  # branch went back to an older one
+    own = pr_own(w, new) if any(new[k] for k in ('commits', 'comments', 'inline')) else set()
+    new = {k: [x for x in v if x['id'] not in own] for k, v in new.items()}
+
+    def cut(text, n=140):
+        t = re.sub(r'\s+', ' ', text or '').strip()
+        return t if len(t) <= n else t[:n - 1].rstrip() + '…'
+
+    def by(x):
+        return x.get('who') or 'someone'
+    said = []
+    if now['state'] != base.get('state'):
+        said.append('it was merged%s' % (' by ' + now['merged_by'] if now['merged_by'] else '') if now['state'] == 'MERGED'
+                    else 'it was closed without a merge' if now['state'] == 'CLOSED' else 'it was opened again')
+    said += ['its branch now ends at commit %s, which is not a new one' % c['id'][:7] if c.get('moved') else
+             '%s pushed a commit: "%s" (%s)' % (by(c), cut(c['text']), c['id'][:7]) for c in new['commits']]
+    said += ['%s wrote a comment: "%s" (%s)' % (by(c), cut(c['text']), c['url']) for c in new['comments']]
+    words = {'APPROVED': 'approved', 'CHANGES_REQUESTED': 'changes requested', 'DISMISSED': 'dismissed'}
+    said += ['%s sent a review%s%s' % (by(r), ', ' + words[r['state']] if r['state'] in words else '',
+                                       ': "%s"' % cut(r['text']) if r['text'].strip() else '') for r in new['reviews']]
+    said += ['%s wrote a review comment: "%s" (%s)' % (by(c), cut(c['text']), c['url']) for c in new['inline']]
+    if now['checks'] == 'failure' and base.get('checks') != 'failure':
+        said.append('its checks failed: %s' % ', '.join(now['failed'][:4]))
+    if not said:
+        kept = pr_base(now)
+        if kept != w.get('base'):
+            def keep(s):
+                x = (s.get('waits') or {}).get(w.get('id'))
+                if x is not None:
+                    x['base'] = kept
+            change(keep)
+            w['base'] = kept
+        return False, ''
+    more = len(said) - PR_SAID
+    what = 'pull request %s "%s" changed: %s%s (%s)' % (
+        w['target'], now['title'], '; '.join(said[:PR_SAID]),
+        '; and %d more change%s' % (more, '' if more == 1 else 's') if more > 0 else '', w['url'])
+    if now['state'] == 'OPEN':
+        what += ('. This wait is over. If you still watch this pull request, set a new wait: claude-wait pr %s updated '
+                 '--by <deadline> --why "<one line>"' % w['target'])
+    return True, what
 
 
 STABLE = os.path.expanduser('~/.local/share/claude/stable/claude')
@@ -292,7 +453,7 @@ def haiku(prompt, tools, timeout=180):
 def haiku_calls(prompt, tools, timeout=180):
     """The same run as haiku(), with each call of `tools` it made: (final text, [(tool, its input, its result's text,
     whether that was an error)], why). The reply watch (watch.py) makes all its reads in one such run."""
-    env = {k: v for k, v in os.environ.items() if not k.startswith(('CLAUDE_CODE_', 'CLAUDECODE', 'CLAUDE_PID', 'CLAUDE_EFFORT'))}
+    env = kit_env.clean_env(drop_prefixes=kit_env.SESSION_PREFIXES)
     env['EFFORT_JUDGE'] = '1'
     os.makedirs(os.path.join(KIT, 'wait-checks'), exist_ok=True)
     r = subprocess.run([CLAUDE, '-p', '--output-format', 'stream-json', '--verbose', '--model', 'haiku',
@@ -549,7 +710,7 @@ CHECKS = {'pr': check_pr, 'email-reply': check_email_reply, 'check-prompt': chec
 
 def prompt_for(w, what, late):
     lines = ['[Sttark Claude Kit] A wait you handed to the Kit has ended. ' + what + '.',
-             'The wait: %s. Set %s; deadline %s. Your note: %s' % (describe(w), clock(w['set_at']),
+             'The wait: %s (id %s). Set %s; deadline %s. Your note: %s' % (describe(w), w['id'], clock(w['set_at']),
                                                                    clock(w['by']) if w.get('by') else 'none', w.get('why', ''))]
     if late:
         lines.append('The deadline came and it has not happened. Find out first whether it happened some other way '
@@ -655,6 +816,8 @@ def bring_back(w, prompt=None):
         raise busy()  # the Kit started it moments ago (a wait, the reply watch): its first prompt may not run yet
     d = e.sse().session(cse)
     ended, why = None, 'bring-back'
+    if not d.get('status'):  # not known: it may run in the server, so the Kit starts no copy and ends none
+        raise RuntimeError('Claude gave no status for it')
     if d.get('status') == 'active':
         if d.get('worker_status') == 'running' or d.get('status_bucket') == 'working':
             raise busy()  # a turn runs now (ending its copy would end it); the next check tries again
@@ -891,8 +1054,9 @@ def unarchive(cse, by='window'):
     """An archived session back in the person's list, on its own link with its whole conversation and no first
     message: Unarchive in the Kit window (or the phone) asks for it, on the Archived page or on an archived session
     that waits on someone else. The facts come from archived.json, which effort-hook.py archived() writes, else from
-    the session's open wait (its waits stay open); the start is bring_back(), as for a wait. Prints one line; returns the exit code:
-    0 ok, 1 not_now (Claude did not answer, the start failed, or the Claude app does not show it back yet), 2 not_here,
+    the session's open wait (its waits stay open); the start is bring_back(), as for a wait. A builder is its lead's
+    builder again, and the Kit never archives it by itself (builder.py unarchived()). Prints one line; returns the exit
+    code: 0 ok, 1 not_now (Claude did not answer, the start failed, or the Claude app does not show it back yet), 2 not_here,
     3 gone (phone/DESIGN.md, section 13).
     STTARK_ARCHIVED_TEST (a JSON file {"sessions": [...]}) stands in for the session's status; STTARK_WAIT_DRY starts
     nothing."""
@@ -921,7 +1085,7 @@ def unarchive(cse, by='window'):
         e.write_archived([x for x in items if x.get('cse') != cse], force=True)
     d = status()
     title = (item or {}).get('title') or (d.get('title') or '').strip() or 'Session ' + cse[-6:]
-    if not d:  # unknown: never start one that may be running (bring_back ends the copy of an active session first)
+    if not d.get('status'):  # unknown: never start one that may be running (bring_back ends the copy of an active session first)
         print('Claude did not answer, so the Kit did not bring it back. Try again in a minute.')
         log('%s "%s" not brought back from the archive (%s): its status could not be read' % (cse, title, by))
         return 1
@@ -950,6 +1114,10 @@ def unarchive(cse, by='window'):
         print('Its conversation is not on this Mac, so this Mac cannot bring it back.')
         drop()
         return 2
+    try:  # a builder the person brought back: its lead's builder again, never archived by the Kit itself (builder.py)
+        load('builder').unarchived(cse, by)
+    except Exception as x:
+        log('%s "%s" its record as a builder could not be changed: %s' % (cse, title, str(x)[:160]))
     for _ in range(BACK_WAIT // 3):  # Claude Code unarchives the link when it reattaches it
         time.sleep(3)
         if status().get('status') == 'active':
@@ -1015,6 +1183,29 @@ def notified_since(w, since):
     return any(l[:19] >= stamp and (' notify ' + name + ' ') in l for l in lines)
 
 
+def at_limit(w):
+    """Whether the wait's session (or the account) is held at the usage limit now: a session brought back then gets
+    its prompt in, but its turn waits for the reset and the person hears nothing, so the Kit holds the wake instead."""
+    try:
+        return bool(load('limit-hook').held(w.get('sid') or None, w.get('transcript') or None))
+    except Exception:
+        return False
+
+
+def started_turn(w):
+    """Whether the prompt that brought the session back is in its conversation: Claude Code writes it when the turn
+    begins. A copy that sat at a question (the first-run theme picker, a trust question) or was ended never writes it.
+    The wait's id is in the prompt (prompt_for()). None when the conversation can't be read."""
+    try:
+        with open(w['transcript'], 'rb') as f:
+            f.seek(0, 2)
+            f.seek(max(0, f.tell() - 1500000))
+            text = f.read().decode('utf-8', 'replace')
+    except (OSError, KeyError):
+        return None
+    return any('A wait you handed to the Kit has ended' in l and '(id %s)' % w['id'] in l for l in text.splitlines())
+
+
 def live(waits, state=None):
     """The waits, each with its session's name as it is now: a wait keeps the name from when it was set, and the
     session may be renamed since (by the person, or by the name hook)."""
@@ -1049,6 +1240,34 @@ def check(only=None, by=None):
                 x.update(upd)
                 for k in drop:
                     x.pop(k, None)
+        if w.get('stage') == 'back' and not w.get('started') and not DRY and now - w.get('back_at', 0) > STARTED_CHECK:
+            if started_turn(w) is False:  # nothing typed in reached the session: try again, then tell the person
+                tries = w.get('back_tries', 1)
+                if tries < BACK_TRIES:
+                    log('%s %s "%s" did not start a turn after coming back (try %d of %d); bringing it back again' % (
+                        wid, w.get('cse', '')[:12], w.get('title', ''), tries, BACK_TRIES))
+
+                    def again(s, wid=wid, tries=tries):
+                        x = (s.get('waits') or {}).get(wid)
+                        if x is not None:
+                            x.pop('stage', None)
+                            x.pop('tried_at', None)
+                            x['back_tries'] = tries + 1
+                            # the same wake again at once, with no new check (an email already told is left out of it)
+                            x['ready'] = {'what': x.get('what', ''), 'late': x.get('late', False),
+                                          'found': x.get('back_found') or {}, 'found_ids': x.get('back_found_ids') or []}
+                    change(again)
+                    continue
+                res = fallback(dict(w, stage='out'), '%s. The Kit brought the session back %d times, but it did not start a '
+                               'turn' % (w.get('what', 'A wait ended'), tries), w.get('late', False))
+                log('%s %s "%s" did not start a turn after %d tries; the Kit %s' % (wid, w.get('cse', '')[:12], w.get('title', ''),
+                                                                                  tries, sent_words(res)))
+                change(lambda s: (s.get('waits') or {}).pop(wid, None))
+                result = 'back'
+                continue
+            if started_turn(w):
+                change(lambda s: (s.get('waits') or {}).get(wid, {}).update(started=True))
+                w['started'] = True
         if w.get('stage') == 'back':  # brought back: the session should have told the person
             if now - w.get('back_at', 0) > FALLBACK:
                 if not notified_since(w, w['back_at']) and not DRY:
@@ -1100,6 +1319,13 @@ def check(only=None, by=None):
             if upd or drop:
                 change(save)
             continue
+        if not only and not DRY and at_limit(w):  # at the usage limit: kept, and delivered the minute it is over
+            if not w.get('ready'):
+                log('%s %s "%s" %s, but the session is at the usage limit; the Kit brings it back after the reset' % (
+                    wid, w.get('cse', '')[:12], w.get('title', ''), what))
+            upd['ready'] = {'what': what, 'late': late, 'found': w.get('found') or {}, 'found_ids': w.get('found_ids') or []}
+            change(save)
+            continue
         log('%s %s "%s" %s%s%s' % (wid, w.get('cse', '')[:12], w.get('title', ''), what, ' (deadline)' if late else '',
                                    ' (%s)' % by if only and by else ''))
         if DRY:
@@ -1132,7 +1358,8 @@ def check(only=None, by=None):
             log('%s could not bring it back: %s: %s' % (wid, type(e).__name__, str(e)[:160]))
         if ok:
             log('%s brought "%s" back on its own link with what happened' % (wid, w.get('title', '')))
-            upd.update(stage='back', back_at=time.time(), what=what, late=late)
+            upd.update(stage='back', back_at=time.time(), what=what, late=late, back_found=w.get('found') or {},
+                       back_found_ids=w.get('found_ids') or [])
             change(save)
             result = 'brought'
             try:  # its thread, if it has one: a message the session keeps now is about it, and the person's reply counts
@@ -1206,6 +1433,59 @@ def order(item):
     return (w.get('by') or w.get('at') or inf, w.get('set_at') or inf, w.get('title') or 'A session', wid)
 
 
+def how_checked(w):
+    """How the Kit checks a wait, in words for the person (the handoff line): the same schedule as due() and
+    model_due(), and as Inbox.swift checks() shows in the window."""
+    what = describe(w)
+    if w['kind'] == 'at':
+        return 'The Kit runs no check, only the clock'
+    if w['kind'] == 'pr':
+        return 'The Kit reads pull request %s on GitHub every %d minutes, for %s' % (w['target'], PR_EVERY // 60, what)
+    if w['kind'] == 'check-script':
+        return 'The Kit runs the check script every %s, for %s' % (span(w.get('every') or 600), what)
+    if w['kind'] == 'email-reply' and w.get('via') == 'mail':
+        return 'The Kit reads %s itself every %s, at any hour, for %s' % (
+            mailbox(w), span(max(w.get('every') or 0, MAIL_EVERY)), what)
+    if w['kind'] == 'email-reply' and w.get('via') == 'sign-in':
+        return 'The Kit reads %s every %s, at any hour, once this Mac signs in to it, for %s' % (
+            w['mailbox'], span(MAIL_EVERY), what)
+    first = max(w.get('every') or 600, 600)
+    steps = ['every %s for 3 hours' % span(first)]
+    if first < 1800:
+        steps.append('then every 30 minutes')
+    if first < 3600:
+        steps.append('then every hour after a day')
+    where = ('%s with a short model check' % (mailbox(w) or 'your email')) if w['kind'] == 'email-reply' \
+        else 'with a short model check'
+    return 'The Kit checks %s from 7 AM to 9 PM only, %s, for %s' % (where, ', '.join(steps), what)
+
+
+def span(secs):
+    """'5 minutes', '1 hour', '2 hours'."""
+    secs = int(secs)
+    if secs >= 3600 and secs % 3600 == 0:
+        n = secs // 3600
+        return '%d hour%s' % (n, '' if n == 1 else 's')
+    n = max(1, secs // 60)
+    return '%d minute%s' % (n, '' if n == 1 else 's')
+
+
+def then_words(cse):
+    """(what the person gets when the Kit brings the session back, whether this session's own alerts are off): the
+    same decision as notify.py held(), which every message the Kit sends goes through."""
+    try:
+        n = load('notify')
+        why = n.held(cse)
+        if not why:
+            names = [n.NAMES.get(x, x) for x in n.settings()['ways'] if x in n.WAYS]
+            return 'alerts you by %s' % ' and '.join(names), False
+    except Exception:
+        return 'alerts you the ways set under Reach me by in the Kit', False
+    if why == "this session's alerts are off":
+        return 'keeps a note for you in the Kit app, since this session\'s alerts are off', True
+    return 'keeps a note for you in the Kit app, since %s' % why, False
+
+
 def main():
     args = sys.argv[1:]
     if not args or args[0] in ('-h', '--help'):
@@ -1273,7 +1553,7 @@ def main():
     box, query = opt(args, '--mailbox'), opt(args, '--query')
     kind = args[0]
     try:
-        if kind == 'pr' and len(args) >= 3 and re.fullmatch(r'[\w.-]+/[\w.-]+#\d+', args[1]) and args[2] in ('merged', 'closed'):
+        if kind == 'pr' and len(args) >= 3 and re.fullmatch(r'[\w.-]+/[\w.-]+#\d+', args[1]) and args[2] in ('merged', 'closed', 'updated'):
             w = {'kind': 'pr', 'target': args[1], 'want': args[2]}
         elif kind == 'email-reply' and (len(args) >= 2 or (query or '').strip() or sender):
             w = {'kind': 'email-reply', 'target': args[1] if len(args) >= 2 else ''}
@@ -1300,6 +1580,7 @@ def main():
             print('Usage: claude-wait check-script <path> --every <interval> --by <deadline> --why "<one line>"\n'
                   '       claude-wait check-prompt "<yes/no question>" --every <interval> --by <deadline> --why "<one line>"\n'
                   '       claude-wait pr <owner/repo#n> merged|closed --by <deadline> --why "<one line>"\n'
+                  '       claude-wait pr <owner/repo#n> updated --by <deadline> --why "<one line>"\n'
                   '       claude-wait at <time> --why "<one line>"\n'
                   '       claude-wait email-reply <thread id> [--from <sender>] [--mailbox <address>] --by <deadline> --why "<one line>"\n'
                   '       claude-wait email-reply --query "<Gmail search>" [--mailbox <address>] --by <deadline> --why "<one line>"\n'
@@ -1334,6 +1615,13 @@ def main():
              cwd=ses['cwd'], title=ses['title'], session_url=ses['url'])
     if w['kind'] == 'pr':
         w['url'] = 'https://github.com/%s/pull/%s' % tuple(w['target'].split('#'))
+        if w['want'] == 'updated':  # what the pull request holds now: each check compares with it (check_pr_updated())
+            try:
+                w['base'] = pr_base(pr_read(w['target']))
+            except Exception as e:
+                print('No wait is set: the Kit could not read pull request %s now (%s). Run the command again.'
+                      % (w['target'], str(e)[:200] or type(e).__name__), file=sys.stderr)
+                return 1
     if w['kind'] == 'check-script':  # the Kit keeps its own copy, so the wait outlasts the session's files
         d = os.path.join(KIT, 'wait-scripts')
         os.makedirs(d, exist_ok=True)
@@ -1348,18 +1636,33 @@ def main():
                                            clock(w['by']) if w.get('by') else '-', w['why']))
     print('Wait %s set: %s%s. The Kit watches it now; it shows in the Kit menu under "sessions wait on someone '
           'else".' % (wid, describe(w), ', deadline ' + clock(w['by']) if w.get('by') else ''))
-    if w.get('via') == 'mail':
-        print('The Kit reads %s itself every %d minutes, at any hour, with no model call.' % (mailbox(w), MAIL_EVERY // 60))
-    elif w.get('via') == 'sign-in':
+    if w['kind'] == 'pr' and w['want'] == 'updated':
+        print('The Kit reads the pull request every %d minutes and compares it with what it holds now. The first '
+              'change ends the wait, so set it again while you still watch the pull request.' % (PR_EVERY // 60))
+    if w.get('via') == 'sign-in':
         print('This Mac cannot read %s yet, so the check fails until someone who can open that mailbox signs in once '
               'on this Mac: run claude-mail sign-in %s and give the person the link it prints, to open on this Mac '
               '(select %s, click Allow). The deadline still brings this session back.' % ((w['mailbox'],) * 3))
+    elif w.get('via') == 'model':  # one sign-in makes it a read every 5 minutes at any hour, with no model call
+        box = mailbox(w) or '<their address>'
+        print('The Kit can read %s only through a model check, from 7 AM to 9 PM, so a reply that comes at night '
+              'brings this session back at 7 AM at the earliest. One sign-in on this Mac makes it a read every %d '
+              'minutes, at any hour: run claude-mail sign-in %s and give the person the link it prints, to open on '
+              'this Mac (select %s, click Allow). The wait goes on as it is until then.'
+              % (box, MAIL_EVERY // 60, box, box))
     if not ses['cse']:
         print('This session has no Claude app link, so it can\'t come back by itself: the person gets the message.')
-    else:
-        print('End your turn with one handoff line for the person, for example: "I am watching for %s. If none by %s, '
-              'I bring this session back and ask if we follow up. You can archive this session."'
-              % (describe(w), clock(w['by']) if w.get('by') else clock(w.get('at') or time.time())))
+        return 0
+    then, off = then_words(ses['cse'])
+    if off:
+        print('This session\'s alerts are off, so when the Kit brings it back the person gets no push, email or other '
+              'alert, only a note in the Kit app. Ask the person to turn on the bell on this session\'s row in the Kit '
+              'window (or the Alerts switch on its page on the phone) if they want to hear when it comes back.')
+    deadline = (' If nothing by %s, the Kit starts this session again then.' % clock(w['by'])) if w.get('by') else ''
+    when_ = ('At %s' % clock(w['at'])) if w['kind'] == 'at' else 'When it comes'
+    print('End your turn with one handoff line for the person that says what really happens. No task runs in this '
+          'session, so never write "I am watching". For example: "%s. %s, the Kit starts this session again and %s.%s '
+          'You can archive this session."' % (how_checked(w), when_, then, deadline))
     return 0
 
 

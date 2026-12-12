@@ -146,6 +146,12 @@ import Foundation
         check("a pull request: its own --what, else words with no number or repo",
               wait(retry, "a1b2c3")["what"] as? String == "Merge of the retry fix PR" && wait(retry, "d4e5f6")["what"] as? String == "Pull request closed"
               && wait(retry, "a1b2c3")["checks"] as? String == "The pull request on GitHub, every 5 min")
+        var changes = Waits.Wait(id: "g7h8i9", title: "", what: "", why: "", by: nil, back: false)
+        changes.kind = "pr"
+        check("a pull request watched for changes (claude-wait pr ... updated): its own words, not a merge",
+              Phone.what(changes, ["want": "updated"]) == "Pull request updated"
+              && Phone.what(changes, ["want": "updated", "what": "Review of the roll count PR"]) == "Review of the roll count PR"
+              && Phone.what(changes, ["want": "merged"]) == "Pull request merged")
         check("a session still in the list keeps its session; an archived one has none",
               obj(retry["session"])["level"] as? String == "medium" && isNull(lam["session"]) && isNull(powder["session"]))
         check("two email replies, one check failing: a warning, not bold", lam["sub"] as? String == "2 email replies"

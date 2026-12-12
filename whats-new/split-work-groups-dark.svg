@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="880" height="560" viewBox="0 0 440 280">
+<rect width="440" height="280" fill="#1c1b1a"/>
+<rect x="16" y="16" width="408" height="248" rx="6" fill="#2a2826" stroke="#3a3734"/>
+<text x="32" y="44" font-family='Helvetica Neue, Arial, sans-serif' font-size="13" font-weight="600" fill="#a8a29b">Task: move each feature to its own folder (12 parts)</text>
+<text x="32" y="76" font-family='Helvetica Neue, Arial, sans-serif' font-size="13" font-weight="600" fill="#f2efeb">1. A script does the repeated moves</text>
+<line x1="32" y1="92" x2="408" y2="92" stroke="#3a3734"/>
+<text x="32" y="116" font-family='Helvetica Neue, Arial, sans-serif' font-size="13" font-weight="600" fill="#f2efeb">2. Agents start at the same time</text>
+<rect x="32" y="132" width="72" height="22" rx="11" fill="#20354d"/>
+<text x="44" y="147" font-family='Helvetica Neue, Arial, sans-serif' font-size="12" font-weight="600" fill="#8fc1ff">Agent A</text>
+<text x="116" y="147" font-family='Helvetica Neue, Arial, sans-serif' font-size="13" fill="#f2efeb">Settings, parts 1 to 5</text>
+<rect x="32" y="162" width="72" height="22" rx="11" fill="#20354d"/>
+<text x="44" y="177" font-family='Helvetica Neue, Arial, sans-serif' font-size="12" font-weight="600" fill="#8fc1ff">Agent B</text>
+<text x="116" y="177" font-family='Helvetica Neue, Arial, sans-serif' font-size="13" fill="#f2efeb">Circles and Needs a call</text>
+<rect x="32" y="192" width="72" height="22" rx="11" fill="#20354d"/>
+<text x="44" y="207" font-family='Helvetica Neue, Arial, sans-serif' font-size="12" font-weight="600" fill="#8fc1ff">Agent C</text>
+<text x="116" y="207" font-family='Helvetica Neue, Arial, sans-serif' font-size="13" fill="#f2efeb">Schedule and List</text>
+<line x1="32" y1="228" x2="408" y2="228" stroke="#3a3734"/>
+<text x="32" y="250" font-family='Helvetica Neue, Arial, sans-serif' font-size="12" fill="#a8a29b">3. Then one agent does the shared code that all parts use.</text>
+</svg>

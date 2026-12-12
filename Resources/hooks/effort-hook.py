@@ -33,7 +33,9 @@ Every decision is logged to the Kit log (kitplatform.kit_log()).
 STTARK_KIT_DIR and STTARK_KIT_LOG point it at a test folder and log. STTARK_EFFORT_DRY=1 sends no effort change
 to any session: --set still writes Manual and the level, and logs.
 """
-import calendar, fcntl, glob, importlib.util, json, os, re, shlex, signal, subprocess, sys, time, uuid
+import calendar, fcntl, glob, importlib.util, json, os, re, shlex, shutil, signal, subprocess, sys, time, uuid
+sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+import kit_env  # no API key or auth token reaches a claude call (kit_env.py)
 from contextlib import contextmanager
 
 HERE = os.path.dirname(os.path.realpath(__file__))  # claude-effort-range is a link to this file
@@ -181,6 +183,38 @@ def session_id(transcript=None):
     return transcript_bridge_id(transcript)
 
 
+def own_cse(local_id, transcript=None):
+    """This session's claude.ai id, also on its first prompt: session_id(), else Claude Code's own record of the
+    process with this local conversation id (~/.claude/sessions/<pid>.json): its bridgeSessionId, or the
+    --session-id cse_ its process runs with. A server session's first prompt comes before the bridge-session line
+    is in its transcript, so the transcript alone does not name it yet."""
+    sid = session_id(transcript)
+    if sid or not local_id:
+        return sid
+    folder = os.path.join(CLAUDE_DIR, 'sessions')
+    try:
+        names = os.listdir(folder)
+    except OSError:
+        return None
+    for n in names:
+        try:
+            with open(os.path.join(folder, n)) as f:
+                rec = json.load(f)
+        except (OSError, ValueError):
+            continue
+        if not isinstance(rec, dict) or rec.get('sessionId') != local_id:
+            continue
+        b = rec.get('bridgeSessionId') or ''
+        if b:
+            return 'cse_' + b.split('_', 1)[1] if b.startswith('session_') else b
+        args = subprocess.run(['ps', '-ww', '-o', 'args=', '-p', str(rec.get('pid') or '')],
+                              capture_output=True, encoding='utf-8', errors='replace').stdout
+        m = re.search(r'--session-id[= ](cse_\w+)', args)
+        if m:
+            return m.group(1)
+    return None
+
+
 def transcript_bridge_id(transcript):
     """The bridgeSessionId of the last `bridge-session` line in the transcript, as cse_."""
     if not transcript:
@@ -212,7 +246,7 @@ def session_process():
     if not pid:
         return '', ''
     out = subprocess.run(['ps', '-ww', '-o', 'lstart=,args=', '-p', pid],
-                         capture_output=True, text=True).stdout
+                         capture_output=True, encoding='utf-8', errors='replace').stdout
     if not out.strip():
         return '', ''
     m = re.search(r'--effort[= ](\w+)', out)
@@ -431,9 +465,7 @@ def at_limit():
 def judge(ask, system=RULES):
     if at_limit():
         return None, AT_LIMIT
-    env = {k: v for k, v in os.environ.items()
-           if not k.startswith(('CLAUDE_CODE_', 'CLAUDECODE', 'CLAUDE_PID',
-                                'CLAUDE_EFFORT'))}
+    env = kit_env.clean_env(drop_prefixes=kit_env.SESSION_PREFIXES)
     env['EFFORT_JUDGE'] = '1'
     r = subprocess.run(
         [CLAUDE, '-p', '--model', model(), '--effort', 'low',
@@ -525,6 +557,13 @@ def live(sid):
         return {}
 
 
+def chat_status(sid):
+    """The session's status from a read of that one session: 'active' or 'archived'. '' when the read fails or gives
+    neither: the status is not known."""
+    st = live(sid).get('status')
+    return st if st in ('active', 'archived') else ''
+
+
 def by_hand(sid, why, d=None):
     """Whether the person picked this session's level in the Claude app; if so the session goes to Manual and
     the level is returned, else ''. The server knows the moment they pick it; the session's own steps only show
@@ -564,10 +603,102 @@ def fetch_title(sid):
                 s['sessions'].pop(sid, None)
         return
     with state() as s:
-        x = s['sessions'].setdefault(sid, {})
-        x['title'] = d.get('title') or x.get('title') or ''
+        renamed = took_title(s, sid, d.get('title'))
+        x = s['sessions'][sid]
         x['url'] = d.get('session_url') or x.get('url', '')
         x['title_at'] = time.time()
+    if renamed:
+        follow_lead(sid, renamed, 'the person renamed it in the Claude app')
+
+
+def kit_titles(s, sid):
+    """The titles the Kit gave session `sid` (state `s`): the name hook's (auto_names), and for a builder the one in its
+    record and the earlier ones in `was` (builder.py)."""
+    out = {(s.get('auto_names') or {}).get(sid)}
+    for b in (s.get('builders') or {}).values():
+        if b.get('cse') == sid:
+            out |= {b.get('title')} | set(b.get('was') or [])
+    return out - {None, ''}
+
+
+LEAD_CHARS = 40  # a builder's title starts with its lead's title cut to this, so the work shows on a phone (builder.py)
+
+
+def lead_start(lead_title):
+    """"<lead title> · ", the lead's title on one line and cut to LEAD_CHARS: the start of its builders' titles
+    (builder.py title_start()). '' with no title."""
+    t = re.sub(r'\s+', ' ', lead_title or '').strip()
+    if len(t) > LEAD_CHARS:
+        t = t[:LEAD_CHARS - 1].rstrip() + '…'
+    return t + ' · ' if t else ''
+
+
+def builder_form(s, sid, title, leads=()):
+    """(lead title, start, work) when session `sid` is a builder and `title` has the Kit's form for it, "<its lead's
+    title, as lead_start() cuts it> · <work>", with its lead's current title, the one before it (`title_before`), the
+    one in the builder's record, or one in `leads`; else None. Such a title counts as the Kit's, also when the lead or
+    the person set it by hand (builder.py follow())."""
+    title = (title or '').strip()
+    for b in (s.get('builders') or {}).values():
+        if b.get('cse') != sid or not b.get('lead'):
+            continue
+        x = (s.get('sessions') or {}).get(b['lead']) or {}
+        for t in (*leads, x.get('title'), x.get('server_title'), x.get('title_before'), b.get('lead_title')):
+            start = lead_start(t)
+            if start and title.startswith(start) and title[len(start):].strip():
+                return t, start, title[len(start):].strip()
+    return None
+
+
+def took_title(s, sid, title):
+    """Under the state lock: `title` is session `sid`'s title on the server now (fetch_title(), track()). Kept as its
+    title, and as `server_title`, the last one read (the one before goes in `title_before`). Returns it when it is not
+    the last one read and not one the Kit gave the session (kit_titles(), a builder's title in the Kit's form,
+    builder_form(), or the "(old link)" of move()): the person renamed the session in the Claude app. Else ''. A
+    title the Kit set and the server does not show yet reads as no change, so it never counts."""
+    x = s['sessions'].setdefault(sid, {})
+    title = (title or '').strip()
+    x['title'] = title or x.get('title') or ''
+    was = x.get('server_title')
+    if not title:
+        return ''
+    x['server_title'] = title
+    if was and title != was:
+        x['title_before'] = was
+    if (not was or title == was or title in kit_titles(s, sid) or title.endswith(' (old link)')
+            or builder_form(s, sid, title)):
+        return ''
+    return title
+
+
+def follow_lead(sid, title, why):
+    """Session `sid` has the new title `title` (`why`, for the log): when it leads a builder that is not done, each of
+    its builders takes the new title before its work (builder.py follow()). The name hook (name-hook.py push()) and a
+    rename by the person (took_title()) both come here. Never raises."""
+    if not any(b.get('lead') == sid and not b.get('done_at') for b in (peek().get('builders') or {}).values()):
+        return
+    try:
+        builder_module().follow(sid, title, why)
+    except Exception as e:
+        log(f'builder follow {sid} "{title}": its builders could not take the new title: {e!r}'[:300])
+
+
+def builder_module():
+    spec = importlib.util.spec_from_file_location('builder', os.path.join(HERE, 'builder.py'))
+    m = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(m)
+    return m
+
+
+def check_builders():
+    """The minute check's builder work (builder.py minute()): once, the records of builders a lead renamed by hand,
+    then the archive of each builder idle 4 h with nothing left. Only when the Kit started a builder. Never raises."""
+    if not peek().get('builders'):
+        return
+    try:
+        builder_module().minute()
+    except Exception as e:
+        log(f'builder error  the minute check of the builders failed: {e!r}'[:300])
 
 
 ASKS = """You read the last reply Claude wrote in a work session. Answer YES only when Claude can't go on \
@@ -1114,13 +1245,21 @@ def take_replied(cse, how, only=None):
     return [n['text'] for n in got]
 
 
+def kit_copy_re(cid):
+    """The Kit's own copy of conversation `cid` in a command line: `--resume <cid>` (start_screen()), or
+    `--session-id <cid>`, the first copy of a builder from before builders ran on the server (claude-builder started
+    it as a Kit copy), which can still run until its next restart."""
+    return re.compile(r'--(?:resume|session-id) ' + re.escape(cid or '-') + r'(\s|$)')
+
+
 def copies(cse, cid, rows=None):
     """The Claude Code processes that run a session now, {pid: kind}: 'server' (the server's child for it, with
-    --sdk-url .../sessions/<cse> or --session-id <cse>), 'kit' (claude --resume <cid>, in a kit- screen), or 'other'
-    (another process that Claude Code's own list of running sessions, ~/.claude/sessions/<pid>.json, names for it)."""
+    --sdk-url .../sessions/<cse> or --session-id <cse>), 'kit' (the Kit's copy in a kit- screen: kit_copy_re()), or
+    'other' (another process that Claude Code's own list of running sessions, ~/.claude/sessions/<pid>.json, names
+    for it)."""
     rows = rows if rows is not None else ps_rows()
     srv = re.compile(r'(--sdk-url \S+/v1/code/sessions/|--session-id )' + re.escape(cse or '-') + r'(\s|$)')
-    kit = re.compile(r'--resume ' + re.escape(cid or '-') + r'(\s|$)')
+    kit = kit_copy_re(cid)
     out = {}
     for pid, _, command in rows:
         if is_claude(command) and cse and srv.search(command):
@@ -1145,7 +1284,7 @@ def started(pids):
         return {}
     out = {}
     text = subprocess.run(['ps', '-o', 'pid=,lstart=', '-p', ','.join(map(str, pids))], capture_output=True,
-                          text=True).stdout
+                          encoding='utf-8', errors='replace').stdout
     for line in text.splitlines():
         parts = line.split(None, 1)
         try:
@@ -1172,6 +1311,29 @@ def copy_work(tp, cse='', which=None, rows=None, tasks=None):
     return running_work(tp, tasks=tasks, entry=kinds, since=since), procs
 
 
+class ShortList(Exception):
+    """A page of the list of sessions came back with no list in it: the read failed."""
+
+
+def list_chats(query='', pages=5):
+    """The account's Claude Code chats, newest first, as the server lists them, at most `pages` pages of 100:
+    (chats, more). `query` selects them, as 'statuses=archived'. `more`: the last page read names a next one, so the
+    account has chats that are not in `chats`. A page with no `data` (an error body, or another shape) raises
+    ShortList, so no reader takes a part of the list for all of it; an empty `data` is a page with no chats. A chat
+    that is not in `chats` is not known: only a `status` in the list says that a chat is archived."""
+    out, cursor = [], ''
+    for n in range(pages):
+        d = api('GET', 'https://api.anthropic.com/v1/code/sessions?' + (query + '&' if query else '') + 'limit=100'
+                + (f'&cursor={cursor}' if cursor else ''))
+        if not isinstance(d, dict) or 'data' not in d or not isinstance(d['data'] or [], list):
+            raise ShortList(f'page {n + 1} has no sessions: {json.dumps(d)[:120]}')
+        out += d['data'] or []
+        cursor = d.get('next_cursor')
+        if not cursor:
+            break
+    return out, bool(cursor)
+
+
 def open_chats(pages=3):
     """The account's Claude Code chats that are not archived, newest first: the same short list the Claude app reads
     (statuses active and paused). One small request in most cases, so the Kit can read it every few seconds.
@@ -1180,15 +1342,7 @@ def open_chats(pages=3):
     if test:
         with open(test) as f:
             return [c for c in json.load(f).get('sessions') or [] if c.get('status') in ('active', 'paused')]
-    out, cursor = [], ''
-    for _ in range(pages):
-        d = api('GET', 'https://api.anthropic.com/v1/code/sessions?statuses=active&statuses=paused&limit=100'
-                + (f'&cursor={cursor}' if cursor else ''))
-        out += d.get('data') or []
-        cursor = d.get('next_cursor')
-        if not cursor:
-            break
-    return out
+    return list_chats('statuses=active&statuses=paused', pages)[0]
 
 
 LIST_WAIT_MAX = 600  # the longest wait after failed reads of the list, in seconds
@@ -1197,7 +1351,8 @@ LIST_WAIT_MAX = 600  # the longest wait after failed reads of the list, in secon
 def app_list():
     """The sessions the Claude app lists (not archived, and not a run of a scheduled task, which the app shows
     under Scheduled), newest first, for the Kit window. Saved as app_list in the state file; kept as it was when
-    the list can't be read. After a failed read (too many requests, or no network) every reader on this Mac waits:
+    the list can't be read. After a failed read (too many requests, no network, or a page with no list of sessions:
+    list_chats()) every reader on this Mac waits:
     the wait is in the state file (app_list_wait), honors Retry-After and grows to LIST_WAIT_MAX. Only the first
     failure of a run of them is logged."""
     now = time.time()
@@ -1245,7 +1400,7 @@ def track():
     decide something (judged once per reply). Archived sessions, replies that need nothing, and sessions
     you've opened or had on screen since Claude last wrote don't count.
     Saved as x['app'] for the menu's Waiting on you section and its notices. First, the ends of agents that no event
-    of their session told (close_agents())."""
+    of their session told (close_agents()); last, the builders' check (check_builders())."""
     try:
         close_agents()
     except Exception as e:  # never stop the minute check for this
@@ -1297,24 +1452,31 @@ def track():
                 'archived': archived, 'unread': bool(d.get('unread')), 'seen': seen, 'needs': needs, 'why': why,
                 'judged': judged, 'last_event_at': last, 'checked': time.time()}
         with state() as s:
-            x = s['sessions'].setdefault(sid, {})
-            x['app'] = info
-            if info['title']:
-                x['title'] = info['title']
+            renamed = took_title(s, sid, info['title'])
+            s['sessions'][sid]['app'] = info
+        if renamed:
+            follow_lead(sid, renamed, 'the person renamed it in the Claude app')
         by_hand(sid, 'seen on the server', d)
+    check_builders()
 
 
 KEEP_MAX = 30  # chats kept running at once; a `claude rc` server takes 32 by default
 KEEP_RETRY = 180  # seconds before waking the same chat again
+ASK_WAIT = 120  # seconds a Kit copy may show a question nobody can answer before the Kit tells the person
+ASK_WINDOW = 3600  # seconds after a copy's start in which keep() looks for such a question in its screen
 KEEP_MOVE = 2  # wakes that bring no process before the chat is started on its own (an unarchived one goes right away); also the wakes a chat that ran on its own gets after a restart before it is started on its own again
 KEEP_PAUSE = 1800  # after a chat can't be started either way, seconds before trying again
 KEEP_HALT = 180  # seconds after halt_copies() (the Mac shuts down) in which keep() starts and wakes nothing
+KEEP_FEWER = 2  # a read of the list looks incomplete when the last complete read had more than this many times its chats
+KEEP_SETTLE = 600  # seconds a count that low must last before it is the count of a complete read (chats were deleted)
+KEEP_ASK = 120  # seconds before keep() reads again a session that the list calls archived and its own read does not
+KEEP_FORGET = 86400  # seconds a chat's wakes are remembered while the list does not show it
 TRIGGERS = 'https://api.anthropic.com/v1/code/triggers'
 
 
 def processes():
     cmd = ['ps', '-axo', 'command'] if kp.MAC else kp.ps_all('command')
-    return subprocess.run(cmd, capture_output=True, text=True).stdout
+    return subprocess.run(cmd, capture_output=True, encoding='utf-8', errors='replace').stdout
 
 
 def server_chats(ps):
@@ -1335,15 +1497,9 @@ def api(method, url, body=None, beta=None):
 
 
 def all_chats(pages=5):
-    """The account's recent Claude Code chats, newest first, as the server lists them."""
-    out, cursor = [], ''
-    for _ in range(pages):
-        d = api('GET', 'https://api.anthropic.com/v1/code/sessions?limit=100' + (f'&cursor={cursor}' if cursor else ''))
-        out += d.get('data') or []
-        cursor = d.get('next_cursor')
-        if not cursor:
-            break
-    return out
+    """The account's recent Claude Code chats, newest first, as the server lists them (`GET /v1/code/sessions`), and
+    whether the account has more than these: (chats, more), as list_chats()."""
+    return list_chats(pages=pages)
 
 
 def screen_ids(name):
@@ -1358,7 +1514,7 @@ def screen_ids(name):
 
 def ps_rows():
     """[(pid, parent pid, command)] of every process."""
-    out = subprocess.run(kp.ps_all('pid=,ppid=,command='), capture_output=True, text=True).stdout
+    out = subprocess.run(kp.ps_all('pid=,ppid=,command='), capture_output=True, encoding='utf-8', errors='replace').stdout
     rows = []
     for line in out.splitlines():
         parts = line.split(None, 2)
@@ -1405,7 +1561,7 @@ def gone(pids, wait=5):
     """Wait up to `wait` seconds for `pids` to end (a zombie counts as ended); True when all did."""
     for _ in range(int(wait * 4) + 1):
         out = subprocess.run(['ps', '-o', 'pid=,stat=', '-p', ','.join(map(str, pids))], capture_output=True,
-                             text=True).stdout if pids else ''
+                             encoding='utf-8', errors='replace').stdout if pids else ''
         if not [l for l in out.splitlines() if l.split()[1:2] and not l.split()[1].startswith('Z')]:
             return True
         time.sleep(0.25)
@@ -1521,15 +1677,63 @@ def trust_folder(cwd):
     folder, whose trust Claude Code keeps for one session only. Many Claude processes rewrite the file, so it is
     read, changed and written at once, right before the start: under Claude Code's own lock on it (the folder
     ~/.claude.json.lock, which a Claude process holds for a moment at a time), with every other key as it was,
-    through a temp file that replaces it. True when the folder is trusted now. Never raises: a start goes on."""
+    through a temp file that replaces it. True when the folder is trusted now. Never raises: a start goes on.
+    It also answers Claude Code's question "Allow external CLAUDE.md file imports?" for the folder
+    (hasClaudeMdExternalIncludesApproved and hasClaudeMdExternalIncludesWarningShown), as a yes would: a CLAUDE.md
+    that imports a file from outside the folder (a repo's AGENTS.md, from a copy started in a subfolder) made a
+    restarted copy wait at it unseen, so the Claude app showed "Can't reach your computer"."""
     if not cwd or not os.path.isdir(cwd) or os.path.realpath(cwd) == os.path.realpath(os.path.expanduser('~')):
         return False
     try:  # most starts: trusted already, so no lock and no write
         with open(CLAUDE_JSON) as f:
-            if ((json.load(f).get('projects') or {}).get(cwd) or {}).get('hasTrustDialogAccepted') is True:
-                return True
+            p = (json.load(f).get('projects') or {}).get(cwd) or {}
+        if all(p.get(k) is True for k in TRUST_KEYS):
+            return True
     except Exception:
         pass  # read again below, under the lock, which logs why it fails
+    return edit_claude_json(lambda d: _trust(d, cwd),
+                            f'trust  {cwd} trusted in Claude Code, so a chat that ran there starts without its safety question',
+                            f'trust  {cwd} could not be marked trusted in Claude Code: ')
+
+
+TRUST_KEYS = ('hasTrustDialogAccepted', 'hasClaudeMdExternalIncludesApproved', 'hasClaudeMdExternalIncludesWarningShown')
+
+
+def _trust(d, cwd):
+    p = d.setdefault('projects', {}).setdefault(cwd, {})
+    if all(p.get(k) is True for k in TRUST_KEYS):
+        return False
+    p.update({k: True for k in TRUST_KEYS})
+    return True
+
+
+def onboard():
+    """Mark Claude Code's first-run questions answered in ~/.claude.json (hasCompletedOnboarding, and a text style
+    when none is set, which is its first question). A chat the Kit starts runs in a screen nobody can answer, in a
+    clean environment: with the key missing Claude Code showed "Choose the text style" there and never read the first
+    message, so a session brought back by a wait did nothing (the wake fired, the email came, no work). Like
+    trust_folder(): under Claude Code's lock, every other key as it was. Never raises. True when it is set now."""
+    def edit(d):
+        if d.get('hasCompletedOnboarding') is True and d.get('theme'):
+            return False
+        d['hasCompletedOnboarding'] = True
+        d.setdefault('theme', 'dark')
+        return True
+    try:  # most starts: set already, so no lock and no write
+        with open(CLAUDE_JSON) as f:
+            d = json.load(f)
+        if d.get('hasCompletedOnboarding') is True and d.get('theme'):
+            return True
+    except Exception:
+        pass
+    return edit_claude_json(edit, 'trust  Claude Code\'s first-run questions marked answered, so a chat the Kit starts reads its '
+                                  'first message', 'trust  Claude Code\'s first-run questions could not be marked answered: ')
+
+
+def edit_claude_json(edit, done, failed):
+    """`edit(d)` changes ~/.claude.json's content and says whether it did, under Claude Code's own lock, through a
+    temp file that replaces the file, never without the lock (False, logged). Keeps a one-time copy of the file
+    (.kit-backup). True when the file is right now; logs `done` when it wrote, `failed` + why."""
     lock, held, end = CLAUDE_JSON + '.lock', False, time.time() + TRUST_LOCK_WAIT
     while True:
         try:
@@ -1542,29 +1746,33 @@ def trust_folder(cwd):
             except OSError:
                 stale = False  # let go just now: try again
             if stale or time.time() > end:
-                break
+                break  # not ours: no write below
             time.sleep(0.05)
         except OSError:
             break
+    if not held:  # a file Claude Code may be writing: never written without its lock; the next start tries again
+        log((failed + 'Claude Code\'s lock on the file is held or was left behind; the next start tries again')[:300])
+        return False
     target = os.path.realpath(CLAUDE_JSON)  # a link to the file stays a link
     tmp = f'{target}.kit-{os.getpid()}.tmp'
     try:
         with open(target) as f:
             d = json.load(f)
-        p = d.setdefault('projects', {}).setdefault(cwd, {})
-        if p.get('hasTrustDialogAccepted') is True:
+        if not edit(d):
             return True
-        p['hasTrustDialogAccepted'] = True
         with open(tmp, 'w') as f:
             json.dump(d, f, indent=2, ensure_ascii=False)
             f.flush()
             os.fsync(f.fileno())
         os.chmod(tmp, os.stat(target).st_mode & 0o777)
+        backup = target + '.kit-backup'  # once, from before the Kit's first edit
+        if not os.path.exists(backup):
+            shutil.copy2(target, backup)
         os.replace(tmp, target)
-        log(f'trust  {cwd} trusted in Claude Code, so a chat that ran there starts without its safety question')
+        log(done)
         return True
     except Exception as e:
-        log(f'trust  {cwd} could not be marked trusted in Claude Code: {e!r}'[:300])
+        log((failed + repr(e))[:300])
         return False
     finally:
         if os.path.exists(tmp):
@@ -1596,32 +1804,50 @@ def connector_hold():
 def start_screen(cid, cwd, model='', first='', effort=''):
     """Start saved conversation `cid` with Remote Control in a screen named kit-<first 8 of cid>, so it needs no
     Terminal window: the one way the Kit starts a chat by itself (start_alone() here, migrate.py, and wait.py's
-    bring_back()). In its folder `cwd` (the home folder when that is gone), which trust_folder() marks trusted
-    first, and in a clean environment, so nothing from the app or a Claude session leaks in (that turns transcript
-    saving off). Its first turn waits for Claude's connectors (connector_hold()). A screen of the same name that
-    still runs is quit first, so the chat runs in one copy.
+    bring_back()). In its folder `cwd` (the top of its git work tree when it is in one, repo_root(); the home folder
+    when it is gone), which trust_folder() marks trusted
+    first (and onboard() marks Claude Code's first-run questions answered), and in a clean environment, so nothing from the app or a Claude session leaks in (that turns transcript
+    saving off). The shell is a login shell (PATH and the person's setup), so the command unsets ANTHROPIC_API_KEY
+    and ANTHROPIC_AUTH_TOKEN (kit_env.NO_KEYS) right before claude: a profile may export them. Its first turn
+    waits for Claude's connectors (connector_hold()). A screen of the same name that still runs is quit first, so
+    the chat runs in one copy.
     `model`: the model it ran on, for a chat the server never ran. `first`: a file whose text is its first message.
     `effort`: the level its first turn runs at (wait.py bring_back() picks it for the prompt it types in, so the
     effort hook need send no change through the server: see typed_waits()).
     Returns the screen's name."""
     name = 'kit-' + cid[:8]
     home = os.path.expanduser('~')
-    folder = cwd if cwd and os.path.isdir(cwd) else home
+    folder = repo_root(cwd) if cwd and os.path.isdir(cwd) else home
     stable = os.path.expanduser('~/.local/share/claude/stable/claude')
     claude = CHAT_CLAUDE or (stable if os.access(stable, os.X_OK) else CLAUDE)
     env = {'HOME': home, 'USER': os.environ.get('USER', ''), 'LOGNAME': os.environ.get('USER', ''),
            'SHELL': kp.shell(), 'TERM': 'xterm-256color', 'LANG': 'en_US.UTF-8', 'PATH': kp.path_env()}
-    cmd = (f'cd {shlex.quote(folder)} && exec {shlex.quote(claude)} --resume {shlex.quote(cid)} --remote-control '
+    # a login shell reads ~/.zshenv and ~/.zprofile: a key exported there is unset right before claude starts
+    cmd = (f'cd {shlex.quote(folder)} && unset {" ".join(kit_env.NO_KEYS)} && exec {shlex.quote(claude)} '
+           f'--resume {shlex.quote(cid)} --remote-control '
            f'--permission-mode bypassPermissions --settings {shlex.quote(connector_hold())}'
            + (f' --model {shlex.quote(model)}' if re.fullmatch(r'[\w.\[\]-]+', model or '') else '')
            + (f' --effort {effort}' if effort in LEVELS else '')
            + (f' "$(cat {shlex.quote(first)})"' if first else ''))
     quit_screen(name)  # every copy: `screen -S <name>` acts on none when two have the name
-    if folder == cwd:
-        trust_folder(cwd)
+    if folder != home:
+        trust_folder(folder)
+    onboard()
     subprocess.run(['/usr/bin/screen', '-dmS', name, kp.shell(), '-lc', cmd], env=env, stdin=subprocess.DEVNULL,
                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)  # the app reads its callers' output to the end
     return name
+
+
+def repo_root(folder):
+    """The top of the git work tree `folder` is in, else `folder`. A copy starts there, not in the subfolder the
+    session last cd'd into: Claude Code reads the project's CLAUDE.md and its imports from the folder it starts in."""
+    try:
+        r = subprocess.run(['git', '-C', folder, 'rev-parse', '--show-toplevel'], capture_output=True, text=True,
+                           timeout=5)
+        top = r.stdout.strip() if r.returncode == 0 else ''
+    except Exception:
+        top = ''
+    return top if top and os.path.isdir(top) and top != os.path.expanduser('~') else folder
 
 
 def chat_folder(transcript):
@@ -1676,6 +1902,78 @@ def stood_down(name):
         if 'standing down (code 4090)' in ' '.join(text.split()) and bool(lines) and lines[-1].endswith('/rc failed'):
             return True
     return False
+
+
+def screen_question(name):
+    """The question that the chat in screen `name` (any copy of it) shows with a choice to pick, such as Claude Code's
+    "Allow external CLAUDE.md file imports?" or "Quick safety check", or '' when it shows none: a menu whose first
+    choice reads "❯ 1." or a line "Enter to confirm", in its last 30 lines. Its words are the last line before the menu
+    with a "?", up to it, else "a question"."""
+    for sid in screen_ids(name):
+        tail = [l.strip() for l in screen_text(sid).splitlines() if l.strip()][-30:]
+        menu = next((i for i, l in enumerate(tail) if re.match(r'^[❯>]\s*1\.\s', l)), None)
+        if menu is None and not any('enter to confirm' in l.lower() for l in tail):
+            continue
+        q = next((l for l in reversed(tail[:menu] if menu is not None else tail) if '?' in l), '')
+        return one_line_text(q[:q.rfind('?') + 1], 160).replace('"', "'") or 'a question'
+    return ''
+
+
+def one_line_text(s, n):
+    s = re.sub(r'[\s│╭╮╰╯─]+', ' ', s or '').strip()
+    return s if len(s) <= n else s[:n - 1].rstrip() + '…'
+
+
+def copy_linked(cid, rows=None):
+    """Whether Claude Code's own record of the Kit's copy of `cid` (~/.claude/sessions/<pid>.json) names its Remote
+    Control link: then the copy is connected, and a question in it shows in the Claude app too."""
+    for pid, kind in copies('', cid, rows).items():
+        try:
+            with open(os.path.join(CLAUDE_DIR, 'sessions', '%d.json' % pid)) as f:
+                if kind == 'kit' and json.load(f).get('bridgeSessionId'):
+                    return True
+        except (OSError, ValueError, AttributeError):
+            pass
+    return False
+
+
+def watch_question(sid, a, cid, name, title, rows, now):
+    """keep(), for a Kit copy that runs, in the first ASK_WINDOW after its start: when its screen shows a question
+    (screen_question()) and the copy has no Remote Control link yet (copy_linked()), nobody can answer it, and the
+    Claude app shows "Can't reach your computer". After ASK_WAIT with the same question, the Kit logs it and tells the
+    person once, through Reach me by (notify.py send()). Kept on the session in keep.alone as `ask`."""
+    q = '' if copy_linked(cid, rows) else screen_question(name)
+    ask = a.get('ask') or {}
+    if not q:
+        if ask.get('told'):
+            log(f'keep   {sid} "{title}" the question in {name} is gone: {ask.get("q")}')
+        a.pop('ask', None)
+        return
+    if ask.get('q') != q:
+        a['ask'] = ask = {'q': q, 'since': now}
+    if ask.get('told') or now - ask['since'] < ASK_WAIT:
+        return
+    mins = max(1, round((now - ask['since']) / 60))
+    body = ('The Kit started “%s” again on this Mac, but it waits at a question in its screen that nobody can answer '
+            'there: “%s”. Until it is answered, the Claude app shows that it cannot reach your computer. Answer it in '
+            'Terminal with: screen -r %s' % (title or sid, q, name))
+    try:
+        tell('A session waits at a question: %s' % (title or sid), body, title or sid, sid)
+        told = 'the Kit told you'
+    except Exception as e:
+        told = f'the Kit could not tell you: {e!r}'[:160]
+    ask['told'] = now
+    log(f'keep   {sid} "{title}" waits at a question in {name} for {mins} min, which nobody can answer there; {told}: {q}')
+
+
+def tell(subject, body, title, cse):
+    """The Kit's own message to the person about session `cse`, through Reach me by (notify.py send(), which keeps it
+    in the Kit app on the session when it can't go out)."""
+    spec = importlib.util.spec_from_file_location('notify', os.path.join(HERE, 'notify.py'))
+    m = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(m)
+    m.send(subject, body, '', title=title, url='https://claude.ai/code/session_' + cse.split('_', 1)[-1], cse=cse,
+           source='kit')
 
 
 def asks_trust(name):
@@ -1970,6 +2268,7 @@ def write_archived(items, now=None, force=False):
 def archived_now():
     """effort-hook.py --archived: on a Mac with no server (keep() writes the list where one runs), every 10 minutes
     and when the Archived page opens. It asks only for the archived sessions (statuses=archived, up to 5 pages of 100).
+    A read that fails (list_chats()) writes nothing: the list stays as it was.
     STTARK_ARCHIVED_TEST: a JSON file {"sessions": [...]} in place of Claude's list."""
     test = os.environ.get('STTARK_ARCHIVED_TEST')
     try:
@@ -1977,13 +2276,7 @@ def archived_now():
             with open(test) as f:
                 chats = json.load(f).get('sessions') or []
         else:
-            chats, cursor = [], ''
-            for _ in range(5):
-                d = api('GET', 'https://api.anthropic.com/v1/code/sessions?statuses=archived&limit=100' + (f'&cursor={cursor}' if cursor else ''))
-                chats += d.get('data') or []
-                cursor = d.get('next_cursor')
-                if not cursor:
-                    break
+            chats = list_chats('statuses=archived')[0]
     except Exception as e:
         log(f'error  archived sessions: can\'t list sessions: {e!r}'[:200])
         return 1
@@ -2090,15 +2383,22 @@ def typed_state(tp, rec, before=None):
     return found, seen
 
 
-def copy_state(pid):
-    """What Claude Code's own record of a copy says (~/.claude/sessions/<pid>.json): (its status, such as 'idle' or
-    'busy', and what it waits on from the person, such as a permission), or ('', '') with no record."""
+def copy_record(pid):
+    """Claude Code's own record of a copy (~/.claude/sessions/<pid>.json: status, statusUpdatedAt in ms, waitingFor,
+    sessionId, ...), or {} with none."""
     try:
         with open(os.path.join(CLAUDE_DIR, 'sessions', '%d.json' % pid)) as f:
             d = json.load(f)
-        return str(d.get('status') or ''), str(d.get('waitingFor') or '')
-    except (OSError, ValueError, AttributeError, TypeError):
-        return '', ''
+        return d if isinstance(d, dict) else {}
+    except (OSError, ValueError, TypeError):
+        return {}
+
+
+def copy_state(pid):
+    """What Claude Code's own record of a copy says (copy_record()): (its status, such as 'idle' or 'busy', and what it
+    waits on from the person, such as a permission), or ('', '') with no record."""
+    d = copy_record(pid)
+    return str(d.get('status') or ''), str(d.get('waitingFor') or '')
 
 
 def kit_copy_works(cse, a, cid, rows=None, now=None):
@@ -2227,6 +2527,43 @@ def typed_waits(sid):
     return rec
 
 
+def list_short(chats, more, seen, now):
+    """Whether a read of the list of sessions is not all of it: (kind, words for the log, seen). kind 'more': the
+    account has more chats than the pages read, so a chat that is not in the read is not known, and the chats in it
+    are as the server lists them. 'fewer': far fewer chats than the last complete read had (`seen`: {n, low}, in
+    keep.list in the state file), until that count has lasted KEEP_SETTLE: the read looks incomplete, and keep()
+    stops no copy on it. '' when it is complete; its count is then the one to compare the next reads with."""
+    if more:
+        return 'more', (f'the account has more sessions than the {len(chats)} in the list that the Kit reads: a '
+                        'session that is not in the list is not known, and stays as it is'), seen
+    n, low = seen.get('n', 0), seen.get('low') or now
+    if len(chats) * KEEP_FEWER < n and now - low < KEEP_SETTLE:
+        return 'fewer', (f'the list of sessions looks incomplete (it has {len(chats)}, and the last complete read had '
+                         f'{n}): the Kit stops no copy as archived on such a read'), {'n': n, 'low': low}
+    return '', '', {'n': len(chats)}
+
+
+def not_sure(sid, a, st, listed, short, now):
+    """Why keep() can't tell that the person archived a session it runs on its own; '' when it is archived for sure.
+    For sure: the list of sessions gives it the status archived, and a read of the session itself (chat_status())
+    says archived too. Not in the list, another status, a list that looks incomplete (`short` is 'fewer':
+    list_short()), a read of the session that fails or says active: not known. After a read of the session that did
+    not say archived, the next one is KEEP_ASK later (`asked` on the session in keep.alone)."""
+    if st != 'archived':
+        return f'status {st or "none"} in the list of sessions' if listed else 'not in the list of sessions'
+    if short == 'fewer':
+        return 'archived in a list of sessions that looks incomplete'
+    asked = a.get('asked') or {}
+    if now - asked.get('at', 0) < KEEP_ASK:
+        return asked.get('why', '')
+    own = chat_status(sid)
+    if own == 'archived':
+        return ''
+    why = 'archived in the list of sessions, but ' + ('active in' if own else 'with no status from') + ' a read of the session itself'
+    a['asked'] = {'at': now, 'why': why}
+    return why
+
+
 def keep(dry=False, server_down=False):
     """Every 15 seconds, from the app: keep every chat on this Mac running unless it's archived, in one copy.
     A Mac restart ends every chat, and the server only starts a chat again when something reaches it. Each stopped
@@ -2260,7 +2597,7 @@ def keep(dry=False, server_down=False):
     if running is None:
         return
     try:
-        chats = all_chats()
+        chats, more = all_chats()
     except Exception as e:
         log(f'keep   can\'t list chats: {e!r}'[:300])
         return
@@ -2270,18 +2607,25 @@ def keep(dry=False, server_down=False):
     envs.discard('')
     now, woke, alone = time.time(), k.get('woke', {}), k.get('alone', {})
     status = {c['id']: c.get('status') for c in chats}
+    # A read that is not all of the list is logged once for each run of such reads (list_short()).
+    short, words, listed = list_short(chats, more, k.get('list') or {}, now)
+    if short and short != k.get('short') and not dry:
+        log(f'keep   {words}')
 
     # chats running on their own. The Kit ends a copy with end_copy(), which never archives the chat, and before
     # the Mac shuts down it ends them all that way (halt_copies(), which marks them `halted`). Only the person
     # archives: archived while it's still running, or while it was halted, means the person archived it, so it's
     # stopped and forgotten. A copy that ended any other way (a forced shutdown, a crash) may have archived the
     # chat as it ended, so that one is started again even when it shows as archived: the same link comes back.
+    # Archived means archived for sure (not_sure()). A chat that the list does not show, or shows with another
+    # status, is not known: its copy and the prompts the Kit typed in stay, nothing is started, and it is logged
+    # once (`unsure` on it), until the list shows it again.
     by_id = {c['id']: c for c in chats}
     rows = []  # every process, read once, when a copy's work is looked at
     for sid, a in list(alone.items()):
         cid = os.path.basename(a['transcript'])[:-len('.jsonl')]
         name, title = 'kit-' + cid[:8], a.get('title', '')
-        up = f'--resume {cid}' in ps
+        up = bool(kit_copy_re(cid).search(ps))
         typed = [r for r in typed_list(sid) if not r.get('lost')]  # prompts the Kit typed in, with no answer yet
         if typed and not dry:
             confirm_typed(sid, title, a['transcript'])
@@ -2331,17 +2675,31 @@ def keep(dry=False, server_down=False):
             log(f'keep   {sid} "{title}" the other copy ended, so the Kit\'s copy runs it on its own again')
             if not dry and typed:  # and what it writes from now on counts again
                 typed_edit(sid, lambda rs: [{k: v for k, v in r.items() if k != 'taken'} for r in rs])
-        if status.get(sid) not in ('active', 'archived') or (status.get(sid) == 'archived' and (
-                (up and now - a.get('at', 0) > 120) or (not up and a.get('halted')))):
-            if not dry:
+        st = status.get(sid)
+        stop = st == 'archived' and ((up and now - a.get('at', 0) > 120) or (not up and a.get('halted')))
+        why = not_sure(sid, a, st, sid in status, short, now) if stop or st not in ('active', 'archived') else ''
+        if why:
+            if dry:
+                print(f'would leave {sid} "{title}" as it is: {why}')
+            elif a.get('unsure') != why:
+                log(f'keep   {sid} "{title}" {why}, so the Kit can\'t tell that it is archived; left its copy and '
+                    'the prompts typed into it as they are')
+                a['unsure'] = why
+            continue
+        a.pop('unsure', None)
+        a.pop('asked', None)
+        if stop:
+            if dry:
+                print(f'would stop {sid} "{title}": archived in the Claude app')
+            else:
                 work = None
                 if up:
                     work = end_kit_copy(sid, a, name)
                 else:
                     quit_screen(name)
-                log(f'keep   {sid} "{title}" archived or deleted in the Claude app'
+                log(f'keep   {sid} "{title}" archived in the Claude app'
                     + ('; stopped it' if up else ' while it was stopped; left it so'))
-                if work and status.get(sid) == 'archived':  # it may come back (a wait, the Archived page)
+                if work:  # it may come back (a wait, the Archived page)
                     note_stopped(sid, title, work, 'archived')
                 lose_typed(sid, title, a['transcript'], 'archived')
             alone.pop(sid)
@@ -2349,15 +2707,22 @@ def keep(dry=False, server_down=False):
         if typed and up and not dry:  # an idle copy, and a prompt with no clear answer: answered another way, or not in
             rows = rows or ps_rows()
             settle_typed(sid, title, a['transcript'], cid, rows, now)
+        if up and not dry and now - a.get('at', 0) < ASK_WINDOW:  # a question at its start that nobody can answer
+            rows = rows or ps_rows()
+            watch_question(sid, a, cid, name, title, rows, now)
+        elif a.get('ask') and not dry:
+            a.pop('ask')
         if not up and typed and not dry and now - min(r.get('at', 0) for r in typed) > 120:
             # its copy stopped (the Mac shut down, or it ended by itself) before it answered: the prompt goes again
             lose_typed(sid, title, a['transcript'], 'halt' if a.get('halted') else 'stopped')
         if up or now - a.get('at', 0) < KEEP_RETRY:
             continue
         tries = a.get('tries', 0)
-        if tries < KEEP_MOVE and not a.get('own'):  # stopped (a restart): the server first, like any other chat
-            # (`own`: moved here from this Mac only with migrate.py; the server never ran it, so it starts on its own)
-            c = by_id.get(sid, {})
+        c = by_id[sid]  # in the list: one that is not was left as it is above
+        if tries < KEEP_MOVE and not a.get('own') and c.get('environment_id') in envs:
+            # stopped (a restart): the server first, like any other chat. Not for one the server can't run: `own`
+            # (moved here from this Mac only with migrate.py) or a chat with no environment of this Mac's server (a
+            # builder from before builders ran on the server): it starts on its own at once
             meta, cfg = c.get('external_metadata') or {}, c.get('config') or {}
             level = meta.get('effort_level') or cfg.get('effort_level') or 'high'
             if dry:
@@ -2379,7 +2744,9 @@ def keep(dry=False, server_down=False):
         a.update(at=now, tries=0)
         a.pop('halted', None)
         log(f'start  {sid} "{title}" ran on its own, had stopped, and '
-            + ('it was moved from this Mac only, so the server doesn\'t run it' if a.get('own') else f'{KEEP_MOVE} wakes didn\'t start it')
+            + ('it was moved from this Mac only, so the server doesn\'t run it' if a.get('own')
+               else 'it is not on this Mac\'s server, so the server doesn\'t run it' if c.get('environment_id') not in envs
+               else f'{KEEP_MOVE} wakes didn\'t start it')
             + '; started it on its own again')
 
     mine = [c for c in chats if c.get('environment_id') in envs and c.get('environment_kind') == 'bridge']
@@ -2423,13 +2790,18 @@ def keep(dry=False, server_down=False):
         woke[sid] = {'at': now, 'tries': 1 if w.get('failed') else w.get('tries', 0) + 1}
         log(f'wake   {sid} "{c.get("title", "")}" stopped, not archived; sent {level} to start it'
             + ('' if 200 <= code < 300 else f' (failed {code}: {text[:120]})'))
-    for sid in list(woke):  # running again, or archived: start counting from zero next time
-        if sid in running or status.get(sid) != 'active':
+    for sid, w in list(woke.items()):  # running again, or archived: start counting from zero next time
+        # one that the list does not show keeps its count for KEEP_FORGET: a short read says nothing about it
+        if sid in running or status.get(sid) == 'archived' or (
+                status.get(sid) != 'active' and now - w.get('at', 0) > KEEP_FORGET):
             woke.pop(sid)
     if not dry:
         with state() as s:
-            s['keep'] = {'envs': sorted(envs), 'woke': woke, 'alone': alone, **({'held': True} if held else {})}
+            s['keep'] = {'envs': sorted(envs), 'woke': woke, 'alone': alone, 'list': listed,
+                         **({'held': True} if held else {}), **({'short': short} if short else {})}
         lock.close()  # the Archived page's list, from the same read, after keep.lock is free: its first scan can take a while
+        if short == 'fewer':  # a list with chats missing would take archived sessions off the page: it stays as it was
+            return
         try:
             archived(chats)
         except Exception as e:

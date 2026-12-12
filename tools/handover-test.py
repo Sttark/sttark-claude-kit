@@ -122,7 +122,7 @@ class SSE(object):
 
 chats, server_line, SENT, JUDGED = [], [], [], []
 eh.sse = lambda: SSE
-eh.all_chats = lambda pages=5: chats
+eh.all_chats = lambda pages=5: (chats, False)
 eh.chat_events = lambda sid, pages=5: []
 eh.send = lambda sid, level: SENT.append((sid, level)) or (200, 'ok', 'rid')
 eh.archived = lambda chats: None
@@ -308,9 +308,26 @@ try:
           and kept.get('cse') == CSE and kept.get('from') == 'kit' and not typed() and not kit_pid(), kept)
 
     # --- archived while its copy runs the prompt: the Kit tells the person, and types nothing in ---------------------
+    # Archived for sure only: the list of sessions and a read of the session itself (STATUS) both say so. Not in the
+    # list, or archived there and active in its own read, is not known: the copy and the prompt stay.
     ok = back('List the jobs that failed the import.')
-    chats[:] = [dict(chats[0], status='archived')]
+    one = dict(chats[0])
     state(lambda s: s['keep']['alone'][CSE].update(at=time.time() - 300))
+    n = len(log_lines())
+    chats[:] = []
+    eh.keep()
+    wm.redeliver()
+    chats[:] = [dict(one, status='archived')]
+    eh.keep()
+    wm.redeliver()
+    out = log_lines()[n:]
+    check('not in the list of sessions, then archived there but active in its own read: its copy runs on, and the prompt stays',
+          kit_pid() and len(typed()) == 1 and not typed()[0].get('lost')
+          and not any(l.startswith(('prompt lost', 'prompt failed', 'prompt again')) for l in out)
+          and sum('not in the list of sessions' in l for l in out) == 1
+          and sum('but active in a read of the session itself' in l for l in out) == 1, out)
+    STATUS.update(status='archived')
+    state(lambda s: s['keep']['alone'][CSE].pop('asked', None))
     n = len(log_lines())
     eh.keep()
     wm.redeliver()
@@ -319,7 +336,8 @@ try:
           not kit_pid() and any(l.startswith('prompt lost') and 'the session was archived; the Kit tells you, with its text' in l for l in out)
           and any(l.startswith('prompt failed') and 'did not go in: the session was archived before it answered it' in l for l in out)
           and not any(l.startswith('prompt again') for l in out) and not typed(), out)
-    chats[:] = [dict(chats[0], status='active')]
+    STATUS.update(status='active')
+    chats[:] = [dict(one, status='active')]
 
     # --- a copy that stopped before it answered (the Mac shut down): the prompt goes again ---------------------------
     ok = back('Recount the press 2 jobs.')

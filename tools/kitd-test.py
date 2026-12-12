@@ -399,7 +399,7 @@ check('refusal: an option it does not know', k.refusal("Error: Unknown argument:
 check('last_line: no escape codes', k.last_line('\x1b[2mChoose [1/2]\x1b[22m\r\n\x1b]8;;https://x\x07a link\x1b]8;;\x07\r\n') == 'a link')
 cmd = k.server_command('/x/src', '/x/claude', '/k/server.screenrc', 'claude-rc', '/usr/bin/zsh', '/usr/bin/screen')
 check('command: as Server.command', cmd == ("exec /usr/bin/screen -c '/k/server.screenrc' -DmS claude-rc /usr/bin/zsh -c \"cd '/x/src' "
-      "&& exec '/x/claude' rc --permission-mode bypassPermissions \\$('/x/claude' remote-control --help 2>/dev/null "
+      "&& unset ANTHROPIC_API_KEY ANTHROPIC_AUTH_TOKEN && exec '/x/claude' rc --permission-mode bypassPermissions \\$('/x/claude' remote-control --help 2>/dev/null "
       "| grep -q -- --spawn && echo --spawn same-dir)\""), cmd)
 check('is_server: its screen', k.is_server("/usr/bin/screen -c /k/rc -DmS claude-rc /usr/bin/zsh -c cd '/x' && exec '/x/claude' rc --permission-mode bypassPermissions"))
 check('is_server: not its help', not k.is_server('/x/claude remote-control --help'))

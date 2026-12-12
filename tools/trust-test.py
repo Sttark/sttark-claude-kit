@@ -14,6 +14,7 @@ HOOKS = os.path.normpath(os.path.join(HERE, '../Resources/hooks'))
 T = os.path.realpath(tempfile.mkdtemp(prefix='trust-test-'))  # Claude Code records a folder by its real path
 KIT, LOG, CJ = os.path.join(T, 'kit'), os.path.join(T, 'log'), os.path.join(T, 'claude.json')
 PROJ, RUNS, FAKE = os.path.join(T, 'projects'), os.path.join(T, 'runs.jsonl'), os.path.join(T, 'claude')
+WIZARD = os.path.join(T, 'wizard')  # while this file exists the stand-in asks the first-run questions
 for d in (KIT, PROJ):
     os.makedirs(d)
 os.environ.update(STTARK_KIT_DIR=KIT, STTARK_KIT_LOG=LOG, STTARK_CLAUDE_JSON=CJ, STTARK_CHAT_CLAUDE=FAKE)
@@ -25,7 +26,13 @@ args = sys.argv[1:]
 cid, cwd = args[args.index('--resume') + 1], os.getcwd()
 with open({RUNS!r}, 'a') as f:
     f.write(json.dumps({{'cid': cid, 'cwd': cwd, 'args': args}}) + '\\n')
-projects = json.load(open({CJ!r})).get('projects') or {{}}
+cj = json.load(open({CJ!r}))
+projects = cj.get('projects') or {{}}
+if os.path.exists({WIZARD!r}) and cj.get('hasCompletedOnboarding') is not True:  # Claude Code's first-run questions
+    with open({RUNS!r}, 'a') as f:
+        f.write(json.dumps({{'cid': cid, 'cwd': cwd, 'wizard': True}}) + '\\n')
+    print('Welcome to Claude Code. Choose the text style that looks best with your terminal', flush=True)
+    time.sleep(300)
 if (projects.get(cwd) or {{}}).get('hasTrustDialogAccepted') is not True:
     print('Quick safety check: Is this a project you created or one you trust? (Like your own code, a well-known')
     print('open source project, or work from your team).')
@@ -138,11 +145,11 @@ try:
     settings(json.loads(json.dumps(BASE)))
     check('trust: a folder with no trust is trusted', eh.trust_folder(a) is True and trusted(a))
     want = json.loads(json.dumps(BASE))
-    want['projects'][a] = {'hasTrustDialogAccepted': True}
+    want['projects'][a] = {k: True for k in eh.TRUST_KEYS}
     check('trust: every other key is kept, as it was', settings() == want, settings())
     check('trust: the file keeps its permissions', stat.S_IMODE(os.stat(CJ).st_mode) == 0o600, oct(os.stat(CJ).st_mode))
     check('trust: words in other languages stay as they were', '"café, naïve, ✓"' in open(CJ, encoding='utf-8').read())
-    check('trust: no temp file and no lock are left', sorted(os.listdir(T)) == ['claude', 'claude.json', 'kit', 'log', 'projects', 'src'],
+    check('trust: no temp file and no lock are left', sorted(os.listdir(T)) == ['claude', 'claude.json', 'claude.json.kit-backup', 'kit', 'log', 'projects', 'src'],
           os.listdir(T))
     check('trust: the log says so', any(l.endswith(f'trust  {a} trusted in Claude Code, so a chat that ran there starts '
                                                    'without its safety question') for l in log_lines()), log_lines()[-1:])
@@ -157,7 +164,7 @@ try:
     settings(d)
     eh.trust_folder(b)
     check('trust: a folder Claude Code knows keeps its own keys', settings()['projects'][b] ==
-          {'allowedTools': ['Read'], 'hasTrustDialogAccepted': True, 'lastCost': 0.5}, settings()['projects'][b])
+          dict({'allowedTools': ['Read'], 'lastCost': 0.5}, **{k: True for k in eh.TRUST_KEYS}), settings()['projects'][b])
 
     text = open(CJ).read()
     home = os.path.expanduser('~')
@@ -179,9 +186,12 @@ try:
     e = folder('delta')
     os.mkdir(CJ + '.lock')
     eh.TRUST_LOCK_WAIT = 0.3
+    before = open(CJ).read()
     t0 = time.time()
-    check('trust: a lock held too long: it writes anyway after the wait', eh.trust_folder(e) and trusted(e) and
-          0.25 <= time.time() - t0 < 2, time.time() - t0)
+    check('trust: a lock held too long: nothing is written, the next start tries again',
+          eh.trust_folder(e) is False and not trusted(e) and open(CJ).read() == before and 0.25 <= time.time() - t0 < 2,
+          time.time() - t0)
+    check('trust: and the log says the lock was the reason', any('lock' in l and 'trust' in l for l in log_lines()))
     check('trust: and leaves the other process\'s lock alone', os.path.isdir(CJ + '.lock'))
     os.rmdir(CJ + '.lock')
 
@@ -190,10 +200,17 @@ try:
     os.utime(CJ + '.lock', (time.time() - 60, time.time() - 60))
     eh.TRUST_LOCK_WAIT = 5
     t0 = time.time()
-    check('trust: a lock left behind (not touched for 10 s) is no reason to wait', eh.trust_folder(f_) and trusted(f_) and
-          time.time() - t0 < 1, time.time() - t0)
+    check('trust: a lock left behind (not touched for 10 s): no wait, and nothing written without the lock',
+          eh.trust_folder(f_) is False and not trusted(f_) and open(CJ).read() == before and time.time() - t0 < 1,
+          time.time() - t0)
     os.rmdir(CJ + '.lock')
     eh.TRUST_LOCK_WAIT = 2
+    check('trust: with the lock free again it writes', eh.trust_folder(f_) and trusted(f_))
+    check('trust: a one-time backup of the file, from before the first edit', open(CJ + '.kit-backup').read() == json.dumps(BASE, indent=2, ensure_ascii=False),
+          'no backup')
+    bk = open(CJ + '.kit-backup').read()
+    eh.trust_folder(folder('eta'))
+    check('trust: and the backup is not written again', open(CJ + '.kit-backup').read() == bk)
 
     g = folder('zeta')
     good = open(CJ).read()
@@ -237,6 +254,27 @@ try:
           bool(line) and line[-1].endswith(f"won't start, and starting it on a new link didn't work either - it waits in "
                                            f"kit-{cid[:8]} at Claude Code's question whether to trust {i}"), line)
 
+    # a copy that waits at a question nobody can answer in its screen: keep() tells the person once, after ASK_WAIT
+    told, real_tell = [], eh.tell
+    eh.tell = lambda subject, body, title, cse: told.append((subject, body, cse))
+    a, name, now = {}, 'kit-' + cid[:8], time.time()
+    eh.watch_question(sid, a, cid, name, 'Trust test B', eh.ps_rows(), now)
+    q = (a.get('ask') or {}).get('q')
+    check('question: keep() reads the question in the copy\'s screen',
+          q == 'Quick safety check: Is this a project you created or one you trust?', a)
+    check('question: it tells no one before ASK_WAIT', not told, told)
+    eh.watch_question(sid, a, cid, name, 'Trust test B', eh.ps_rows(), now + eh.ASK_WAIT + 1)
+    eh.watch_question(sid, a, cid, name, 'Trust test B', eh.ps_rows(), now + eh.ASK_WAIT + 30)
+    check('question: after ASK_WAIT it tells the person once, with the question and the screen',
+          len(told) == 1 and told[0][2] == sid and q in told[0][1] and name in told[0][1], told)
+    check('question: and logs it', any(f'keep   {sid} "Trust test B" waits at a question in {name}' in l and q in l
+                                       for l in log_lines()), log_lines()[-3:])
+    eh.quit_screen(name)
+    eh.watch_question(sid, a, cid, name, 'Trust test B', eh.ps_rows(), now + eh.ASK_WAIT + 60)
+    check('question: when the question is gone, the mark goes, and the log says so',
+          'ask' not in a and any(f'the question in {name} is gone' in l for l in log_lines()), a)
+    eh.tell = real_tell
+
     # 3. Move to Remote Control (migrate.py)
     mg = load('mg', 'migrate.py')
     j = folder('moved')
@@ -275,6 +313,51 @@ try:
     check('wait: with its first message', run.get('args', [''])[-1] == 'The pull request merged. Go on.', run.get('args'))
     check('wait: and that first message waits for Claude\'s connectors', holds(run), run.get('args'))
     check('wait: and the keep check knows it runs on its own', sid in (eh.peek().get('keep', {}).get('alone') or {}))
+    # 5. The first-run questions: ~/.claude.json without hasCompletedOnboarding makes Claude Code ask for a text style
+    # in a screen nobody can answer, so a session brought back never read its first message (a wait at night did nothing)
+    open(WIZARD, 'w').close()
+    settings({k: v for k, v in BASE.items()})
+    k = folder('onboard')
+    cid, sid, tp = chat('E', k)
+    started = wt.bring_back({'id': 'w2', 'cse': sid, 'transcript': tp, 'cwd': k, 'title': 'Trust test E'}, 'Go on.')
+    for _ in range(50):
+        if runs(cid):
+            break
+        time.sleep(0.1)
+    run = (runs(cid) or [{}])[-1]
+    check('onboarding: the copy passes the first-run questions', started and run.get('cwd') == k and not run.get('wizard'), run)
+    check('onboarding: the key is set, every other key as it was',
+          settings().get('hasCompletedOnboarding') is True and {x: y for x, y in settings().items()
+          if x not in ('hasCompletedOnboarding', 'projects')} == {x: y for x, y in BASE.items() if x != 'projects'}
+          and settings()['projects']['/somewhere/else'] == BASE['projects']['/somewhere/else'], settings())
+    check('onboarding: a text style the person chose stays', settings().get('theme') == 'dark')
+    settings({x: y for x, y in BASE.items() if x != 'theme'})
+    cid, sid, tp = chat('F', k)
+    wt.bring_back({'id': 'w3', 'cse': sid, 'transcript': tp, 'cwd': k, 'title': 'Trust test F'}, 'Go on.')
+    check('onboarding: with no text style, one is set (the question has none to answer)', settings().get('theme'))
+    os.unlink(WIZARD)
+
+    # 6. A session that last ran in a subfolder of its repo (it cd'd there) comes back in the repo's top folder, with
+    # Claude Code's question about CLAUDE.md imports from outside the folder answered too
+    settings(BASE)
+    repo = folder('press-repo')
+    subprocess.run(['git', 'init', '-q', repo], check=True)
+    sub = os.path.join(repo, 'Resources', 'hooks')
+    os.makedirs(sub)
+    cid, sid, tp = chat('G', sub)
+    wt.bring_back({'id': 'w4', 'cse': sid, 'transcript': tp, 'cwd': sub, 'title': 'Trust test G'}, 'Go on.')
+    for _ in range(50):
+        if runs(cid):
+            break
+        time.sleep(0.1)
+    run = (runs(cid) or [{}])[-1]
+    p = (settings().get('projects') or {}).get(repo) or {}
+    check('repo root: a copy of a session in a subfolder starts in the top of its git work tree', run.get('cwd') == repo,
+          run)
+    check('repo root: that folder is trusted, and its external CLAUDE.md imports allowed',
+          all(p.get(k) is True for k in ('hasTrustDialogAccepted', 'hasClaudeMdExternalIncludesApproved',
+                                          'hasClaudeMdExternalIncludesWarningShown')) and sub not in settings()['projects'], p)
+    check('repo root: a folder in no repo starts in itself', eh.repo_root(T) == T)
 finally:
     for n in screens:
         eh.quit_screen(n)

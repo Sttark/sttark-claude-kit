@@ -13,7 +13,9 @@ server sessions" switch) and leaves the effort hook alone. The app rules hook
 hooks (working-rules-hook.py, the "Sttark working rules" switch, on by default) unless
 --working off was run, which leaves a marker in the app's folder; --working on removes it. The same switch puts the
 Sttark skills (skills/<name>/SKILL.md beside this folder, Resources/skills in the app) in ~/.claude/skills, and takes
-out only the ones with the Kit's mark (set_skills).
+out only the ones with the Kit's mark (set_skills), and adds the skill trigger hook (skill-trigger-hook.py: a
+PreToolUse entry that loads a skill at the call that starts its work and runs the memory guard, and a SessionStart
+entry for a compact).
 The usage limit hook (limit-hook.py) also goes in with the effort hook, with a second PreToolUse and
 UserPromptSubmit entry (--hold, 8-day limit) for sessions that hold at their own percentage, and the claude-limit-wait and
 claude-limit-mode links in ~/.local/bin; the menu's "Use credits at the usage limit" switch and each
@@ -21,9 +23,15 @@ session's own setting are settings it reads, not hook changes.
 The browser guard (browser-guard.py) also goes in with the effort hook, always: a PreToolUse entry for Bash and the
 Claude in Chrome and Control Chrome tools, and a UserPromptSubmit entry for the person's opt-in. It reads the
 "Claude window in Chrome" switch itself on each call, since a session keeps the hooks it started with.
+The secret scan is a git pre-push hook (git-pre-push.py), always on, with no switch (set_git_hooks): it sets git's
+global core.hooksPath to the git-hooks folder beside this one when no global hooksPath is set, and --remove unsets it
+only when it is ours (--status calls it "secret_scan"). Its old Claude hook entries are taken out.
 The same work check (same-work.py) also goes in with the effort hook, always: a UserPromptSubmit entry (it looks only
 at a session's first prompt) and a PostToolUse entry for AskUserQuestion (the answer to its question). It reads the
 "One session for the same work" switch itself on each call, for the same reason.
+The lead's builder status (builder.py --prompt-hook) goes in with the Sttark working rules, under their switch, as the
+sttark-lead-and-builder skill does: a UserPromptSubmit entry that adds the real state of each builder a session leads
+(claude-builder --status) to its prompts, and nothing in any other session.
 The check-in timer hook (checkin-timer.py) also goes in with the effort hook, always: a PostToolUse entry for Agent,
 Bash, CronCreate and CronDelete (it asks the session to set its own check-in timer when its work goes to the
 background, and records the timer), and a UserPromptSubmit entry (what runs, when the timer's check-in comes). It reads
@@ -38,12 +46,17 @@ the person removes later stays removed, and --remove takes out only a true the K
 --bypass-defaults on sets permissions.defaultMode to bypassPermissions and skipDangerousModePermissionPrompt to
 true, each only when missing, and records what it set in kit-settings.json in the Kit's folder; --bypass-defaults off
 takes out only what it recorded, when the value is still the one it set.
+--cross-session on sets crossSessionInbound to accept (the "Messages from other sessions" switch), so Claude Code
+delivers a message that another session or the sessions API sends to a session in Bypass permissions, instead of
+holding it. It sets the key only when it is missing and the Kit did not set it before (a key the person takes out
+stays out), and records it in kit-settings.json; --cross-session off takes it out only when the Kit set it and it
+still says accept. A "hold" the person set is never changed.
 On install it also puts the tools a session could archive a session with in permissions.deny (set_no_archive):
 only the person archives a session, by hand in the Claude app.
 --status prints which are on. Other settings and hooks are left as they are, and a backup is saved
 before any change.
 """
-import json, os, shutil, sys, time
+import json, os, shutil, subprocess, sys, time
 
 import importlib.util as _ilu
 _spec = _ilu.spec_from_file_location('kitplatform', os.path.join(os.path.dirname(os.path.realpath(__file__)),
@@ -52,6 +65,7 @@ kp = _ilu.module_from_spec(_spec)
 _spec.loader.exec_module(kp)  # macOS or Linux: the Kit's folders and programs
 
 SETTINGS = os.path.expanduser('~/.claude/settings.json')
+KIT_DIR = kp.kit_dir()
 HOOK = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'effort-hook.py')
 COMMAND = f'"{HOOK}"'
 AGENT_MATCHER = 'Agent|Task'
@@ -112,6 +126,16 @@ WORKING_PARTS = 3  # working-rules-hook.py's PARTS: one UserPromptSubmit entry p
 
 def is_working(cmd):
     return 'working-rules-hook.py' in cmd
+
+
+TRIGGER = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'skill-trigger-hook.py')
+TRIGGER_MATCHER = ('Bash|Agent|Task|Edit|Write|NotebookEdit'
+                   '|mcp__.*__(gmail_create_draft|create_draft|send_message|reply|forward'
+                   '|gchat_send_message|asana_add_comment)')  # skill-trigger-hook.py's TRIGGER_MATCHER
+
+
+def is_trigger(cmd):
+    return 'skill-trigger-hook.py' in cmd
 
 
 SKILLS_SRC = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'skills')  # beside hooks/
@@ -185,12 +209,21 @@ def set_skills(on):
 
 def set_working(hooks, on):
     """The rules in front of every prompt, right after the person's own instructions when the profile hook
-    is on, and the STE check when a reply ends."""
-    for event in ('UserPromptSubmit', 'Stop'):
+    is on, and the STE check when a reply ends. And the skill trigger hook (skill-trigger-hook.py): before an Agent
+    start, a file edit in a git work tree, some Bash calls and the tools that send or draft a message, it loads the
+    Sttark skill for that work (a deny the first time, with the skill as the reason) and runs the memory guard; after a compact (SessionStart, matcher compact) it clears the session's record."""
+    for event in ('UserPromptSubmit', 'Stop', 'PreToolUse', 'SessionStart'):
         groups = hooks.get(event, [])
         for g in groups:
-            g['hooks'] = [h for h in g.get('hooks', []) if not is_working(h.get('command', ''))]
+            g['hooks'] = [h for h in g.get('hooks', []) if not is_working(h.get('command', ''))
+                          and not is_trigger(h.get('command', ''))]
         groups = [g for g in groups if g.get('hooks')]
+        if on and event == 'PreToolUse':
+            groups.append({'matcher': TRIGGER_MATCHER,
+                           'hooks': [{'type': 'command', 'command': f'"{TRIGGER}"', 'timeout': 10}]})
+        if on and event == 'SessionStart':
+            groups.append({'matcher': 'compact',
+                           'hooks': [{'type': 'command', 'command': f'"{TRIGGER}"', 'timeout': 10}]})
         if on and event == 'UserPromptSubmit':
             after = [i for i, g in enumerate(groups) if any(is_profile(h.get('command', '')) for h in g['hooks'])]
             groups.insert(after[0] + 1 if after else 0,
@@ -212,10 +245,12 @@ NOTIFY = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'notify.py')
 WAIT = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'wait.py')
 MIGRATE = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'migrate.py')
 MAIL = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'mail.py')
+BUILDER = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'builder.py')
 # commands in ~/.local/bin, next to claude, and the script each points at
 LINKS = {'claude-limit-wait': LIMIT, 'claude-limit-mode': LIMIT, 'claude-notify': NOTIFY, 'claude-wait': WAIT,
          'claude-migrate': MIGRATE, 'claude-mail': MAIL, 'claude-effort-range': HOOK,
-         'claude-job': os.path.join(os.path.dirname(os.path.abspath(__file__)), 'job.py')}
+         'claude-job': os.path.join(os.path.dirname(os.path.abspath(__file__)), 'job.py'),
+         'claude-builder': BUILDER, 'claude-send': BUILDER}
 if sys.platform.startswith('linux'):   # on the Mac the app links claude-window (Switches.swift)
     LINKS['claude-window'] = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'claude-window-cdp.py')
 
@@ -267,6 +302,72 @@ def set_guard(hooks, on):
             if event == 'PreToolUse':
                 g = dict(matcher=GUARD_MATCHER, **g)
             groups.append(g)
+        if groups:
+            hooks[event] = groups
+        else:
+            hooks.pop(event, None)
+
+
+GIT_HOOKS = os.path.join(KIT_DIR, 'git-hooks')
+# Each hook git runs from core.hooksPath gets git-forward.sh, which runs the repo's own hook, but reference-transaction
+# and post-index-change (they run on each change) and push-to-checkout and proc-receive (one there changes what git does).
+GIT_FORWARD = ('applypatch-msg pre-applypatch post-applypatch pre-commit pre-merge-commit prepare-commit-msg commit-msg '
+               'post-commit pre-rebase post-checkout post-merge post-rewrite pre-auto-gc sendemail-validate pre-receive '
+               'update post-receive post-update p4-changelist p4-prepare-changelist p4-post-changelist p4-pre-submit').split()
+
+
+def git_hooks_path():
+    """(git's global core.hooksPath, True when it is ours), or None when git cannot be asked."""
+    try:
+        r = subprocess.run(['git', 'config', '--global', '--get', 'core.hooksPath'], capture_output=True, text=True, timeout=10)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    now = r.stdout.strip()
+    return now, bool(now) and os.path.realpath(os.path.expanduser(now)) == os.path.realpath(GIT_HOOKS)
+
+
+def set_git_hooks(on):
+    """The secret scan: git-pre-push.py as every repo's pre-push hook, through git's global core.hooksPath. Set only when
+    no global hooksPath is set; another one is left as it is. Off unsets it only when it is ours. Returns a note. A
+    failure here never stops the Claude hooks from going in."""
+    here = os.path.dirname(os.path.abspath(__file__))
+    git = ['git', 'config', '--global']
+    try:
+        for old in ('secret-scan.py', 'shell_commands.py'):   # the Claude hook it replaced
+            if os.path.exists(os.path.join(here, old)):
+                os.remove(os.path.join(here, old))
+        got = git_hooks_path()
+        if got is None:
+            return ''
+        now, ours = got
+        if not on:
+            if ours:
+                subprocess.run(git + ['--unset', 'core.hooksPath'], capture_output=True, timeout=10)
+            return 'git hooksPath unset' if ours else ''
+        os.makedirs(GIT_HOOKS, exist_ok=True)
+        links = {n: os.path.join(here, 'git-forward.sh') for n in GIT_FORWARD}
+        links['pre-push'] = os.path.join(here, 'git-pre-push.py')
+        for name, target in links.items():
+            p = os.path.join(GIT_HOOKS, name)
+            if not (os.path.islink(p) and os.readlink(p) == target):
+                if os.path.lexists(p):
+                    os.remove(p)
+                os.symlink(target, p)
+        if not now:
+            subprocess.run(git + ['core.hooksPath', GIT_HOOKS], capture_output=True, timeout=10)
+            return 'git hooksPath set'
+        return '' if ours else 'git hooksPath is %s, not the Kit\'s: left as it is, so pushes are not scanned' % now
+    except (OSError, subprocess.SubprocessError) as e:
+        return 'git hooks: %s' % type(e).__name__
+
+
+def drop_secret_hook(hooks):
+    """Takes out the secret scan's old Claude hook entries: PreToolUse (matcher ^(Bash|mcp__.*)$) and UserPromptSubmit."""
+    for event in ('PreToolUse', 'UserPromptSubmit'):
+        groups = hooks.get(event, [])
+        for g in groups:
+            g['hooks'] = [h for h in g.get('hooks', []) if 'secret-scan.py' not in h.get('command', '')]
+        groups = [g for g in groups if g.get('hooks')]
         if groups:
             hooks[event] = groups
         else:
@@ -326,11 +427,33 @@ def set_timer(hooks, on):
             hooks.pop(event, None)
 
 
+LEAD = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'builder.py')
+
+
+def is_lead(cmd):
+    return 'builder.py' in cmd and '--prompt-hook' in cmd
+
+
+def set_lead(hooks, on):
+    """The lead's builder status: on every message, the real state of each builder that the session leads (builder.py
+    --prompt-hook; it adds nothing in a session that leads no builder)."""
+    groups = hooks.get('UserPromptSubmit', [])
+    for g in groups:
+        g['hooks'] = [h for h in g.get('hooks', []) if not is_lead(h.get('command', ''))]
+    groups = [g for g in groups if g.get('hooks')]
+    if on:
+        groups.append({'hooks': [{'type': 'command', 'command': f'"{LEAD}" --prompt-hook', 'timeout': 10}]})
+    if groups:
+        hooks['UserPromptSubmit'] = groups
+    else:
+        hooks.pop('UserPromptSubmit', None)
+
+
 def set_links(on):
     """claude-limit-wait and claude-limit-mode (links to limit-hook.py), claude-notify (notify.py), claude-wait (wait.py),
-    claude-migrate (migrate.py), claude-mail (mail.py), claude-effort-range (effort-hook.py), claude-job (job.py) and,
-    on Linux, claude-window (claude-window-cdp.py) in ~/.local/bin, next to claude. Removed on --remove, only when they
-    point at this kit's copy."""
+    claude-migrate (migrate.py), claude-mail (mail.py), claude-effort-range (effort-hook.py), claude-job (job.py),
+    claude-builder and claude-send (builder.py) and, on Linux, claude-window (claude-window-cdp.py) in ~/.local/bin,
+    next to claude. Removed on --remove, only when they point at this kit's copy."""
     home_bin = os.path.expanduser('~/.local/bin')
     for name, script in LINKS.items():
         target = os.path.realpath(script)
@@ -348,7 +471,6 @@ def set_links(on):
             pass
 
 
-KIT_DIR = kp.kit_dir()
 PUSH_KEYS = ('inputNeededNotifEnabled', 'agentPushNotifEnabled')
 
 
@@ -514,13 +636,16 @@ def main():
                           'names': has(s, 'UserPromptSubmit', is_names),
                           'rules': has(s, 'UserPromptSubmit', is_rules),
                           'working': has(s, 'UserPromptSubmit', is_working) and has(s, 'Stop', is_working),
+                          'skill_trigger': has(s, 'PreToolUse', is_trigger) and has(s, 'SessionStart', is_trigger),
                           'skills': bool(os.path.isdir(SKILLS_SRC) and os.listdir(SKILLS_SRC)) and all(
                               is_kit_skill(os.path.join(SKILLS_DIR, n)) for n in os.listdir(SKILLS_SRC)
                               if os.path.isfile(os.path.join(SKILLS_SRC, n, 'SKILL.md'))),
                           'limit': has(s, 'PreToolUse', is_limit),
                           'guard': has(s, 'PreToolUse', is_guard) and has(s, 'UserPromptSubmit', is_guard),
+                          'secret_scan': (git_hooks_path() or ('', False))[1],
                           'same_work': has(s, 'UserPromptSubmit', is_same) and has(s, 'PostToolUse', is_same),
                           'checkin_timer': has(s, 'UserPromptSubmit', is_timer) and has(s, 'PostToolUse', is_timer),
+                          'lead_status': has(s, 'UserPromptSubmit', is_lead),
                           'remote_control_at_startup': s.get('remoteControlAtStartup'),
                           'no_archive': all(t in ((s.get('permissions') or {}).get('deny') or []) for t in NO_ARCHIVE)}))
         return
@@ -558,6 +683,26 @@ def main():
         with open(rec_path, 'w') as f:
             json.dump(rec, f)
         return save(s, before, ('set ' if on else 'removed ') + ', '.join(d.lstrip('-') for d in done) if done else 'unchanged')
+    if '--cross-session' in sys.argv:
+        on = sys.argv[sys.argv.index('--cross-session') + 1] == 'on'
+        rec_path = os.path.join(KIT_DIR, 'kit-settings.json')
+        try:
+            with open(rec_path) as f:
+                rec = json.load(f)
+        except (OSError, ValueError):
+            rec = {}
+        what = 'unchanged'
+        if on:
+            if 'crossSessionInbound' not in s and 'crossSessionInbound' not in rec:
+                s['crossSessionInbound'] = rec['crossSessionInbound'] = 'accept'
+                what = 'set crossSessionInbound'
+        elif rec.pop('crossSessionInbound', None) and s.get('crossSessionInbound') == 'accept':
+            del s['crossSessionInbound']
+            what = 'removed crossSessionInbound'
+        os.makedirs(KIT_DIR, exist_ok=True)
+        with open(rec_path, 'w') as f:
+            json.dump(rec, f)
+        return save(s, before, what)
     if '--defaults' in sys.argv:
         added = [k for k in PUSH_KEYS if k not in s]
         for k in added:
@@ -585,6 +730,7 @@ def main():
             os.makedirs(os.path.dirname(WORKING_OFF), exist_ok=True)
             open(WORKING_OFF, 'w').close()
         set_working(hooks, on)
+        set_lead(hooks, on)
         return save(s, before, 'working ' + ('on' if on else 'off'), skills_note(set_skills(on)))
     if remove:
         set_bypass(hooks, False)
@@ -593,8 +739,11 @@ def main():
     set_rules(hooks, not remove)
     set_limit(hooks, not remove)
     set_guard(hooks, not remove)
+    drop_secret_hook(hooks)
+    git_note = set_git_hooks(not remove)
     set_same(hooks, not remove)
     set_timer(hooks, not remove)
+    set_lead(hooks, not remove and not os.path.exists(WORKING_OFF))
     set_links(not remove)
     set_working(hooks, not remove and not os.path.exists(WORKING_OFF))
     skills = skills_note(set_skills(not remove and not os.path.exists(WORKING_OFF)))
@@ -614,7 +763,7 @@ def main():
             hooks[event] = groups
         else:
             hooks.pop(event, None)
-    save(s, before, 'removed' if remove else 'installed', skills)
+    save(s, before, 'removed' if remove else 'installed', '; '.join(x for x in (skills, git_note) if x))
 
 
 def skills_note(changed):

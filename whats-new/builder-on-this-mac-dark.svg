@@ -1,0 +1,27 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="880" height="560" viewBox="0 0 440 280">
+<defs><marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#a8a29b"/></marker></defs>
+<rect width="440" height="280" fill="#1c1b1a"/>
+<rect x="16" y="16" width="168" height="108" rx="6" fill="#2a2826" stroke="#3a3734"/>
+<rect x="28" y="28" width="48" height="20" rx="10" fill="#20354d"/>
+<text x="38" y="42" font-family='Helvetica Neue, Arial, sans-serif' font-size="11" font-weight="600" fill="#8fc1ff">Lead</text>
+<text x="28" y="70" font-family='Helvetica Neue, Arial, sans-serif' font-size="13" font-weight="600" fill="#f2efeb">Press 2 job board</text>
+<text x="28" y="90" font-family='Helvetica Neue, Arial, sans-serif' font-size="12" fill="#a8a29b">Talks with you.</text>
+<text x="28" y="106" font-family='Helvetica Neue, Arial, sans-serif' font-size="12" fill="#a8a29b">Free to answer at once.</text>
+<rect x="256" y="16" width="168" height="108" rx="6" fill="#2a2826" stroke="#3a3734"/>
+<rect x="268" y="28" width="60" height="20" rx="10" fill="#20354d"/>
+<text x="278" y="42" font-family='Helvetica Neue, Arial, sans-serif' font-size="11" font-weight="600" fill="#8fc1ff">Builder</text>
+<text x="268" y="70" font-family='Helvetica Neue, Arial, sans-serif' font-size="13" font-weight="600" fill="#f2efeb">press-board Builder</text>
+<text x="268" y="90" font-family='Helvetica Neue, Arial, sans-serif' font-size="12" fill="#a8a29b">Does the repo work</text>
+<text x="268" y="106" font-family='Helvetica Neue, Arial, sans-serif' font-size="12" fill="#a8a29b">with agents.</text>
+<line x1="188" y1="56" x2="252" y2="56" stroke="#a8a29b" stroke-width="1.5" marker-end="url(#a)"/>
+<line x1="188" y1="96" x2="252" y2="96" stroke="#a8a29b" stroke-width="1.5" marker-start="url(#a)" marker-end="url(#a)"/>
+<text x="220" y="50" font-family='Helvetica Neue, Arial, sans-serif' font-size="10" fill="#a8a29b" text-anchor="middle">starts</text>
+<text x="220" y="90" font-family='Helvetica Neue, Arial, sans-serif' font-size="10" fill="#a8a29b" text-anchor="middle">messages</text>
+<rect x="16" y="140" width="408" height="124" rx="6" fill="#2a2826" stroke="#3a3734"/>
+<text x="32" y="164" font-family='Helvetica Neue, Arial, sans-serif' font-size="12" font-weight="600" fill="#f2efeb">The lead starts the builder on this Mac:</text>
+<rect x="32" y="172" width="376" height="22" rx="4" fill="#33302d"/>
+<text x="40" y="187" font-family='Menlo, monospace' font-size="11" fill="#f2efeb">claude-builder ~/src/press-board spec.md</text>
+<text x="32" y="216" font-family='Helvetica Neue, Arial, sans-serif' font-size="12" font-weight="600" fill="#f2efeb">Each session sends the other a prompt:</text>
+<rect x="32" y="224" width="376" height="22" rx="4" fill="#33302d"/>
+<text x="40" y="239" font-family='Menlo, monospace' font-size="11" fill="#f2efeb">claude-send "press-board Builder" "Add the roll count"</text>
+</svg>

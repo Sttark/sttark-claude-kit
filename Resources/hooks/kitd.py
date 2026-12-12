@@ -11,7 +11,8 @@ and runs again at its next time.
     kitd.py --server-unit [<folder>]  print the server's unit file for <folder> (else the unit's own, else ~/src)
     kitd.py --units <folder>   write the four unit files, from Resources/linux, into <folder>
     kitd.py --off <switch>     turn a switch off and record it, so the Kit never turns it on again; --on clears it.
-                               Switches: names, bypass, server, sameWork, checkins, checkinsChat
+                               Switches: names, bypass, server, sameWork, checkins, checkinsChat,
+                               crossSession
 
 The loops (seconds: first run after the start, then the interval), and the Swift code each one follows:
 
@@ -544,10 +545,15 @@ def src_folder():
 
 def server_command(folder, claude, screenrc, screen, shell, screen_path):
     """Server.command: `claude rc` in a screen of its own, in the folder, always in bypass, with --spawn same-dir
-    when this Claude Code's help names it (checked at each start, with the copy that runs)."""
+    when this Claude Code's help names it (checked at each start, with the copy that runs). The inner shell unsets
+    ANTHROPIC_API_KEY and ANTHROPIC_AUTH_TOKEN right before claude (Server.unsetKeys): a key exported in the shell's
+    own files would bill the API in place of the Claude Code sign-in."""
     spawn = "\\$('%s' remote-control --help 2>/dev/null | grep -q -- --spawn && echo --spawn same-dir)" % claude
-    return ("exec %s -c '%s' -DmS %s %s -c \"cd '%s' && exec '%s' rc --permission-mode bypassPermissions %s\""
-            % (screen_path, screenrc, screen, shell, folder, claude, spawn))
+    return ("exec %s -c '%s' -DmS %s %s -c \"cd '%s' && unset %s && exec '%s' rc --permission-mode bypassPermissions %s\""
+            % (screen_path, screenrc, screen, shell, folder, ' '.join(NO_KEYS), claude, spawn))
+
+
+NO_KEYS = ('ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN')  # kit_env.NO_KEYS, Server.noKeys
 
 
 def write_screenrc():
@@ -1299,7 +1305,7 @@ def loop_halt():
 # The switches kitd.py --on and --off set: the record of a choice by hand (turnedOff), and what each one changes.
 SWITCHES = {'names': 'Name sessions automatically', 'bypass': 'Bypass permissions', 'server': 'The claude rc server',
             'sameWork': 'One session for the same work', 'checkins': 'Progress check-ins',
-            'checkinsChat': 'Check-ins in the session'}
+            'checkinsChat': 'Check-ins in the session', 'crossSession': 'Messages from other sessions'}
 
 
 def hook_status():
@@ -1337,6 +1343,11 @@ def kit_defaults():
     due = [i for i in ('names', 'bypass') if st.get(i) is False and not turned_off(i)]
     if apply_bypass() and 'bypass' not in due:
         came.append('Bypass permissions for every session')
+    if not turned_off('crossSession') and not TEST:  # crossSessionInbound: accept, once, when missing (claude-send)
+        code, out = hook('install-hooks.py', '--cross-session', 'on', timeout=60)
+        if out.strip().startswith('set'):
+            note('defaults: ' + out.strip())
+            came.append(SWITCHES['crossSession'])
     for i in due:
         if TEST:
             note('defaults: would turn on %s (test)' % i)
@@ -1366,6 +1377,9 @@ def switch(sid, on):
         code, out = hook('install-hooks.py', '--' + sid, 'on' if on else 'off', timeout=60)
         if sid == 'bypass':
             out += ' ' + hook('install-hooks.py', '--bypass-defaults', 'on' if on else 'off', timeout=60)[1]
+        return out.strip()
+    if sid == 'crossSession':
+        code, out = hook('install-hooks.py', '--cross-session', 'on' if on else 'off', timeout=60)
         return out.strip()
     if sid == 'server':
         code, out = systemctl('enable' if on else 'disable', '--now', UNIT)

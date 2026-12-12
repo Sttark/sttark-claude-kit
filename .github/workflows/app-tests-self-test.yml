@@ -1,0 +1,38 @@
+# The self-test of the shared app tests (app-tests.yml): on each pull request
+# that changes it, this file or the tiny app in .github/app-tests-fixture/,
+# it calls app-tests.yml from this branch for that app, as a Sttark app
+# does: one unit test, one check, and two Playwright tests in two shards,
+# each shard in the Playwright image. It ends in the same summary job as
+# the caller at the top of app-tests.yml.
+name: app tests self-test
+
+on:
+  pull_request:
+    paths:
+      - .github/workflows/app-tests.yml
+      - .github/workflows/app-tests-self-test.yml
+      - .github/app-tests-fixture/**
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  tests:
+    uses: ./.github/workflows/app-tests.yml
+    with:
+      directory: .github/app-tests-fixture
+      unit: npm test
+      checks: npm run check
+      browser: true
+      playwright-config: playwright.config.mjs
+      shards: 2
+  checks:
+    needs: tests
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - run: test "${{ needs.tests.result }}" = success

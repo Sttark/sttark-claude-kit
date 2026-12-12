@@ -1,7 +1,8 @@
 // Tests the Kit's defaults (Sources/Defaults.swift) and install-hooks.py --defaults on copies: a temp home folder and
 // this test's own settings domain, never the real ones. Which switches come on, that one turned off by hand stays
 // off, that turning it on again clears that, that the sync waits for the Claude app's sign-in, and that Claude Code's
-// phone notice keys are set only when missing.
+// phone notice keys are set only when missing. Also the Bypass keys, the Claude app's settings and the "Messages from
+// other sessions" switch (crossSessionInbound): set once when missing, a hold kept, off takes out only the Kit's value.
 // Run from the repo root:
 //   swiftc -parse-as-library -o /tmp/defaults-test tools/defaults-test.swift $(ls Sources/*.swift | grep -v main.swift) && /tmp/defaults-test
 import Foundation
@@ -99,6 +100,39 @@ import Foundation
         check("Claude app: bypass off takes the gate out", run(["Resources/hooks/desktop-prefs.py", "bypass-off"]) == "removed bypassPermissionsGateByAccount")
         let p = (try! JSONSerialization.jsonObject(with: Data(contentsOf: desk)) as! [String: Any])["preferences"] as! [String: Any]
         check("Claude app: other settings kept", p["other"] as? Int == 1 && p["ccAutoArchiveOnPrClose"] as? Bool == true)
+        // Messages from other sessions: crossSessionInbound set when missing, once; off takes out only the Kit's value
+        func inbound() -> Any? { (try! JSONSerialization.jsonObject(with: Data(contentsOf: settings)) as! [String: Any])["crossSessionInbound"] }
+        let cross = ["Resources/hooks/install-hooks.py", "--cross-session"]
+        try! #"{"crossSessionInbound": "hold"}"#.write(to: settings, atomically: true, encoding: .utf8)
+        check("cross-session: a hold the person set stays", run(cross + ["on"]) == "unchanged" && inbound() as? String == "hold")
+        check("cross-session off: a hold the person set stays", run(cross + ["off"]) == "unchanged" && inbound() as? String == "hold")
+        try! #"{"other": 1}"#.write(to: settings, atomically: true, encoding: .utf8)
+        check("cross-session: set when missing", run(cross + ["on"]) == "set crossSessionInbound" && inbound() as? String == "accept")
+        check("cross-session: second run unchanged", run(cross + ["on"]) == "unchanged")
+        try! #"{"other": 1}"#.write(to: settings, atomically: true, encoding: .utf8)
+        check("cross-session: set once, a key the person took out stays out", run(cross + ["on"]) == "unchanged" && inbound() == nil)
+        try! #"{"other": 1, "crossSessionInbound": "hold"}"#.write(to: settings, atomically: true, encoding: .utf8)
+        check("cross-session off: a hold the person put in place of the Kit's accept stays",
+              run(cross + ["off"]) == "unchanged" && inbound() as? String == "hold")
+        // the switch, through the app's own code, on a copy of the hooks folder and this test's home folder
+        try? FileManager.default.createDirectory(at: hooksDir, withIntermediateDirectories: true)
+        try? FileManager.default.removeItem(at: hooksDir.appendingPathComponent("install-hooks.py"))
+        try! FileManager.default.copyItem(atPath: "Resources/hooks/install-hooks.py", toPath: Bypass.installer)
+        setenv("HOME", dir.path, 1)
+        try! #"{"other": 1}"#.write(to: settings, atomically: true, encoding: .utf8)
+        check("cross-session: on with no record", KitDefaults.crossSessionOn)
+        KitDefaults.setCrossSession(true)
+        check("cross-session switch on: the key is set", inbound() as? String == "accept")
+        KitDefaults.setCrossSession(false)
+        check("cross-session switch off: the Kit's value goes, the record stops it",
+              inbound() == nil && KitDefaults.turnedOff("crossSession") && !KitDefaults.crossSessionOn)
+        check("cross-session: the names Settings shows", KitDefaults.names["crossSession"] == "Messages from other sessions")
+        KitDefaults.setCrossSession(true)
+        check("cross-session switch on again: the record is gone and the key is set",
+              KitDefaults.crossSessionOn && inbound() as? String == "accept")
+        let other = (try! JSONSerialization.jsonObject(with: Data(contentsOf: settings)) as! [String: Any])["other"] as? Int
+        check("cross-session: other settings kept", other == 1)
+        UserDefaults.standard.removeObject(forKey: KitDefaults.offKey)
         try? FileManager.default.removeItem(at: dir)
         print(fails == 0 ? "all passed" : "\(fails) failed")
         exit(fails == 0 ? 0 : 1)

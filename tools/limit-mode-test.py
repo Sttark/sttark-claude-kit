@@ -218,6 +218,21 @@ check('session_cse: a setting with no session id (set in the menu early): then p
 if stand_in:
     stand_in.kill()
     stand_in.wait()
+with open(os.path.join(fake_ps, 'ps'), 'w') as f:
+    f.write('#!/bin/sh\nprintf \'caf\\351 \\377\\376 --session-id cse_01Bytes\\n\'\n')
+os.environ.update(CLAUDE_PID='1')
+if sys.platform != 'darwin':  # Linux: a stand-in process whose command line has the same bytes
+    stand_in = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)', b'caf\xe9', b'\xff\xfe',
+                                 '--session-id', 'cse_01Bytes'])
+    os.environ['CLAUDE_PID'] = str(stand_in.pid)
+try:
+    got = lh.cse()
+except Exception as e:
+    got = repr(e)
+if stand_in:
+    stand_in.kill()
+    stand_in.wait()
+check('cse: ps output with bytes that are not UTF-8 still gives the cse', got == 'cse_01Bytes', got)
 os.environ.clear()
 os.environ.update(saved_env)
 check('log: mode line with the limit tag', 'limit  mode   22222222 never use credits; hold at 70% (menu)' in logtext(), logtext())

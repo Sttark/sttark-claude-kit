@@ -2045,6 +2045,14 @@ struct SettingsPage: View {
     }
 
     /// A switch, saved at once through the menu's own action.
+    func memoryGuardWords(_ m: MemoryGuard.Mode) -> String {
+        switch m {
+        case .on: return "Stops a new agent or heavy job while this Mac is near its memory limit."
+        case .critical: return "Stops a new agent or heavy job only at critical memory pressure."
+        case .off: return "Stops nothing. A full swap can restart this Mac."
+        }
+    }
+
     func toggle(_ title: String, _ desc: String?, _ on: Bool, enabled: Bool = true, help: String = "", _ act: @escaping () -> Void) -> some View {
         SettingRow(title: title, desc: desc) {
             Toggle(title, isOn: Binding(get: { on }, set: { _ in act(); model.changed() }))
@@ -2221,6 +2229,9 @@ struct SettingsPage: View {
             toggle("Bypass permissions for server sessions", "Lets sessions on this Mac's server run without asking. The Claude app doesn't offer it.",
                    f.bypass) { c?.toggleBypass() }
             Hairline()
+            toggle("Messages from other sessions", "Other sessions on this Mac (a lead, a builder) can send Claude a message that it acts on before you read it.",
+                   f.crossSession, help: "Sets Claude Code's crossSessionInbound to accept. Without it, a session in Bypass permissions holds such a message and drops it after 5 minutes. A hold in a repo's settings or in your organization's managed settings still wins.") { c?.toggleCrossSession() }
+            Hairline()
             toggle("Name sessions automatically", "A short handle for each session's project or area. Never changes a name you set.",
                    f.names) { c?.toggleNames() }
             Hairline()
@@ -2236,7 +2247,18 @@ struct SettingsPage: View {
                    help: "When a session sends an agent or a long command to the background, the Kit asks it to set a timer in Claude Code. Every 15 minutes, while its turn is idle, the timer puts a check-in in the session's chat, and the session answers in a line or two, with no new work. When its work ends, the session deletes the timer. This works in every session on this Mac. Turn it off to save those turns.") { c?.toggleCheckinsChat() }
             Hairline()
             toggle("Sttark working rules", "Rules in front of every prompt; a Simplified Technical English check on every reply.",
-                   f.workingRules, help: "Also puts the Sttark skills in ~/.claude/skills: rules for purchases, message drafts, docs.sttark.com pages, drawings and CAD, UI reviews, and supplier work, which Claude loads when that work starts. Off takes them out.") { c?.toggleWorkingRules() }
+                   f.workingRules, help: "Also puts the Sttark skills in ~/.claude/skills: rules for agents, repo work, waits, heavy jobs, purchases, message drafts, docs.sttark.com pages, drawings and CAD, UI reviews and supplier work, which Claude loads when that work starts. Off takes them out.") { c?.toggleWorkingRules() }
+            Hairline()
+            SettingRow(title: "Memory guard", desc: memoryGuardWords(f.memoryGuard)) {
+                Picker("Memory guard", selection: Binding(get: { f.memoryGuard },
+                                                          set: { c?.setMemoryGuard($0); model.changed() })) {
+                    Text("On").tag(MemoryGuard.Mode.on)
+                    Text("Critical only").tag(MemoryGuard.Mode.critical)
+                    Text("Off").tag(MemoryGuard.Mode.off)
+                }
+                .labelsHidden().pickerStyle(.menu).fixedSize()
+            }
+            .help("Part of the Sttark working rules, for this Mac and your user. Before a session or an agent starts an agent, a background command or a heavy job such as a build or a solver, the Kit reads memory pressure and swap. Near the limit, it stops the start and tells the session to wait for running jobs or run fewer, so the swap does not fill and restart the Mac. Critical only stops a start only at critical pressure, the last level before macOS restarts the Mac.")
             Hairline()
             toggle("Sync Claude profile instructions",
                    f.profileSettingUp ? "Setting up…" : f.profile ? (f.profileLast.map { "Last sync: " + $0 } ?? "On") : "Copies your Claude profile instructions into Claude Code.",

@@ -50,6 +50,10 @@ assert not bad, bad
 assert any('effort-hook.py' in c for c in cmds) and any('limit-hook.py' in c for c in cmds)
 EOF
 check "claude-wait links to the Kit's copy" test "$(readlink "$H/.local/bin/claude-wait")" = "$KIT/hooks/wait.py"
+check "claude-send links to the Kit's copy" test "$(readlink "$H/.local/bin/claude-send")" = "$KIT/hooks/builder.py"
+check "claude-builder links to the Kit's copy" test "$(readlink "$H/.local/bin/claude-builder")" = "$KIT/hooks/builder.py"
+check "the new skills are copied (sttark-lead-and-builder)" test -f "$KIT/skills/sttark-lead-and-builder/SKILL.md"
+check "the skills are in ~/.claude/skills" test -f "$H/.claude/skills/sttark-repo-work/SKILL.md"
 out=$(clean "$H" "$PY" "$HOOKS/install-hooks.py" 2>&1)
 check "a second install changes nothing ($out)" test "$out" = unchanged
 st=$(clean "$H" "$PY" "$HOOKS/install-hooks.py" --status 2>&1)
@@ -223,7 +227,7 @@ LINUX_TESTS=${LINUX_TESTS:-"agent-effort-test agent-finished-test agent-stopped-
   browser-guard-test checkin-timer-test desktop-default-test effort-range-test handover-test keep-test
   limit-429-test limit-backoff-test limit-mode-test limit-reload-test mail-test manager-check-test migrate-test
   notify-test same-work-test trust-test usage-scan-test wait-email-test watch-test work-test working-rules-test
-  kitd-test"}
+  kitd-test skill-trigger-test kit-env-test git-pre-push-test builder-test"}
 for t in $LINUX_TESTS; do
   log=$T/$t.log
   if (cd "$ROOT" && clean "$T/h-$t" timeout 900 "$PY" "tools/$t.py") >"$log" 2>&1; then ok "tools/$t.py"

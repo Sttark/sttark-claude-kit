@@ -1,0 +1,26 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="880" height="560" viewBox="0 0 440 280">
+<rect width="440" height="280" fill="#1c1b1a"/>
+<rect x="16" y="16" width="408" height="248" rx="6" fill="#2a2826" stroke="#3a3734"/>
+<text x="32" y="42" text-anchor="start" font-family='Helvetica Neue, Arial, sans-serif' font-size="14" font-weight="600" fill="#ece9e5">One builder for each build</text>
+<rect x="32" y="96" width="124" height="40" rx="6" fill="#20354d"/>
+<text x="42" y="113" text-anchor="start" font-family='Helvetica Neue, Arial, sans-serif' font-size="12" font-weight="600" fill="#8fbdf0">Press 2 job board</text>
+<text x="42" y="128" text-anchor="start" font-family='Helvetica Neue, Arial, sans-serif' font-size="12" fill="#ece9e5">You talk here</text>
+<path d="M156,116 H172 V76 H186" fill="none" stroke="#a8a29b" stroke-width="1.5"/>
+<path d="M186,71 L194,76 L186,81 z" fill="#a8a29b"/>
+<path d="M156,116 H172 V124 H186" fill="none" stroke="#a8a29b" stroke-width="1.5"/>
+<path d="M186,119 L194,124 L186,129 z" fill="#a8a29b"/>
+<path d="M156,116 H172 V172 H186" fill="none" stroke="#a8a29b" stroke-width="1.5" stroke-dasharray="3 3"/>
+<path d="M186,167 L194,172 L186,177 z" fill="#a8a29b"/>
+<rect x="196" y="56" width="212" height="40" rx="6" fill="#20354d"/>
+<text x="206" y="73" text-anchor="start" font-family='Helvetica Neue, Arial, sans-serif' font-size="12" font-weight="600" fill="#8fbdf0">Press 2 job board · Roll count</text>
+<text x="206" y="88" text-anchor="start" font-family='Helvetica Neue, Arial, sans-serif' font-size="12" fill="#ece9e5">Builds now</text>
+<rect x="196" y="104" width="212" height="40" rx="6" fill="#20354d"/>
+<text x="206" y="121" text-anchor="start" font-family='Helvetica Neue, Arial, sans-serif' font-size="12" font-weight="600" fill="#8fbdf0">Press 2 job board · Label sizes</text>
+<text x="206" y="136" text-anchor="start" font-family='Helvetica Neue, Arial, sans-serif' font-size="12" fill="#ece9e5">Builds at the same time</text>
+<rect x="196" y="152" width="212" height="40" rx="6" fill="#33302d"/>
+<text x="206" y="169" text-anchor="start" font-family='Helvetica Neue, Arial, sans-serif' font-size="12" font-weight="600" fill="#a8a29b">Press 2 job board · Die lines</text>
+<text x="206" y="184" text-anchor="start" font-family='Helvetica Neue, Arial, sans-serif' font-size="12" fill="#a8a29b">Done: the lead archived it</text>
+<text x="32" y="214" text-anchor="start" font-family='Helvetica Neue, Arial, sans-serif' font-size="12" fill="#a8a29b">Each build gets its own builder, named for what it builds.</text>
+<text x="32" y="232" text-anchor="start" font-family='Helvetica Neue, Arial, sans-serif' font-size="12" fill="#a8a29b">Builds that are not connected do not wait for each other.</text>
+<text x="32" y="250" text-anchor="start" font-family='Helvetica Neue, Arial, sans-serif' font-size="12" fill="#a8a29b">The lead archives each builder when its build is done.</text>
+</svg>

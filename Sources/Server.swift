@@ -113,6 +113,13 @@ enum Server {
         return false
     }
 
+    /// The two variables no Claude run gets (the Kit uses the Claude Code sign-in, the company Max plan; a key would bill the
+    /// API). Only the outer shell of the server (`zsh -lc`) is a login shell: it reads ~/.zshenv, ~/.zprofile and
+    /// ~/.zlogin. The inner `zsh -c` in the screen reads only ~/.zshenv, which can export a key again. So the unset is in
+    /// the inner command, right before `claude` starts. Python side: `NO_KEYS` in Resources/hooks/kit_env.py.
+    static let noKeys = ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"]
+    static let unsetKeys = "unset \(noKeys.joined(separator: " "))"
+
     /// The LaunchAgent's command: `claude rc` in a screen (a terminal of its own, so no Terminal window is open), in
     /// the folder, always in bypass. On its own bypass changes nothing: the Claude app switches every session it starts
     /// on a server back to asking. "Bypass permissions for server sessions" is what actually turns it on.
@@ -124,7 +131,7 @@ enum Server {
     /// Pure, so tools/server-auto-test.swift tests it.
     static func command(folder: String, claude: String, screenrc: String, screen: String) -> String {
         let spawn = "\\$('\(claude)' remote-control --help 2>/dev/null | /usr/bin/grep -q -- --spawn && echo --spawn same-dir)"
-        return "exec /usr/bin/screen -c '\(screenrc)' -DmS \(screen) /bin/zsh -c \"cd '\(folder)' && exec '\(claude)' rc --permission-mode bypassPermissions \(spawn)\""
+        return "exec /usr/bin/screen -c '\(screenrc)' -DmS \(screen) /bin/zsh -c \"cd '\(folder)' && \(unsetKeys) && exec '\(claude)' rc --permission-mode bypassPermissions \(spawn)\""
     }
 
     /// The LaunchAgent the Kit writes for a server in `folder`. The marker in its environment reaches `claude rc`.
@@ -331,8 +338,9 @@ enum Server {
         if installed { return .skip("already on") }
         if sessionsElsewhere { return .skip(Elsewhere.reason) }
         if elsewhere { return .skip("a server set up another way runs") }
-        if turnedOff { return .skip("turned off in Settings") }
+        // before the turned-off check: the switch is for the server only; Claude Code is what every session needs
         if !claudeFound { return .skip("Claude Code isn't installed") }
+        if turnedOff { return .skip("turned off in Settings") }
         // Remote Control needs the normal sign-in; it refuses a long-lived token from `claude setup-token`
         if !signedIn { return .skip("Claude Code isn't signed in") }
         guard let f = folder() else { return .ask }
@@ -351,7 +359,8 @@ enum Server {
     static var lastSkip = ""
 
     /// At launch and every hour: sets the server up for a person who never turned it off, so sessions they start from
-    /// the Claude app run on this Mac without finding the switch. Tells them once, with a notice.
+    /// the Claude app run on this Mac without finding the switch. Tells them once, with a notice. It also installs
+    /// Claude Code when it is missing, for a person who turned the server off too.
     static func autoStart() {
         // sessions run on another computer: the same skip as decide() gives, without reading the login or every process
         if Elsewhere.on && !installed { lastSkip = Elsewhere.reason; return }
@@ -407,9 +416,20 @@ enum Server {
 
     /// Fixes the Kit makes by itself, so no one has to press a button.
     enum Fix {
-        /// No Claude Code at ~/.local/bin/claude: links a copy installed another way (Homebrew, npm), else runs the
-        /// official installer (`curl -fsSL https://claude.ai/install.sh | bash`, which installs to ~/.local/bin and
-        /// needs no password). At most once every 6 hours; the server starts when it is there.
+        /// Links `other` at <bin>/claude, first removing a dangling link or a file that can't run there. True when it runs.
+        static func link(_ other: String, in bin: URL) -> Bool {
+            let fm = FileManager.default
+            let at = bin.appendingPathComponent("claude").path
+            try? fm.createDirectory(at: bin, withIntermediateDirectories: true)
+            // a dangling link or a file that can't run is in the way: the link would fail and the check would find nothing again
+            if !fm.isExecutableFile(atPath: at), (try? fm.attributesOfItem(atPath: at)) != nil { try? fm.removeItem(atPath: at) }
+            try? fm.createSymbolicLink(atPath: at, withDestinationPath: other)
+            return fm.isExecutableFile(atPath: at)
+        }
+
+        /// No Claude Code at ~/.local/bin/claude: links a copy installed another way (Homebrew, npm) at each check, else
+        /// runs the official installer (`curl -fsSL https://claude.ai/install.sh | bash`, which installs to ~/.local/bin
+        /// and needs no password). The installer runs at most once every 6 hours; the server starts when it is there.
         static func installClaude() {
             guard ProcessInfo.processInfo.environment["STTARK_CLAUDE_KIT_TEST"] == nil, !Setup.claudeFound else { return }
             let fm = FileManager.default
@@ -418,10 +438,12 @@ enum Server {
             let other = ["/opt/homebrew/bin/claude", "/usr/local/bin/claude", home.appendingPathComponent(".npm-global/bin/claude").path,
                          home.appendingPathComponent(".claude/local/claude").path].first { fm.isExecutableFile(atPath: $0) }
             if let other {
-                try? fm.createDirectory(at: bin, withIntermediateDirectories: true)
-                try? fm.createSymbolicLink(atPath: bin.appendingPathComponent("claude").path, withDestinationPath: other)
-                logLine("server", "found Claude Code at \(other), linked it to ~/.local/bin/claude")
-                DispatchQueue.main.async { autoStart() }
+                if link(other, in: bin) {
+                    logLine("server", "found Claude Code at \(other), linked it to ~/.local/bin/claude")
+                    DispatchQueue.main.async { autoStart() }
+                } else {
+                    logLine("server", "found Claude Code at \(other), but couldn't link it to ~/.local/bin/claude")
+                }
                 return
             }
             let d = UserDefaults.standard

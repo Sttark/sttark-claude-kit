@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="880" height="560" viewBox="0 0 440 280">
+<rect width="440" height="280" fill="#1c1b1a"/>
+<rect x="16" y="16" width="408" height="248" rx="6" fill="#2a2826" stroke="#3a3734"/>
+<text x="32" y="44" text-anchor="start" font-family='Helvetica Neue, Arial, sans-serif' font-size="14" font-weight="600" fill="#ece9e5">While it works</text>
+<rect x="32" y="56" width="168" height="40" rx="6" fill="#20354d"/>
+<text x="42" y="73" text-anchor="start" font-family='Helvetica Neue, Arial, sans-serif' font-size="12" font-weight="600" fill="#8fbdf0">Press 2 job board</text>
+<text x="42" y="88" text-anchor="start" font-family='Helvetica Neue, Arial, sans-serif' font-size="12" fill="#ece9e5">You talk here</text>
+<rect x="32" y="104" width="168" height="40" rx="6" fill="#20354d"/>
+<text x="42" y="121" text-anchor="start" font-family='Helvetica Neue, Arial, sans-serif' font-size="12" font-weight="600" fill="#8fbdf0">Press 2 job board · Builder</text>
+<text x="42" y="136" text-anchor="start" font-family='Helvetica Neue, Arial, sans-serif' font-size="12" fill="#ece9e5">Builds the specs</text>
+<text x="240" y="44" text-anchor="start" font-family='Helvetica Neue, Arial, sans-serif' font-size="14" font-weight="600" fill="#ece9e5">When its work is done</text>
+<rect x="240" y="56" width="168" height="40" rx="6" fill="#20354d"/>
+<text x="250" y="73" text-anchor="start" font-family='Helvetica Neue, Arial, sans-serif' font-size="12" font-weight="600" fill="#8fbdf0">Press 2 job board</text>
+<text x="250" y="88" text-anchor="start" font-family='Helvetica Neue, Arial, sans-serif' font-size="12" fill="#ece9e5">You talk here</text>
+<rect x="240" y="104" width="168" height="40" rx="6" fill="#33302d"/>
+<text x="250" y="121" text-anchor="start" font-family='Helvetica Neue, Arial, sans-serif' font-size="12" font-weight="600" fill="#a8a29b">Press 2 job board · Builder</text>
+<text x="250" y="136" text-anchor="start" font-family='Helvetica Neue, Arial, sans-serif' font-size="12" fill="#a8a29b">Archived by the lead</text>
+<line x1="204" y1="124" x2="228" y2="124" stroke="#a8a29b" stroke-width="1.5"/>
+<path d="M228,119 L236,124 L228,129 z" fill="#a8a29b"/>
+<text x="32" y="184" text-anchor="start" font-family='Helvetica Neue, Arial, sans-serif' font-size="12" fill="#a8a29b">The builder has the name of the session that started it.</text>
+<text x="32" y="204" text-anchor="start" font-family='Helvetica Neue, Arial, sans-serif' font-size="12" fill="#a8a29b">Its lead archives it when no work is left for the repo.</text>
+<text x="32" y="224" text-anchor="start" font-family='Helvetica Neue, Arial, sans-serif' font-size="12" fill="#a8a29b">A new spec later gets a new builder.</text>
+</svg>

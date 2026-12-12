@@ -141,11 +141,11 @@ def _proc(pid, name):
 
 
 def args(pid, ps='ps', timeout=None):
-    """A process's command line as `ps -ww -o args=` prints it ('' when it is gone).
+    """A process's command line as `ps -ww -o args=` prints it ('' when it is gone), read as UTF-8 with replacement.
     Linux reads /proc/<pid>/cmdline."""
     if MAC:
-        return subprocess.run([ps, '-ww', '-o', 'args=', '-p', str(pid)], capture_output=True, text=True,
-                              timeout=timeout).stdout
+        return subprocess.run([ps, '-ww', '-o', 'args=', '-p', str(pid)], capture_output=True, encoding='utf-8',
+                              errors='replace', timeout=timeout).stdout
     raw = _proc(pid, 'cmdline')
     return raw.rstrip(b'\0').replace(b'\0', b' ').decode('utf-8', 'replace') + '\n' if raw else ''
 
@@ -153,8 +153,8 @@ def args(pid, ps='ps', timeout=None):
 def ppid_args(pid, ps='ps', timeout=None):
     """A process's parent pid and command line, as `ps -ww -o ppid=,args=` prints them ('' when it is gone)."""
     if MAC:
-        return subprocess.run([ps, '-ww', '-o', 'ppid=,args=', '-p', str(pid)], capture_output=True, text=True,
-                              timeout=timeout).stdout
+        return subprocess.run([ps, '-ww', '-o', 'ppid=,args=', '-p', str(pid)], capture_output=True, encoding='utf-8',
+                              errors='replace', timeout=timeout).stdout
     stat = _proc(pid, 'stat').decode('utf-8', 'replace')
     rest = stat.rsplit(')', 1)[-1].split()  # after "(name)": state, ppid, ...
     if len(rest) < 2:

@@ -354,7 +354,8 @@ enum Events {
             if tag == "keep", main.contains("\"") {
                 e.kind = .restart; e.routine = false
                 if levelWords[String(lv)] != nil { e.text = "Started again at \(level(lv)) effort" }
-                else if main.contains("archived or deleted") {
+                else if main.contains("archived in the Claude app") || main.contains("archived or deleted in the Claude app") {
+                    // the second wording is in lines that a log still holds
                     e.text = main.contains("while it was stopped") ? "Archived in the Claude app while it was stopped, so the Kit left it archived"
                         : "Archived in the Claude app, so the Kit stopped it"
                 }
@@ -712,6 +713,20 @@ enum Events {
             e.detail = ["The session gets a note with its next prompt to hand such work to an agent."]
         case "icons":
             e.kind = .check; who(first); e.text = "A status cell had more than one icon"
+        case "skills":   // skill-trigger-hook.py: "<sid>[.<agent>] loaded <skill> (<why>), ..." or "error ..."
+            if first == "error" { e.kind = .problem; e.level = .warn; e.text = "Skill trigger hook failed"; break }
+            e.kind = .check; e.routine = true
+            who(first.split(separator: ".").first ?? first)
+            let x = words.dropFirst().joined(separator: " ")
+            e.text = x.hasPrefix("loaded ") ? "Skill loaded: " + x.dropFirst(7) : x
+            if first.contains(".") { e.detail.append("For an agent of the session.") }
+        case "memory":   // the memory guard in skill-trigger-hook.py: "<sid>[.<agent>] stopped <tool>: <why>"
+            e.kind = .problem; e.level = .warn
+            who(first.split(separator: ".").first ?? first)
+            let x = words.dropFirst().joined(separator: " ")
+            e.text = "Memory guard stopped a start"
+            if let c = x.firstIndex(of: ":") { e.detail.append("This Mac: " + x[x.index(after: c)...].trimmingCharacters(in: .whitespaces) + ".") }
+            e.detail.append("The session waits for its running jobs, or runs fewer at the same time.")
         case "rules":
             e.kind = .check; e.routine = true
             who(first)
@@ -776,6 +791,39 @@ enum Events {
             }
             if rest.hasPrefix("replied ") {   // the person's own reply where the session watches or waits
                 ownReply(rest, &e)
+            } else if rest.hasPrefix("voice ") {   // the person sent a session's draft with changes (watch.py learn_voice())
+                e.kind = .check
+                if let r = rest.range(of: ": learned: ") {
+                    var line = String(rest[r.upperBound...]), file = ""
+                    if let b = line.range(of: " | added to ") { file = String(line[b.upperBound...]); line = String(line[..<b.lowerBound]) }
+                    let made = file.hasSuffix(", made from the drafts skill")
+                    if made { file = String(file.dropLast(", made from the drafts skill".count)) }
+                    e.text = "Learned from your edit of its draft"
+                    e.detail.append("Learned: " + line.prefix(200))
+                    e.detail.append((made ? "The Kit made your voice file and added this line to it" : "Added to your voice file")
+                                    + (file.isEmpty ? "." : ": " + file + "."))
+                } else if rest.contains(": same as the draft") {
+                    e.routine = true; e.text = "You sent its draft with no change: nothing to learn"
+                } else if rest.contains(": no change in how it sounds") {
+                    e.routine = true; e.text = "Your edit of its draft changed facts, not how it sounds"
+                } else if rest.contains(": rewrote most of the draft") {
+                    e.routine = true; e.text = "You rewrote most of its draft: learning from your whole mail"
+                } else if rest.contains(": the whole message matches no draft") {
+                    e.routine = true; e.text = "Your whole mail is not an edit of its draft: nothing to learn"
+                } else if let r = rest.range(of: ": could not read the whole message ") {
+                    // the whole read of a mail failed: the Kit compares its start, as the search gave it
+                    e.routine = true; e.text = "Compared only the start of your mail with its draft"
+                    var why = String(rest[r.upperBound...])
+                    if why.hasSuffix("; compared its start") { why = String(why.dropLast("; compared its start".count)) }
+                    if why.hasPrefix("(") && why.hasSuffix(")") { why = String(why.dropFirst().dropLast()) }
+                    if !why.isEmpty { e.detail.append("The Kit could not read the whole mail: " + why.prefix(200)) }
+                } else if rest.contains(": would learn (dry)") {
+                    e.routine = true; e.text = "Would learn from your edit of its draft (test run)"
+                } else {
+                    e.kind = .problem; e.level = .warn
+                    e.text = "The Kit could not learn from your edit of its draft"
+                    e.detail.append(String(rest.prefix(300)))
+                }
             } else if rest.hasPrefix("told ") && rest.contains(" of your reply ") {
                 e.routine = true
                 let inMessage = rest.hasSuffix(", in the Kit's message")

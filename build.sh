@@ -13,6 +13,8 @@ for f in Resources/hooks/*.py; do /usr/bin/python3 -c 'import ast,sys; ast.parse
 # the working rules reach a session whole only in parts under Claude Code's 10,000 characters per hook, and the
 # Sttark skills install as they should (both in tools/working-rules-test.py)
 /usr/bin/python3 tools/working-rules-test.py >/dev/null || { /usr/bin/python3 tools/working-rules-test.py | grep FAIL; exit 1; }
+# the secret scan, a git pre-push hook for every repo, on a temp repo and home folder
+/usr/bin/python3 tools/git-pre-push-test.py >/dev/null || { /usr/bin/python3 tools/git-pre-push-test.py | grep FAIL; exit 1; }
 BUILD=${BUILD:-$(git rev-list --count HEAD 2>/dev/null || echo 0)}
 rm -rf build
 mkdir -p $APP/Contents/MacOS $APP/Contents/Resources

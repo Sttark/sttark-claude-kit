@@ -22,6 +22,7 @@ struct MenuFacts {
     var sessionsElsewhere = false
     var serverStoppedIn: String? = nil
     var bypass = false
+    var crossSession = true
     var chromeApprover = false
     var needsAccessibility = false
     var chromeWindow = false
@@ -37,6 +38,7 @@ struct MenuFacts {
     var checkins = true
     var checkinsChat = true
     var sameWork = true
+    var memoryGuard = MemoryGuard.Mode.on
     /// What's new: how many notes there are, and how many this person hasn't seen.
     var whatsNew = 0
     var whatsNewUnseen = 0
@@ -68,9 +70,10 @@ struct MenuFacts {
         f.serverStoppedIn = Elsewhere.stoppedFolder
         f.serverState = Server.installed ? ServerHealth.settingsText
             : f.sessionsElsewhere ? (Elsewhere.serverWords(stoppedIn: f.serverStoppedIn), false)
-            : (Server.lastSkip.isEmpty || Server.lastSkip == "already on" || Server.lastSkip == "turned off in Settings" || Server.lastSkip.hasPrefix("a server set up")) ? nil
+            : (Server.lastSkip.isEmpty || Server.lastSkip == "already on" || Server.lastSkip == "turned off in Settings" || (Server.turnedOff && Server.lastSkip == "Claude Code isn't installed") || Server.lastSkip.hasPrefix("a server set up")) ? nil
             : ("Not started: " + Server.lastSkip + ". The Kit tries again by itself.", true)
         f.bypass = Bypass.on
+        f.crossSession = KitDefaults.crossSessionOn
         f.chromeApprover = ChromeApprover.on
         f.needsAccessibility = ChromeApprover.needsAccessibility
         f.chromeWindow = ChromeWindow.on
@@ -86,6 +89,7 @@ struct MenuFacts {
         f.checkins = Checkins.on
         f.checkinsChat = Checkins.chatOn
         f.sameWork = SameWork.on
+        f.memoryGuard = MemoryGuard.mode
         f.whatsNew = WhatsNew.shown.count
         f.whatsNewUnseen = WhatsNew.unseen.count
         f.paused = State.paused
@@ -119,6 +123,7 @@ final class Controller: NSObject, NSMenuDelegate {
         Checkins.tellHooks()
         SameWork.tellHooks()
         Elsewhere.tellHooks()
+        MemoryGuard.tellHooks()
         FileLinks.refresh()
         KitDefaults.apply()
         NotificationCenter.default.addObserver(forName: .init("kitOpenSettings"), object: nil, queue: .main) { [weak self] _ in
@@ -437,6 +442,7 @@ final class Controller: NSObject, NSMenuDelegate {
         Bypass.set(on)
         if on { KitDefaults.applyBypassSettings() } else { KitDefaults.bypassOff() }
     }
+    @objc func toggleCrossSession() { KitDefaults.setCrossSession(!KitDefaults.crossSessionOn) }
     @objc func toggleCredits() { Limit.setCreditsAll(!Limit.creditsAll) }
 
     @objc func toggleChrome() {
@@ -455,6 +461,7 @@ final class Controller: NSObject, NSMenuDelegate {
     @objc func toggleCheckins() { Checkins.set(!Checkins.on) }
     @objc func toggleCheckinsChat() { Checkins.setChat(!Checkins.chatOn) }
     @objc func toggleSameWork() { SameWork.set(!SameWork.on) }
+    func setMemoryGuard(_ m: MemoryGuard.Mode) { MemoryGuard.set(m) }
 
     @objc func toggleProfile() {
         if ProfileSync.on { ProfileSync.stop(); KitDefaults.chose("profile", on: false); return }
