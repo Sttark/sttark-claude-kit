@@ -5,7 +5,19 @@ Chat, no queue job for a Mac notice or a text, no PushNotification step), the me
 session, the log says so, and claude-notify exits 0 with one line. The Kit's own message after a wait (wait.py) takes
 the same path.
 Run from the repo root: /usr/bin/python3 tools/notify-test.py"""
-import importlib.util, json, os, subprocess, sys, tempfile
+import importlib.util, json, os, subprocess, sys, tempfile, time
+
+
+def exec_done(pid, word=b'time.sleep'):
+    """Linux: wait until the stand-in's /proc/<pid>/cmdline is its own, not the test's from before its exec."""
+    end = time.time() + 5
+    while time.time() < end:
+        try:
+            if word in open('/proc/%d/cmdline' % pid, 'rb').read():
+                return
+        except OSError:
+            pass
+        time.sleep(0.02)
 
 HOOKS = os.path.abspath('Resources/hooks')
 d = tempfile.mkdtemp(prefix='kit-notify-')
@@ -120,6 +132,7 @@ if sys.platform != 'darwin':  # Linux reads /proc/<pid>, not ps: a stand-in proc
     stand_in = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)', b'caf\xe9', b'\xff\xfe',
                                  '--session-id', 'cse_01Bytes'])
     os.environ['CLAUDE_PID'] = str(stand_in.pid)
+    exec_done(stand_in.pid)
 try:
     got = n.cse_id()
 except Exception as e:

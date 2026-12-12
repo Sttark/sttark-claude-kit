@@ -44,6 +44,18 @@ def copy(args=('/bin/sleep', '600')):
     return p
 
 
+def exec_done(pid, word=b'time.sleep'):
+    """Linux: wait until the stand-in's /proc/<pid>/cmdline is its own, not the test's from before its exec."""
+    end = time.time() + 5
+    while time.time() < end:
+        try:
+            if word in open('/proc/%d/cmdline' % pid, 'rb').read():
+                return
+        except OSError:
+            pass
+        time.sleep(0.02)
+
+
 def run(data, pid, state=None):
     """The hook, as Claude Code runs it: the event on its input, its answer on its output. (the additionalContext or
     '', the raw output)"""
@@ -181,6 +193,7 @@ subprocess.run = lambda cmd, *a, **k: real_run([stub_ps] + list(cmd[1:]) if cmd[
 bytes_pid = 1234
 if sys.platform != 'darwin':  # Linux reads /proc/<pid>/cmdline, not ps: a stand-in process with the same bytes
     bytes_pid = copy([sys.executable, '-c', 'import time; time.sleep(600)', b'caf\xe9', b'\xff\xfe', '-p']).pid
+    exec_done(bytes_pid)
 try:
     got = T.one_shot(bytes_pid)
 except Exception as e:

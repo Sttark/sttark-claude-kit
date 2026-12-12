@@ -6,6 +6,19 @@ written, and no model is called. Prints each case; exits 1 if any fails.
 Run: /usr/bin/python3 tools/limit-mode-test.py"""
 import datetime, fcntl, importlib.util, json, os, shutil, signal, subprocess, sys, tempfile, threading, time
 
+
+def exec_done(pid, word=b'time.sleep'):
+    """Linux: wait until the stand-in's /proc/<pid>/cmdline is its own, not the test's from before its exec."""
+    end = time.time() + 5
+    while time.time() < end:
+        try:
+            if word in open('/proc/%d/cmdline' % pid, 'rb').read():
+                return
+        except OSError:
+            pass
+        time.sleep(0.02)
+
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 HOOK = os.path.normpath(os.path.join(HERE, '../Resources/hooks/limit-hook.py'))
 INSTALL = os.path.normpath(os.path.join(HERE, '../Resources/hooks/install-hooks.py'))
@@ -206,6 +219,7 @@ if sys.platform != 'darwin':  # Linux reads /proc/<pid>/cmdline, not ps: a stand
     stand_in = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)', 'claude', '--session-id',
                                  'cse_01FromPs'])
     os.environ['CLAUDE_PID'] = str(stand_in.pid)
+    exec_done(stand_in.pid)
 st_ = {'limit_modes': {C2: {'mode': 'hold', 'at': 80, 'sid': S2, 'cse': C2, 'set_at': 1}},
        'sessions': {C2: {'transcript': TP2}, 'cse_01Third': {'transcript': TP3}}}
 check('session_cse: another session with no setting: its cse from the app\'s list, no ps',
@@ -225,6 +239,7 @@ if sys.platform != 'darwin':  # Linux: a stand-in process whose command line has
     stand_in = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)', b'caf\xe9', b'\xff\xfe',
                                  '--session-id', 'cse_01Bytes'])
     os.environ['CLAUDE_PID'] = str(stand_in.pid)
+    exec_done(stand_in.pid)
 try:
     got = lh.cse()
 except Exception as e:

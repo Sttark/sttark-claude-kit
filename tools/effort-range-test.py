@@ -9,7 +9,19 @@ command claude-effort-range (effort-hook.py --range, and the link name). On copi
 check, the send to the server and the read of the transcript are stand-ins, so no model is called and no session is
 changed. Prints each case; exits 1 if any fails.
 Run: /usr/bin/python3 tools/effort-range-test.py"""
-import importlib.util, json, os, shutil, sys, tempfile
+import importlib.util, json, os, shutil, sys, tempfile, time
+
+
+def exec_done(pid, word=b'time.sleep'):
+    """Linux: wait until the stand-in's /proc/<pid>/cmdline is its own, not the test's from before its exec."""
+    end = time.time() + 5
+    while time.time() < end:
+        try:
+            if word in open('/proc/%d/cmdline' % pid, 'rb').read():
+                return
+        except OSError:
+            pass
+        time.sleep(0.02)
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 HOOKS = os.path.normpath(os.path.join(HERE, '../Resources/hooks'))
@@ -399,6 +411,7 @@ if sys.platform != 'darwin':  # Linux reads a pid's command line in /proc, not p
     bytes_proc = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(120)', b'caf\xe9', b'\xff\xfe',
                                    '--sdk-url', '--session-id', 'cse_01Bytes'])
     os.environ['CLAUDE_PID'] = str(bytes_proc.pid)
+    exec_done(bytes_proc.pid)
 eh2 = load('effort-hook')
 
 

@@ -173,9 +173,14 @@ ef.quit_screen = lambda name: None
 real_run, calls = ef.subprocess.run, []
 
 
+SHELL = ef.kp.shell()  # /bin/zsh on a Mac; zsh, bash or sh on Linux (kitplatform.shell())
+
+
 def fake_screen(argv, **kw):
+    if argv[0] != '/usr/bin/screen':  # repo_root()'s git call and the rest run as they are
+        return real_run(argv, **kw)
     calls.append(argv)
-    shell = argv[argv.index('/bin/zsh'):]
+    shell = argv[argv.index(SHELL):]
     return real_run(shell, **dict(kw, env=dict(kw['env'], PATH='/usr/bin:/bin:/usr/sbin:/sbin')))
 
 
@@ -185,7 +190,7 @@ try:
 finally:
     ef.subprocess.run = real_run
 cmd = calls[0][-1] if calls else ''
-check('start_screen() still uses a login shell (/bin/zsh -lc) for PATH and the rest', calls and calls[0][-3:-1] == ['/bin/zsh', '-lc'], calls)
+check('start_screen() still uses a login shell (%s -lc) for PATH and the rest' % SHELL, calls and calls[0][-3:-1] == [SHELL, '-lc'], calls)
 unset = 'unset ' + ' '.join(kit_env.NO_KEYS)
 check('start_screen(): the command unsets both variables right before exec claude',
       (unset + ' && exec ') in cmd and cmd.index(unset) < cmd.index('exec '), cmd)

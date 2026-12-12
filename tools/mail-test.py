@@ -245,7 +245,7 @@ s = json.load(open(os.path.join(os.environ['STTARK_KIT_DIR'], 'state.json')))['w
 x = list(s.values())[0] if s else {}
 check('--query and --mailbox: set, read directly, and said so',
       r.returncode == 0 and x.get('mailbox') == BOX and x.get('query') == 'from:(supplier.example) S123'
-      and x.get('target') == '' and x.get('via') == 'mail' and 'reads %s itself every 5 minutes' % BOX in r.stdout
+      and x.get('target') == '' and x.get('via') == 'mail' and 'The Kit watches it now' in r.stdout
       and 'new mail in %s that matches: from:(supplier.example) S123' % BOX in r.stdout)
 r = subprocess.run(['/usr/bin/python3', WAIT, 'email-reply', '--query', 'x', '--mailbox', 'shared@sample.example',
                     '--by', '+1d', '--why', 'two'], capture_output=True, text=True)
