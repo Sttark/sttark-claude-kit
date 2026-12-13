@@ -132,7 +132,9 @@ if sys.platform.startswith('linux'):   # the Linux Kit: the Claude windows are o
                      "Claude's screen, which the person opens only when you ask. When you need the person on a page "
                      "(a sign-in you cannot fill, a code, a choice, something to look at), run claude-window show "
                      "\"<what to do>\": it brings your window to the front of that screen and sends them a notice. "
-                     "Give them the line it prints.")
+                     "Give them the line it prints. The page gets a password that the password manager filled only "
+                     "after a real click: run claude-window click 'input[type=password]', then claude-window click on "
+                     "the sign-in button. A js click is not a real one. Never read or print the field's value.")
 
 FILE_RULE = ("Files from Sttark Claude Kit: when you give the person a file on this Mac (a picture, page, PDF, "
              "spreadsheet, anything they'd open), run claude-link <path> and give them the link it prints, as a "

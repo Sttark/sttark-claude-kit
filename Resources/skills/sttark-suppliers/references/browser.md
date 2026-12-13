@@ -7,6 +7,7 @@ How to work on Alibaba, Made-in-China, Gmail compose and QQ Mail with `claude-wi
 - The code runs in an isolated world. It shares the page's DOM, but not the page's JavaScript, so framework data (`__reactProps$...`, `_valueTracker`) looks absent. To see how a field is wired, add a `<script>` element (it runs in the page's own world, when the site's CSP allows inline scripts; Alibaba's does), let it write what it finds into a `data-` attribute, and read that back.
 - `document.execCommand('insertText')` returns false unless the window has real focus, which you must never take. When a field ignores a fill, find which events its handlers listen for before you try more fills.
 - To put long Chinese text in a field: encode it as base64, decode it in the page with `atob` and `TextDecoder('utf-8')`, set the value through the native setter, then send `input` and `change`. Text put directly in the code breaks Chinese and quotes.
+- A `js` click is not a real click. Chrome gives the page a password that the password manager filled only after a real click, so a `js` click on Sign in sends an empty password. On the Linux server, run `claude-window click 'input[type=password]'`, then `claude-window click` on the sign-in button. Never read or print the field's value.
 - Before you leave a page where you typed, clear what you typed. A "Leave site?" dialog stops every script in that tab until a person clicks it.
 - A tab that answered before and now times out (`-1712`) is stuck, not blocked (a permission denial is `-1743`). Stop using that tab and tell the person.
 

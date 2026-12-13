@@ -15,6 +15,7 @@
 #   claude-window url           print the current title and URL
 #   claude-window text [chars]  print the page's visible text (first 20000 characters unless given)
 #   claude-window js '<code>'   run JavaScript in the page and print the result
+#   claude-window click '<css>' a real (trusted) click on the first match: on Linux only, in the Kit's Chrome
 #   claude-window done          close this session's page (when you're finished with the browser)
 #
 # Run by an agent, each command works in the agent's own window, with nothing to set, and done gives back only that
@@ -35,7 +36,7 @@ set -uo pipefail
 # On Linux the same commands drive the Kit's own Chrome through the DevTools Protocol: claude-window-cdp.py.
 [[ $OSTYPE == linux* ]] && exec python3 "$(dirname "$(readlink -f "$0")")/claude-window-cdp.py" "$@"
 cmd=${1:-}
-[[ -n $cmd ]] || { sed -n '2,24p' "$0" | sed 's/^# \{0,1\}//'; exit 2; }
+[[ -n $cmd ]] || { sed -n '2,25p' "$0" | sed 's/^# \{0,1\}//'; exit 2; }
 
 # Who runs this command: a session, or one of its agents. An agent's commands run in the session's own process,
 # with the session's environment, so nothing there tells one agent from the next. The Kit's browser guard
@@ -645,5 +646,7 @@ case $cmd in
   raw) shift; chrome "$@" ;;            # for tests: one step of the Chrome script as it is (new, rect, front, close-win)
   show)                                 # the Linux Kit's remote desktop only: here the window is in the person's own Chrome
     echo "claude-window show is for the Linux Kit's remote desktop. On this Mac the Claude window is in the person's own Chrome: tell them in your reply which page needs them and what to do there." ;;
+  click)                                # a trusted click needs DevTools, and the person's own Chrome has none open
+    echo "claude-window click needs the Kit's Chrome on Linux. On this Mac, ask the person to click it (for a saved password: click the password field, then Sign in)." >&2; exit 1 ;;
   *)    echo "unknown command: $cmd (use go, url, text, js or done)" >&2; exit 2 ;;
 esac
