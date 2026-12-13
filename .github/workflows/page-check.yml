@@ -274,7 +274,9 @@ jobs:
           } >> "$GITHUB_OUTPUT"
       # No page changed: the plan wrote this run's report, for the next run.
       - name: Keep the page check report
-        if: steps.plan.outputs.n == '0'
+        # On a skipped scheduled run the plan step never ran, and its empty n
+        # compares equal to '0', so test the gate first.
+        if: steps.gate.outputs.run == 'true' && steps.plan.outputs.n == '0'
         uses: actions/upload-artifact@v4
         with:
           name: page-check-report
