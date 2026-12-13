@@ -6,11 +6,12 @@ in the Kit's own Chrome on the server's display, driven through the Chrome DevTo
   claude-window url           print the current title and URL
   claude-window text [chars]  print the page's visible text (first 20000 characters unless given)
   claude-window js '<code>'   run JavaScript in the page and print the result
+  claude-window click '<css>' a real (trusted) click on the first match, as a person's; or click <x> <y>
   claude-window show [what]   bring this session's window to the front of the remote desktop and tell the person
   claude-window done          close this session's page (when you're finished with the browser)
 
 The same commands, arguments, outputs and owners as on the Mac (claude-window.sh, which runs this file on Linux;
-show is Linux only). Run by an agent, each command works in the agent's own window (the browser guard puts
+show and click are Linux only). Run by an agent, each command works in the agent's own window (the browser guard puts
 CLAUDE_WINDOW_AGENT in front of each command an agent runs), and done gives back only that window. What nobody gave
 back is taken back: an agent's window when the agent stops (claude-window agent-done, from the browser guard), and
 any window once its session's process ends or it goes unused for 30 minutes (claude-window cleanup, which each
@@ -28,6 +29,13 @@ kit-chrome-display.sh writes claude-window-display.json in the Kit folder ({"dis
 Then every command works on that display, though sessions have no DISPLAY, and the unit runs `claude-window chrome`,
 which is the Kit's Chrome; claude-window starts that unit, never a second Chrome. So the sign-ins the person makes
 there are the ones Claude uses.
+
+click: a trusted click, which `js` cannot give (Runtime.evaluate is not a user gesture). Chrome's password manager
+fills a saved password into a sign-in form but keeps it from the page until a real user gesture, so a `js` click
+submits an empty password. click scrolls the first match of the selector into view and sends Input.dispatchMouseEvent
+(moved, pressed, released, left button) at the centre of its box; then Chrome gives the page the filled value, and a
+second click on the submit button signs in. With <x> <y>, it clicks at that point of the viewport (CSS pixels). It
+prints what it clicked by its tag, type, name or a short part of its text, and never reads an input's value.
 
 show: finds the page's X window by a title that nobody else has for a moment (xdotool search), brings it to the
 front (ratpoison select when ratpoison runs there, else xdotool windowactivate), sends the person a notice through
@@ -606,7 +614,9 @@ def explain(e):
     return m
 
 
-def js(code, quiet_new=False, timeout=30):
+def run(code, quiet_new=False, timeout=30):
+    """Run JavaScript in this session's or agent's own tab (a new blank one when it has none) and return its value
+    as it is, with the tab's target id."""
     mine = os.path.join(TABS, KEY)
     if not read(mine):
         get_tab()
@@ -629,7 +639,88 @@ def js(code, quiet_new=False, timeout=30):
         out = evaluate(b, tid, code, timeout)
     b.close()
     os.utime(mine)
-    return show(out)
+    return out, tid
+
+
+def js(code, quiet_new=False, timeout=30):
+    return show(run(code, quiet_new, timeout)[0])
+
+
+# What a click names, in the page: tag, then type, then aria-label, name, id or placeholder for a form field, else a
+# short part of the element's text. Never an input's value: a password field's value is the secret the click releases.
+CLICK_NAME = """function cwName(e) {
+  if (!e || !e.tagName) return 'nothing';
+  var tag = e.tagName.toLowerCase(), out = tag, field = /^(input|textarea|select)$/.test(tag);
+  if (tag === 'input') out += ' type=' + (e.getAttribute('type') || 'text');
+  var name = e.getAttribute('aria-label') || e.getAttribute('name') || e.id || (field ? e.getAttribute('placeholder') : '');
+  var text = field ? '' : (e.innerText || e.textContent || '').replace(/\\s+/g, ' ').trim();
+  var say = (text || name || '').slice(0, 60);
+  return say ? out + ' "' + say + '"' : out;
+}"""
+
+
+def click_find(selector):
+    """JavaScript that scrolls the first match into view (at once, not smoothly, so the box is where it stays) and
+    returns the centre of its box and its name, or why there is nothing to click."""
+    return (f"(function (sel) {{ {CLICK_NAME}\n"
+            "var e = document.querySelector(sel); if (!e) return {miss: 'none'};"
+            "e.scrollIntoView({block: 'center', inline: 'center', behavior: 'instant'});"
+            "var r = e.getBoundingClientRect(); if (!(r.width > 0 && r.height > 0)) return {miss: 'size', name: cwName(e)};"
+            "var x = r.left + r.width / 2, y = r.top + r.height / 2, hit = document.elementFromPoint(x, y);"
+            "return {x: x, y: y, name: cwName(e), over: hit && hit !== e && !e.contains(hit) ? cwName(hit) : ''}"
+            f"}})({json.dumps(selector)})")
+
+
+def mouse_click(b, tid, x, y):
+    """A trusted left click at x, y (CSS pixels in the viewport) in one page target."""
+    if tid not in pages(b):
+        raise Fail('NO_TAB')
+    sid = b.call('Target.attachToTarget', {'targetId': tid, 'flatten': True})['sessionId']
+    try:
+        for t in ('mouseMoved', 'mousePressed', 'mouseReleased'):
+            b.call('Input.dispatchMouseEvent', {'type': t, 'x': x, 'y': y, 'button': 'left',
+                                                'buttons': 1 if t == 'mousePressed' else 0, 'clickCount': 1}, sid)
+    finally:
+        try:
+            b.call('Target.detachFromTarget', {'sessionId': sid})
+        except (Fail, OSError):
+            pass
+
+
+def click(args):
+    """`claude-window click '<css selector>'` or `claude-window click <x> <y>`."""
+    if len(args) == 2:
+        try:
+            x, y = float(args[0]), float(args[1])
+        except ValueError:
+            x = y = -1.0
+        if not (0 <= x < 1e6 and 0 <= y < 1e6):
+            print("usage: claude-window click '<css selector>' or claude-window click <x> <y>", file=sys.stderr)
+            return 2
+        got, tid = run(f"(function (x, y) {{ {CLICK_NAME}\nreturn cwName(document.elementFromPoint(x, y)) }})({x}, {y})")
+        what = show(got)
+    elif len(args) == 1 and args[0].strip() and not re.fullmatch(r'\s*[-+.0-9]+\s*', args[0]):   # one number: x with no y
+        got, tid = run(click_find(args[0]))
+        got = got if isinstance(got, dict) else {}
+        if got.get('miss') == 'none':
+            raise Fail(f'Nothing on the page matches {args[0]}')
+        if got.get('miss') == 'size' or 'x' not in got:
+            raise Fail(f'{got.get("name") or args[0]} matches {args[0]} but has no size on the page (hidden), so it cannot be clicked')
+        x, y, what = float(got['x']), float(got['y']), got.get('name') or args[0]
+        if got.get('over'):
+            what += f' (at its centre: {got["over"]})'
+    else:
+        print("usage: claude-window click '<css selector>' or claude-window click <x> <y>", file=sys.stderr)
+        return 2
+    b = browser()
+    if not b:
+        raise Fail('NO_CHROME')
+    try:
+        mouse_click(b, tid, x, y)
+    finally:
+        b.close()
+    print(f'Clicked {what} at {x:.0f}, {y:.0f}')
+    return 0
 
 
 def cleanup(force=False):
@@ -717,7 +808,7 @@ def main(argv):
     if not cmd:
         print(__doc__.split('\n\n')[1])
         return 2
-    if cmd in ('go', 'url', 'text', 'js', 'done', 'show'):
+    if cmd in ('go', 'url', 'text', 'js', 'click', 'done', 'show'):
         try:
             cleanup()
         except (Fail, OSError):
@@ -770,6 +861,8 @@ def main(argv):
                 if b:
                     b.close()
             print(f"Closed this {OWNER}'s tab.")
+        elif cmd == 'click':
+            return click(argv[1:])
         elif cmd == 'show':
             return show_window(' '.join(argv[1:]).strip())
         elif cmd == 'chrome':
@@ -816,7 +909,7 @@ def main(argv):
                                if read(f) and read(f)[0] in have))
                 b.close()
         else:
-            print(f'unknown command: {cmd} (use go, url, text, js, show or done)', file=sys.stderr)
+            print(f'unknown command: {cmd} (use go, url, text, js, click, show or done)', file=sys.stderr)
             return 2
     except (Fail, OSError, socket.timeout) as e:
         print(explain(e), file=sys.stderr)

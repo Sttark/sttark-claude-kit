@@ -14,7 +14,9 @@
 # replaced with a note; close-window closes them all. Chrome starts on the configured display. With xdotool: show
 # brings the session's window to the front (ratpoison's current window, else the focused window), prints the line
 # for the person and sends the notice (dry); show with no page fails. `claude-window chrome`, the start of the
-# remote desktop's unit, waits while the Kit's Chrome runs.
+# remote desktop's unit, waits while the Kit's Chrome runs. click gives a trusted click (event.isTrusted true, where a
+# js click gives false) on a button it scrolls to, prints what it clicked and never an input's value, fails on no
+# match and on a hidden match, and clicks at x y.
 # Prints each case; exits 1 if any fails.
 set -u
 HERE=$(cd "$(dirname "$0")" && pwd)
@@ -48,6 +50,18 @@ for p in a b c d e f; do
   P=$(echo $p | tr a-z A-Z)
   printf '<!doctype html><title>Page %s</title><body><p>%s body text</p></body>\n' "$P" "$p" > "$T/www/$p.html"
 done
+cat > "$T/www/click.html" <<'HTML'
+<!doctype html><title>Click</title><body style="margin:0">
+<input id="pw" type="password" name="password" value="s3cret-not-shown" style="position:absolute;left:20px;top:20px;width:200px;height:30px">
+<button id="far" style="position:absolute;left:40px;top:2400px;width:120px;height:40px">Sign in</button>
+<button id="hid" style="display:none">Hidden</button>
+<div style="height:3000px"></div>
+<script>
+window.got = [];
+document.getElementById('far').addEventListener('click', function (e) { got.push('far:' + e.isTrusted) });
+document.getElementById('pw').addEventListener('click', function (e) { got.push('pw:' + e.isTrusted) });
+</script></body>
+HTML
 PORT=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])')
 python3 -m http.server "$PORT" --bind 127.0.0.1 --directory "$T/www" >/dev/null 2>&1 & WEB=$!
 sleep 0.5
@@ -179,6 +193,26 @@ $U/e.html")"
 else
   echo "skip  show: no xdotool"
 fi
+
+as sessK "" $ME go "$U/click.html" >/dev/null 2>&1
+as sessK "" $ME js 'document.getElementById("far").click(); 1' >/dev/null
+check 'a js click is not trusted (the reason for click)' "$(is "$(as sessK "" $ME js 'got.join()')" 'far:false')" "$(as sessK "" $ME js 'got.join()')"
+out=$(as sessK "" $ME click '#far' 2>&1); rc=$?
+check 'click: a trusted click on a button below the fold' "$( [ $rc = 0 ] && [ "$(as sessK "" $ME js 'got.join()')" = 'far:false,far:true' ]; echo $?)" "$rc $out / $(as sessK "" $ME js 'got.join()')"
+check 'click: says what it clicked' "$(has "$out" 'Clicked button "Sign in" at')" "$out"
+out=$(as sessK "" $ME click 'input[type=password]' 2>&1)
+check 'click: a password field, by its type and name, never its value' "$( [ "$(has "$out" 'Clicked input type=password "password"')" = 0 ] && [ "$(has "$out$(cat "$STTARK_KIT_LOG")" 's3cret')" = 1 ]; echo $?)" "$out"
+check 'click: the password field got a trusted click' "$(has "$(as sessK "" $ME js 'got.join()')" 'pw:true')"
+out=$(as sessK "" $ME click '#nothing' 2>&1); rc=$?
+check 'click: no match fails with a note' "$( [ $rc = 1 ] && [ "$(has "$out" 'Nothing on the page matches #nothing')" = 0 ]; echo $?)" "$rc $out"
+out=$(as sessK "" $ME click '#hid' 2>&1); rc=$?
+check 'click: a hidden match fails with a note' "$( [ $rc = 1 ] && [ "$(has "$out" 'has no size')" = 0 ]; echo $?)" "$rc $out"
+as sessK "" $ME js 'scrollTo(0, 0); got = []; 1' >/dev/null
+out=$(as sessK "" $ME click 100 35 2>&1); rc=$?
+check 'click x y: a trusted click at that point' "$( [ $rc = 0 ] && [ "$(as sessK "" $ME js 'got.join()')" = 'pw:true' ] && [ "$(has "$out" 'Clicked input type=password')" = 0 ]; echo $?)" "$rc $out"
+as sessK "" $ME click 10 >/dev/null 2>&1; rc=$?
+check 'click with one number or no argument: usage, exit 2' "$( [ $rc = 2 ] && { as sessK "" $ME click >/dev/null 2>&1; [ $? = 2 ]; }; echo $?)"
+as sessK "" $ME done >/dev/null 2>&1
 
 env -u DISPLAY python3 "$HERE/../Resources/hooks/claude-window-cdp.py" chrome >/dev/null 2>&1 & CP=$!
 sleep 3   # it must still be this program, waiting: not a second Chrome (exec) and not ended
