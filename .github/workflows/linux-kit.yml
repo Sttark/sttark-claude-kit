@@ -13,7 +13,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Tools
-        run: sudo apt-get update -qq && sudo apt-get install -y -qq zsh screen lsof jq xvfb >/dev/null
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq zsh screen lsof jq xvfb ratpoison xdotool >/dev/null
       - name: Parse every hook
         run: |
           python3 --version

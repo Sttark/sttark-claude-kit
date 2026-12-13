@@ -1,21 +1,28 @@
 #!/bin/bash
 # Tests claude-window on Linux (claude-window.sh -> claude-window-cdp.py) against a real Chrome, on copies: a temp Kit
 # folder and log (STTARK_KIT_DIR, STTARK_KIT_LOG), so the Kit's Chrome it starts has a throwaway profile, and a small
-# web server on 127.0.0.1 for the pages. Runs in the Linux Kit workflow; never run it on a Mac. With no DISPLAY it
-# starts Xvfb on :99. STTARK_CHROME and STTARK_CHROME_ARGS pass through (a runner may need --no-sandbox).
+# web server on 127.0.0.1 for the pages. Runs in the Linux Kit workflow; never run it on a Mac. It starts its own
+# Xvfb on CW_TEST_DISPLAY (:99 unless given; it refuses a display that runs already, so it never touches a person's
+# remote desktop), names it to claude-window with STTARK_KIT_DISPLAY, and runs every command with no DISPLAY, as a
+# session has none. With ratpoison and xdotool installed it runs ratpoison there, as on the remote desktop.
+# STTARK_CHROME and STTARK_CHROME_ARGS pass through (a runner may need --no-sandbox).
 #
 # It checks: two sessions get two windows (page targets) of their own; go, url, text and js work and print what the
 # Mac prints; an agent of a session gets its own window; a second session cannot move or read the first one's page;
 # done gives the window back blank, and the next session takes it with no new window; agent-done gives back only that
 # agent's window; cleanup gives back the window of a session whose process ended; a tab closed under its owner is
-# replaced with a note; close-window closes them all.
+# replaced with a note; close-window closes them all. Chrome starts on the configured display. With ratpoison: a new
+# session window opens behind the person's window; show brings it to the front; done, and hide, put the person's
+# window back in front; ratpoison's rudeness is 13 again after each step. `claude-window chrome`, the start of the
+# remote desktop's unit, waits while the Kit's Chrome runs.
 # Prints each case; exits 1 if any fails.
 set -u
 HERE=$(cd "$(dirname "$0")" && pwd)
 CW="$HERE/../Resources/hooks/claude-window.sh"
 T=$(mktemp -d)
 export STTARK_KIT_DIR="$T/kit" STTARK_KIT_LOG="$T/log"
-unset CLAUDE_CODE_SESSION_ID CLAUDE_PID CLAUDE_WINDOW_AGENT STTARK_WINDOW_DRY
+unset CLAUDE_CODE_SESSION_ID CLAUDE_PID CLAUDE_WINDOW_AGENT STTARK_WINDOW_DRY STTARK_KIT_XAUTHORITY STTARK_KIT_CHROME_UNIT
+export STTARK_NOTIFY_DRY=1 STTARK_KIT_REMOTE=test-server   # show's notice is never sent
 mkdir -p "$T/www" "$STTARK_KIT_DIR"
 failed=0
 check() {  # check <name> <ok: 0 or 1> [detail]
@@ -24,13 +31,19 @@ check() {  # check <name> <ok: 0 or 1> [detail]
 is() { [ "$1" = "$2" ] && echo 0 || echo 1; }
 has() { case $1 in *"$2"*) echo 0 ;; *) echo 1 ;; esac; }
 
-XVFB=""
-if [ -z "${DISPLAY:-}" ]; then
-  Xvfb :99 -screen 0 1280x800x24 >/dev/null 2>&1 & XVFB=$!
-  export DISPLAY=:99
-  sleep 1
+TD=${CW_TEST_DISPLAY:-:99}
+[ -e "/tmp/.X${TD#:}-lock" ] && { echo "display $TD runs already: pick a free one with CW_TEST_DISPLAY"; exit 2; }
+Xvfb "$TD" -screen 0 1280x800x24 >/dev/null 2>&1 & XVFB=$!
+for i in $(seq 50); do [ -S "/tmp/.X11-unix/X${TD#:}" ] && break; sleep 0.1; done
+export DISPLAY=$TD STTARK_KIT_DISPLAY=$TD   # DISPLAY for this test's own xdotool and ratpoison only
+unset XAUTHORITY
+RP=""
+if command -v ratpoison >/dev/null && command -v xdotool >/dev/null; then
+  printf 'startup_message off\nset msgwait 0\nset winname title\nescape F35\nset rudeness 13\n' > "$T/rprc"
+  ratpoison -f "$T/rprc" >/dev/null 2>&1 & RP=$!
+  sleep 0.5
 fi
-for p in a b c d; do
+for p in a b c d e p; do
   P=$(echo $p | tr a-z A-Z)
   printf '<!doctype html><title>Page %s</title><body><p>%s body text</p></body>\n' "$P" "$p" > "$T/www/$p.html"
 done
@@ -41,7 +54,7 @@ U="http://127.0.0.1:$PORT"
 finish() {
   CLAUDE_CODE_SESSION_ID=x zsh "$CW" close-window >/dev/null 2>&1
   pkill -f -- "--user-data-dir=$STTARK_KIT_DIR/claude-window-chrome" 2>/dev/null
-  kill $WEB 2>/dev/null; [ -n "$XVFB" ] && kill $XVFB 2>/dev/null
+  kill $WEB 2>/dev/null; [ -n "$RP" ] && kill $RP 2>/dev/null; kill $XVFB 2>/dev/null
   rm -rf "$T"
 }
 trap finish EXIT
@@ -49,7 +62,7 @@ trap finish EXIT
 as() {  # as <session> <agent or -> <pid or -> claude-window args...
   local s=$1 a=$2 p=$3 t0 rc; shift 3
   t0=$(date +%s)
-  env CLAUDE_CODE_SESSION_ID="$s" ${a:+CLAUDE_WINDOW_AGENT=$a} ${p:+CLAUDE_PID=$p} zsh "$CW" "$@"; rc=$?
+  env -u DISPLAY CLAUDE_CODE_SESSION_ID="$s" ${a:+CLAUDE_WINDOW_AGENT=$a} ${p:+CLAUDE_PID=$p} zsh "$CW" "$@"; rc=$?
   [ $(( $(date +%s) - t0 )) -gt 5 ] && echo "slow  claude-window $* took $(( $(date +%s) - t0 )) s" >> "$T/slow"
   return $rc
 }
@@ -65,6 +78,9 @@ check 'session A: go prints the title and the address' "$(is "$out" "Page A
 $U/a.html")" "$out"
 check "the Kit's Chrome started with its profile in the Kit folder" "$(test -s "$STTARK_KIT_DIR/claude-window-chrome/DevToolsActivePort"; echo $?)"
 check 'the first window was the spare one Chrome opened with: one page' "$(is "$(pages)" 1)" "$(pages)"
+if command -v xdotool >/dev/null; then
+  check "Chrome's window is on the configured display ($TD), though the session has no DISPLAY" "$( [ -n "$(xdotool search --class google-chrome 2>/dev/null; xdotool search --class chromium 2>/dev/null)" ]; echo $?)"
+fi
 DTP=$(head -1 "$STTARK_KIT_DIR/claude-window-chrome/DevToolsActivePort")
 BOUND=$(ss -ltnH "sport = :$DTP" | awk '{print $4}' | sort -u | tr '\n' ' ')
 check "DevTools listens on 127.0.0.1 only ($BOUND)" "$( [ -n "$BOUND" ] && [ -z "$(echo "$BOUND" | tr ' ' '\n' | grep -v '^$' | grep -v '^127\.0\.0\.1:')" ]; echo $?)" "$BOUND"
@@ -141,6 +157,44 @@ kill -CONT "$CPID"
 check 'Chrome answers again: the same page' "$(is "$(as sessC "" $ME url)" "Page B
 $U/b.html")"
 check 'and no second Chrome was started' "$(is "$(ps -eww -o args= | grep -F -- "--user-data-dir=$STTARK_KIT_DIR/claude-window-chrome" | grep -v -e '--type=' -e crashpad -e '^grep ' | wc -l | tr -d ' ')" 1)" "$(ps -eww -o pid=,args= | grep -F -- claude-window-chrome | grep -v -- --type= | cut -c1-160)"
+
+if [ -n "$RP" ]; then
+  front() { ratpoison -c 'windows %s %i' | awk '$1 == "*" {print $2}'; }
+  name() { xdotool getwindowname "$1" 2>/dev/null; }
+  # the person's window: a window that no session owns (its record removed), put in front as the person would
+  as sessP "" $ME go "$U/p.html" >/dev/null 2>&1
+  PX=$(xdotool search --name '^Page P - ' | head -1)
+  rm -f "$STTARK_KIT_DIR/claude-window-tabs/sessP"
+  ratpoison -c "select $(ratpoison -c 'windows %i %n' | awk -v x="$PX" '$1 == x {print $2}')"
+  check "the person's window is in front" "$(is "$(front)" "$PX")" "$(front) $PX"
+  as sessS "" $ME go "$U/e.html" >/dev/null 2>&1
+  check "a new session window opens behind the person's window" "$( [ "$(front)" = "$PX" ] && [ -n "$(rec sessS)" ]; echo $?)" "$(name "$(front)")"
+  check 'ratpoison rudeness is 13 again' "$(is "$(ratpoison -c 'set rudeness')" 13)"
+  out=$(as sessS "" $ME show "Sign in to the test site" 2>&1)
+  check 'show: the session window is in front' "$(has "$(name "$(front)")" 'Page E - ')" "$(name "$(front)") / $out"
+  check 'show: says so, with the line for the person' "$( [ "$(has "$out" 'in front of the remote desktop')" = 0 ] && [ "$(has "$out" 'Sign in to the test site')" = 0 ] && [ "$(has "$out" test-server)" = 0 ]; echo $?)" "$out"
+  check 'show: the page title is back' "$(is "$(as sessS "" $ME url)" "Page E
+$U/e.html")"
+  out=$(as sessS "" $ME hide 2>&1)
+  check "hide: the person's window is in front again" "$(is "$(front)" "$PX")" "$(name "$(front)")"
+  check 'hide: the session keeps its page' "$(is "$(as sessS "" $ME url)" "Page E
+$U/e.html")"
+  as sessS "" $ME show >/dev/null 2>&1
+  check 'show again: in front' "$(has "$(name "$(front)")" 'Page E - ')" "$(name "$(front)")"
+  as sessS "" $ME done >/dev/null 2>&1
+  check "done: the person's window is in front again" "$(is "$(front)" "$PX")" "$(name "$(front)")"
+  check 'done: no shown record left' "$( [ -z "$(ls "$STTARK_KIT_DIR/claude-window-shown" 2>/dev/null)" ]; echo $?)"
+  out=$(as sessQ "" $ME show 2>&1); rc=$?
+  check 'show with no page: fails with a note, nothing in front' "$( [ $rc = 1 ] && [ "$(has "$out" 'no page to show')" = 0 ] && [ "$(front)" = "$PX" ]; echo $?)" "$rc $out"
+  port=$(head -1 "$STTARK_KIT_DIR/claude-window-chrome/DevToolsActivePort")   # the person's window closes
+  PT=$(curl -s "http://127.0.0.1:$port/json/list" | python3 -c 'import json,sys; print(next(t["id"] for t in json.load(sys.stdin) if t["title"] == "Page P"))')
+  curl -s "http://127.0.0.1:$port/json/close/$PT" >/dev/null
+else
+  echo "skip  the remote desktop's window checks: no ratpoison or xdotool"
+fi
+
+timeout 3 env -u DISPLAY python3 "$HERE/../Resources/hooks/claude-window-cdp.py" chrome >/dev/null 2>&1; rc=$?
+check "claude-window chrome (a unit's start) waits while the Kit's Chrome runs, and starts no second one" "$( [ $rc = 124 ] && [ "$(ps -eww -o args= | grep -F -- "--user-data-dir=$STTARK_KIT_DIR/claude-window-chrome" | grep -v -e '--type=' -e crashpad -e '^grep ' -e 'claude-window-cdp' | wc -l | tr -d ' ')" = 1 ]; echo $?)" "$rc"
 
 out=$(as sessE "" $ME url 2>&1)
 check 'no tab yet: a blank one, with a note' "$(has "$out" 'had no tab')" "$out"
