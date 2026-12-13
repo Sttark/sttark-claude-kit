@@ -1019,6 +1019,15 @@ sh ~/sttark-claude-kit/install.sh
 
 **Commands.** `install-hooks.py` links the same commands in `~/.local/bin` as on a Mac, `claude-builder` and `claude-send` too, and copies the Sttark skills to `~/.claude/skills`. `claude-builder` starts a builder on the Kit's own server, `claude rc` in `sttark-claude-rc.service`, and finds it by its process, as on a Mac. When that server does not run, `claude-builder` says so and names the unit.
 
+**The browser on a remote desktop.** `claude-window` (go, url, text, js, done) drives the Kit's own Chrome through DevTools on 127.0.0.1, with its profile `claude-window-chrome` in the Kit's folder. When the server has a remote desktop (for example RustDesk on an X display with the ratpoison window manager), run once:
+
+```
+sh ~/.local/share/sttark-claude-kit/linux/kit-chrome-display.sh --display :2 --xauthority <X auth file> \
+   --unit <the unit that runs Chrome there> --remote <the server's address> --ratpoisonrc <ratpoison's rc file>
+```
+
+It writes `claude-window-display.json` in the Kit's folder and a drop-in for that unit, so the unit runs the Kit's Chrome (`claude-window chrome`). The person and Claude then use one Chrome with the same sign-ins: the person signs in to sites once there, through the remote desktop. Every session's `claude-window` works on that display, though sessions have no `DISPLAY`. A session's new window opens behind the person's window. Only `claude-window show "<what to do>"` puts a session's window in front: it tells the person by a notice which session needs them, the page, and where to connect, and prints the line for the session to give. `claude-window done` or `hide`, and the cleanup of that window, put the person's window back in front. `--undo` gives the unit its own Chrome again. `--copy-profile <Chrome folder>` copies the person's Chrome profile into the Kit's profile once.
+
 **Updates follow the branch.** `install.sh` records the folder of the checkout and its branch in `kit-linux.json`. Every hour the update runs `git pull --ff-only` on that branch. When the branch changed, it installs again and restarts kitd. So a test server that follows `linux-kit` gets each change on that branch, and no other computer gets it.
 
 **Uninstall.** `sh uninstall.sh` stops and removes the three units. It keeps the Kit's folder, its settings and the hooks in Claude Code's settings. It prints the command that removes the hooks.
@@ -1147,9 +1156,9 @@ Every change to the app's code on `main` (`Sources`, `Resources`, `Helpers`, `In
 | `Resources/hooks/install-hooks.py` | Adds the hooks to Claude Code's settings, or removes them with `--remove`. |
 | `Resources/hooks/kitplatform.py` | What differs between macOS and Linux for the hooks: the Kit's folder and log, the Claude Code login, the shell, `ps` and `/proc` reads. Each hook loads it from its own folder. |
 | `Resources/hooks/kitd.py` | Linux only: the Kit's background work, the Mac app's timers as loops (see [Linux](#linux)). `--once <loop>` runs one loop once; `--list` shows them. Also the server's unit file and the units that `install.sh` writes. |
-| `Resources/hooks/claude-window-cdp.py` | `claude-window` on Linux: the Kit's own Chrome on the server's display, through the Chrome DevTools Protocol. `claude-window.sh` runs it on Linux. |
+| `Resources/hooks/claude-window-cdp.py` | `claude-window` on Linux: the Kit's own Chrome on the server's display (`claude-window-display.json`, else `$DISPLAY`), through the Chrome DevTools Protocol, with `show` and `hide` for the remote desktop. `claude-window.sh` runs it on Linux. |
 | `Resources/hooks/job.py` | `claude-job`: starts a heavy job so that it cannot stop the machine. On Linux each job runs in a systemd user scope with a memory limit. |
-| `Resources/linux/` | The systemd user units for Linux, with values that `kitd.py --units` fills in: `sttark-kitd.service`, `sttark-claude-rc.service`, `sttark-kit-update.service` and `sttark-kit-update.timer`. |
+| `Resources/linux/` | The systemd user units for Linux, with values that `kitd.py --units` fills in: `sttark-kitd.service`, `sttark-claude-rc.service`, `sttark-kit-update.service` and `sttark-kit-update.timer`. Also `kit-chrome-display.sh`, which makes a remote desktop's Chrome the Kit's Chrome. |
 | `tools/linux-test.sh`, `tools/kitd-test.py`, `tools/kitd-systemd-test.sh`, `.github/workflows/linux-kit.yml` | The Linux tests, on copies, on `linux-kit` branches only: the hooks on Linux; each kitd loop with stand-in hooks, `systemctl`, `screen` and `gh`; `install.sh`, the update and `uninstall.sh` in a temp home folder; the server unit under a real systemd user manager, with a stand-in `claude`. |
 | `Resources/hooks/bypass-hook.sh` | The Bypass permissions hook. |
 | `Resources/hooks/name-hook.py` | The session naming hook. |
