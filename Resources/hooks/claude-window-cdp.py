@@ -6,17 +6,15 @@ in the Kit's own Chrome on the server's display, driven through the Chrome DevTo
   claude-window url           print the current title and URL
   claude-window text [chars]  print the page's visible text (first 20000 characters unless given)
   claude-window js '<code>'   run JavaScript in the page and print the result
-  claude-window show [what]   put this session's window in front of the remote desktop and tell the person
-  claude-window hide          put the person's window back in front; this session keeps its page
+  claude-window show [what]   bring this session's window to the front of the remote desktop and tell the person
   claude-window done          close this session's page (when you're finished with the browser)
 
 The same commands, arguments, outputs and owners as on the Mac (claude-window.sh, which runs this file on Linux;
-show and hide are Linux only). Run by an agent, each command works in the agent's own window (the browser guard puts
+show is Linux only). Run by an agent, each command works in the agent's own window (the browser guard puts
 CLAUDE_WINDOW_AGENT in front of each command an agent runs), and done gives back only that window. What nobody gave
 back is taken back: an agent's window when the agent stops (claude-window agent-done, from the browser guard), and
 any window once its session's process ends or it goes unused for 30 minutes (claude-window cleanup, which each
-command also runs, at most every 30 seconds). A window that show put in front waits for the person while its
-session runs.
+command also runs, at most every 30 seconds).
 
 The Kit's Chrome: its own profile in the Kit folder (claude-window-chrome) and --remote-debugging-port=0, so Chrome
 picks a free port on 127.0.0.1 only and writes it to DevToolsActivePort in that profile. This file reads the port
@@ -24,27 +22,23 @@ from there and checks that the browser that answers is the one that wrote it, so
 browser guard stops every other way to reach that port or profile.
 
 The display: with no setting, the Kit's Chrome starts on $DISPLAY when it is not running. On a server with a remote
-desktop, Resources/linux/kit-chrome-display.sh writes claude-window-display.json in the Kit folder
-({"display", "xauthority", "unit", "remote"}; STTARK_KIT_DISPLAY, STTARK_KIT_XAUTHORITY, STTARK_KIT_CHROME_UNIT and
-STTARK_KIT_REMOTE win over it). Then every command works on that display, whatever the session's environment says,
-and the unit (the remote desktop's app) runs `claude-window chrome`, which is the Kit's Chrome. So the person and
-Claude use one Chrome with the same sign-ins, and claude-window starts that unit, never a second Chrome. The windows
-Chrome opens with are the person's; only windows that a session or agent got are ever given back or closed.
+desktop (Claude's screen, which the person opens only when a session asks them to), Resources/linux/
+kit-chrome-display.sh writes claude-window-display.json in the Kit folder ({"display", "xauthority", "unit",
+"remote"}; STTARK_KIT_DISPLAY, STTARK_KIT_XAUTHORITY, STTARK_KIT_CHROME_UNIT and STTARK_KIT_REMOTE win over it).
+Then every command works on that display, though sessions have no DISPLAY, and the unit runs `claude-window chrome`,
+which is the Kit's Chrome; claude-window starts that unit, never a second Chrome. So the sign-ins the person makes
+there are the ones Claude uses.
 
-The window manager: ratpoison shows one window at a time. claude-window keeps its rudeness at 13 (new windows show,
-raise requests from windows are refused) and at 5 only while it makes a window, so a session's new window opens
-behind the person's and a page never pulls its window forward. Only show puts a session's window in front: it finds
-the X window by a title that nobody else has for a moment (xdotool search), selects it, and keeps
-claude-window-shown/<key> ("<shown window> <window in front before>"). done, hide, and the cleanup of that window put
-the window that was in front before back in front. With another window manager, xdotool windowactivate does it.
-show tells the person through claude-notify (notify.py: email on Linux) and prints the line the session must give.
+show: finds the page's X window by a title that nobody else has for a moment (xdotool search), brings it to the
+front (ratpoison select when ratpoison runs there, else xdotool windowactivate), sends the person a notice through
+notify.py (email on Linux) and prints the line for the session to give. Which window is in front at other times
+does not matter.
 
 Records, one small file each, in the Kit folder:
   claude-window-tabs/<session>[.<agent>]  "<target id> <session process id>": the window (one CDP page target)
                                           a session or agent works in. The file's time is its last use.
   claude-window-spare/<target id>         a window that was given back, blank, for the next session or agent.
                                           At most 3; one that nobody takes for 30 minutes closes.
-  claude-window-shown/<session>[.<agent>] the window that show put in front, and the one in front before.
 
 For tests: STTARK_KIT_DIR and STTARK_KIT_LOG point it at a test folder and log; STTARK_CHROME names the Chrome
 program, STTARK_CHROME_ARGS adds flags (such as --no-sandbox on a CI runner), and STTARK_WINDOW_DRY=1 keeps it
@@ -73,7 +67,6 @@ AGENT_OK = re.compile(r'[A-Za-z0-9_-]{1,64}')
 BLANK = ('about:blank', 'chrome://newtab/', 'chrome://new-tab-page/')
 
 DISPLAY_FILE = os.path.join(KIT, 'claude-window-display.json')
-SHOWN = os.path.join(KIT, 'claude-window-shown')   # <key>: "<X window shown> <X window that was in front before>"
 
 
 def display_config():
@@ -242,7 +235,7 @@ CHROME_FLAGS = ['--remote-debugging-port=0', '--no-first-run', '--no-default-bro
 def run_chrome(argv):
     """`claude-window chrome [flags]`: the ExecStart of the unit that runs the Kit's Chrome on the remote desktop
     (Resources/linux/kit-chrome-display.sh). It becomes the Kit's Chrome, in the foreground, so the unit's restart
-    brings it back when the person closes it. When the Kit's Chrome runs already, it waits until that one ends, so the
+    brings it back when it quits. When the Kit's Chrome runs already, it waits until that one ends, so the
     unit never starts a second copy (which would only open one more window in the first)."""
     if chrome_alive():
         while chrome_alive():
@@ -341,8 +334,6 @@ def browser(start=False, patience=8):
                     os.remove(f)
             ws = start_chrome()
             b = WS(ws)
-            if CONF.get('unit'):
-                return b   # the person's Chrome: the windows it opens with are theirs
             # the first window Chrome opens waits as a spare one, so the first owner makes no window
             for t in pages(b).values():
                 if t['url'] in BLANK:
@@ -403,12 +394,7 @@ def in_page(b, tid, method, params=None):
             pass
 
 
-# ---- the remote desktop's windows: ratpoison (one window at a time, full screen), else any EWMH window manager ----
-
-RUDE = 13       # ratpoison rudeness: new windows show (the person's Ctrl+N, a sign-in popup); raise requests from
-                # windows are refused, so a session's page (a new tab, window.focus) never pulls its window forward
-RUDE_HOLD = 5   # only while claude-window makes a window: a new window stays behind the person's
-
+# ---- the remote desktop: bring a page's window to the front ----
 
 def x_run(args, timeout=5):
     """A command for the display (ratpoison, xdotool): its output, or None when it is missing or fails."""
@@ -418,64 +404,7 @@ def x_run(args, timeout=5):
         r = subprocess.run(args, capture_output=True, text=True, timeout=timeout)
     except (OSError, subprocess.SubprocessError):
         return None
-    return r.stdout if r.returncode == 0 and not r.stderr.strip() else None
-
-
-def rp(cmd):
-    return x_run(['ratpoison', '-c', cmd])
-
-
-def wm_windows():
-    """{X window id (decimal): (ratpoison number, status *+-, last access)} of the windows ratpoison manages, or
-    None when ratpoison does not run on the display."""
-    out = rp('windows %i %n %s %l')
-    if out is None:
-        return None
-    wins = {}
-    for line in out.splitlines():
-        f = line.split()
-        if len(f) == 4 and f[0].isdigit():
-            wins[f[0]] = (f[1], f[2], int(f[3]) if f[3].isdigit() else 0)
-    return wins
-
-
-def front():
-    """The X window in front of the display, or ''."""
-    wins = wm_windows()
-    if wins is not None:
-        return next((x for x, w in wins.items() if w[1] == '*'), '')
-    return (x_run(['xdotool', 'getactivewindow']) or '').strip()
-
-
-def to_front(xid):
-    """Brings that X window to the front of the display; False when it is not there."""
-    wins = wm_windows()
-    if wins is not None:
-        rp(f'set rudeness {RUDE}')
-        return xid in wins and rp(f'select {wins[xid][0]}') is not None
-    return x_run(['xdotool', 'windowactivate', '--sync', xid]) is not None
-
-
-class held_back:
-    """While claude-window makes a window: ratpoison keeps new windows behind the one in front, until the new
-    one is there (at most 3 seconds). Nothing when ratpoison does not run."""
-    def __enter__(self):
-        self.before = wm_windows()
-        if self.before is not None:
-            rp(f'set rudeness {RUDE_HOLD}')
-        return self
-
-    def __exit__(self, *a):
-        if self.before is None:
-            return
-        try:
-            if a[0] is None:
-                for _ in range(30):
-                    if set(wm_windows() or {}) - set(self.before):
-                        break
-                    time.sleep(0.1)
-        finally:
-            rp(f'set rudeness {RUDE}')
+    return r.stdout if r.returncode == 0 else None
 
 
 def x_window(b, tid):
@@ -483,7 +412,7 @@ def x_window(b, tid):
     nobody else has for a moment, and xdotool finds the window with that title."""
     if not shutil.which('xdotool'):
         raise Fail('claude-window show needs xdotool on the server: sudo apt install xdotool')
-    in_page(b, tid, 'Page.bringToFront')   # the tab, in its own window; ratpoison refuses the window's raise
+    in_page(b, tid, 'Page.bringToFront')
     token = 'claude-window-' + os.urandom(6).hex()
     old = evaluate(b, tid, f'(function () {{ var t = document.title; document.title = {json.dumps(token)}; return t }})()')
     try:
@@ -498,39 +427,17 @@ def x_window(b, tid):
             if not x_run(['xdotool', 'search', '--name', token]):
                 break
             time.sleep(0.1)
-    raise Fail("the window of this page was not found on the display")
+    raise Fail('the window of this page was not found on the display')
 
 
-def restore(key):
-    """The window that `show` put in front for this key went away or is done with: the window that was in front
-    before goes back in front, when this one is still in front (or gone). Else the last one used that no other
-    session showed."""
-    rec = read(os.path.join(SHOWN, key))
-    try:
-        os.remove(os.path.join(SHOWN, key))
-    except OSError:
-        pass
-    if not rec:
-        return
-    shown, prev = rec[0], (rec[1] if len(rec) > 1 else '')
-    others = {}
-    for f in glob.glob(os.path.join(SHOWN, '*')):
-        r = read(f)
-        if r:
-            others[f] = r
-            if len(r) > 1 and r[1] == shown:   # a window shown after this one goes back to this one's last front
-                write(f, f'{r[0]} {prev}'.strip())
-    wins = wm_windows()
-    cur = front()
-    if cur and cur != shown and (wins is None or shown in wins):
-        return   # the person is in another window already
-    shown_by_others = {r[0] for r in others.values()}
-    if prev and prev != shown and (wins is None or prev in wins) and to_front(prev):
-        return
-    if wins:
-        rest = sorted((w[2], x) for x, w in wins.items() if x != shown and x not in shown_by_others)
-        if rest:
-            to_front(rest[-1][1])
+def to_front(xid):
+    """Brings that X window to the front: ratpoison's select when ratpoison runs on the display, else xdotool."""
+    wins = x_run(['ratpoison', '-c', 'windows %i %n'])
+    if wins is not None:
+        n = next((f[1] for f in (l.split() for l in wins.splitlines()) if len(f) == 2 and f[0] == xid), None)
+        return n is not None and x_run(['ratpoison', '-c', f'select {n}']) is not None
+    return (x_run(['xdotool', 'windowactivate', '--sync', xid]) is not None
+            or x_run(['xdotool', 'windowraise', xid, 'windowfocus', '--sync', xid]) is not None)
 
 
 # ---- records ----
@@ -653,7 +560,6 @@ def give_back(b, key):
         os.remove(os.path.join(TABS, key))
     except OSError:
         pass
-    restore(key)   # a window that `show` put in front: the person's window goes back in front
 
 
 def take_spare(b):
@@ -687,8 +593,7 @@ def get_tab(replaced=None):
         if not tid:
             if DRY:
                 raise Fail('NO_CHROME')
-            with held_back():   # the new window opens behind the person's
-                tid = b.call('Target.createTarget', {'url': 'about:blank', 'newWindow': True, 'background': True})['targetId']
+            tid = b.call('Target.createTarget', {'url': 'about:blank', 'newWindow': True, 'background': True})['targetId']
             log(f'Claude window: opened for a{"n agent" if agent else " session"}')
         write(mine, f'{tid} {PID}'.strip())
     b.close()
@@ -753,12 +658,8 @@ def cleanup(force=False):
                 rec = read(f)
                 if not rec or rec[0] not in have:
                     os.remove(f)
-                elif not alive(rec[1] if len(rec) > 1 else '') or (
-                        now - os.path.getmtime(f) > UNUSED and not os.path.exists(os.path.join(SHOWN, os.path.basename(f)))):
-                    give_back(b, os.path.basename(f))   # a window shown to the person waits for them while its session runs
-            for f in glob.glob(os.path.join(SHOWN, '*')):
-                if not os.path.exists(os.path.join(TABS, os.path.basename(f))):
-                    restore(os.path.basename(f))
+                elif not alive(rec[1] if len(rec) > 1 else '') or now - os.path.getmtime(f) > UNUSED:
+                    give_back(b, os.path.basename(f))
             have = pages(b)
             for n, f in enumerate(sorted(glob.glob(os.path.join(SPARE, '*')), key=os.path.getmtime, reverse=True)):
                 tid = os.path.basename(f)
@@ -778,8 +679,8 @@ def cleanup(force=False):
 
 
 def show_window(message):
-    """`claude-window show [message]`: this session's (or agent's) window goes in front of the remote desktop, and
-    the person hears which session needs them, on which page, and where to look."""
+    """`claude-window show [what]`: this session's (or agent's) window comes to the front of the remote desktop, and
+    the person gets a notice: which session, the page, what to do, and where to connect."""
     mine = os.path.join(TABS, KEY)
     b = browser()
     rec = read(mine)
@@ -788,34 +689,26 @@ def show_window(message):
             b.close()
         raise Fail(f"This {OWNER} has no page to show. Open it first: claude-window go <url>")
     tid = rec[0]
-    with locked():
-        xid = x_window(b, tid)
-        before = front()
-        old = read(os.path.join(SHOWN, KEY))
-        if not to_front(xid):
-            raise Fail('the window could not be brought to the front of the display')
-        prev = old[1] if old and len(old) > 1 and before == xid else before   # shown twice: keep the first front
-        write(os.path.join(SHOWN, KEY), f'{xid} {prev if prev != xid else ""}'.strip())
+    if not to_front(x_window(b, tid)):
+        b.close()
+        raise Fail('the window could not be brought to the front of the display')
     page, _, url = show(evaluate(b, tid, 'document.title + "\\n" + location.href')).partition('\n')
     b.close()
     os.utime(mine)
     page = page or url or 'a page'
     where = CONF.get('remote') or socket.gethostname()
     what = message or 'Please look at this page.'
-    body = (f"{what}\n\nPage: {page}\n{url}\n\nOpen RustDesk and connect to {where}: the page is in front there. "
-            f"When you have finished, tell the session in its chat.")
-    sent = ''
+    who = f'Session {session}' + (f' (agent {agent})' if agent else '')
+    body = f"{who} needs you.\n\n{what}\n\nPage: {page}\n{url}\n\nOpen RustDesk to {where}: the page is on the screen there."
     try:
         n = kp.load('notify')
-        out = n.send(f'A Claude session needs you in the remote desktop: {page}'[:120], body)
-        sent = f'not sent, kept in the Kit ({out[0][1][1]})' if out and out[0][0] == n.IN_KIT else \
-            ', '.join(n.NAMES.get(w, w) for w, (ok, _) in out if ok) or 'not sent'
+        out = n.send(f'Claude needs you in RustDesk: {page}'[:120], body)
+        sent = ', '.join(n.NAMES.get(w, w) for w, (ok, _) in out if ok and w != n.IN_KIT) or 'not sent'
     except Exception as e:   # the notice is a help; the window is in front whatever happens to it
         sent = f'not sent ({type(e).__name__})'
-    log(f'Claude window: shown to the person for a{"n agent" if agent else " session"}; notice: {sent}')
-    print(f"The page \"{page}\" is in front of the remote desktop. Notice: {sent}.\n"
-          f"Tell the person in your reply: {what} Open RustDesk and connect to {where}; the page is in front there. "
-          f"Run claude-window done (or hide) when they have finished.")
+    log(f'Claude window: shown for a{"n agent" if agent else " session"}; notice: {sent}')
+    print(f'The page "{page}" is on the remote desktop\'s screen. Notice to the person: {sent}.\n'
+          f'Tell the person in your reply: {what} Open RustDesk to {where}; the page is on the screen there.')
     return 0
 
 
@@ -824,7 +717,7 @@ def main(argv):
     if not cmd:
         print(__doc__.split('\n\n')[1])
         return 2
-    if cmd in ('go', 'url', 'text', 'js', 'done', 'show', 'hide'):
+    if cmd in ('go', 'url', 'text', 'js', 'done', 'show'):
         try:
             cleanup()
         except (Fail, OSError):
@@ -879,10 +772,6 @@ def main(argv):
             print(f"Closed this {OWNER}'s tab.")
         elif cmd == 'show':
             return show_window(' '.join(argv[1:]).strip())
-        elif cmd == 'hide':
-            with locked():
-                restore(KEY)
-            print(f"This {OWNER}'s window is behind again; its page stays.")
         elif cmd == 'chrome':
             return run_chrome(argv[1:])
         elif cmd == 'cleanup':

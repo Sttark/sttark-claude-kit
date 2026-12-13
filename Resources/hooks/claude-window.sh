@@ -643,7 +643,7 @@ case $cmd in
   wins) chrome wins ;;                  # for tests: the ids of the Kit's windows, front to back
   spare) ( lock && give_window "${2:-}" ) ;;  # for tests: this window, which has no record, becomes a spare one
   raw) shift; chrome "$@" ;;            # for tests: one step of the Chrome script as it is (new, rect, front, close-win)
-  show|hide)                            # the Linux Kit's remote desktop only: here the window is on the person's screen
-    echo "claude-window $cmd is for the Linux Kit's remote desktop. On this Mac the Claude window is in the person's own Chrome: tell them in your reply which page needs them and what to do there." ;;
+  show)                                 # the Linux Kit's remote desktop only: here the window is in the person's own Chrome
+    echo "claude-window show is for the Linux Kit's remote desktop. On this Mac the Claude window is in the person's own Chrome: tell them in your reply which page needs them and what to do there." ;;
   *)    echo "unknown command: $cmd (use go, url, text, js or done)" >&2; exit 2 ;;
 esac

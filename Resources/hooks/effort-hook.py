@@ -128,12 +128,11 @@ BROWSER_RULE = ("Browser rule from Sttark Claude Kit: when you need the person's
                 "that needs a browser to use claude-window and to sign in itself too. Only the person can allow Claude "
                 "in Chrome for a session: they ask for it by name in a message (for example \"use Claude in Chrome\").")
 if sys.platform.startswith('linux'):   # the Linux Kit: the Claude windows are on the server's remote desktop
-    BROWSER_RULE += (" On this Linux server your window is in the Kit's Chrome on the remote desktop, which the person "
-                     "also uses; a new window opens behind theirs. When you need the person on a page (a sign-in you "
-                     "cannot fill, a code you cannot read, a choice), open it with claude-window go, then run "
-                     "claude-window show \"<what to do>\": it puts your window in front of the remote desktop and tells "
-                     "them which session needs them and where to connect. Never ask them to open a browser. Run "
-                     "claude-window done, or hide, when they have finished.")
+    BROWSER_RULE += (" On this Linux server, your window is in the Kit's Chrome on the server's remote desktop, "
+                     "Claude's screen, which the person opens only when you ask. When you need the person on a page "
+                     "(a sign-in you cannot fill, a code, a choice, something to look at), run claude-window show "
+                     "\"<what to do>\": it brings your window to the front of that screen and sends them a notice. "
+                     "Give them the line it prints.")
 
 FILE_RULE = ("Files from Sttark Claude Kit: when you give the person a file on this Mac (a picture, page, PDF, "
              "spreadsheet, anything they'd open), run claude-link <path> and give them the link it prints, as a "
