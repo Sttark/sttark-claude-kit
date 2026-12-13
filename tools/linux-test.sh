@@ -228,7 +228,7 @@ echo "== 5. hook tests in tools/ (no Mac, no network)"
 LINUX_TESTS=${LINUX_TESTS:-"agent-effort-test agent-finished-test agent-stopped-test alerts-test archived-test
   browser-guard-test checkin-timer-test desktop-default-test effort-range-test handover-test keep-test
   limit-429-test limit-backoff-test limit-mode-test limit-reload-test mail-test manager-check-test migrate-test
-  notify-test same-work-test trust-test usage-scan-test wait-email-test watch-test work-test working-rules-test
+  move-test notify-test same-work-test trust-test usage-scan-test wait-email-test watch-test work-test working-rules-test
   kitd-test kit-env-test git-pre-push-test builder-test"}
 for t in $LINUX_TESTS; do
   log=$T/$t.log

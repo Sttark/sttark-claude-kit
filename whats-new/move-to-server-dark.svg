@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="880" height="560" viewBox="0 0 440 280">
+<rect width="440" height="280" fill="#1c1b1a"/>
+<rect x="16" y="16" width="408" height="248" rx="6" fill="#2a2826" stroke="#3a3734"/>
+<text x="32" y="42" text-anchor="start" font-family='Helvetica Neue, Arial, sans-serif' font-size="14" font-weight="600" fill="#ece9e5">Move a session to the server and back</text>
+<rect x="32" y="70" width="150" height="78" rx="6" fill="#20354d"/>
+<text x="42" y="90" text-anchor="start" font-family='Helvetica Neue, Arial, sans-serif' font-size="12" font-weight="600" fill="#8fbdf0">This Mac</text>
+<text x="42" y="110" text-anchor="start" font-family='Helvetica Neue, Arial, sans-serif' font-size="12" font-weight="normal" fill="#ece9e5">Press 4 job board</text>
+<text x="42" y="128" text-anchor="start" font-family='Helvetica Neue, Arial, sans-serif' font-size="11" font-weight="normal" fill="#a8a29c">Stops when it sleeps</text>
+<rect x="258" y="70" width="150" height="78" rx="6" fill="#20354d"/>
+<text x="268" y="90" text-anchor="start" font-family='Helvetica Neue, Arial, sans-serif' font-size="12" font-weight="600" fill="#8fbdf0">Linux server</text>
+<text x="268" y="110" text-anchor="start" font-family='Helvetica Neue, Arial, sans-serif' font-size="12" font-weight="normal" fill="#ece9e5">Press 4 job board</text>
+<text x="268" y="128" text-anchor="start" font-family='Helvetica Neue, Arial, sans-serif' font-size="11" font-weight="normal" fill="#a8a29c">Keeps working</text>
+<path d="M188,96 H248" fill="none" stroke="#a8a29c" stroke-width="1.5"/><path d="M248,91 L256,96 L248,101 z" fill="#a8a29c"/>
+<path d="M254,124 H194" fill="none" stroke="#a8a29c" stroke-width="1.5"/><path d="M194,119 L186,124 L194,129 z" fill="#a8a29c"/>
+<text x="220" y="88" text-anchor="middle" font-family='Helvetica Neue, Arial, sans-serif' font-size="11" font-weight="600" fill="#a8a29c">server</text>
+<text x="220" y="140" text-anchor="middle" font-family='Helvetica Neue, Arial, sans-serif' font-size="11" font-weight="600" fill="#a8a29c">mac</text>
+<text x="32" y="180" text-anchor="start" font-family='Helvetica Neue, Arial, sans-serif' font-size="12" font-weight="600" fill="#ece9e5">claude-move "Press 4 job board" server</text>
+<text x="32" y="198" text-anchor="start" font-family='Helvetica Neue, Arial, sans-serif' font-size="12" font-weight="600" fill="#ece9e5">claude-move "Press 4 job board" mac</text>
+<text x="32" y="226" text-anchor="start" font-family='Helvetica Neue, Arial, sans-serif' font-size="11" font-weight="normal" fill="#a8a29c">The conversation, the commits, the changes and the new files move.</text>
+<text x="32" y="244" text-anchor="start" font-family='Helvetica Neue, Arial, sans-serif' font-size="11" font-weight="normal" fill="#a8a29c">The Claude app and your phone show the session once.</text>
+</svg>
