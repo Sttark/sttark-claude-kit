@@ -24,6 +24,7 @@ export STTARK_KIT_DIR="$T/kit" STTARK_KIT_LOG="$T/log"
 unset CLAUDE_CODE_SESSION_ID CLAUDE_PID CLAUDE_WINDOW_AGENT STTARK_WINDOW_DRY STTARK_KIT_XAUTHORITY STTARK_KIT_CHROME_UNIT
 export STTARK_NOTIFY_DRY=1 STTARK_KIT_REMOTE=test-server   # show's notice is never sent
 mkdir -p "$T/www" "$STTARK_KIT_DIR"
+echo '{"reach": {"ways": ["email"], "email": "name@sttark.com"}}' > "$STTARK_KIT_DIR/state.json"   # show's notice: dry email
 failed=0
 check() {  # check <name> <ok: 0 or 1> [detail]
   if [ "$2" = 0 ]; then echo "ok    $1"; else echo "FAIL  $1  -- ${3:-}"; failed=$((failed + 1)); fi
