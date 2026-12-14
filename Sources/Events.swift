@@ -744,8 +744,10 @@ enum Events {
                 e.kind = .restart
                 let from = main.contains("(phone)") ? "the phone" : "the Kit window"
                 if main.contains(" brought back from the archive") && !main.contains("not brought back") {
-                    e.text = "Unarchived, on the same link"
+                    let moved = main.contains(" on a new link ")
+                    e.text = moved ? "Unarchived, on a new link" : "Unarchived, on the same link"
                     e.detail = ["Asked from \(from). It came back with its whole conversation, and nothing was sent to it."]
+                    if moved { e.detail.append("Claude Code could not keep its old link. The Kit moved what it keeps for the session to the new link. The old entry has \"(old link)\" after its name.") }
                 } else {
                     e.kind = .problem; e.level = .warn
                     e.text = main.contains("not archived now") ? "Not unarchived: it is not archived now"

@@ -204,6 +204,9 @@ import Foundation
         let b = Events.kitLine(f.string(from: Date()) + " wait   cse_01AAAtest1 \"Press color\" brought back from the archive (window)", names)
         check(b?.name == "Press color" && b?.text == "Unarchived, on the same link" && b?.kind == .restart
               && b?.detail.first?.contains("the Kit window") == true, "a session brought back from the archive")
+        let nb = Events.kitLine(f.string(from: Date()) + " wait   cse_01AAAtest1 \"Press color\" brought back from the archive (window) on a new link cse_01AAAtest2", names)
+        check(nb?.text == "Unarchived, on a new link" && nb?.kind == .restart && nb?.detail.count == 2
+              && nb?.detail.last?.contains("(old link)") == true, "a session brought back from the archive on a new link")
         let n = Events.kitLine(f.string(from: Date()) + " wait   cse_01AAAtest1 \"Press color\" not brought back from the archive (phone): its conversation is not on this Mac", names)
         check(n?.text == "Not unarchived: its conversation is not on this Mac" && n?.level == .warn
               && n?.detail.first?.contains("the phone") == true, "one that could not come back says why")

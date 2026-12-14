@@ -955,6 +955,24 @@ def not_watched(S, cse, title, now):
     e['pending'] = []
 
 
+def follow_moves(W, state):
+    """A session that came back on a new link (effort-hook.py adopt(): `moved` in the Kit's state file): its entry
+    moves to the new link with what it watches and what it was told, so nothing comes to it twice."""
+    S = W.get('sessions') or {}
+    for old, m in (state.get('moved') or {}).items():
+        new = (m or {}).get('to')
+        if not new or old not in S:
+            continue
+        e, n = S.pop(old), S.get(new)
+        if n is None:
+            S[new] = e
+            continue
+        n['keys'] = (n.get('keys') or []) + [k for k in e.get('keys') or [] if k not in (n.get('keys') or [])]
+        n['told'] = list(dict.fromkeys((e.get('told') or []) + (n.get('told') or [])))[-500:]
+        ids = {x.get('id') for x in n.get('pending') or []}
+        n['pending'] = (n.get('pending') or []) + [x for x in e.get('pending') or [] if x.get('id') not in ids]
+
+
 def watched(W, wm, now, me_, own):
     """The sessions the watch covers now, with their keys up to date: {cse: entry}. A session with an open wait,
     or a last turn in the last WATCH_DAYS and not archived (archived_ids()); its records must be on this Mac. One
@@ -1819,6 +1837,7 @@ def check(wm=None, now=None):
     me_ = me()
     own = own_sites(me_)
     W = peek()
+    follow_moves(W, wm.peek())
     sess = watched(W, wm, now, me_, own)
     waits_of = {}
     for w in (wm.peek().get('waits') or {}).values():

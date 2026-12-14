@@ -800,11 +800,16 @@ def bring_back(w, prompt=None):
     The Kit never archives a session (only the person does): a copy that runs it now, in the server or the Kit, is
     ended with end_copy(), which leaves the chat as it is. Not while a turn runs, or the session's agents, background
     commands or Monitors, which would end with it (hold_for_work()): RuntimeError('busy'), and the caller tries again.
-    The message also tells the session what the Kit ended in it before (a handover, the Mac shut down), once."""
+    The message also tells the session what the Kit ended in it before (a handover, the Mac shut down), once.
+    The copy is pointed at the chat's link (effort-hook.py point_at()), the one it runs on now when it moved
+    (moved_to()), in the file the copy writes (copy_file()). When Claude Code makes a new link instead, keep() reads
+    it in its next checks and the chat follows it (adopt()); this does not wait for the link, as a hook calls it too
+    (same-work.py "Send to")."""
     e = load('effort-hook')
     cse, tp = w.get('cse'), w.get('transcript')
     if not cse or not tp or not os.path.exists(tp):
         return False
+    cse, tp = e.moved_to(cse), e.copy_file(tp)
     started = ((((peek().get('keep') or {}).get('alone') or {}).get(cse)) or {}).get('at', 0)
     if 0 <= time.time() - started < STARTING:
         raise busy()  # the Kit started it moments ago (a wait, the reply watch): its first prompt may not run yet
@@ -1042,11 +1047,12 @@ def redeliver(now=None):
 
 
 BACK_WAIT = 45  # seconds to wait for the Claude app to show an unarchived session back
+BACK_STEP = float(os.environ.get('STTARK_BACK_STEP') or 3)  # seconds between looks (a test sets less)
 
 
 def unarchive(cse, by='window'):
     """An archived session back in the person's list, on its own link with its whole conversation and no first
-    message: Unarchive in the Kit window (or the phone) asks for it, on the Archived page or on an archived session
+    message (on a new link when Claude Code can't reattach that one: the chat follows it, effort-hook.py adopt()): Unarchive in the Kit window (or the phone) asks for it, on the Archived page or on an archived session
     that waits on someone else. The facts come from archived.json, which effort-hook.py archived() writes, else from
     the session's open wait (its waits stay open); the start is bring_back(), as for a wait. A builder is its lead's
     builder again, and the Kit never archives it by itself (builder.py unarchived()). Prints one line; returns the exit
@@ -1067,11 +1073,11 @@ def unarchive(cse, by='window'):
             item = {'cse': cse, 'title': wt.get('title') or '', 'transcript': wt['transcript'], 'folder': wt.get('cwd') or ''}
     test = os.environ.get('STTARK_ARCHIVED_TEST')
 
-    def status():
+    def status(x=cse):
         try:
             if test:
-                return next((c for c in json.load(open(test)).get('sessions') or [] if c.get('id') == cse), {})
-            return e.sse().session(cse)
+                return next((c for c in json.load(open(test)).get('sessions') or [] if c.get('id') == x), {})
+            return e.sse().session(x)
         except Exception:
             return {}
 
@@ -1112,21 +1118,28 @@ def unarchive(cse, by='window'):
         load('builder').unarchived(cse, by)
     except Exception as x:
         log('%s "%s" its record as a builder could not be changed: %s' % (cse, title, str(x)[:160]))
+    new = ''
     for _ in range(BACK_WAIT // 3):  # Claude Code unarchives the link when it reattaches it
-        time.sleep(3)
+        time.sleep(BACK_STEP)
         if status().get('status') == 'active':
+            break
+        # or it could not, and made a new link: the copy runs on that one (keep() follows it too; adopt() is once)
+        link = e.copy_link(item['transcript'])[1]
+        if link and link != cse and status(link).get('status') == 'active':
+            e.adopt(cse, link, title, item['transcript'], 'unarchived, and Claude Code could not reattach its link')
+            new = link
             break
     else:
         print('The Kit started it again, but the Claude app does not show it back yet. Look again in a minute.')
         log('%s "%s" started from the archive (%s), but it was not back after %d s' % (cse, title, by, BACK_WAIT))
         return 1
-    log('%s "%s" brought back from the archive (%s)' % (cse, title, by))
+    log('%s "%s" brought back from the archive (%s)' % (cse, title, by) + (' on a new link %s' % new if new else ''))
     drop()
     try:
         e.app_list()  # the Sessions page lists it at once
     except Exception:
         pass
-    print('It is back in your list, on the same link, with its whole conversation.')
+    print('It is back in your list, on %s link, with its whole conversation.' % ('a new' if new else 'the same'))
     return 0
 
 
