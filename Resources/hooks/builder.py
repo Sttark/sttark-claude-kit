@@ -317,9 +317,10 @@ def project_of(folder):
 
 
 def title_start(lead, folder):
-    """The start of a builder's title: "<lead title> · " (the lead's title cut to LEAD_CHARS, effort-hook.py
-    lead_start()), else "<project> · "."""
-    return e.lead_start((lead or {}).get('title')) or '%s · ' % project_of(folder)
+    """The start of a builder's title: "Builder · <lead title> · " (the lead's title cut to LEAD_CHARS, effort-hook.py
+    lead_start()), else "Builder · <project> · ". The same first word on each builder sorts them together in the
+    Claude app's list."""
+    return e.lead_start((lead or {}).get('title')) or '%s%s · ' % (e.BUILDER_MARK, project_of(folder))
 
 
 def work_in(work, lead_title):

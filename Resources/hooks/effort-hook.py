@@ -619,21 +619,22 @@ def kit_titles(s, sid):
     return out - {None, ''}
 
 
-LEAD_CHARS = 40  # a builder's title starts with its lead's title cut to this, so the work shows on a phone (builder.py)
+LEAD_CHARS = 40  # a builder's title has its lead's title cut to this, so the work shows on a phone (builder.py)
+BUILDER_MARK = 'Builder · '  # each builder's title starts with this, so the builders sort together in the Claude app
 
 
 def lead_start(lead_title):
-    """"<lead title> · ", the lead's title on one line and cut to LEAD_CHARS: the start of its builders' titles
-    (builder.py title_start()). '' with no title."""
+    """"Builder · <lead title> · ", the lead's title on one line and cut to LEAD_CHARS: the start of its builders'
+    titles (builder.py title_start()). '' with no title."""
     t = re.sub(r'\s+', ' ', lead_title or '').strip()
     if len(t) > LEAD_CHARS:
         t = t[:LEAD_CHARS - 1].rstrip() + '…'
-    return t + ' · ' if t else ''
+    return BUILDER_MARK + t + ' · ' if t else ''
 
 
 def builder_form(s, sid, title, leads=()):
     """(lead title, start, work) when session `sid` is a builder and `title` has the Kit's form for it, "<its lead's
-    title, as lead_start() cuts it> · <work>", with its lead's current title, the one before it (`title_before`), the
+    title, as lead_start() cuts it> · <work>" (with BUILDER_MARK first), with its lead's current title, the one before it (`title_before`), the
     one in the builder's record, or one in `leads`; else None. Such a title counts as the Kit's, also when the lead or
     the person set it by hand (builder.py follow())."""
     title = (title or '').strip()
