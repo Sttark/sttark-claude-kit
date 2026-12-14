@@ -1437,6 +1437,33 @@ def opt(args, name):
     return None
 
 
+def path_in(folder, base, depth=3):
+    """`folder` (a real path) as a path inside the server's folder `base`, where a builder can stay: `folder` itself
+    when it is in `base`, else through a symlink in `base` (at most `depth` levels down) that points at `folder` or at a
+    folder above it, as /home/griffin/src/projects for /home/sttark/projects. '' when there is none."""
+    real = os.path.realpath(base)
+    if folder == real or folder.startswith(real.rstrip('/') + '/'):
+        return folder if real == base else os.path.join(base, os.path.relpath(folder, real))
+    level = [base]
+    for _ in range(depth):
+        nxt = []
+        for d in level:
+            try:
+                names = sorted(os.listdir(d))
+            except OSError:
+                continue
+            for n in names:
+                p = os.path.join(d, n)
+                if os.path.islink(p):
+                    t = os.path.realpath(p)
+                    if folder == t or folder.startswith(t.rstrip('/') + '/'):
+                        return os.path.normpath(os.path.join(p, os.path.relpath(folder, t)))
+                elif os.path.isdir(p) and not n.startswith('.'):
+                    nxt.append(p)
+        level = nxt
+    return ''
+
+
 def abandon(cse, title, why):
     """The builder did not start: archive the session made for it, so it never starts later beside the lead's own
     work, and log why."""
@@ -1465,9 +1492,13 @@ def start(folder, spec, title='', lead='.', work=''):
     start_ = '' if title.strip() else title_start(boss, folder)  # the name hook keeps this start when it names the work
     title = title.strip() or unique(default_title(boss, folder, work), taken(boss.get('cse') or ''))
     env, base = server()
-    if base and os.path.realpath(base) != folder and not folder.startswith(os.path.realpath(base).rstrip('/') + '/'):
-        raise Bad('the server starts each session in %s, and %s is not in it, so the builder could not stay there'
-                  % (base, folder))
+    if base:
+        inside = path_in(folder, base)
+        if not inside:
+            raise Bad('the server starts each session in %s, and %s is not in it, so the builder could not stay there. '
+                      'Link it into the server\'s folder once: ln -s %s %s'
+                      % (base, folder, shlex.quote(folder), shlex.quote(os.path.join(base, os.path.basename(folder)))))
+        folder = inside
     try:
         code, cse, d = api().create(env, title)
     except Exception as x:

@@ -340,8 +340,27 @@ try:
           and 'You have no lead session' in posts('/events')[-1]['body']['events'][0]['payload']['message']['content'],
           (code, err))
 
+    # a repo outside the server's folder that a symlink in it reaches: the builder works through the link
+    linked = os.path.join(OUTSIDE, 'projects', 'hvac')
+    os.makedirs(linked)
+    subprocess.run(['git', 'init', '-q', linked], check=True)
+    os.symlink(os.path.join(OUTSIDE, 'projects'), os.path.join(SRV, 'projects'))
+    for given in (linked, os.path.join(SRV, 'projects', 'hvac')):
+        code, out, err = out_of(b.builder_main, [given, 'Add a heartbeat to the press 2 board.', '--work', 'Heartbeat'])
+        first = posts('/events')[-1]['body']['events'][0]['payload']['message']['content'] if code == 0 else ''
+        check(f'a repo outside the server\'s folder that a symlink in it reaches ({given}): the builder starts and '
+              'works through the link', code == 0 and 'Work in %s.' % os.path.join(SRV, 'projects', 'hvac') in first,
+              (code, err, first[:200]))
+    os.remove(os.path.join(SRV, 'projects'))
+    with eh.state() as st:  # these two builders are not part of the tests below
+        for k in [k for k, v in st['builders'].items() if v.get('folder') == os.path.join(SRV, 'projects', 'hvac')]:
+            st['builders'].pop(k)
+
     # refusals, before any request
     n = len(REQS)
+    code, out, err = out_of(b.builder_main, [OUTSIDE, 'x'])
+    check('a folder outside the server\'s folder with no symlink to it: the refusal gives the ln -s that fixes it',
+          code == 1 and 'ln -s %s %s' % (OUTSIDE, os.path.join(SRV, os.path.basename(OUTSIDE))) in err, err)
     for args, words, name in (([OUTSIDE, 'x'], 'is not in it', 'a folder outside the server\'s folder'),
                               ([HOME, 'x'], 'home folder', 'the home folder'),
                               ([os.path.join(T, 'nope'), 'x'], 'no folder', 'a folder that is not there'),
