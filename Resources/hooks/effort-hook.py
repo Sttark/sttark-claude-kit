@@ -1860,7 +1860,10 @@ def chat_folder(transcript):
 
 def start_alone(transcript, model=''):
     """Start a saved conversation as a chat of its own with Remote Control (start_screen()), in the folder it last
-    ran in. The first time it gets a new link; after that, starting it again reattaches the same link.
+    ran in. Claude Code reattaches the link in the last bridge-session line of the file it reads (copy_file(); the
+    Kit's point_at() writes one there first). With none it makes a new link, and it may make one when it can't
+    reattach that link (an archived link, for one): keep() reads which link the copy came up on (copy_link()) and
+    the chat follows it (adopt()).
     `model`: the model it ran on, for a session moved from this Mac only (migrate.py), which the server never ran."""
     cid = os.path.basename(transcript)[:-len('.jsonl')]
     start_screen(cid, chat_folder(transcript), model)
@@ -2011,28 +2014,80 @@ def waiting_since_reply(events):
     return (min(sent) - 1 if sent else max(map(seq, events), default=0)), archived
 
 
+def copy_file(transcript):
+    """The saved conversation that a Kit copy of `transcript` reads and writes. `claude --resume <cid>`
+    (start_screen()) uses <project folder>/<cid>.jsonl. A chat that this Mac's server runs writes that file and also
+    <project folder>/<cid>/remote-control/<cid>.jsonl, and its hooks give the second one, so the Kit records that path
+    for it: a bridge-session line written there reaches no Kit copy. `transcript` itself when it is not a
+    remote-control/ file, or when the first file is not there."""
+    folder, name = os.path.split(transcript or '')
+    if os.path.basename(folder) != 'remote-control':
+        return transcript
+    conv = os.path.dirname(folder)
+    top = conv + '.jsonl'
+    return top if os.path.basename(conv) + '.jsonl' == name and os.path.exists(top) else transcript
+
+
+KIT_POINTER = b'{"type": "bridge-session"'  # how point_at()'s lines start; Claude Code writes its own with no spaces
+
+
 def point_at(transcript, sid, seq):
-    """Tell a saved conversation which link to reconnect to, and from where. Claude Code reads the last such line
-    when it's started with --remote-control: it reattaches that link, unarchiving it if needed."""
+    """Tell a saved conversation which link to reconnect to, and from where, in the file a Kit copy reads
+    (copy_file()). Claude Code reads the last such line when it's started with --remote-control: it reattaches that
+    link, unarchiving it if needed. The line starts with KIT_POINTER, so bridge_lines() knows it is the Kit's."""
     with open(CLAUDE_JSON) as f:
         acct = json.load(f).get('oauthAccount') or {}
     cid = os.path.basename(transcript)[:-len('.jsonl')]
-    with open(transcript, 'a') as f:
+    with open(copy_file(transcript), 'a') as f:
         f.write(json.dumps({'type': 'bridge-session', 'sessionId': cid, 'bridgeSessionId': sid, 'lastSequenceNum': seq,
                             'ownerAccountUuid': acct.get('accountUuid', ''),
-                            'ownerOrganizationUuid': acct.get('organizationUuid', '')}) + '\n')
+                            'ownerOrganizationUuid': acct.get('organizationUuid', '')}, separators=(', ', ': ')) + '\n')
+
+
+def bridge_lines(path):
+    """[(link, by_kit)]: each bridge-session line in the file `path`, oldest first, the link as cse_; by_kit for a line
+    point_at() wrote (KIT_POINTER), not Claude Code."""
+    out = []
+    try:
+        with open(path, 'rb') as f:
+            for line in f:
+                if b'"bridge-session"' not in line:
+                    continue
+                try:
+                    d = json.loads(line)
+                except ValueError:
+                    continue
+                b = d.get('bridgeSessionId') if isinstance(d, dict) and d.get('type') == 'bridge-session' else ''
+                if b and isinstance(b, str):
+                    out.append(('cse_' + b.split('_', 1)[1] if b.startswith('session_') else b,
+                                line.startswith(KIT_POINTER)))
+    except OSError:
+        pass
+    return out
 
 
 def links(transcript):
-    with open(transcript) as f:
-        return [json.loads(l)['bridgeSessionId'] for l in f if '"type":"bridge-session"' in l]
+    """The links Claude Code recorded in the file a Kit copy of `transcript` writes (copy_file()), oldest first; not
+    the Kit's own pointers."""
+    return [b for b, kit in bridge_lines(copy_file(transcript)) if not kit]
+
+
+def copy_link(transcript):
+    """(file, link): the file a Kit copy of `transcript` writes (copy_file()), and the link that copy runs on now: the
+    last bridge-session line in that file, when Claude Code wrote it. '' while the last one is the Kit's own pointer
+    (the copy has not connected since the Kit started it), or when there is none."""
+    path = copy_file(transcript)
+    lines = bridge_lines(path)
+    return path, (lines[-1][0] if lines and not lines[-1][1] else '')
 
 
 LINK_WAIT = 90  # seconds a chat started on its own has to record its link
+LINK_LOOK = 180  # seconds after keep() or bring_back() starts a copy in which keep() reads which link it came up on
 
 
 def new_link(transcript, wait=None, after=0):
-    """The link a chat started with start_alone records in its transcript, once it has one (past the first `after`)."""
+    """The link a chat started with start_alone records in the file its copy writes, once it has one (past the first
+    `after` of links())."""
     for _ in range(max(1, (wait or LINK_WAIT) // 3)):
         ids = links(transcript)
         if len(ids) > after:
@@ -2059,14 +2114,116 @@ def move_routines(old, new):
     return moved
 
 
+MOVED_DAYS = 30  # days the state file remembers that a link moved (`moved`), for records that name the old one
+SESSION_LINK_KEYS = ('app', 'url', 'proc', 'server_title', 'ids', 'sent_id', 'seen_id', 'checks')  # the old link's own
+PER_LINK = ('limit_modes', 'alerts', 'auto_names', 'name_prompts', 'work_wait', 'reach_sent', 'builders')
+
+
+def moved_to(cse, s=None):
+    """The link that chat `cse` runs on now: the end of its `moved` chain in the state file (adopt()), else `cse`."""
+    m = (s if s is not None else peek()).get('moved') or {}
+    seen = {cse}
+    while (m.get(cse) or {}).get('to') and m[cse]['to'] not in seen:
+        cse = m[cse]['to']
+        seen.add(cse)
+    return cse
+
+
+def rekey(s, old, new, tp, alone=None):
+    """adopt(), in the state file `s` (and keep()'s `alone`, else s's keep.alone): what the Kit keeps for chat `old`
+    is kept for `new`, with `tp` (the file the copy writes) as its transcript. What `new` has already stays."""
+    url = 'https://claude.ai/code/session_' + new.split('_', 1)[-1]
+    al = alone if alone is not None else s.setdefault('keep', {}).setdefault('alone', {})
+    a = al.pop(old, None)
+    if a is not None and new not in al:
+        al[new] = dict({k: v for k, v in a.items() if k not in ('unsure', 'asked', 'hold')}, transcript=tp)
+    sessions = s.setdefault('sessions', {})
+    x = sessions.pop(old, None)
+    if x is not None:
+        n = sessions.setdefault(new, {})
+        for k, v in x.items():
+            if k not in SESSION_LINK_KEYS:
+                n.setdefault(k, v)
+        n['transcript'] = tp
+    typed = s.get('typed') or {}
+    if typed.get(old):
+        typed[new] = (typed.get(new) or []) + [dict(r, transcript=tp) for r in typed.pop(old)]
+    for w in (s.get('waits') or {}).values():
+        if w.get('cse') == old:
+            w.update(cse=new, transcript=tp, **({'session_url': url} if w.get('session_url') else {}))
+    for key in PER_LINK:
+        m = s.get(key)
+        if isinstance(m, dict) and old in m:
+            v = m.pop(old)
+            if new not in m:
+                m[new] = v
+            if isinstance(m[new], dict) and m[new].get('cse') == old:
+                m[new]['cse'] = new
+    for b in (s.get('builders') or {}).values():
+        if isinstance(b, dict) and b.get('lead') == old:
+            b['lead'] = new
+
+
+def adopt(old, new, title, transcript, why, alone=None):
+    """A Kit copy of chat `old` runs on a new link, `new`: Claude Code could not reattach `old` and made `new`. What
+    the Kit keeps for the chat follows it (rekey(): keep.alone, the session's record, the prompts the Kit typed in,
+    open waits, its usage setting, alerts, its name, its builder records), so the copy is never stopped for the old
+    link's status. `moved` in the state file names the move for what keeps its own records (moved_to(): wait.py
+    bring_back(), watch.py, checkin.py). Once for each move: its Routines follow it (move_routines()), the old entry
+    is renamed "<title> (old link)" and leaves the Archived page, and one log line says why (`why`). It is never
+    archived: only the person archives a session.
+    `alone`: keep()'s own copy of keep.alone, when keep() calls this (it holds keep.lock); else this takes keep.lock.
+    Returns the chat's keep.alone entry on the new link ({} when it had none)."""
+    tp, now = copy_file(transcript), time.time()
+    lock = None
+    if alone is None:  # keep() writes keep.alone whole when it ends: one at a time
+        lock = open(os.path.join(os.path.dirname(STATE), 'keep.lock'), 'w')
+        fcntl.flock(lock, fcntl.LOCK_EX)
+    try:
+        with state() as s:
+            moved = s.setdefault('moved', {})
+            first = (moved.get(old) or {}).get('to') != new
+            moved[old] = {'to': new, 'at': now}
+            for k, v in list(moved.items()):
+                if v.get('to') == old:  # an older link that moved to `old` runs on `new` now too
+                    v['to'] = new
+                if v.get('to') == k or now - (v.get('at') or 0) > MOVED_DAYS * 86400:
+                    moved.pop(k)
+            rekey(s, old, new, tp, alone)
+            entry = dict(((alone if alone is not None else (s.get('keep') or {}).get('alone')) or {}).get(new) or {})
+    finally:
+        if lock:
+            lock.close()
+    if not first:
+        return entry
+    try:  # the Archived page drops the old link at once
+        with open(ARCHIVED) as f:
+            items = json.load(f).get('items') or []
+        if any(x.get('cse') == old for x in items):
+            write_archived([x for x in items if x.get('cse') != old], force=True)
+    except FileNotFoundError:
+        pass
+    except Exception as e:
+        log(f'error  {old} could not take the old link off the Archived page: {e!r}'[:200])
+    try:
+        routines = move_routines(old, new)
+        sse().rename(old, f'{title} (old link)'[:200])
+    except Exception as e:
+        log(f'move   {old} "{title}" came back on a new link {new} ({why}), but moving its Routines or renaming the '
+            f'old entry failed: {e!r}'[:300])
+        return entry
+    log(f'move   {old} "{title}" came back on a new link {new} ({why}); {routines} Routine(s) moved, old entry renamed '
+        '"(old link)"')
+    return entry
+
+
 def move(c, seq, why='it was archived, then unarchived'):
     """A chat the server won't start (`why`: it was archived, then unarchived, or wakes did not start it) starts as
     a chat of its own with its whole conversation, on the same link, picking up at `seq` so messages sent while it
     was stopped are answered.
-    If Claude Code can't reattach the link it makes a new one: then its Routines follow it, and the old entry is
-    renamed "<title> (old link)". It is never archived: only the person archives a session."""
+    If Claude Code can't reattach the link it makes a new one: adopt() moves the chat's records to it."""
     sid, title = c['id'], c.get('title', '')
-    transcript = peek().get('sessions', {}).get(sid, {}).get('transcript', '')
+    transcript = copy_file(peek().get('sessions', {}).get(sid, {}).get('transcript', ''))
     if not os.path.exists(transcript):
         log(f'keep   {sid} "{title}" won\'t start, and its conversation isn\'t on this Mac')
         return None
@@ -2083,14 +2240,7 @@ def move(c, seq, why='it was archived, then unarchived'):
                if asks_trust(name) else '')  # after " - ", the Events page shows it as the reason
         log(f'keep   {sid} "{title}" won\'t start, and starting it on a new link didn\'t work either{why}')
         return None
-    try:
-        moved = move_routines(sid, new)
-        sse().rename(sid, f'{title} (old link)'[:200])
-    except Exception as e:
-        log(f'keep   {sid} "{title}" moved to {new}, but moving its Routines or renaming the old entry failed: {e!r}'[:300])
-        return {'id': new, 'transcript': transcript, 'title': title}
-    log(f'move   {sid} "{title}" the server won\'t start it ({why}), so it runs on its own as {new}; '
-        f'{moved} Routine(s) moved, old entry renamed "(old link)" and left in the list')
+    adopt(sid, new, title, transcript, f'the server won\'t start it: {why}', {})
     return {'id': new, 'transcript': transcript, 'title': title}
 
 
@@ -2568,7 +2718,10 @@ def keep(dry=False, server_down=False):
     The server won't start a chat that was archived and then unarchived, so after KEEP_MOVE wakes that bring
     nothing, move() starts it as a chat of its own (`alone`). After a restart those are woken through the server
     first like any other chat; only after KEEP_MOVE wakes that bring nothing are they started on their own again,
-    which brings back the same link.
+    pointed at the same link (point_at()).
+    A copy can come up on a new link instead (start_alone()): in the first LINK_LOOK seconds after a start, and
+    before its link's archived status stops it, keep() reads the link the copy runs on now (copy_link()). On a new
+    link the chat follows it (adopt()), and the copy stays: only a copy whose own link is archived is stopped.
     One chat, one copy: once the server runs a chat that was started on its own, or the copy it runs in was taken
     over elsewhere (code 4090), that copy is quit and the chat is dropped from `alone`. A taken-over copy stays
     open doing nothing, and while it lives, reminders for the chat are sent in a form only it reads, so they're lost.
@@ -2612,13 +2765,16 @@ def keep(dry=False, server_down=False):
     # the Mac shuts down it ends them all that way (halt_copies(), which marks them `halted`). Only the person
     # archives: archived while it's still running, or while it was halted, means the person archived it, so it's
     # stopped and forgotten. A copy that ended any other way (a forced shutdown, a crash) may have archived the
-    # chat as it ended, so that one is started again even when it shows as archived: the same link comes back.
-    # Archived means archived for sure (not_sure()). A chat that the list does not show, or shows with another
+    # chat as it ended, so that one is started again even when it shows as archived, pointed at the same link.
+    # A copy started again is pointed at its link, which Claude Code may not reattach: then it runs on a new link,
+    # which the chat follows (below). Archived means archived for sure (not_sure()). A chat that the list does not
+    # show, or shows with another
     # status, is not known: its copy and the prompts the Kit typed in stay, nothing is started, and it is logged
     # once (`unsure` on it), until the list shows it again.
     by_id = {c['id']: c for c in chats}
     rows = []  # every process, read once, when a copy's work is looked at
     for sid, a in list(alone.items()):
+        a['transcript'] = copy_file(a['transcript'])  # the file the Kit's copy writes (an older record names the server's)
         cid = os.path.basename(a['transcript'])[:-len('.jsonl')]
         name, title = 'kit-' + cid[:8], a.get('title', '')
         up = bool(kit_copy_re(cid).search(ps))
@@ -2672,6 +2828,16 @@ def keep(dry=False, server_down=False):
             if not dry and typed:  # and what it writes from now on counts again
                 typed_edit(sid, lambda rs: [{k: v for k, v in r.items() if k != 'taken'} for r in rs])
         st = status.get(sid)
+        if up and (now - a.get('at', 0) < LINK_LOOK or st == 'archived'):
+            # the link the copy runs on now: one that Claude Code made because it could not reattach `sid` (after an
+            # archive) is the chat's link from now on, and an archived `sid` does not stop the copy that serves it
+            link = copy_link(a['transcript'])[1]
+            if link and link != sid and status.get(link) != 'archived':
+                if dry:
+                    print(f'would follow {sid} "{title}" to the new link its copy runs on, {link}')
+                else:
+                    adopt(sid, link, title, a['transcript'], 'the Kit\'s copy came up on it', alone)
+                continue
         stop = st == 'archived' and ((up and now - a.get('at', 0) > 120) or (not up and a.get('halted')))
         why = not_sure(sid, a, st, sid in status, short, now) if stop or st not in ('active', 'archived') else ''
         if why:

@@ -621,6 +621,10 @@ def run(now=None):
     C = read_json(FILE)
     before = json.dumps(C, sort_keys=True)
     runs, errors = C.setdefault('sessions', {}), C.setdefault('errors', {})
+    for old, m in (st.get('moved') or {}).items():  # a session that came back on a new link (effort-hook.py adopt())
+        if old in runs and (m or {}).get('to'):
+            runs.setdefault(m['to'], runs.pop(old))
+            errors.pop(old, None)
     e = load('effort-hook')
     found = {}
 
