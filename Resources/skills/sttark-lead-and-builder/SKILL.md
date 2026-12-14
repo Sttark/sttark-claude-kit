@@ -26,7 +26,7 @@ A large build uses two sessions. The person talks to the lead, and the lead is a
 
 ## Starting
 
-- **The person starts nothing.** When your plan needs more than one pull request or a wait on CI, you are the lead. Start the builder yourself with `claude-builder <repo> <spec> --work "<2 to 4 words>"`. It starts a session on this Mac's server with the first spec, and prints its id and title, `<your title> · <work>`. Then tell the person in one line that a builder does the work and that you stay free to talk.
+- **The person starts nothing.** When your plan needs more than one pull request or a wait on CI, you are the lead. Start the builder yourself with `claude-builder <repo> <spec> --work "<2 to 4 words>"`. It starts a session on this Mac's server with the first spec, and prints its id and title, `Builder · <your title> · <work>`. Then tell the person in one line that a builder does the work and that you stay free to talk.
 - **One builder for each build.** Start a new builder for each build that is not connected to a builder's current work. Send a spec only to your own builder, and only when it continues that builder's work. `claude-builder --list <repo>` also shows the builders of other leads in the repo.
 - **Work already under way in this session:** let the agents that run now finish and merge here. Send each new spec to a builder.
 - Do not use the `create_session` or `send_message` tools: the server does not approve them on this Mac.

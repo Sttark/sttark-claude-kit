@@ -10,11 +10,11 @@ prompt. It looks again at a name it chose after the 3rd, 6th and 12th prompt and
 and renames the session when the work has moved to another topic. It never changes a name you set. When it names
 or renames a lead, the lead's open builders take the new name before their work (push(), builder.py follow()).
 
-A builder (claude-builder, builder.py) gets its title on the server, "<lead title> · <work>", which Claude Code does
+A builder (claude-builder, builder.py) gets its title on the server, "Builder · <lead title> · <work>", which Claude Code does
 not pass here. When its lead gave no --work, this hook names the work from the builder's first prompt (the spec)
-and looks again as above, always with its lead's "<lead title> · " start (the new one after a lead's rename), and
+and looks again as above, always with its lead's "Builder · <lead title> · " start (the new one after a lead's rename), and
 never with a title that another open builder of the same lead has. A work name that is the lead's title gives
-"<lead title> · Builder" (builder.py work_in()). Other builders it leaves alone.
+"Builder · <lead title> · Builder" (builder.py work_in()). Other builders it leaves alone.
 
 A session that names other sessions by their id (to ask about them, say) never takes one of their titles
 (named_others()).
@@ -269,7 +269,7 @@ def spec_of(text):
 
 def name_builder(data, sid, title, b):
     """Name the work of a builder that its lead started with no --work (`auto`), and look again now and then, as for
-    any session: "<start><work>", where the start ("<lead title> · ") stays, unique among the lead's open builders."""
+    any session: "<start><work>", where the start ("Builder · <lead title> · ") stays, unique among the lead's open builders."""
     if not b.get('auto') or not b.get('start'):
         return  # its lead named its work (--work), or gave it its whole title (--title)
     mine = effort.peek().get('auto_names', {}).get(sid)

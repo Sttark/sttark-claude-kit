@@ -4,8 +4,8 @@ kept up to date by the Sttark Claude Kit app (install-hooks.py links both comman
 
 claude-builder makes the builder a session on this Mac's Remote Control server, like every other session on it,
 through the sessions API with the Claude app's own request shapes (set-session-effort.py create()), in the server's
-environment: the one in keep.envs (keep() learns them) whose server runs now. Its title is "<lead title> · <work>",
-the lead's title cut to LEAD_CHARS so the work shows on a phone, else "<project> · <work>", where <work> is --work,
+environment: the one in keep.envs (keep() learns them) whose server runs now. Its title is "Builder · <lead title> · <work>",
+the lead's title cut to LEAD_CHARS so the work shows on a phone, else "Builder · <project> · <work>", where <work> is --work,
 SAME_WORK when that is the lead's title (work_in()). With no --work, the work is NEW_WORK until the name hook names it
 from the first prompt (name-hook.py). No title is one that another open builder of the same lead has (unique()). A
 builder in the same repo is no reason to refuse. When the lead's title changes, by the name hook or by the person in
@@ -109,8 +109,8 @@ in its first prompt (Sttark Claude Kit). The first prompt tells it that it is th
 runs.
   <spec-file-or-text>  a file with the spec, or the spec as text
   --work W             what the builder builds, in 2 to 4 words ("Roll count"): its title is
-                       "<lead title> · W", or "<project> · W" when the lead has no title. When left out,
-                       "Name sessions automatically" names the work from the spec and keeps "<lead title> · "
+                       "Builder · <lead title> · W", or "Builder · <project> · W" when the lead has no title. When left out,
+                       "Name sessions automatically" names the work from the spec and keeps "Builder · <lead title> · "
   --title T            the session's whole title, in place of the one above
   --lead <session>     the lead; this session when left out (same forms as claude-send)
 Start one builder for each build. Another builder in the same repository is no reason to wait.
@@ -325,13 +325,13 @@ def title_start(lead, folder):
 
 def work_in(work, lead_title):
     """The work in a builder's title: SAME_WORK when the work name is the lead's title (whole, or as cut in the
-    start), so a title is never "<lead title> · <lead title>"."""
+    start), so a title is never "Builder · <lead title> · <lead title>"."""
     same = {one_line(t, 200).casefold() for t in (lead_title, one_line(lead_title, LEAD_CHARS)) if t}
     return SAME_WORK if one_line(work, 200).casefold() in same else work
 
 
 def default_title(lead, folder, work=''):
-    """"<lead title> · <work>", else "<project> · <work>" (work_in()); NEW_WORK when no work is given."""
+    """"Builder · <lead title> · <work>", else "Builder · <project> · <work>" (work_in()); NEW_WORK when no work is given."""
     return title_start(lead, folder) + (work_in(one_line(work, WORK_CHARS), (lead or {}).get('title')) or NEW_WORK)
 
 
@@ -361,9 +361,9 @@ def unique(title, taken):
 
 def follow(lead, title, why):
     """The lead `lead` (a cse id) has the new title `title` (`why`, for the log: the name hook, or the person in the
-    Claude app). Each of its open builders takes "<new lead title> · <its work>" (work_in()), unique among the lead's
+    Claude app). Each of its open builders takes "Builder · <new lead title> · <its work>" (work_in()), unique among the lead's
     open builders, oldest first: in its record (title, lead_title, start, work; the old title goes in `was`), its
-    session and auto_names, and in the Claude app (the sessions API). A title on the server in the Kit's form, "<the
+    session and auto_names, and in the Claude app (the sessions API). A title on the server in the Kit's form, "Builder · <the
     lead's title, now or before> · <work>" (effort-hook.py builder_form()), counts as the Kit's, also when the lead or
     the person set it by hand: the record takes it first (adopt()). Left alone, but for lead_title: a builder with a
     whole title from --title (no start), and one the person renamed (its title on the server is none that the Kit gave

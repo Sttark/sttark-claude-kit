@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="880" height="560" viewBox="0 0 440 280">
+<rect width="440" height="280" fill="#f8f5f2"/>
+<rect x="16" y="16" width="408" height="248" rx="6" fill="#ffffff" stroke="#e6e1da"/>
+<text x="32" y="44" text-anchor="start" font-family='Helvetica Neue, Arial, sans-serif' font-size="14" font-weight="600" fill="#000000">Session list, sorted by name</text>
+<rect x="32" y="56" width="376" height="36" rx="6" fill="#e8f1fb"/>
+<text x="42" y="71" text-anchor="start" font-family='Helvetica Neue, Arial, sans-serif' font-size="12" font-weight="600" fill="#1d5fa8">Builder · Press 2 job board · Label sizes</text>
+<text x="42" y="85" text-anchor="start" font-family='Helvetica Neue, Arial, sans-serif' font-size="12" fill="#000000">Builds the label specs</text>
+<rect x="32" y="98" width="376" height="36" rx="6" fill="#e8f1fb"/>
+<text x="42" y="113" text-anchor="start" font-family='Helvetica Neue, Arial, sans-serif' font-size="12" font-weight="600" fill="#1d5fa8">Builder · Press 2 job board · Roll count</text>
+<text x="42" y="127" text-anchor="start" font-family='Helvetica Neue, Arial, sans-serif' font-size="12" fill="#000000">Builds the roll count page</text>
+<rect x="32" y="140" width="376" height="36" rx="6" fill="#f0ede9"/>
+<text x="42" y="155" text-anchor="start" font-family='Helvetica Neue, Arial, sans-serif' font-size="12" font-weight="600" fill="#5b6570">Ink supplier quote</text>
+<text x="42" y="169" text-anchor="start" font-family='Helvetica Neue, Arial, sans-serif' font-size="12" fill="#5b6570">You talk here</text>
+<rect x="32" y="182" width="376" height="36" rx="6" fill="#f0ede9"/>
+<text x="42" y="197" text-anchor="start" font-family='Helvetica Neue, Arial, sans-serif' font-size="12" font-weight="600" fill="#5b6570">Press 2 job board</text>
+<text x="42" y="211" text-anchor="start" font-family='Helvetica Neue, Arial, sans-serif' font-size="12" fill="#5b6570">You talk here</text>
+<text x="32" y="240" text-anchor="start" font-family='Helvetica Neue, Arial, sans-serif' font-size="12" fill="#5b6570">Each builder name starts with "Builder", so the builders sit together.</text>
+</svg>
