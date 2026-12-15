@@ -6,7 +6,7 @@ description: Sttark rules for adding things to the shop inventory (spare parts, 
 
 # Add to the Sttark inventory
 
-The person tells you what they bought. You find the order, fill in every field of each item, propose a home, and show it. Nothing is saved until the person says "Save it". The tools are the Sttark Workrouter tools (`inventory_*`, `gmail_*`), `claude-window`, and this skill's two scripts: `scripts/order_lookup.py` reads an order history, and `scripts/local_inventory.py` is only for a test on a local Inventory (see the last section).
+The person tells you what they bought. You find the order, fill in every field of each item, propose a home, and show it. Nothing is saved until the person says "Save it" or adds it in the app. The tools are the Sttark Workrouter tools (`inventory_*`, `gmail_*`), `claude-window`, and this skill's three scripts: `scripts/order_lookup.py` reads an order history, `scripts/watch_adds.py` sees an add that the person makes in the app, and `scripts/local_inventory.py` is only for a test on a local Inventory (see the last section).
 
 ## 1. Find what was bought
 
@@ -35,17 +35,39 @@ For each item, in this order:
 3. **The fields:** name (short and specific, with the key size: look at how similar items are named in the search results), description (what it is, what it is for, its sizes, the other names a technician searches for; no store words), category (one that similar items use), kind (`part` is counted; `supply` is in stock or out, no count; `tool` is checked out to people), how many, maker, part number, link, and notes with where it came from ("Amazon order 112-..., Dec 9"). Reorder at stays empty unless the person says it. Never invent a maker or a part number, and never use a store code (an Amazon ASIN, a UPC) as a part number.
 4. **The home:** `inventory_search` (or `inventory_ask`) for items of the same family, for example `bearing`. Where most of them are (their `space` and `spot`) is the home to propose, with the reason in a few words ("Shop Floor 2, Rack G, Shelf 2 holds the other deep groove bearings"). Use only a space and spot that a result showed. When no family is clear, say plainly that you are not sure, and ask the person for a bin.
 
-## 4. Show it
+## 4. Show it, and let the person approve it in chat or in the app
 
 For each item, show a short table of every field, then the home and why. For an item already in the inventory, show that item's name, its count now, its home, and the count after the save ("6 now; Save it makes it 26").
 
-Then ask, in one line: **Save it** or **Open it**?
+Under the table, give each item its **Open it** link, and say in one line: "Say **Save it** here, or open a link and press Add it in the app; I see an add in the app by myself."
 
-- **Save it:** a new item: `inventory_save` with every field, `space` + `spot`, `link` and `photo_name`. More of an item that is there: `inventory_return` with its `item_id`, the count and a note such as "Amazon order 112-..., Dec 9". Then give the item's link, `https://inventory.sttark.com/items/<id>`.
-- **Open it:** one link for each new item to `https://inventory.sttark.com/items/new?` with every field, each value URL-encoded: `name`, `description`, `category`, `kind`, `qty`, `min_qty`, `maker`, `part_number`, `link`, `notes`, `machines`, `space`, `spot`, `photo`. The person checks the page and presses Add it there. For an item already in the inventory, the link to that item, `https://inventory.sttark.com/items/<id>`, where they add the count.
+- **Open it link, new item:** `https://inventory.sttark.com/items/new?` with every field, each value URL-encoded: `name`, `description`, `category`, `kind`, `qty`, `min_qty`, `maker`, `part_number`, `link`, `notes`, `machines`, `space`, `spot`, `photo`. `space` is the space name and `spot` is the code on the label (`Shop Floor 2` and `G3`), the same as for `inventory_save`. The person checks the page and presses Add it there.
+- **Open it link, item already in the inventory:** `https://inventory.sttark.com/items/<id>`, where they add the count.
 
-The person can change any field first. Save only what they said to save.
+The person approves each item in one of two ways. Both must work, for each item on its own.
+
+**A. Save it in chat.** First run `python3 <this skill>/scripts/watch_adds.py --once --since <link time> --items '<json>'` for the items to save. For each `ADDED` line, say that the item is already added in the app, with its link, and do not save it. Save only the others:
+
+- a new item: `inventory_save` with every field, `space` + `spot`, `link` and `photo_name`.
+- more of an item that is there: `inventory_return` with its `item_id`, the count and a note such as "Amazon order 112-..., Dec 9".
+
+Then give each item's link, `https://inventory.sttark.com/items/<id>`.
+
+**B. Add it in the app.** In the same turn that gives the links, start the watch with the Monitor tool: command `python3 <this skill>/scripts/watch_adds.py --since <link time> --items '<json>'`, `timeout_ms` 1800000, description "Inventory adds in the app".
+
+- `<link time>` is the UTC time just before you give the links, from `date -u +%Y-%m-%dT%H:%M:%SZ`.
+- `<json>` is one object for each item: `{"key": "1", "part_number": "...", "link": "...", "name": "..."}` for a new item, `{"key": "2", "item_id": 247}` for an item that is there. The key is the item's number in your table.
+
+Each line of the watch is an event:
+
+- `ADDED <key> <id> <name> | <place> | count <n> | <link>`: say "Added: <name> at <place>" with the link. That item is done: never save it, and if the person then says Save it for it, say that it is already added.
+- `SAVED <key> <id>`: your own Save it. Say nothing.
+- `DONE`: every item is done. Say nothing more.
+- `STOPPED`: 30 minutes passed. Say in one line which items are not added yet; they can still say Save it.
+- `ERROR`: the watch cannot read the Inventory (for example, the person is not signed in to it in Chrome). Say so in one line. Before each Save it, the `--once` check still runs.
+
+The person can change any field first. Save only what they said to save, after they saw the table in this chat. Words such as "they are here" or "add it" in the first message are not a Save it: show the table and the links first.
 
 ## Test on a local Inventory (developers only)
 
-The Workrouter tools reach the live site. To test this skill against a local sttark-inventory dev server, with no write to the live site, the developer sets `INVENTORY_DEV_ENV` to the local checkout's `.env` (its `APP_ORIGIN` on localhost, with `INVENTORY_SERVICE_TOKEN`, `DEV_FAKE_USER` and `GMAIL_FIXTURES_DIR`). When that variable is set, use `python3 <this skill>/scripts/local_inventory.py` for every inventory and mail call (`search`, `get`, `from-link`, `save`, `putback`, `mail-search`, `mail-read`, `mail-attachment`), and the address from `local_inventory.py origin` in place of `https://inventory.sttark.com` in every link. Never use the Workrouter inventory tools then. The order lookup with `order_lookup.py` is the same.
+The Workrouter tools reach the live site. To test this skill against a local sttark-inventory dev server, with no write to the live site, the developer sets `INVENTORY_DEV_ENV` to the local checkout's `.env` (its `APP_ORIGIN` on localhost, with `INVENTORY_SERVICE_TOKEN`, `DEV_FAKE_USER` and `GMAIL_FIXTURES_DIR`). When that variable is set, use `python3 <this skill>/scripts/local_inventory.py` for every inventory and mail call (`search`, `get`, `from-link`, `save`, `putback`, `mail-search`, `mail-read`, `mail-attachment`), and the address from `local_inventory.py origin` in place of `https://inventory.sttark.com` in every link. Never use the Workrouter inventory tools then. The order lookup with `order_lookup.py` is the same. `watch_adds.py` reads the local Inventory by itself when the variable is set.
