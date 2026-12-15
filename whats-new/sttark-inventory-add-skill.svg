@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="880" height="560" viewBox="0 0 440 280">
+<rect width="440" height="280" fill="#f8f5f2"/>
+<rect x="16" y="16" width="408" height="248" rx="6" fill="#ffffff" stroke="#e6e1da"/>
+<text x="32" y="40" font-family='Helvetica Neue, Arial, sans-serif' font-size="12" font-weight="600" fill="#000000" text-anchor="start">You: Add the 6208-2RS bearings I bought off Amazon</text>
+<line x1="32" y1="50" x2="408" y2="50" stroke="#e6e1da"/>
+<text x="32" y="68" font-family='Helvetica Neue, Arial, sans-serif' font-size="11" font-weight="600" fill="#5b6570" text-anchor="start">Name</text>
+<text x="118" y="68" font-family='Helvetica Neue, Arial, sans-serif' font-size="11" font-weight="400" fill="#000000" text-anchor="start">6208-2RS deep groove ball bearing, 40 x 80 x 18 mm</text>
+<text x="32" y="85" font-family='Helvetica Neue, Arial, sans-serif' font-size="11" font-weight="600" fill="#5b6570" text-anchor="start">Kind</text>
+<text x="118" y="85" font-family='Helvetica Neue, Arial, sans-serif' font-size="11" font-weight="400" fill="#000000" text-anchor="start">Part</text>
+<text x="32" y="102" font-family='Helvetica Neue, Arial, sans-serif' font-size="11" font-weight="600" fill="#5b6570" text-anchor="start">How many</text>
+<text x="118" y="102" font-family='Helvetica Neue, Arial, sans-serif' font-size="11" font-weight="400" fill="#000000" text-anchor="start">20 (2 packs of 10)</text>
+<text x="32" y="119" font-family='Helvetica Neue, Arial, sans-serif' font-size="11" font-weight="600" fill="#5b6570" text-anchor="start">Maker</text>
+<text x="118" y="119" font-family='Helvetica Neue, Arial, sans-serif' font-size="11" font-weight="400" fill="#000000" text-anchor="start">XIKE</text>
+<text x="32" y="136" font-family='Helvetica Neue, Arial, sans-serif' font-size="11" font-weight="600" fill="#5b6570" text-anchor="start">Part number</text>
+<text x="118" y="136" font-family='Helvetica Neue, Arial, sans-serif' font-size="11" font-weight="400" fill="#000000" text-anchor="start">6208-2RS</text>
+<text x="32" y="153" font-family='Helvetica Neue, Arial, sans-serif' font-size="11" font-weight="600" fill="#5b6570" text-anchor="start">Notes</text>
+<text x="118" y="153" font-family='Helvetica Neue, Arial, sans-serif' font-size="11" font-weight="400" fill="#000000" text-anchor="start">Amazon order 112-0000000-0000000</text>
+<rect x="32" y="164" width="376" height="36" rx="4" fill="#fbfaf8" stroke="#e6e1da"/>
+<text x="42" y="179" font-family='Helvetica Neue, Arial, sans-serif' font-size="11" font-weight="600" fill="#000000" text-anchor="start">Home: Shop Floor 2, Rack G, Shelf 2</text>
+<text x="42" y="194" font-family='Helvetica Neue, Arial, sans-serif' font-size="11" font-weight="400" fill="#5b6570" text-anchor="start">The other deep groove bearings are there.</text>
+<text x="32" y="240" font-family='Helvetica Neue, Arial, sans-serif' font-size="12" font-weight="600" fill="#000000">Claude: Save it, or Open it?</text>
+<text x="408" y="240" font-family='Helvetica Neue, Arial, sans-serif' font-size="11" font-weight="400" fill="#5b6570" text-anchor="end">nothing is saved until you say</text>
+</svg>
