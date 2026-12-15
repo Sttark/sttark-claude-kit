@@ -578,6 +578,8 @@ enum Events {
                     e.detail = ["The Kit's copy stood down, so the Kit ended it, and the work in it."]
                 case "archived": e.text = "Work stopped: archived"
                     e.detail = ["The Kit ended its copy, and the work in it."]
+                case "quit": e.text = "Work stopped: the Claude app quit"
+                    e.detail = ["The app archived the session as it quit, and the Kit's copy had lost its link, so the Kit started that copy again."]
                 case "halt": e.text = "Work stopped: the Mac shut down"
                     e.detail = ["The Kit ended its copy before the Mac shut down, so the session was not archived."]
                 default: e.text = "Work stopped: brought back after 2 hours"

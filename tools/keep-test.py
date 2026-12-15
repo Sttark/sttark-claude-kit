@@ -50,6 +50,7 @@ eh.chat_events = lambda sid, pages=5: []
 eh.send = lambda sid, level: (sent.append(sid) or (200, 'ok', 'rid'))
 eh.move = lambda c, seq, why='': (moved.append(c['id']) or None)
 eh.archived = lambda chats: None
+eh.app_process = lambda: None  # no Claude app runs: keep() reads what archived a session only when one does (quit-archive-test.py)
 
 
 def state(keep):
