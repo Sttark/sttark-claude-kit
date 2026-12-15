@@ -647,6 +647,6 @@ case $cmd in
   show)                                 # the Linux Kit's remote desktop only: here the window is in the person's own Chrome
     echo "claude-window show is for the Linux Kit's remote desktop. On this Mac the Claude window is in the person's own Chrome: tell them in your reply which page needs them and what to do there." ;;
   click)                                # a trusted click needs DevTools, and the person's own Chrome has none open
-    echo "claude-window click needs the Kit's Chrome on Linux. On this Mac, ask the person to click it (for a saved password: click the password field, then Sign in)." >&2; exit 1 ;;
+    echo "claude-window click needs the Kit's Chrome on Linux. On this Mac, sign in yourself with the password manager's fill; when it does not fill, find out why and fix it. Ask the person only for a code you cannot read." >&2; exit 1 ;;
   *)    echo "unknown command: $cmd (use go, url, text, js or done)" >&2; exit 2 ;;
 esac
