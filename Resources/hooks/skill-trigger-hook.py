@@ -7,9 +7,10 @@ PreToolUse (matcher TRIGGER_MATCHER): the first time a trigger fires, the hook d
 the skill's SKILL.md as the reason and a line that says to send the call again. A skill given as additionalContext comes
 next to the tool result, after the step it governs has run; a deny puts the rule in front of the model before the step,
 and the model sends the same call again, changed if the rule changes it. The skill stays marked as given, so that next
-call goes through. When the skill text and that line are more than MAX_CONTEXT characters, the hook lets the call
-through and gives the skills as hookSpecificOutput.additionalContext (those that fit; the rest load at their next
-trigger). Each skill goes in once per session, or once per agent: an agent's call comes with the session's session_id
+call goes through. When the skills' text and that line are more than MAX_CONTEXT characters, the deny holds the skills
+that fit and the rest are not marked: the call that comes again triggers them and is denied once more with them. Only
+when not one skill fits with that line does the hook let the call through and give the skills that fit as
+hookSpecificOutput.additionalContext (the rest load at their next trigger). Each skill goes in once per session, or once per agent: an agent's call comes with the session's session_id
 and its own agent_id, and an agent has its own context, so it gets its own copy.
 - Agent or Task: sttark-agents and sttark-lead-and-builder.
 - Bash that commits, pushes, or opens or merges a pull request (git commit, git push, gh pr create, gh pr merge):
@@ -415,15 +416,24 @@ def on_tool(data):
     skipped = [n for n, t in texts if not t]
     blocks = [(n, 'Sttark skill %s, loaded by Sttark Claude Kit for this step (follow it from now on in this '
                   'session):\n\n%s' % (n, t)) for n, t in texts if t]
-    reason = '\n\n'.join(b for _, b in blocks) + AGAIN
-    deny = bool(blocks) and len(reason) <= MAX_CONTEXT
+    # The skills that fit in one deny go in now; the rest are not marked, so the call that comes again triggers them and
+    # is denied once more with those. Only when not one skill fits with the AGAIN line do the skills that fit go in as
+    # context, next to the tool result.
     parts = []
-    if not deny:   # too long for one deny: the skills that fit go in as context, next to the tool result
+    for n, b in blocks:
+        if len('\n\n'.join(parts + [b]) + AGAIN) > MAX_CONTEXT:
+            skipped.append(n)
+        else:
+            parts.append(b)
+    deny = bool(parts)
+    if not deny:
+        skipped = [n for n, t in texts if not t]
         for n, b in blocks:
             if sum(len(p) for p in parts) + len(b) > MAX_CONTEXT:
                 skipped.append(n)
             else:
                 parts.append(b)
+    reason = '\n\n'.join(parts) + AGAIN
     if skipped:
         forget(data, skipped)
     if not deny and not parts:

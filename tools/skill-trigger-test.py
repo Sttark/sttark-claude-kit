@@ -136,10 +136,19 @@ check('two skills in one deny stay under 7,500 characters (%d)' % len(both), 0 <
 check('the text is the skill without its front matter and the Kit\'s mark',
       'name: sttark-repo-work' not in both and 'sttark-claude-kit-skill' not in both and '# Repo work' in both)
 reset()
-most = run(bash('git checkout -b cut && git push', ti={'run_in_background': True}))
-check('the most skills one real call loads (repo work, lead and builder, heavy jobs) fit in one deny (%d)'
-      % len(most.get('permissionDecisionReason', '')),
-      denied_once(most) and loaded(most) == ['sttark-repo-work', 'sttark-lead-and-builder', 'sttark-heavy-jobs'], most)
+MOST = ['sttark-repo-work', 'sttark-lead-and-builder', 'sttark-heavy-jobs']
+most_call = bash('git checkout -b cut && git push', ti={'run_in_background': True})
+denies = []
+for _ in range(len(MOST) + 1):
+    out = run(most_call)
+    if not out:
+        break
+    denies.append(out)
+check('the most skills one real call loads (repo work, lead and builder, heavy jobs) all come in denies, each at most '
+      'MAX_CONTEXT (%s), before the call goes through' % ', '.join(str(len(d.get('permissionDecisionReason', '')))
+                                                                   for d in denies),
+      denies and all(denied_once(d) and len(d['permissionDecisionReason']) <= h.MAX_CONTEXT for d in denies)
+      and sorted(sum((loaded(d) for d in denies), [])) == sorted(MOST) and len(denies) < len(MOST) + 1, denies)
 reset()
 first = run(edit('Edit', os.path.join(REPO_DIR, 'a.js')))
 later = [run(d) for d in (edit('Write', os.path.join(REPO_DIR, 'b.js')), bash('git checkout -b b'),
@@ -180,6 +189,15 @@ check('two skills over the limit: the one that fits goes in as context, the othe
       'permissionDecision' not in out and loaded(out) == ['sttark-repo-work'], out)
 nxt = in_process(bash('git switch -c cut2'), 7500)
 check('so it loads at its next trigger, as a deny', denied_once(nxt) and loaded(nxt) == ['sttark-lead-and-builder'], nxt)
+reset()
+two = block + len(h.AGAIN) + 10   # repo work and the deny line fit, lead and builder does not
+out = in_process(bash('git checkout -b cut'), two)
+check('two skills too long for one deny: the first that fits is denied now, the other is not marked',
+      denied_once(out) and loaded(out) == ['sttark-repo-work'] and len(out['permissionDecisionReason']) <= two, out)
+nxt = in_process(bash('git checkout -b cut'), 7500)
+check('so the same call again is denied once more with the other skill', denied_once(nxt)
+      and loaded(nxt) == ['sttark-lead-and-builder'], nxt)
+check('and the call after that goes through', in_process(bash('git checkout -b cut'), 7500) == {})
 del os.environ['STTARK_MEMORY_READING']
 
 # Calls that only look like a trigger load nothing.
