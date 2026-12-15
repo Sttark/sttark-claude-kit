@@ -793,6 +793,16 @@ def hold_for_work(e, w, cse, tp):
     raise busy(work=True)
 
 
+def end_in_app(e, cse, cid, w):
+    """bring_back(): end the session's copy in the Claude app before the Kit starts its own, so one session has one copy.
+    Looked at again here, right before it ends: a turn can have started there since."""
+    pids = e.app_copies(cid)
+    if e.app_turn(pids):
+        raise busy()
+    if not e.end_app_copy(cse, cid, w.get('title', ''), pids):
+        raise RuntimeError('its copy in the Claude app did not stop')
+
+
 def bring_back(w, prompt=None):
     """Start the session in a Kit copy on its own link (unarchiving it when it is archived), with its whole
     conversation and `prompt` as its first message; with no prompt it waits for the person. True when it started.
@@ -800,6 +810,9 @@ def bring_back(w, prompt=None):
     The Kit never archives a session (only the person does): a copy that runs it now, in the server or the Kit, is
     ended with end_copy(), which leaves the chat as it is. Not while a turn runs, or the session's agents, background
     commands or Monitors, which would end with it (hold_for_work()): RuntimeError('busy'), and the caller tries again.
+    The same for a copy that the Claude app runs (effort-hook.py app_copies()): it ends before the Kit's copy starts, and
+    not while its own turn runs. The server's status of the session says nothing about that turn when the app's copy no
+    longer holds the link, so Claude Code's record of the copy is read (app_turn()).
     The message also tells the session what the Kit ended in it before (a handover, the Mac shut down), once.
     The copy is pointed at the chat's link (effort-hook.py point_at()), the one it runs on now when it moved
     (moved_to()), in the file the copy writes (copy_file()). When Claude Code makes a new link instead, keep() reads
@@ -814,19 +827,24 @@ def bring_back(w, prompt=None):
     if 0 <= time.time() - started < STARTING:
         raise busy()  # the Kit started it moments ago (a wait, the reply watch): its first prompt may not run yet
     d = e.sse().session(cse)
+    cid = os.path.basename(tp)[:-len('.jsonl')]
     ended, why = None, 'bring-back'
     if not d.get('status'):  # not known: it may run in the server, so the Kit starts no copy and ends none
         raise RuntimeError('Claude gave no status for it')
+    if e.app_turn(e.app_copies(cid)):
+        raise busy()  # a turn runs in its copy in the Claude app
     if d.get('status') == 'active':
         if d.get('worker_status') == 'running' or d.get('status_bucket') == 'working':
             raise busy()  # a turn runs now (ending its copy would end it); the next check tries again
         ended = hold_for_work(e, w, cse, tp)  # its agents, background commands and Monitors: it waits for them
+        end_in_app(e, cse, cid, w)
         if not e.end_server_copy(cse):  # the copy started below must be its one copy, or the keep check ends that one
             raise RuntimeError('its copy in the server did not stop')
     else:  # archived: the person stopped it; a copy of the Kit's that still runs (keep() ends it in 2 minutes) ends now
-        work = e.copy_work(tp, cse, 'kit')[0]
+        work = e.copy_work(tp, cse, None if e.app_copies(cid) else 'kit')[0]
         if e.work_ids(work):
             ended, why = work, 'archived'
+        end_in_app(e, cse, cid, w)
     pending = e.pending_stopped(cse) if prompt else []  # work the Kit ended before (a handover): the session hears now
     replied = [r for r in (e.pending_replied(cse) if prompt else []) if r not in prompt]  # the person's own replies
     told = pending + replied + ([e.stopped_notice(ended, why, time.time(), '%d hours' % (HOLD_MAX // 3600))] if prompt and ended else [])
@@ -841,7 +859,6 @@ def bring_back(w, prompt=None):
     if told:
         prompt = '\n\n'.join([prompt] + told)
     level, reason = pick_level(e, cse, tp, prompt) if prompt else ('', '')
-    cid = os.path.basename(tp)[:-len('.jsonl')]
     with open(os.path.join(KIT, 'keep.lock'), 'w') as lock:  # the keep check starts chats too: one at a time
         fcntl.flock(lock, fcntl.LOCK_EX)
         e.quit_screen('kit-' + cid[:8])  # every copy: `screen -S <name>` acts on none when two have the name
@@ -1107,6 +1124,7 @@ def unarchive(cse, by='window'):
         started = bring_back(w, None)
     except Exception as x:
         why = str(x)[:160] or type(x).__name__
+        why = 'it works now, so try again when it is done' if why == 'busy' else why
         print('It did not come back: %s.' % why)
         log('%s "%s" could not come back from the archive (%s): %s' % (cse, title, by, why))
         return 1

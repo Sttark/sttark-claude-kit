@@ -1290,6 +1290,68 @@ def started(pids):
 
 
 COPY_ENTRY = {'kit': 'cli', 'server': 'sdk-cli'}  # what a copy writes in its records' `entrypoint`
+APP_ENTRY = ('claude-desktop', 'claude-desktop-3p')  # `entrypoint` in the record of a copy that the Claude app runs
+
+
+def app_copies(cid, rows=None):
+    """The process ids of the copies of conversation `cid` that the Claude app itself runs (a session started under This
+    computer, or opened there): 'other' in copies(), with the app's entrypoint in Claude Code's own record. Not a copy
+    in a terminal: the person has that one open. A record can outlive its process, and its id can be another program's
+    by then: that one is no Claude Code, or started after the record was made."""
+    rows = rows if rows is not None else ps_rows()
+    cmd = {pid: command for pid, _, command in rows}
+    out = [pid for pid, kind in copies('', cid, rows).items() if kind == 'other'
+           and copy_record(pid).get('entrypoint') in APP_ENTRY and 'claude' in cmd.get(pid, '').lower()]
+    begun = started(out)
+    return sorted(pid for pid in out
+                  if begun.get(pid, 0) <= float(copy_record(pid).get('startedAt') or 9e15) / 1000 + 5)
+
+
+def app_turn(pids):
+    """Whether a turn runs in one of these copies of the Claude app: Claude Code's own record says that it is not idle,
+    or that it waits on the person (they can answer it in the app). A record with no status can't say, so it counts as
+    a turn: the Kit never ends a copy while one may run."""
+    return any(copy_state(p) != ('idle', '') for p in pids)
+
+
+def end_app_copy(cse, cid, title, pids):
+    """End the Claude app's copies `pids` of a session before the Kit starts its own, so the session has one copy: with
+    end_copy(), which never archives it. Two copies on one link lose it: when the app quits, its copy ends by itself,
+    and Claude Code then archives the session when that copy holds the link. The caller looked first that no turn runs
+    in them (app_turn()). False when one still runs."""
+    if not pids:
+        return True
+    ok = gone(end_copy(pids))
+    log(f'keep   {cse} "{title}" ' + ('ended its copy in the Claude app' if ok else 'could not end its copy in the Claude app')
+        + f' (process {", ".join(map(str, pids))}), so it runs in one copy: the Kit starts its own')
+    return ok
+
+
+def app_lets_go(cse, cid, title, tp, rec, rows, dry=False):
+    """keep(), before it starts a copy of its own: True when the Claude app runs no copy of the session any more. An
+    idle one is ended (end_app_copy()). While its turn, agents, background commands or Monitors run, the Kit waits and
+    starts nothing: logged once, and again when what works changes (`app_waits` in `rec`)."""
+    pids = app_copies(cid, rows)
+    words = ''
+    if pids:
+        try:
+            work = copy_work(tp, cse, 'other', rows)[0]
+            words = 'its turn runs' if app_turn(pids) else work_words(work) if work_ids(work) else ''
+        except Exception as e:
+            words = f'what runs in it can\'t be read: {e!r}'[:160]
+    if dry:
+        if pids:
+            print(f'would wait for {cse} "{title}" in the Claude app: {words}' if words
+                  else f'would end the copy of {cse} "{title}" in the Claude app')
+        return not words
+    if words:
+        if rec.get('app_waits') != words:
+            log(f'keep   {cse} "{title}" runs in the Claude app, and its copy there works ({words}); the Kit starts '
+                'none of its own until it ends')
+            rec['app_waits'] = words
+        return False
+    rec.pop('app_waits', None)
+    return end_app_copy(cse, cid, title, pids)
 
 
 def copy_work(tp, cse='', which=None, rows=None, tasks=None):
@@ -2723,8 +2785,11 @@ def keep(dry=False, server_down=False):
     before its link's archived status stops it, keep() reads the link the copy runs on now (copy_link()). On a new
     link the chat follows it (adopt()), and the copy stays: only a copy whose own link is archived is stopped.
     One chat, one copy: once the server runs a chat that was started on its own, or the copy it runs in was taken
-    over elsewhere (code 4090), that copy is quit and the chat is dropped from `alone`. A taken-over copy stays
-    open doing nothing, and while it lives, reminders for the chat are sent in a form only it reads, so they're lost.
+    over elsewhere (code 4090), that copy is quit and the chat is dropped from `alone`. Before keep() starts a copy of
+    its own, it ends the one that the Claude app runs, when that one is idle, and waits while it works (app_lets_go());
+    when the person opens the chat in the app after that, the app takes it over, and the Kit leaves it there. A
+    taken-over copy stays open doing nothing, and while it lives, reminders for the chat are sent in a form only it
+    reads, so they're lost.
     The server's environment (the place the Claude app lists for this Mac) is learned from the chats it runs,
     and remembered for after a restart.
     `server_down`: the Kit's own server is not connected (it starts, waits on a question, or fails), which the app
@@ -2895,6 +2960,9 @@ def keep(dry=False, server_down=False):
             log(f'wake   {sid} "{title}" ran on its own and had stopped; sent {level} so the server starts it'
                 + ('' if 200 <= code < 300 else f' (failed {code}: {text[:120]})'))
             continue
+        rows = rows or ps_rows()
+        if not app_lets_go(sid, cid, title, a['transcript'], a, rows, dry):  # one session, one copy
+            continue
         if dry:
             print(f'would start {sid} "{title}" again on its own')
             continue
@@ -2932,6 +3000,14 @@ def keep(dry=False, server_down=False):
             log(f'keep   {sid} can\'t read its events: {e!r}'[:200])
             continue
         if (was_archived or w.get('tries', 0) >= KEEP_MOVE) and not w.get('failed'):
+            tp = copy_file(peek().get('sessions', {}).get(sid, {}).get('transcript', ''))
+            if tp.endswith('.jsonl'):  # one session, one copy
+                rows = rows or ps_rows()
+                clear = app_lets_go(sid, os.path.basename(tp)[:-len('.jsonl')], c.get('title', ''), tp, w, rows, dry)
+                if not clear:
+                    if w:
+                        woke[sid] = w
+                    continue
             if dry:
                 print(f'would start {sid} "{c.get("title", "")}" on its own, from {seq}')
                 continue
@@ -2941,7 +3017,7 @@ def keep(dry=False, server_down=False):
                 alone[new] = dict(a, at=now)
                 woke.pop(sid, None)
             else:
-                woke[sid] = {'at': now, 'tries': w['tries'], 'failed': True}
+                woke[sid] = {'at': now, 'tries': w.get('tries', 0), 'failed': True}
             continue
         meta, cfg = c.get('external_metadata') or {}, c.get('config') or {}
         level = meta.get('effort_level') or cfg.get('effort_level') or 'high'
