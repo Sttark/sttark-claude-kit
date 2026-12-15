@@ -14,12 +14,10 @@ How it tells: Claude Code that archives its session as it ends first writes a `w
 host_exit), about 0.1 seconds before the archive event. An archive through the API has no such event before it.
 A session whose events can't be read gets a line that says so, and the next one goes on.
 
-Run: /usr/bin/python3 tools/archive-cause.py
+Run: /usr/bin/python3 -B tools/archive-cause.py (-B: Python writes no cache of its own either)
 Test variables: STTARK_KIT_LOG (the Kit's log), STTARK_APP_LOGS (the folder of the app's logs), STTARK_HOOKS (the
 folder of the Kit's hooks), STTARK_SESSIONS_API (a stand-in for the API, as in set-session-effort.py)."""
-import sys
-sys.dont_write_bytecode = True  # first: not even Python's own cache is written
-import calendar, glob, importlib.util, json, os, re, time
+import calendar, concurrent.futures, glob, importlib.util, json, os, re, sys, time
 
 HOME = os.path.expanduser('~')
 KIT_LOG = os.environ.get('STTARK_KIT_LOG') or HOME + '/Library/Logs/sttark-claude-kit.log'
@@ -27,6 +25,8 @@ APP_LOGS = os.environ.get('STTARK_APP_LOGS') or HOME + '/Library/Logs/Claude'
 HOOKS = [os.environ.get('STTARK_HOOKS') or '', '/Applications/SttarkClaudeKit.app/Contents/Resources/hooks',
          HOME + '/Applications/SttarkClaudeKit.app/Contents/Resources/hooks']
 PAGES = 100        # pages of 100 events read at most for one session
+BEFORE = 3600      # seconds before a session's first stop that the read goes back to
+AT_ONCE = 6        # sessions read at the same time
 EXIT_MARK = 5      # seconds before the archive in which a copy that ended wrote its mark
 NEAR = 900         # seconds from an archive to an app quit or start that is named next to it
 
@@ -154,13 +154,18 @@ def main():
     first, read = {}, {}
     for at, cse in stops:
         first.setdefault(cse, at)
-    for n, cse in enumerate(first, 1):
-        print(f'reading the events of session {n} of {len(first)} ...', file=sys.stderr)
+
+    def one(cse):  # one session that can't be read does not end the run
         try:
-            read[cse] = events(api, cse, first[cse] - 86400)
-        except Exception as e:  # one session that can't be read does not end the run
+            return events(api, cse, first[cse] - BEFORE)
+        except Exception as e:
             why = str(e) if isinstance(e, RuntimeError) else type(e).__name__
-            read[cse] = f"CAN'T TELL: its events can't be read ({why})"
+            return f"CAN'T TELL: its events can't be read ({why})"
+
+    if first:
+        print(f'reading the events of {len(first)} session(s); a long one can take a minute ...', file=sys.stderr)
+        with concurrent.futures.ThreadPoolExecutor(AT_ONCE) as pool:
+            read = dict(zip(first, pool.map(one, first)))
     lines, count = [(t, '    ' + words) for t, _, words in app], {}
     for at, cse in stops:
         got = read[cse]

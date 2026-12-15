@@ -95,7 +95,7 @@ env = dict(os.environ, STTARK_KIT_LOG=os.path.join(T, 'kit.log'), STTARK_APP_LOG
            STTARK_HOOKS=os.path.join(HERE, '../Resources/hooks'), STTARK_SESSIONS_API='http://127.0.0.1:%d' % srv.server_port)
 before = sorted(os.listdir(T))
 with open(os.path.join(HERE, 'archive-cause.py')) as f:  # from stdin too, as the one-line command runs it
-    r = subprocess.run([sys.executable, '-'], stdin=f, env=env, capture_output=True, text=True)
+    r = subprocess.run([sys.executable, '-B', '-'], stdin=f, env=env, capture_output=True, text=True)
 out = r.stdout
 line = lambda tail: next((l for l in out.splitlines() if '…' + tail in l), '')
 check('it ends well', r.returncode == 0, r.stderr[-600:])
