@@ -73,6 +73,7 @@ eh.chat_events = lambda sid, pages=5: []
 eh.send = lambda *a: (_ for _ in ()).throw(AssertionError('a wake was sent'))
 eh.api = lambda *a, **k: (_ for _ in ()).throw(AssertionError('the test called the Claude API'))
 eh.archived = lambda chats: None
+eh.app_process = lambda: None  # no Claude app runs: keep() reads what archived a session only when one does (quit-archive-test.py)
 eh.open_tasks = lambda: {}
 tag = 'f%03d' % (os.getpid() % 1000)  # only this test's copies are in the process list that keep() reads
 eh.processes = lambda: '/sample/claude rc --permission-mode bypassPermissions\n' + ''.join(

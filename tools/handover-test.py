@@ -126,6 +126,7 @@ eh.all_chats = lambda pages=5: (chats, False)
 eh.chat_events = lambda sid, pages=5: []
 eh.send = lambda sid, level: SENT.append((sid, level)) or (200, 'ok', 'rid')
 eh.archived = lambda chats: None
+eh.app_process = lambda: None  # no Claude app runs: keep() reads what archived a session only when one does (quit-archive-test.py)
 eh.open_tasks = lambda: {}
 eh.api = lambda *a, **k: (_ for _ in ()).throw(AssertionError('the test called the Claude API'))
 # the process list keep() reads: a server, a stand-in for the server's copy of the test session when it runs it, and

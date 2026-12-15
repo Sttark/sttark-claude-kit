@@ -488,6 +488,11 @@ import Foundation
         check(kh?.text == "Work stopped: the Mac shut down" && kb?.text == "Work stopped: brought back after 2 hours"
               && kb?.detail.last?.contains("The Kit's message") == true && ka?.text == "Work stopped: archived",
               "each reason the Kit ends work reads in plain words")
+        let kq = Events.kitLine(now + " work   kill cse_01AAAtest1 \"Press color\" quit: 1 Monitor (b9x15v33r \"CI checks\"); the session is told at its next prompt", names)
+        let kp = Events.kitLine(now + " keep   cse_01AAAtest1 \"Press color\" the Claude app archived it as it quit at 2:30 PM, not you, so the Kit puts it back in your list and runs it again in one copy", names)
+        check(kq?.text == "Work stopped: the Claude app quit" && kq?.level == .warn && kp?.name == "Press color"
+              && ((kp?.text ?? "") + (kp?.detail.joined() ?? "")).contains("as it quit at 2:30 PM") == true,
+              "a session that the Claude app's quit archived: back in the list, and what stopped")
         let kt = Events.kitLine(now + " work   told cse_01AAAtest1 \"Press color\" what stopped at 10:41 AM (handover: 2 item(s)), with its next prompt", names)
         check(kt?.name == "Press color" && kt?.text == "Told the session what work stopped" && kt?.level == .info, "the session told is a row of its own")
         let kn = Events.kitLine(now + " work   done cse_01AAAtest1 \"Press color\" bring-back waited 12 min; its work ended", names)
