@@ -23,6 +23,7 @@ HOOKS = os.path.abspath('Resources/hooks')
 d = tempfile.mkdtemp(prefix='kit-notify-')
 LOG = os.path.join(d, 'log')
 CSE = 'cse_01TestSession'
+os.environ['STTARK_ALERTS_START'] = 'off'  # as on a Mac, also when this test runs on Linux
 env = dict(os.environ, STTARK_KIT_DIR=d, STTARK_KIT_LOG=LOG, STTARK_NOTIFY_DRY='1', STTARK_WAIT_DRY='',
            CLAUDE_CODE_BRIDGE_SESSION_ID=CSE)
 os.environ.update(STTARK_KIT_DIR=d, STTARK_KIT_LOG=LOG, STTARK_NOTIFY_DRY='1')

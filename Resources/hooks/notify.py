@@ -6,6 +6,7 @@ merges, a reply comes in), since a new turn in one of many sessions is easy to m
     claude-notify "<subject>" "<message>" [--link <url>]
     claude-notify --test       a test message through every way picked
     claude-notify --show       the ways picked and their settings
+    claude-notify --alerts on|off [--all]   on Linux only: this session's alerts, or with --all every session's
 
 Each message names the session it comes from and links back to it two ways. "Open on phone" is the session's
 claude.ai link: a tap on it in Google Chat, Gmail or Messages on a phone opens the session in the Claude app at
@@ -46,6 +47,9 @@ window, or the Alerts switch on its page on the phone. A choice by hand is alert
 the state file, by the session's Remote Control id, so it lasts through archive, unarchive and restarts (Alerts in
 Sources/Reach.swift). A session with no choice, a new one too, is off: held() keeps every message about it ("this
 session's alerts are off"), and the Needs you reminder skips it. A message with no Remote Control id has no switch.
+
+On Linux there is no window to turn alerts on in, or to read a kept message in, so there a session with no choice is on
+(STARTS_ON). `claude-notify --alerts off` in a session, when the person asks for it, turns that session's off.
 """
 import base64, fcntl, importlib.util, json, os, re, subprocess, sys, time, urllib.request, uuid
 
@@ -64,6 +68,8 @@ KEPT_DAYS = 7        # a kept message stays this long in the Kit app
 KEPT_MAX = 300       # and at most this many, the newest
 IN_KIT = 'kit'       # the "way" send() answers with when it kept the message in the Kit app
 LOG = kp.kit_log()
+# a session's alerts with no choice by hand: on only where no window shows a kept message (the variable is for tests)
+STARTS_ON = os.environ.get('STTARK_ALERTS_START', 'off' if kp.MAC else 'on') == 'on'
 DRY = bool(os.environ.get('STTARK_NOTIFY_DRY'))
 REPO = 'Sttark/sttark-claude-kit'
 OPENSSL = kp.openssl()  # macOS's own on a Mac (LibreSSL), the system's on Linux
@@ -218,6 +224,9 @@ def kept(cse=None, now=None):
 
 def kept_line(why):
     """The one line claude-notify prints when it kept the message: the session must not try another way."""
+    if STARTS_ON:
+        return ('Not sent: %s. This computer has no Kit window, so the person sees it nowhere else: say it in your reply, '
+                'and do not send it another way.' % why)
     return ('Kept in the Sttark Claude Kit app, on this session (%s): the person reads it there. It went no other way, '
             'and that is done: do not send it another way.' % why)
 
@@ -228,21 +237,22 @@ def cse_of(sid):
     return 'cse_' + sid.split('_', 1)[1] if sid.startswith('session_') else sid
 
 
-def alerts_off(cse, state=None):
-    """True when this session's alerts are off: every session's are, unless the person turned them on for it
-    (alerts[<cse>] = {"on": true, ...} in the state file, which the Kit window and the phone write). Then nothing about
-    it goes out by any way. An id that is not a Remote Control id has no switch, so it is never off."""
+def alerts_off(cse, state=None, starts_on=None):
+    """True when this session's alerts are off: on a Mac every session's are, unless the person turned them on for it
+    (alerts[<cse>] = {"on": true, ...} in the state file, which the Kit window and the phone write); on Linux only a
+    session turned off by hand (STARTS_ON; `starts_on` is for kitd.py). Then nothing about it goes out by any way. An id
+    that is not a Remote Control id has no switch, so it is never off."""
     c = cse_of(cse)
     if not c.startswith('cse_'):
         return False
     x = ((state if state is not None else peek()).get('alerts') or {}).get(c)
-    return not (isinstance(x, dict) and x.get('on') is True)
+    if not (isinstance(x, dict) and isinstance(x.get('on'), bool)):
+        return not (STARTS_ON if starts_on is None else starts_on)
+    return not x['on']
 
 
-def mark_sent(cse, now=None):
-    """reach_sent[cse] = now in the state file, under its lock as the hooks and the app write it. Entries over a day
-    old go."""
-    now = int(now or time.time())
+def edit_state(edit):
+    """Changes the state file with edit(state), under its lock as the hooks and the app write it."""
     os.makedirs(KIT, exist_ok=True)
     with open(STATE + '.lock', 'w') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
@@ -250,14 +260,50 @@ def mark_sent(cse, now=None):
             s = json.load(open(STATE))
         except (OSError, ValueError):
             s = {}
-        sent = {k: v for k, v in (s.get('reach_sent') or {}).items()
-                if isinstance(v, (int, float)) and not isinstance(v, bool) and v > now - 86400}
-        sent[cse] = now
-        s['reach_sent'] = sent
+        edit(s)
         tmp = STATE + '.tmp'
         with open(tmp, 'w') as f:
             json.dump(s, f, indent=1)
         os.replace(tmp, STATE)
+
+
+def set_alerts(args):
+    """claude-notify --alerts on|off [--all]: the bell (and with --all, Reach me by's Alerts switch) where the Kit has no
+    window. On a Mac those are the person's, in the window and on the phone."""
+    if not STARTS_ON:
+        print('On a Mac the person does this: the bell on the session\'s row in the Kit window, or Settings > Reach me by.')
+        return 2
+    if args[:1] not in (['on'], ['off']) or args[1:] not in ([], ['--all']):
+        print('Usage: claude-notify --alerts on|off [--all]', file=sys.stderr)
+        return 2
+    on = args[0] == 'on'
+    if args[1:]:
+        edit_state(lambda s: s.setdefault('reach', {}).__setitem__('alerts', on))
+        log('alerts %s for every session (command)' % args[0])
+        print('Alerts are %s for every session on this computer.' % args[0])
+        return 0
+    title, _, cse = session()
+    c = cse_of(cse)
+    if not c.startswith('cse_'):
+        print('Run this in the session whose alerts you change, or add --all.', file=sys.stderr)
+        return 2
+    edit_state(lambda s: s.setdefault('alerts', {}).__setitem__(
+        c, {'on': on, 'at': round(time.time(), 3), 'by': 'command', 'title': title}))
+    log('alerts %s for %s "%s" (command)' % (args[0], c, title))
+    print('This session\'s alerts are %s.' % args[0])
+    return 0
+
+
+def mark_sent(cse, now=None):
+    """reach_sent[cse] = now in the state file, under its lock as the hooks and the app write it. Entries over a day
+    old go."""
+    now = int(now or time.time())
+
+    def edit(s):
+        s['reach_sent'] = {k: v for k, v in (s.get('reach_sent') or {}).items()
+                           if isinstance(v, (int, float)) and not isinstance(v, bool) and v > now - 86400}
+        s['reach_sent'][cse] = now
+    edit_state(edit)
 
 
 # --- the session -------------------------------------------------------------------------------------------
@@ -488,18 +534,21 @@ def send(subject, body, link='', ways=None, title=None, url=None, cse='', source
     return [(w, results[w]) for w in ways]
 
 
-def main():
-    args = sys.argv[1:]
+def main_args(args):
     if not args or args[0] in ('-h', '--help'):
         print(__doc__.split('\n\n')[1])
         return 0
     if args[0] == '--show':
         r = settings()
         print('Alerts: ' + ('on' if alerts_on() else 'off (each message is kept in the Kit app, on its session)'))
+        if session()[2]:
+            print("This session's alerts: " + ('off' if alerts_off(session()[2]) else 'on'))
         print('Reach me by: ' + (', '.join(NAMES[w] for w in r['ways'] if w in NAMES) or 'nothing picked'))
         print('Email: %s\nText message: %s\nGoogle Chat: %s' % (r.get('email') or '(not set)', r.get('phone') or '(not set)',
                                                                 'set' if r.get('chat') else '(not set)'))
         return 0
+    if args[0] == '--alerts':
+        return set_alerts(args[1:])
     link = ''
     if '--link' in args:
         i = args.index('--link')
@@ -532,4 +581,4 @@ def main():
 
 
 if __name__ == '__main__':
-    sys.exit(main())
+    sys.exit(main_args(sys.argv[1:]))

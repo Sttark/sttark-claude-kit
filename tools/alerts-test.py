@@ -22,6 +22,7 @@ HOOKS = os.path.join(ROOT, 'Resources', 'hooks')
 d = tempfile.mkdtemp(prefix='kit-alerts-')
 KIT, LOG = os.path.join(d, 'kit'), os.path.join(d, 'log')
 os.makedirs(KIT)
+os.environ['STTARK_ALERTS_START'] = 'off'  # as on a Mac, also when this test runs on Linux
 os.environ.update(STTARK_KIT_DIR=KIT, STTARK_KIT_LOG=LOG, STTARK_NOTIFY_DRY='1')
 for k in ('STTARK_WAIT_DRY', 'CLAUDE_PID', 'CLAUDE_CODE_SESSION_ID', 'CLAUDE_CODE_BRIDGE_SESSION_ID'):
     os.environ.pop(k, None)
@@ -81,6 +82,25 @@ check('on only when turned on by hand; off by hand stays off',
       and n.alerts_off('cse_01OrderPage', {'alerts': {'cse_01OrderPage': {'on': False, 'by': 'phone'}}}))
 check('the old store (alerts_off, only the sessions turned off) turns nothing on',
       n.alerts_off('cse_01OrderPage', {'alerts_off': {'cse_01X': {}}}) and n.alerts_off('cse_01X', {'alerts_off': {'cse_01X': {}}}))
+
+# --- Linux: no window to turn alerts on in, so each session starts on -----------------------------------------------
+n.STARTS_ON = True
+check('Linux: a session with no choice is on, and one turned off by hand is off',
+      not n.alerts_off('cse_01PowderWatch') and n.held('cse_01PowderWatch') == ''
+      and n.alerts_off('cse_01OrderPage', {'alerts': {'cse_01OrderPage': {'on': False}}}))
+os.environ['CLAUDE_CODE_BRIDGE_SESSION_ID'] = 'session_01PowderWatch'
+check('Linux: claude-notify --alerts off turns this session off, and on turns it on again',
+      n.main_args(['--alerts', 'off']) == 0 and n.alerts_off('cse_01PowderWatch') and state()['alerts']['cse_01PowderWatch']['by'] == 'command'
+      and not n.alerts_off('cse_01OrderPage') and n.main_args(['--alerts', 'on']) == 0 and not n.alerts_off('cse_01PowderWatch'))
+check('Linux: --all is the Alerts switch for every session', n.main_args(['--alerts', 'off', '--all']) == 0
+      and n.held('cse_01OrderPage') == 'alerts are off' and n.main_args(['--alerts', 'on', '--all']) == 0 and n.held('cse_01OrderPage') == '')
+check('Linux: the line for a message that did not go out tells the session to say it in its reply', 'in your reply' in n.kept_line(WHY))
+del os.environ['CLAUDE_CODE_BRIDGE_SESSION_ID']
+n.STARTS_ON = False
+check('a Mac: the command changes nothing', n.main_args(['--alerts', 'on']) == 2)
+s = state()
+s['alerts'].pop('cse_01PowderWatch')
+write(s)
 
 # --- claude-notify ------------------------------------------------------------------------------------------------
 code, out = notify('Snow report', '14 in fell overnight.', session='session_01PowderWatch')

@@ -1018,7 +1018,9 @@ The Kit also runs on a Linux server, with no menu bar app. The hooks are the sam
 
 The Kit's folder is `~/.local/share/sttark-claude-kit` and its log is `~/.local/state/sttark-claude-kit/kit.log`. The settings that the Mac app keeps in macOS are in `kitd-settings.json` in the Kit's folder.
 
-**Notices.** A Linux server has no Mac notices and no Messages. Each notice goes by email to your address under Reach me by (else the address of your Claude Code login), through the Kit's email way (`notify.py`, from alerts@sttark.com, with `gh`). With no @sttark.com address, the Kit only logs the notice. The same rules apply as on a Mac: the Alerts switch, each session's own alerts, one Needs you reminder for each reply, and none for 30 minutes after a Reach me by message.
+**Notices.** A Linux server has no Mac notices and no Messages. Each notice goes by email to your address under Reach me by (else the address of your Claude Code login), through the Kit's email way (`notify.py`, from alerts@sttark.com, with `gh`). With no @sttark.com address, the Kit only logs the notice. The same rules apply as on a Mac: the Alerts switch, one Needs you reminder for each reply, and none for 30 minutes after a Reach me by message.
+
+One rule is different. A server has no window with a bell, and none that shows a kept message. So each session's alerts start **on** there. To stop them for one session, ask that session to run `claude-notify --alerts off`. To stop them for every session, run `claude-notify --alerts off --all`. `on` in place of `off` turns them on again.
 
 **Install.** You need Python 3, git, screen, systemd and Claude Code at `~/.local/bin/claude`, signed in. For the email notices you need the GitHub CLI (`gh`), signed in with access to Sttark/sttark-claude-kit.
 

@@ -42,6 +42,7 @@ else:
 os.chmod(GH, 0o755)
 CSE = 'cse_01WAITTEST'  # the session the test runs as, by name and link in the state, so nothing asks the server
 SESSION = {'title': 'Press 4 job board', 'url': 'https://claude.ai/code/session_01WAITTEST'}
+os.environ['STTARK_ALERTS_START'] = 'off'  # as on a Mac, also when this test runs on Linux
 OWN = dict(STTARK_KIT_DIR=d, STTARK_KIT_LOG=os.path.join(d, 'log'), HOME=home, STTARK_WAIT_GH=GH,
            CLAUDE_CODE_BRIDGE_SESSION_ID='session_01WAITTEST', CLAUDE_CODE_SESSION_ID='sid-wait-test')
 env = dict({k: v for k, v in os.environ.items() if not k.startswith(('CLAUDE_CODE_', 'CLAUDECODE', 'CLAUDE_PID'))},

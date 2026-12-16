@@ -188,7 +188,7 @@ base = {'reach': {'email': 'name@sttark.com', 'ways': ['email']},
                 'needs': True, 'working': False, 'last_event_at': iso(now - 12 * 60)}},
             'cse_03fresh': {'at': now, 'title': 'Maintenance task', 'app': {
                 'needs': True, 'working': False, 'last_event_at': iso(now - 2 * 60)}}},
-        'alerts': {'cse_01press': {'on': True}, 'cse_03fresh': {'on': True}}}
+        'alerts': {'cse_02quote': {'on': False}}}  # the others have no choice: on, as there is no window to turn one on in
 state(base)
 reset('gh.log', 'calls.log')
 open(LOG, 'w').close()

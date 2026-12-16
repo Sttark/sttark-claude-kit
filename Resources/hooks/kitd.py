@@ -362,12 +362,8 @@ def cse_of(sid):
 
 
 def session_alerts_on(sid, st):
-    """Alerts.on: only a session the person turned on; a row with no Remote Control id has no switch (on)."""
-    c = cse_of(sid)
-    if not c.startswith('cse_'):
-        return True
-    v = (st.get('alerts') or {}).get(c)
-    return isinstance(v, dict) and v.get('on') is True
+    """As notify.py alerts_off() says: on Linux each session's alerts are on, unless turned off by hand."""
+    return not _notify().alerts_off(sid, st, starts_on=True)
 
 
 def ago(t):
