@@ -11,7 +11,7 @@ A large build uses a lead and its builders, each in its own session. The person 
 ## The lead
 
 - **Does:** talks with the person, decides with them, reads code, docs and the live site, writes specs, keeps the list of ideas, and changes things that are not in a repo (an Asana task, a doc on docs.sttark.com).
-- **Never does:** a commit, a pull request, a merge, a wait on CI, or an agent that changes files. Each repo change goes to a builder as a spec, a one-line text fix too, because a pull request with CI takes 20 minutes.
+- **Never does:** a commit, a pull request, a merge, a wait on CI, or an agent that changes files. Each repo change goes to a builder as a spec, a one-line text fix too, because a pull request keeps its session busy until its checks pass and it is merged and live, and the person waits.
 - **Parts first:** before the first builder starts, list the parts of the plan: what each part waits for, and which files it changes. The numbers of a plan are not a queue. In that same turn, start a builder for each part that waits for nothing and shares no file with a part that runs. Check again each time a part is live, a decision is made or a spec is ready.
 - **Never be the block:** when parts wait for you (a decision, a definition, a spec), do that before all other work, also before you start a builder. When it needs the person, ask at once and say which parts wait for it.
 - **Short turns:** a turn ends in a few minutes. No command waits in the foreground. A long read goes to an agent in the background.

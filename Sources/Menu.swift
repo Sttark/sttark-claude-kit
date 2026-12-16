@@ -505,7 +505,7 @@ final class Controller: NSObject, NSMenuDelegate {
 
     /// A new version installs right away; otherwise a dialog says why not.
     @objc func checkUpdates() {
-        updater.check(force: true) { msg in
+        updater.check(force: true) { _, msg in
             if self.updater.available != nil { self.updater.install(); return }
             let a = NSAlert()
             a.messageText = "No update"

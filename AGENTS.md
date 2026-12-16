@@ -3,6 +3,7 @@
 Read README.md before you change anything. It says what each part does, and how it is built, tested and released.
 
 - Test on copies (`STTARK_KIT_DIR`, `STTARK_KIT_LOG` and the other test variables in the README), never against live sessions or the live server. Never bring an app to the front or send keystrokes.
+- After you merge a change that makes a release, run `claude-kit-update 1.$(git rev-list --count <merge commit>)` in the background. It ends when this Mac runs your release. Then check the result on this Mac. Do not wait for the hourly check.
 
 ## How the Kit treats people
 
