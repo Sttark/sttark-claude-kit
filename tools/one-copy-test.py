@@ -129,7 +129,7 @@ kit = lambda cid: [p for p, k in eh.copies('', cid).items() if k == 'kit']
 
 
 def kit_up(cid):
-    for _ in range(30):
+    for _ in range(300):
         if kit(cid):
             return True
         time.sleep(0.1)

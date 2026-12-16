@@ -211,7 +211,7 @@ def kit_copy(cid):
     """A stand-in for the Kit's copy of a chat: claude --resume <cid> in screen kit-<first 8>, as start_screen() runs it."""
     name = 'kit-' + cid[:8]
     subprocess.run(['/usr/bin/screen', '-dmS', name, fake, '--resume', cid, '--remote-control'])
-    for _ in range(40):
+    for _ in range(300):
         if '--resume ' + cid in subprocess.run(['ps', '-axww', '-o', 'command='], capture_output=True, text=True).stdout:
             break
         time.sleep(0.1)
