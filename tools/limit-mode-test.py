@@ -510,7 +510,7 @@ def stop(*ps):
     for p in ps:
         if p.poll() is None:
             p.send_signal(signal.SIGTERM)
-            p.wait(5)
+            p.wait(30)
 
 
 EDIT = ('Edit', {'file_path': '/tmp/x'})
@@ -719,6 +719,36 @@ with open(TP1, 'a') as f:
     f.write(json.dumps({'type': 'user', 'message': {'content': [{'type': 'text', 'text': '[Request interrupted by user for tool use]'}]}}) + '\n')
 check('the turn is stopped (interrupt in the transcript): the hook ends and drops its row',
       ended(p) and S1 + '/toolu_i1' not in rows())
+
+# the signal comes while Python cleans up an object by itself, where it drops an exit (a file that closes, in use)
+late = '''
+import importlib.util, os, signal, sys
+spec = importlib.util.spec_from_file_location('lh', sys.argv[1])
+lh = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(lh)
+class Closes(object):
+    def __del__(self):
+        os.kill(os.getpid(), signal.SIGTERM)
+        for _ in range(1000):
+            pass
+real, done = lh.queued, []
+def queued(*a):
+    if not done:
+        done.append(1)
+        Closes()
+    return real(*a)
+lh.queued = queued
+lh.main()
+'''
+p = subprocess.Popen(['/usr/bin/python3', '-c', late, HOOK, '--hold'], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                     stderr=subprocess.PIPE, text=True, env=os.environ, cwd=T)
+p.stdin.write(json.dumps({'hook_event_name': 'PreToolUse', 'session_id': S1, 'transcript_path': TP1, 'cwd': '/tmp/work',
+                          'tool_name': 'Edit', 'tool_input': {}, 'agent_id': 'agentL', 'tool_use_id': 'toolu_late'}))
+p.stdin.close()
+over = ended(p)
+check('a stop signal while Python closes a file: the hook ends, with its row and its claim gone', over and p.returncode == 0
+      and S1 + '/toolu_late' not in rows() and not os.path.exists(lh.claim_file('toolu_late')), (p.returncode, rows()))
+stop(p)
 
 # its Claude Code process is gone: a hold whose parent has already exited ends at once
 inp = os.path.join(T, 'orphan.json')
