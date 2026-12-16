@@ -57,6 +57,16 @@ import Foundation
             for p in Server.processes() where p.command.hasPrefix(claude.path) || p.command.contains(screenName) { kill(p.pid, SIGKILL) }
             for s in Server.screens() { Updater.run("/usr/bin/screen", ["-S", s.id, "-X", "quit"]) }
         }
+        // stopped before its end (tools/test.py, Ctrl-C): launchd would keep its server running. A handler, and not
+        // SIG_IGN, as what the test starts would then ignore SIGTERM too.
+        let stops = [SIGTERM, SIGINT].map { s -> DispatchSourceSignal in
+            signal(s) { _ in }
+            let source = DispatchSource.makeSignalSource(signal: s, queue: .global())
+            source.setEventHandler { cleanUp(); cleanUp(); try? fm.removeItem(at: dir); exit(1) }
+            source.resume()
+            return source
+        }
+        defer { _ = stops }
         ServerHealth.staleAge = 2
         Server.endWait = 2
         Server.checksAfterStart = []
