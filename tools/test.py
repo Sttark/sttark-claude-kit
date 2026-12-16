@@ -80,7 +80,7 @@ TESTS = {
     'skill-trigger-test.py': Test(72),
     'sync-test.swift': Test(11),
     'trust-test.py': Test(25),
-    'update-test.sh': Test(77),
+    'update-test.sh': Test(35),
     'usage-scan-test.py': Test(16),
     'usage-words-test.swift': Test(3),
     'wait-email-test.py': Test(5),
