@@ -1177,7 +1177,7 @@ Every change to the app's code on `main` (`Sources`, `Resources`, `Helpers`, `In
 | `.github/workflows/phone-site.yml`, `.github/workflows/phone-provision.yml`, `.github/workflows/phone-backup-key.yml`, `.github/actions/ansible` | The Kit's box, the Linode `sttark-kit`, from `phone/ansible`, by hand only (`phone/README.md`, "The box"): `phone-site` sets it up (a dry run unless `check` is off), `phone-provision` makes it on Linode (create-only, with a `LINODE_TOKEN` added for the run), and `phone-backup-key` puts the backup's key on it for a restore and takes it off. |
 | `.github/workflows/whats-new.yml` | On pull requests: fails a note that breaks the format; asks, never fails, when a change people notice has no note. |
 | `.github/workflows/app-review.yml`, `.github/workflows/page-check.yml`, `.github/workflows/app-tests.yml` | The shared AI review, page check and app tests for Sttark web apps (below). |
-| `.github/workflows/app-tests-self-test.yml`, `.github/app-tests-fixture/` | On pull requests that change `app-tests.yml`, the fixture or the self-test: calls `app-tests.yml` from the branch for a tiny app (one unit test, one check, two Playwright tests in two shards), as a Sttark app does. |
+| `.github/workflows/app-tests-self-test.yml`, `.github/app-tests-fixture/` | On pull requests that change `app-tests.yml`, the fixture or the self-test: calls `app-tests.yml` from the branch for a tiny app (one check, and unit and Playwright tests in two shards) in both ways, in the Playwright image and on the runner, as a Sttark app does. |
 
 ## AI review for Sttark app pull requests
 
@@ -1202,8 +1202,8 @@ How to call it, with the secrets it needs, is at the top of the workflow file.
 [`.github/workflows/app-tests.yml`](.github/workflows/app-tests.yml) is the shared pull request CI for the tests of a Sttark web app, in the same way. It keeps a pull request's CI under about 3 minutes of wall time: its jobs run side by side, and nothing installs system libraries with apt.
 
 - **setup** reads the Node version (the input, else the app's `.nvmrc`, else `engines.node`, else 22) and the Playwright version from the app's `package-lock.json`, and makes the list of shards.
-- **unit** runs the `unit` input, and **checks** runs the `checks` input (word, people, style and lint checks). Each is skipped when its input is empty.
-- **browser i/n** runs the Playwright tests in `shards` jobs (4 by default, Playwright's `--shard`), each in the Playwright image of that version, where Chromium and its system libraries already are. A shard that fails uploads its report and test results. What one shard needs of its own (a server, a port, a data folder) goes in the app's Playwright config.
+- **unit** runs the `unit` input (in `unit-shards` jobs, 1 by default, each with its part in `UNIT_SHARD`), and **checks** runs the `checks` input (word, people, style and lint checks). Each is skipped when its input is empty.
+- **browser i/n** runs the Playwright tests in `shards` jobs (4 by default, Playwright's `--shard`), each in the Playwright image of that version, where Chromium and its system libraries already are. With `browser-on-runner` they run on the runner itself (a fixed version) and download only Chromium, in the version of that Playwright, which saves the pull of the image in each shard; a download that fails gets one more try, and a test never does. A shard that fails uploads its report and test results. What one shard needs of its own (a server, a port, a data folder) goes in the app's Playwright config.
 - No job tries a failed test again: a test waits on its real condition.
 - A check that reads Sttark/sttark-docs over git gets its read-only deploy key from the optional `STTARK_DOCS_DEPLOY_KEY` secret.
 
