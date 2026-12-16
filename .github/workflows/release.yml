@@ -111,7 +111,7 @@ jobs:
           last=$(gh release view --json tagName -q .tagName)
           newest=$(printf '%s\n' "${last#v}" "$V" | sort -V | tail -1)
           gh release create "v$V" SttarkClaudeKit.zip --title "Sttark Claude Kit $V" --target "$GITHUB_SHA" \
-            --latest=$([ "$newest" = "$V" ] && echo true || echo false) \
+            --latest="$([ "$newest" = "$V" ] && echo true || echo false)" \
             --notes "$(git log -1 --format=%s)"$'\n\n'"The app installs this by itself within an hour. For a first install, download SttarkClaudeKit.zip below."
   tell:
     name: Tell the person whose change failed

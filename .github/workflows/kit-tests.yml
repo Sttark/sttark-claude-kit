@@ -58,6 +58,7 @@ jobs:
         part: [1, 2]
     steps:
       - uses: actions/checkout@v4
+        with: { fetch-depth: 0 }  # limit-reload-test runs an older limit-hook.py from the history beside the new one
       - uses: actions/setup-node@v4
         with:
           node-version: 24
