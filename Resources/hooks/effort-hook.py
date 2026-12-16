@@ -33,7 +33,7 @@ Every decision is logged to ~/Library/Logs/sttark-claude-kit.log.
 STTARK_KIT_DIR and STTARK_KIT_LOG point it at a test folder and log. STTARK_EFFORT_DRY=1 sends no effort change
 to any session: --set still writes Manual and the level, and logs.
 """
-import calendar, fcntl, glob, importlib.util, json, os, re, shlex, shutil, signal, subprocess, sys, time, uuid
+import calendar, fcntl, glob, importlib.util, json, os, re, shlex, shutil, signal, subprocess, sys, time, unicodedata, uuid
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 import kit_env  # no API key or auth token reaches a claude call (kit_env.py)
 from contextlib import contextmanager
@@ -2610,10 +2610,17 @@ def hm(t):
     return time.strftime('%-I:%M %p', time.localtime(t))
 
 
+def plain(text):
+    """Text as both sides of a search have it: each run of spaces and line breaks as one space, and no invisible
+    characters. Claude Code takes those out of a prompt (a zero-width space in a supplier's mail), so the record of a
+    prompt that the Kit typed in can lack characters that the Kit's copy has."""
+    return re.sub(r'\s+', ' ', ''.join(c for c in text or '' if c.isspace() or unicodedata.category(c) not in ('Cf', 'Cc')))
+
+
 def needle_of(text):
-    """The words that find a prompt the Kit typed in, in the session's record: its first 160 characters, each run of
-    spaces and line breaks as one space."""
-    return re.sub(r'\s+', ' ', text or '').strip()[:160]
+    """The words that find a prompt the Kit typed in, in the session's record: its first 160 characters, as plain()
+    gives them."""
+    return plain(text).strip()[:160]
 
 
 def typed_list(cse, s=None):
@@ -2648,7 +2655,7 @@ def typed_state(tp, rec, before=None):
     over) only lines from before then: what the Kit's copy wrote after that reached no one. Once a check saw its line
     (`seen` on the record, confirm_typed()), it counts as in the record, also when its turn wrote more than the last
     ENDS_TAIL read since then."""
-    needle = rec.get('needle') or ''
+    needle = plain(rec.get('needle'))
     if not needle or not tp:
         return 'missing', None
     seen = rec.get('seen')
@@ -2666,10 +2673,10 @@ def typed_state(tp, rec, before=None):
         typ = x.get('type')
         msg = x.get('message') if isinstance(x.get('message'), dict) else {}
         if typ == 'user' and not x.get('isMeta') and x.get('toolUseResult') is None:
-            if needle in re.sub(r'\s+', ' ', text_of(msg.get('content'))):
+            if needle in plain(text_of(msg.get('content'))):
                 found, seen = 'waiting', seen or t
         elif typ == 'queue-operation':
-            if found == 'missing' and needle in re.sub(r'\s+', ' ', str(x.get('content') or '')):
+            if found == 'missing' and needle in plain(str(x.get('content') or '')):
                 found = 'waiting'
         elif found == 'waiting' and ((typ == 'assistant' and msg.get('stop_reason') in END_STOPS)
                                      or (typ == 'system' and x.get('subtype') in ('stop_hook_summary', 'turn_duration'))):
@@ -3457,7 +3464,7 @@ def on_prompt(data, sid):
         return
     current = os.environ.get('CLAUDE_EFFORT') or x.get('level', '')
     typed = typed_waits(sid)  # a prompt the Kit typed into its own copy has no answer yet: no change goes out now
-    if typed and typed.get('level') and typed.get('needle', '-') in re.sub(r'\s+', ' ', prompt) \
+    if typed and typed.get('level') and plain(typed.get('needle') or '-') in plain(prompt) \
             and (os.environ.get('CLAUDE_EFFORT') or launched) == typed['level']:
         remember(sid, level=typed['level'], reason=typed.get('reason') or '')
         log(f'keep   {sid} {typed["level"]} - the level the Kit selected when it typed this prompt in | {snippet}')

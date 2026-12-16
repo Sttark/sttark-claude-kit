@@ -170,7 +170,12 @@ class Nothing:
         return lambda *a, **k: None
 
 
-w.load = lambda n: LimitHook if n == 'limit-hook' else Notify if n == 'notify' else Nothing()
+class Effort(Nothing):
+    """effort-hook.py: here each conversation is its own file (copy_file())."""
+    copy_file = staticmethod(lambda transcript: transcript)
+
+
+w.load = lambda n: LimitHook if n == 'limit-hook' else Notify if n == 'notify' else Effort() if n == 'effort-hook' else Nothing()
 w.bring_back = lambda x, prompt=None: brought.append((x['id'], prompt)) or True
 w.DRY = False
 tp = os.path.join(d, 't1.jsonl')

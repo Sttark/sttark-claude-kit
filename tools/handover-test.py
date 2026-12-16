@@ -404,6 +404,32 @@ try:
     check('when the long turn ends, the prompt counts as answered, and goes', not (state().get('typed') or {}).get(CSE2)
           and any(l.startswith('prompt in     %s "Label preview" answered' % CSE2) for l in log_lines()[n:]), log_lines()[n:])
 
+    # --- a prompt with invisible characters, which Claude Code takes out ------------------------------------------------
+    CSE3, TP3 = 'cse_01TESThandoverInvisible', os.path.join(CLAUDE, 'projects', '-sample-orders', 'invisible.jsonl')
+    t0 = time.time()
+    rec = {'id': 'inv1', 'needle': 'Mail from the film supplier:\u200b the price\ufeff is ready', 'at': t0 - 5}
+    add(TP3, entry(t0, 'user', 'Mail from the film supplier: the price is ready'))
+    check('a prompt is found when its record lacks its invisible characters', eh.typed_state(TP3, rec)[0] == 'waiting')
+    add(TP3, answer(t0 + 1, 'Read it.'))
+    check('and it counts as answered when its turn ends', eh.typed_state(TP3, rec)[0] == 'answered')
+
+    # --- the check after a wait brought a session back: which file, and how far back --------------------------------------
+    cid = '3f0c8a52-1111-4222-8333-444455556666'
+    conv = os.path.join(CLAUDE, 'projects', '-sample-orders', cid)
+    server = os.path.join(conv, 'remote-control', cid + '.jsonl')
+    w = {'id': 'ab12cd', 'transcript': server}
+    check('no conversation to read: it does not say that the turn did not start', wm.started_turn(w) is None)
+    os.makedirs(os.path.dirname(server))
+    add(server, entry(t0 - 100, 'user', 'Build the label preview'))
+    add(conv + '.jsonl', entry(t0 - 100, 'user', 'Build the label preview'))
+    check('a prompt that is in neither file did not start a turn', wm.started_turn(w) is False)
+    add(conv + '.jsonl', entry(t0, 'user', '[Sttark Claude Kit] A wait you handed to the Kit has ended. The quote came. The wait: the quote (id ab12cd).'))
+    check("a prompt in the file that the Kit's copy writes counts, when the hooks gave the server's file", wm.started_turn(w) is True)
+    add(conv + '.jsonl', *[entry(t0 + 1 + i, 'user', [{'tool_use_id': 'toolu_c%d' % i, 'type': 'tool_result', 'content': big}],
+                                 toolUseResult={'stdout': ''}) for i in range(10)])
+    check('5 MB later it still counts', wm.started_turn(w) is True)
+    check('another wait does not', wm.started_turn(dict(w, id='ffffff')) is False)
+
     # --- the words in the log carry no em-dash or double hyphen -------------------------------------------------------
     words = [l for l in log_lines() if l.startswith(('prompt', 'handover'))]
     check('no em-dash or double hyphen in the new log lines', words and not [l for l in words if '—' in l or ' -- ' in l], words)
