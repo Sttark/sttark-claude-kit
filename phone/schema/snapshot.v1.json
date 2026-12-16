@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://kit.sttark.com/schema/snapshot.v1.json",
   "title": "Kit snapshot, version 1",
-  "description": "What one Mac's Kit sends up on /mac as the payload of a snapshot message: the rows of the four groups the phone shows, the idle sessions with a message kept in the Kit in the last 24 hours, the usage, and the version of the archived list. Times are Unix seconds. Labels are cut to 160 characters on the Mac. No field holds a prompt, a reply, a transcript line, a file's contents or a path; a kept message's subject and text go up, never its link or an address. See phone/DESIGN.md, section 3.",
+  "description": "What one Mac's Kit sends up on /mac as the payload of a snapshot message: the rows of the four groups the phone shows, the idle sessions with a message kept in the Kit in the last 24 hours, the idle lead of a project with a session in those groups, the usage, and the version of the archived list. Times are Unix seconds. Labels are cut to 160 characters on the Mac. No field holds a prompt, a reply, a transcript line, a file's contents or a path; a kept message's subject and text go up, never its link or an address. See phone/DESIGN.md, section 3.",
   "type": "object",
   "additionalProperties": false,
   "required": ["v", "at", "mac", "flags", "reach", "usage", "rows", "archived_rev", "archived_count"],
@@ -104,13 +104,13 @@
         "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[A-Za-z0-9_.:-]+$", "description": "The row id the window uses." },
         "cse": { "$ref": "#/$defs/id", "description": "The Remote Control session id." },
         "sid": { "type": ["string", "null"], "maxLength": 64, "pattern": "^[A-Za-z0-9-]+$", "description": "The Claude Code session id, when the Mac knows it." },
-        "group": { "enum": ["needs_you", "working", "waiting", "held", "idle"], "description": "Needs you, Claude working, Waiting on someone else, Held at usage limit; idle: a session the Claude app lists that needs nothing now but has a message kept in the Kit in the last 24 hours (other idle sessions never go up). An idle row's sub is Message: and the subject, its time_at when the newest kept message came." },
+        "group": { "enum": ["needs_you", "working", "waiting", "held", "idle"], "description": "Needs you, Claude working, Waiting on someone else, Held at usage limit; idle: a session the Claude app lists that needs nothing now but has a message kept in the Kit in the last 24 hours or the idle lead of a project with a session in the first four groups, which goes up so that its builders show under it (other idle sessions never go up). With a message, an idle row's sub is Message: and the subject, and its time_at when the newest kept message came. An idle lead with none has only its id, title, link, time_at (when it was last active), limit_mode and idle_builders: sub is empty, alerts and folder are absent, and the rest is null or empty, so its page says nothing of them." },
         "title": { "$ref": "#/$defs/label" },
         "sub": { "$ref": "#/$defs/label", "description": "The row's second line, as the window draws it." },
         "sub_strong": { "$ref": "#/$defs/label_or_null", "description": "A part of the second line drawn in bold, such as an effort level." },
         "sub_warn": { "$ref": "#/$defs/label_or_null", "description": "A part of the second line drawn as a warning, such as 1 check failing." },
         "late": { "type": "boolean", "description": "The time column is drawn as a warning (it waited on the person 10 minutes or more)." },
-        "time_at": { "$ref": "#/$defs/time_or_null", "description": "What the time column counts from (needs you, working) or to (a wait's deadline, a hold's end)." },
+        "time_at": { "$ref": "#/$defs/time_or_null", "description": "What the time column counts from (needs you, working) or to (a wait's deadline, a hold's end); on an idle row see group." },
         "url": { "$ref": "#/$defs/url" },
         "session": {
           "type": ["object", "null"],
@@ -152,6 +152,7 @@
         "waits": {
           "type": "array",
           "maxItems": 20,
+          "description": "Each wait handed to the Kit, on a row of any group: a session that needs the person, works or holds can also wait on someone else. A Kit from before that sent such a session as two rows, the second in waiting.",
           "items": { "$ref": "#/$defs/wait" }
         },
         "hold": {
@@ -183,7 +184,7 @@
           "type": "object",
           "additionalProperties": false,
           "required": ["limit_mode", "effort_range"],
-          "description": "Optional, only on a builder: what Same as its lead gives it now, for each setting. The lead's own setting, or the one the lead has from its own lead. A Kit from before it sends none, and the phone then says Same as Settings, which is what that Kit does. Never who the lead is.",
+          "description": "Optional, only on a builder: what Same as its lead gives it now, for each setting. The lead's own setting, or the one the lead has from its own lead. A Kit from before it sends none, and the phone then says Same as Settings, which is what that Kit does. Who the lead is: under.",
           "properties": {
             "limit_mode": {
               "type": "object",
@@ -208,6 +209,17 @@
             "range": { "type": "integer", "minimum": 0, "maximum": 1000, "description": "Levels Claude can pick." }
           }
         },
+        "under": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["cse", "work"],
+          "description": "Optional, only on a builder whose lead is in this snapshot: the lead that it shows under. The Mac works it out: the highest lead above it that is among these rows, also for a builder of a builder, so the page shows one level. Absent: the row is a block of its own. Sent only to a server whose welcome takes builders.",
+          "properties": {
+            "cse": { "$ref": "#/$defs/id", "description": "The cse of the lead's row." },
+            "work": { "type": "string", "minLength": 1, "maxLength": 160, "description": "The builder's work without its lead's name, its name on the line under its lead: Search, for Plate room board · Search." }
+          }
+        },
+        "idle_builders": { "type": "integer", "minimum": 1, "maximum": 1000, "description": "Optional, only on a lead: how many idle builders it has that are not among these rows. Only the count goes up, never a name. Sent only when there is one, to a server whose welcome takes builders." },
         "messages": {
           "type": "array",
           "maxItems": 3,

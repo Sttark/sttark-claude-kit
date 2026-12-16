@@ -7,10 +7,11 @@
 import Base from '../layouts/Base.astro';
 import { loadKit } from '../lib/state.ts';
 import { draw, type View } from '../view/render.ts';
-import { emptyUi, periodOf, usageView } from '../view/model.ts';
+import { FOLDS_COOKIE, emptyUi, foldsIn, periodOf, usageView } from '../view/model.ts';
 const usage = usageView(Astro.url.searchParams);
 const kit = loadKit(Astro.locals.user!, { usage: periodOf(usage) });
 const view: View = { page: 'usage', usage };
-const drawn = draw(view, kit, emptyUi());
+const ui = { ...emptyUi(), folds: foldsIn(Astro.cookies.get(FOLDS_COOKIE)?.value) };
+const drawn = draw(view, kit, ui);
 ---
-<Base title={drawn.title} drawn={drawn} kit={kit} view={view} />
+<Base title={drawn.title} drawn={drawn} kit={kit} view={view} ui={{ folds: ui.folds }} />

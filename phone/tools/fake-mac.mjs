@@ -351,8 +351,7 @@ export class FakeMac {
   decide(act, args) {
     const rows = this.snap.rows;
     const byCse = (cse) => rows.find((r) => r.cse === cse);
-    // The snapshot never says who a builder's lead is; here it is the row whose name starts the builder's name.
-    const buildersOf = (lead) => rows.filter((r) => r.lead && r.title.startsWith(`${lead.title} · `));
+    const buildersOf = (lead) => rows.filter((r) => r.lead && r.under?.cse === lead.cse);
     const its = (n) => (n === 1 ? 'its builder' : `its ${n} builders`);
     const byWaits = (ids) => rows.filter((r) => r.waits.some((w) => ids.includes(w.id)));
     const now = Math.floor(Date.now() / 1000);
@@ -370,7 +369,8 @@ export class FakeMac {
         const words = act === 'bring_back' ? 'It is back in your list.' : `${ids.length === 1 ? 'Stopped waiting.' : `Stopped ${ids.length} waits.`} The session stays where it is.`;
         return out('ok', words, before, after, () => {
           row.waits = left;
-          if (act === 'bring_back' || !left.length) {
+          // a session that needs the person, works or holds stays as it is: it only also waited
+          if (row.group === 'waiting' && (act === 'bring_back' || !left.length)) {
             Object.assign(row, { group: 'working', time_at: now, late: false });
             if (row.session) row.session.turn_at = now;
             if (act === 'stop_waits') this.snap.rows = rows.filter((r) => r !== row);

@@ -13,8 +13,8 @@ What it serves (under `BASE_PATH`, Environment below):
 
 | Path | What |
 |---|---|
-| `/` | **Sessions**, the first of three tabs: the four groups (Needs you first; a working row shows its last progress check-in under it; a row shows the agents that run now under it, one step in, at most 3 and how many more; a bell with a line through it after the name of a session whose alerts are off, as each session starts until the person turns them on), Idle with a message, Macs away, the usage strip. `?find=1` shows the search field (the top bar's Search); `?q=` searches every session, archived ones too: the groups with their counts, a Mac that is away in gray, then Archived (DESIGN.md, section 15) |
-| `/s/<cse>` | **One session**: what it does (with its last progress check-in while it works), its agents (Agents, below), Open in Claude, the messages the Kit kept for it while alerts are off (one the person answered themselves says "You replied" and the time), its waits (Stop, Stop watching, and Unarchive when the session is archived; an email reply whose thread the person replied in says so, and that it still waits for their reply), effort and Auto, Levels Claude can pick (Same as Settings, or its own From and To), At the usage limit (on a builder the first item of both is Same as its lead; on a lead the line under each says how many builders it also applies to), its Alerts switch, its changes from the phone, and the folder it works in (its own name), under the title. `?from=usage`, `archived`, `search` or `mac:<id>` sets the way back |
+| `/` | **Sessions**, the first of three tabs: the four groups (Needs you first; a lead's builders under it, Builders, below; a working row shows its last progress check-in under it; a row's agents fold into one line under it, Agents, below; a bell with a line through it after the name of a session whose alerts are off, as each session starts until the person turns them on), Idle with a message, Macs away, the usage strip. `?find=1` shows the search field (the top bar's Search); `?q=` searches every session, archived ones too: the groups with their counts, a Mac that is away in gray, then Archived (DESIGN.md, section 15) |
+| `/s/<cse>` | **One session**: what it does (with its last progress check-in while it works), its agents (Agents, below), Open in Claude, on a lead its builders with their states, on a builder a link to its lead, the messages the Kit kept for it while alerts are off (one the person answered themselves says "You replied" and the time), its waits (under "Also waits on someone else" when it needs you, works or is held; Stop, Stop watching, and Unarchive when the session is archived; an email reply whose thread the person replied in says so, and that it still waits for their reply), effort and Auto, Levels Claude can pick (Same as Settings, or its own From and To), At the usage limit (on a builder the first item of both is Same as its lead; on a lead the line under each says how many builders it also applies to), its Alerts switch, its changes from the phone, and the folder it works in (its own name), under the title. `?from=usage`, `archived`, `search` or `mac:<id>` sets the way back |
 | `/archived` | **Archived**, grouped by day. It has no search of its own: the top bar's Search finds archived sessions with every other one |
 | `/archived/<cse>` | One archived session, with **Unarchive**. `?from=search` sets the way back to the search |
 | `/usage` | **Usage**: the 5-hour and weekly limits, the sessions held at them, the Use credits setting, and **By session** (The pages, below): `?p=today`, `7d` (the default), `30d` or `custom` with `from` and `to` (days, `2026-11-02`); `?all=1` shows every row |
@@ -65,11 +65,31 @@ session rows show theirs (xhigh as Extra), and the time: "running 6 min",
 the check says which). Times move on with the page's clock. The session's
 page lists every agent under **Agents**, with "2 running · 5 finished",
 after what the session does and before Effort; more than 2 finished fold
-into one line, "5 finished agents", that opens them in place. A row on
-Sessions shows only the agents that run now, at most 3 and "2 more
-running" (all of them when there are 4); on a phone without their level,
-which the page shows. Search finds a session by what its agents do. A Kit
-from before sends none, and the pages show none.
+into one line, "5 finished agents", that opens them in place. On a list
+(Sessions, a Mac's page, the sessions held on Usage) a row's agents fold
+into one line under it, "3 agents running · 23 finished", closed at first.
+A tap opens them in place, and they stay open until a tap closes them: the
+phone keeps which are open in a cookie (`kit_folds`), so the server draws
+the list as it was left and nothing moves as it loads. The Mac sends 30
+agents at most, so a full list says "27+ finished". Search finds a session
+by what its agents do. A Kit from before sends none, and the pages show
+none.
+
+**Builders.** A builder (a session that a lead started) shows under its
+lead, one step in behind a thin line, on one line: its state's icon, its
+work (its name without its lead's), why it needs you or the start of its
+last check-in, how many of its agents run, and its time; a bell only while
+its alerts are on. A tap opens its page, where Open in Claude is first. The
+lead and its builders are one block, which shows once, in the group of its
+most urgent session: needs you, working, held, waiting, idle. A heading
+counts its blocks; under Needs you, each session that needs you. The Mac
+says which lead a builder shows under (`rows[].under`) and the page puts it
+there (`src/view/blocks.ts`); with no lead in the list a builder is a row of
+its own. An idle lead of a session in the four groups comes up with its name,
+link and time only, and its page says that its settings show in the Kit on
+the Mac. Idle builders stay on the Mac: the lead says "3 idle builders", in
+plain words. A Kit from before this sends neither, so each of its sessions
+is a row of its own.
 
 **By session** on Usage lists each session's share of the person's Claude
 Code use on each Mac in a period, and the part its agents did: Today, 7 days,
@@ -535,7 +555,8 @@ Neue. A deploy runs `npm run fonts` before `npm run build`.
   from Sttark/sttark-docs `page-check/`; this app's part is
   `scripts/page-check.config.mjs`): every page at 390 and 1280 px, light and
   dark, as one made-up person twice: on an empty database, and with the two
-  sample Macs on the sample server (each session group, archived, a Mac
+  sample Macs on the sample server (each session group, a lead with its
+  builders, an idle lead, a builder, archived, a Mac
   away, Menu, a link page, and Usage by session for each period and with
   every row).
 - **The pages** (`test/pages.test.ts`): the groups and their order
@@ -544,9 +565,11 @@ Neue. A deploy runs `npm run fonts` before `npm run build`.
   person answered themselves (and first on their rows), the waits note and
   Menu's line with alerts off, a session's agents (running first, the
   fold past 2 finished and what it opens, a missing task, Extra, the long
-  and short times and their clock, only the running ones on a row and how
-  many more, a Kit before them, an away Mac's as of its time, search by a
-  task), a Mac
+  and short times and their clock, the one line on a row and what it opens, a
+  Kit before them, an away Mac's as of its time, search by a task), builders
+  under their lead (the counts, no session lost, an idle lead with no
+  controls, the lead's page and a builder's, also waits, search, a Kit
+  before them; the blocks themselves in `test/blocks.test.ts`), a Mac
   that is away, Mac names only with several Macs, search, every answer,
   `BASE_PATH` in every link, a Mac's state from the database, and Remove.
   Usage by session: under the limits, biggest share first, the note, the
@@ -579,8 +602,8 @@ Neue. A deploy runs `npm run fonts` before `npm run build`.
 | `src/pages/site.webmanifest.ts`, `public/sw.js`, `public/*.png`, `public/favicon.*` | The web app manifest, the service worker, the Kit's icons |
 | `src/pages/link/[token].astro`, `src/pages/api/mac/` | The link page; the Kit's link calls |
 | `src/layouts/Base.astro` | The page frame (top bar with Search and Menu, tabs), and the data the page was drawn from |
-| `src/view/` | The pages as HTML (`render.ts`), what they draw from (`model.ts`), times in words (`time.ts`), the human work estimate in words (`human.ts`): the server and the browser both use them |
-| `src/scripts/app.ts` | The pages in the browser: `/live`, actions, search, ⓘ notes, Remove's confirm, the theme |
+| `src/view/` | The pages as HTML (`render.ts`), what they draw from (`model.ts`), a lead with its builders as one block (`blocks.ts`), times in words (`time.ts`), the human work estimate in words (`human.ts`): the server and the browser both use them |
+| `src/scripts/app.ts` | The pages in the browser: `/live`, actions, search, the agents' folds, ⓘ notes, Remove's confirm, the theme |
 | `src/lib/state.ts`, `src/lib/paths.ts` | The data a page is drawn from, from the database; `BASE_PATH` |
 | `src/styles/sttark-shared.css`, `src/styles/app.css` | The guide's shared style file, byte for byte, and this app's own |
 | `scripts/fonts.mjs`, `scripts/check-style.mjs` | The licensed fonts; the shared style file check |

@@ -91,6 +91,18 @@ describe('the fake Mac', () => {
     expect(act('set_range', { cse: builder, range: null })).toBe('It uses the levels of its lead now: Low to High.');
   });
 
+  it('stops the waits of a session that is held and leaves it held; one that only waits leaves the list', () => {
+    const m = new FakeMac();
+    const of = (cse: string) => m.snap.rows.find((r: any) => r.cse === cse);
+    const stop = (cse: string) => (m.decide('stop_waits', { waits: of(cse).waits.map((w: any) => w.id) }) as any).change?.();
+    const held = 'session_01SampleInventoryPhotos';
+    expect(of(held).waits.length).toBe(2);
+    stop(held);
+    expect(of(held)).toMatchObject({ group: 'held', waits: [] });
+    stop('session_01SampleDieLabels');
+    expect(of('session_01SampleDieLabels')).toBeUndefined();
+  });
+
   it('moves only times, never percentages', () => {
     expect(shiftTimes({ at: 1794587400, hold: { at: 80, percent: 100, until: 1794606000 } }, 100)).toEqual({ at: 1794587500, hold: { at: 80, percent: 100, until: 1794606100 } });
   });

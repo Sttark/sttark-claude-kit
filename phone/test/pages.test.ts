@@ -36,6 +36,13 @@ function kit(over: Partial<Kit> = {}, macs?: MacInfo[]): Kit {
 }
 const one = () => kit({}, [{ id: PRO, name: 'MacBook Pro', state: 'live', last_seen: AT, kit: '1.140' }]);
 const html = (v: View, k = kit(), ui = emptyUi()) => draw(v, k, ui).html;
+/** A block on a list: from the link to its row to the next block. */
+const rowOf = (h: string, cse: string) => {
+  const from = h.indexOf(`<a class="row" href="/s/${cse}`);
+  expect(from).toBeGreaterThan(0);
+  const next = h.indexOf('<a class="row"', from + 1);
+  return h.slice(from, next < 0 ? undefined : next);
+};
 
 describe('Sessions', () => {
   it('draws the groups, Needs you first, then Idle with a message, then the Macs away', () => {
@@ -100,8 +107,8 @@ describe('Sessions', () => {
   it('finds the sessions of a Mac that is away, in gray as of its last list', () => {
     const h = html({ page: 'sessions' }, kit(), { ...emptyUi(), q: 'label printer' });
     expect(h).toContain('href="/s/session_01SampleBinLabels?from=search"');
-    expect(h).toContain(`<li class="stale"><a class="row" href="/s/session_01SampleBinLabels?from=search">`);
-    expect(html({ page: "sessions" }, kit(), { ...emptyUi(), q: "lam" })).toContain(`<li><a class="row" href="/s/session_01SampleLaminator?from=search">`);
+    expect(h).toContain(`<li class="stale"><a class="row" href="/s/session_01SampleBinLabels?from=search"`);
+    expect(html({ page: "sessions" }, kit(), { ...emptyUi(), q: "lam" })).toContain(`<li><a class="row" href="/s/session_01SampleLaminator?from=search"`);
   });
   it('shows a session’s folder on its page, which the search finds it by', () => {
     expect(html({ page: 'session', cse: 'session_01SampleLaminator', from: 'search' }, one())).toContain('<p class="page-sub">Folder <span class="folder">purchasing</span></p>');
@@ -454,36 +461,39 @@ describe('Agents', () => {
     later.now = AT + 10 * 60;
     expect(page(HVAC, later)).toContain('<span class="long">running 19 min</span>');
   });
-  it('shows only the running ones under a row on Sessions, and how many more past 4', () => {
+  it('folds them into one line under each row on Sessions, closed at first, beside the row’s link', () => {
     const h = html({ page: 'sessions' }, one());
-    // a row: from its name to its ↗
-    const row = (title: string) => h.slice(h.indexOf(`>${title}<`), h.indexOf('<a class="open-btn"', h.indexOf(`>${title}<`)));
-    const hvac = row('HVAC updates');
-    expect(hvac).toContain('<ul class="ag-lines" aria-label="Agents running">');
-    expect(lines(hvac).map((l) => l.words)).toEqual([
-      'Sort the B unit head photos · Explore · Medium · running 9 min',
-      'Match each head to the line diagram · general-purpose · High · running 6 min',
+    const hvac = rowOf(h, HVAC);
+    const id = `ag-${PRO}-${HVAC}`;
+    expect(hvac).toMatch(new RegExp(`<button type="button" class="ag-fold" data-act="fold" data-cse="${HVAC}" data-k="fold-${HVAC}" aria-expanded="false" aria-controls="${id}"><svg[^>]*>.*?</svg><span>2 agents running · 5 finished<span class="vh">, HVAC updates</span></span></button><ul class="ag-lines" id="${id}" aria-label="Agents" hidden>`));
+    // not in the row's link, nor in its ↗
+    expect(hvac.indexOf('class="ag-fold"')).toBeGreaterThan(hvac.lastIndexOf('</a>', hvac.indexOf('class="ag-fold"')));
+    expect(hvac.slice(0, hvac.indexOf('class="ag-fold"')).match(/<a /g)?.length).toBe(hvac.slice(0, hvac.indexOf('class="ag-fold"')).match(/<\/a>/g)?.length);
+    // every row with agents, also with only finished ones; none on a row with no agents
+    expect(rowOf(h, 'session_01SampleOrderLogin')).toContain('1 agent finished<');
+    expect(rowOf(h, 'session_01SamplePressColor')).not.toContain('ag-fold');
+    // every fold's list is there, with an id of its own
+    const ids = [...h.matchAll(/ id="(ag-[^"]+)"/g)].map((m) => m[1]);
+    expect(new Set(ids).size).toBe(ids.length);
+    expect([...h.matchAll(/ aria-controls="(ag-[^"]+)"/g)].map((m) => m[1])).toEqual(ids);
+  });
+  it('opens a row’s agents in place, running first, and only that row’s', () => {
+    const h = html({ page: 'sessions' }, one(), { ...emptyUi(), folds: [HVAC] });
+    expect(h.match(/aria-expanded="true"/g)?.length).toBe(1);
+    const hvac = rowOf(h, HVAC);
+    expect(hvac).toContain(`aria-expanded="true" aria-controls="ag-${PRO}-${HVAC}"`);
+    expect(hvac).toContain('aria-label="Agents">');
+    expect(lines(hvac).map((l) => l.fin)).toEqual([false, false, true, true, true, true, true]);
+    expect(lines(hvac)[0].words).toBe('Sort the B unit head photos · Explore · Medium · running 9 min');
+  });
+  it('gives each row’s list its own id when two Macs have the session', () => {
+    const k = kit({}, [
+      { id: PRO, name: 'MacBook Pro', state: 'live', last_seen: AT, kit: '1.140' },
+      { id: MINI, name: 'Mac mini', state: 'live', last_seen: AT, kit: '1.140' },
     ]);
-    // inside the row's link, so a tap opens the page with all of them
-    expect(hvac.endsWith('</ul></a>')).toBe(true);
-    expect(hvac).not.toContain('Find the B unit service manual');
-    expect(hvac).not.toContain('ag-fold');
-    // a held session's agent holds with it; a row with only finished ones has no lines
-    expect(lines(row('Site map plan')).map((l) => l.words)).toEqual(['Trace the dock doors on the plan · Explore · High · running 40 min']);
-    expect(row('Order page login')).not.toContain('ag-lines');
-    // 6 running: the first 3, then one line for the rest; 4 running: all 4
-    const k = one();
-    const r = k.snaps[PRO].rows.find((x) => x.cse === HVAC)!;
-    const run = r.agents!.find((a) => a.state === 'running')!;
-    r.agents = [1, 2, 3, 4, 5, 6].map((n) => ({ ...run, id: `run${n}`, task: `Task ${n}` }));
-    const six = html({ page: 'sessions' }, k);
-    expect(six).toContain('>Task 3<');
-    expect(six).not.toContain('>Task 4<');
-    expect(six).toContain('<li class="agl more">3 more running</li>');
-    r.agents = r.agents.slice(0, 4);
-    const four = html({ page: 'sessions' }, k);
-    expect(four).toContain('>Task 4<');
-    expect(four).not.toContain('more running');
+    k.snaps[MINI] = structuredClone(k.snaps[PRO]);
+    const ids = [...html({ page: 'sessions' }, k).matchAll(/ id="([^"]+)"/g)].map((m) => m[1]);
+    expect(new Set(ids).size).toBe(ids.length);
   });
   it('draws nothing for a Kit before agents, or a session with none', () => {
     const k = one();
@@ -496,7 +506,7 @@ describe('Agents', () => {
   });
   it('shows a Mac that is away as of its time, in gray', () => {
     const h = html({ page: 'mac', id: MINI });
-    expect(h).toMatch(/<li class="stale"><a class="row"[^>]*>.*?>Nozzle check page<.*?<ul class="ag-lines"/);
+    expect(h).toMatch(/<a class="row"[^>]*>.*?>Nozzle check page<.*?<ul class="ag-lines"/);
     // its time is as of the snapshot, not now
     expect(h).toContain('<span class="long">running 10 min</span>');
     const p = html({ page: 'session', cse: 'session_01SampleNozzleCheck', from: `mac:${MINI}` });
@@ -509,6 +519,141 @@ describe('Agents', () => {
     const h = page(HVAC, k);
     expect(h).not.toContain('<b>bold</b>');
     expect(h).toContain('&lt;b&gt;bold&lt;/b&gt;');
+  });
+});
+
+describe('Builders', () => {
+  const s = (name: string) => `session_01Sample${name}`;
+  const open = (cse: string, k = one(), ui = emptyUi()) => html({ page: 'session', cse, from: 'sessions' }, k, ui);
+  /** The builder lines in a piece of HTML: where each goes, and its words. */
+  const builders = (h: string) =>
+    [...h.matchAll(/<li><a class="bl" href="([^"]+)"[^>]*>(.*?)<\/a><\/li>/g)].map(([, to, x]) => ({
+      to,
+      words: x.replace(/<svg.*?<\/svg>/g, '').replace(/<span class="short">.*?<\/span>/g, '').replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim(),
+    }));
+
+  it('shows each builder under its lead, the most urgent first, and the block once, where its most urgent session is', () => {
+    const h = html({ page: 'sessions' }, one());
+    const board = rowOf(h, s('PlateBoard'));
+    expect(h.indexOf('>Plate room board<')).toBeLessThan(h.indexOf('>Claude working <'));
+    expect(h.match(/>Plate room board</g)?.length).toBe(1);
+    expect(builders(board)).toEqual([
+      { to: `/s/${s('PlateJobCard')}`, words: 'Needs you: Job card Needs you: which plate number goes on the card 7 min' },
+      { to: `/s/${s('PlateSearch')}`, words: expect.stringMatching(/^Claude working: Search .+ 3 agents running working 41 min Alerts on$/) },
+      { to: `/s/${s('PlateCounts')}`, words: expect.stringMatching(/^Claude working: Plate counts .+ 2 agents running working 18 min$/) },
+    ]);
+    // the idle ones: their count in words, no link and no fold
+    expect(board).toContain('<li class="bl-idle">2 idle builders</li>');
+    // a builder's agents are on its own page
+    expect(board.match(/class="ag-fold"/g)?.length).toBe(1);
+    // the lead's own time says what it is, as the heading names another
+    expect(board).toMatch(/<span class="time[^"]*">(<[^>]+>)*working/);
+  });
+  it('counts the blocks in each heading, and under Needs you each session that needs the person', () => {
+    const k = one();
+    const h = html({ page: 'sessions' }, k);
+    const count = (label: string) => Number(h.match(new RegExp(`>${label} <span class="n">(\\d+)<`))?.[1] ?? 0);
+    const rows = k.snaps[PRO].rows;
+    expect(count('Needs you')).toBe(rows.filter((r) => r.group === 'needs_you').length);
+    expect(count('Claude working')).toBeLessThan(rows.filter((r) => r.group === 'working').length);
+    const sections = h.split('<section class="grp"').slice(1);
+    for (const x of sections.slice(1)) expect(Number(x.match(/<span class="n">(\d+)</)![1])).toBe(x.match(/<a class="row"/g)!.length);
+  });
+  it('loses no session, with and without its lead', () => {
+    const all = (h: string, k: Kit) => {
+      for (const r of k.snaps[PRO].rows) expect(h.match(new RegExp(`href="/s/${r.cse}(\\?[^"]*)?"`, 'g'))?.length, r.title).toBe(1);
+    };
+    const k = one();
+    all(html({ page: 'sessions' }, k), k);
+    k.snaps[PRO].rows = k.snaps[PRO].rows.filter((r) => r.cse !== s('PlateBoard'));
+    const h = html({ page: 'sessions' }, k);
+    all(h, k);
+    // with no lead there: rows of their own, with their whole titles
+    expect(h).toContain('>Plate room board · Search</span>');
+    expect(rowOf(h, s('PlateSearch'))).toContain('3 agents running · 2 finished');
+  });
+  it('shows an idle lead with its builders, and says no more of it than the Mac sent', () => {
+    const h = html({ page: 'sessions' }, one());
+    const list = rowOf(h, s('DieList'));
+    expect(list).toMatch(/idle/);
+    expect(list).not.toContain('alerts-off');
+    expect(list).not.toContain('class="sub"');
+    expect(builders(list).length).toBe(2);
+    expect(list).toContain('<li class="bl-idle">1 idle builder</li>');
+    const p = open(s('DieList'));
+    expect(p).toContain('>Die cabinet list</h1>');
+    expect(p).toContain('1 working · 1 waiting · 1 idle');
+    expect(p).toContain('While it is idle, its settings show only in the Kit on your Mac.');
+    // nothing that it has no data for
+    for (const x of ['id="eff-h"', 'data-level=', 'data-act="alerts"', 'data-act="limit"', 'data-act="range"', 'data-act="stop']) expect(p).not.toContain(x);
+    // Open in Claude is there
+    expect(p).toContain(`href="https://claude.ai/code/${s('DieList')}"`);
+  });
+  it('lists a lead’s builders on its page with their states, and a builder’s page names its lead', () => {
+    const p = open(s('PlateBoard'));
+    expect(p).toContain('1 needs you · 2 working · 2 idle');
+    for (const b of ['PlateJobCard', 'PlateSearch', 'PlateCounts']) expect(p).toContain(`href="/s/${s(b)}`);
+    const b = open(s('PlateSearch'));
+    expect(b).toMatch(new RegExp(`Builder of <a href="/s/${s('PlateBoard')}[^"]*"[^>]*>Plate room board</a>`));
+    // with its lead not there, no such line
+    const k = one();
+    k.snaps[PRO].rows = k.snaps[PRO].rows.filter((r) => r.cse !== s('PlateBoard'));
+    expect(open(s('PlateSearch'), k)).not.toContain('Builder of');
+  });
+  it('shows what a held session also waits on, with Stop, and leaves its effort on', () => {
+    const p = open(s('InventoryPhotos'));
+    expect(p).toContain('>Also waits on someone else<');
+    expect(p.match(/data-act="stop"/g)?.length).toBe(2);
+    expect(p).toContain('data-act="stopall"');
+    expect(p).toContain('data-level=');
+    expect(p).not.toContain('It does not run while it waits.');
+    // a session that waits, and one with no waits, have no such part
+    expect(open(s('Laminator'))).not.toContain('Also waits on someone else');
+    expect(open(s('PressColor'))).not.toContain('Also waits on someone else');
+    // the same on a session that works or needs the person
+    for (const group of ['working', 'needs_you'] as const) {
+      const k = one();
+      k.snaps[PRO].rows.find((r) => r.cse === s('InventoryPhotos'))!.group = group;
+      expect(open(s('InventoryPhotos'), k)).toContain('>Also waits on someone else<');
+    }
+  });
+  it('finds a builder by its lead’s name, under the lead, and alone when the lead does not match', () => {
+    const find = (q: string) => html({ page: 'sessions' }, one(), { ...emptyUi(), q });
+    const both = find('plate room');
+    expect(both.match(/<a class="row"/g)?.length).toBe(1);
+    expect(builders(both).length).toBe(3);
+    const alone = find('job card');
+    expect(alone).toContain('>Plate room board · Job card</span>');
+    expect(alone).not.toContain('>Plate room board</span>');
+    // an idle lead alone: no message, so its group says no more than Idle
+    const idle = find('die cabinet list').replace(/<a class="bl".*?<\/a>/g, '');
+    expect(idle).toContain('>Die cabinet list</span>');
+    const k = one();
+    k.snaps[PRO].rows = k.snaps[PRO].rows.filter((r) => r.under?.cse !== s('DieList'));
+    expect(html({ page: 'sessions' }, k, { ...emptyUi(), q: 'die cabinet' })).toMatch(/aria-label="Idle"/);
+  });
+  it('draws a Kit from before this as rows of their own, each with its agents', () => {
+    const k = one();
+    const now = k.snaps[PRO].rows.filter((r) => r.group !== 'idle' || r.messages?.length);
+    for (const r of now) {
+      delete r.under;
+      delete r.idle_builders;
+    }
+    k.snaps[PRO].rows = now;
+    const h = html({ page: 'sessions' }, k);
+    expect(h.match(/<a class="row"/g)?.length).toBe(now.length);
+    expect(h).not.toContain('class="bl');
+    expect(rowOf(h, s('PlateSearch'))).toContain('3 agents running · 2 finished');
+    expect(open(s('PlateSearch'), k)).not.toContain('Builder of');
+    expect(open(s('PlateBoard'), k)).not.toContain('idle');
+  });
+  it('escapes a builder’s work', () => {
+    const k = one();
+    k.snaps[PRO].rows.find((r) => r.cse === s('PlateSearch'))!.under!.work = '<b>x</b>';
+    for (const h of [html({ page: 'sessions' }, k), open(s('PlateBoard'), k)]) {
+      expect(h).not.toContain('<b>x</b>');
+      expect(h).toContain('&lt;b&gt;x&lt;/b&gt;');
+    }
   });
 });
 

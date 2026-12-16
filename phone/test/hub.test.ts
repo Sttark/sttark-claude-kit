@@ -66,7 +66,8 @@ describe('a Mac signs in', () => {
   it('challenge, auth with the saved key, welcome; DER or raw signatures', async () => {
     const k = linkedMac(ADA);
     const c = await mac(k);
-    expect(c.welcome).toEqual({ phones: 0, watching: false });
+    // takes: what a Kit from before builders under their lead ignores, and a new one waits for
+    expect(c.welcome).toEqual({ phones: 0, watching: false, takes: ['builders'] });
     const c2 = await mac(linkedMac(ADA, 'Mac mini'), { raw: true });
     expect(c2.welcome.phones).toBe(0);
     expect(getMac(k.mac)!.lastSeen).toBeGreaterThan(0);
