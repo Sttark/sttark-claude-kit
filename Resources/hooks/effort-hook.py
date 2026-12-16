@@ -941,8 +941,8 @@ def last_time(path, default=0):
 
 def running_agents(tp, running, now=None, foreground=False):
     """The agents of a session (any kind, forks too) still at work: Claude Code marks an agent `finished` in its
-    subagents/agent-<id>.meta.json when it ends its work, and a foreground agent is part of the turn itself (counted
-    only with `foreground`). One that was stopped (TaskStop) or failed is never marked finished: the session's record
+    agent-<id>.meta.json (in agents_folder()) when it ends its work, and a foreground agent is part of the turn itself
+    (counted only with `foreground`). One that was stopped (TaskStop) or failed is never marked finished: the session's record
     says it ended (ended_tasks()), and it is at work again only when its record changed after that (a SendMessage
     continued it). One whose record has not changed for BG_QUIET is alive only while a background task of its own
     still runs (it waits on that); else it died with its session. `running`: this session's open tasks, from
@@ -950,12 +950,10 @@ def running_agents(tp, running, now=None, foreground=False):
     agent's own id, as SendMessage takes it), 'path' (its record), 'what' (its description), 'start', 'changed'}], the
     oldest first. The window's Claude working group (background()), the progress check-ins (checkin.py) and the
     check before the Kit ends a session's copy (running_work()) all count agents this way."""
-    if not tp.endswith('.jsonl'):
-        return []
     now, out, ended = now or time.time(), [], None
-    sub = os.path.join(tp[:-len('.jsonl')], 'subagents')
+    sub = agents_folder(tp)
     try:
-        metas = [n for n in os.listdir(sub) if n.endswith('.meta.json')]
+        metas = [n for n in os.listdir(sub) if n.endswith('.meta.json')] if sub else []
     except OSError:
         metas = []
     for n in metas:
