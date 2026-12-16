@@ -4,9 +4,10 @@ folder, and stubbed memory readings (STTARK_MEMORY_READING). Each trigger denies
 reason, and lets the same call through next; skills too long for one deny go in as additionalContext; once per session
 and once per agent, again after a compact; a file edit loads repo work only inside a git work tree; calls that only look
 like a trigger load nothing; the memory guard
-denies an Agent start or a heavy Bash call near the memory limit (Mac and Linux readings), lets it through below the
-thresholds, with its switch off and with the working rules off, and never denies another call; and install-hooks.py
-adds and removes the hook entries with the working rules switch. No model calls.
+denies an Agent start, a builder start (claude-builder) or a heavy Bash call near the memory limit (Mac and Linux
+readings), lets it through below the thresholds, with its switch off and with the working rules off, and never denies
+another call; and install-hooks.py adds and removes the hook entries with the working rules switch. No model calls, and
+no builder starts: the hook only reads the command.
 Run: /usr/bin/python3 tools/skill-trigger-test.py"""
 import contextlib, importlib.util, io, json, os, re, subprocess, sys, tempfile, time
 
@@ -294,6 +295,70 @@ check('a denied call records no skill, so the skill goes in at the next start th
       loaded(run({'tool_name': 'Agent', 'tool_input': {}})) == ['sttark-agents', 'sttark-lead-and-builder'])
 check('each deny is logged with the tag "memory"',
       re.search(r'memory sess-1 stopped Agent: memory pressure critical', open(LOG).read()), open(LOG).read()[-300:])
+
+# The guard at a builder start. At normal memory each of these goes through with no output: no skill loads for it.
+HEREDOC_SPEC = 'claude-builder ~/src/press-app "$(cat <<\'EOF\'\nDon\'t change the roll count; make it clear.\nEOF\n)" --work "Roll count"'
+STARTS = [
+    ('claude-builder <folder> <spec>', bash('claude-builder ~/src/press-app spec.md --work "Roll count"')),
+    ('with a path in front', bash('~/.local/bin/claude-builder ~/src/press-app spec.md')),
+    ('after cd and &&', bash('cd ~/src/press-app && claude-builder . spec.md --work "Roll count" 2>&1 | tail -3')),
+    ('with its options first', bash('claude-builder --work "Roll count" ~/src/press-app spec.md')),
+    ('after VAR=value', bash('SPEC=spec.md; KIND=x claude-builder ~/src/press-app "$SPEC"')),
+    ('in a loop', bash('for p in rolls ink; do claude-builder ~/src/press-app $p.md --work "$p"; done')),
+    ('in $( )', bash('id=$(claude-builder ~/src/press-app spec.md)')),
+    ('with the spec as a heredoc', bash(HEREDOC_SPEC)),
+    ('a spec that says --list', bash('claude-builder ~/src/press-app "Add --list and --status to the page"')),
+    ('after a status', bash('claude-builder --status b1; claude-builder ~/src/press-app spec.md')),
+    ('two at once with &', bash('claude-builder ~/src/press-app a.md & claude-builder ~/src/ink-app b.md & wait')),
+    ('in the background', bash('claude-builder ~/src/press-app spec.md', ti={'run_in_background': True})),
+    ('by an agent', bash('claude-builder ~/src/press-app spec.md', agent_id='agent-d4')),
+]
+for what, data in STARTS:
+    reset()
+    open(LOG, 'w').close()
+    out = run(data, reading=CRIT)
+    text = out.get('permissionDecisionReason', '')
+    check('a builder start near the limit, %s: denied with the builder text and the reading, and logged' % what,
+          out.get('permissionDecision') == 'deny' and text == h.DENY_BUILDER % h.near_limit(CRIT) and loaded(out) == []
+          and re.search(r' memory sess-1(\.agent-d4)? stopped Bash: memory pressure critical, 30% free', open(LOG).read()),
+          (out, open(LOG).read()))
+    check('a builder start at normal memory, %s: goes through, and loads no skill' % what,
+          run(data) == {}, run(data))
+text = h.DENY_BUILDER % h.near_limit(CRIT)
+check('the builder text: the reading, the part waits, start it again later, and not in this session',
+      all(x in text for x in ('memory limit (memory pressure critical, 30% free, 0.9 GB swap in use)', 'This part waits',
+                              'tell the person in one line', 'when a builder or a job ends',
+                              'Do not do the part in this session')) and 'heavy-jobs' not in text, text)
+START = STARTS[0][1]
+reset()
+check('a builder start at warning pressure with little free memory is denied',
+      'did not start this builder' in run(START, reading=LOW).get('permissionDecisionReason', ''))
+check('a builder start at warning pressure with free memory goes through', run(START, reading=WARN_OK) == {})
+check('a builder start with no reading goes through', run(START, reading=None) == {})
+json.dump({'memory_guard': 'critical'}, open(os.path.join(tmp, 'state.json'), 'w'))
+check('set to critical only: a builder start at warning pressure goes through',
+      run(START, reading=LOW) == {} and run(START, reading=WARN_SWAP) == {})
+check('set to critical only: a builder start at critical pressure is denied',
+      'did not start this builder' in run(START, reading=CRIT).get('permissionDecisionReason', ''))
+json.dump({'memory_guard': False}, open(os.path.join(tmp, 'state.json'), 'w'))
+check('with the Memory guard off, a builder start at critical pressure goes through', run(START, reading=CRIT) == {})
+reset()
+for cmd in ('claude-builder --list ~/src/press-app', 'claude-builder --status b1', 'claude-builder --done b1',
+            'claude-builder --done b1 --force', 'claude-builder --help', 'claude-builder', 'claude-builder | head -20',
+            'claude-send b1 "Start the next part: claude-builder ~/src/press-app spec.md"', 'claude-send b1 spec.md',
+            'grep -rn "claude-builder ~/src" README.md', 'grep -rn claude-builder README.md docs',
+            'echo "claude-builder ~/src/press-app spec.md"', 'echo claude-builder ~/src/press-app spec.md',
+            'which claude-builder claude-send', 'cat ~/.local/bin/claude-builder | head -5',
+            'cat > spec.md <<\'EOF\'\nclaude-builder ~/src/press-app spec.md\nEOF'):
+    out = run(bash(cmd), reading=CRIT)
+    check('near the limit, no builder start, goes through: %s' % cmd.replace('\n', ' / '), out == {}, out)
+out = run(bash('make -j8 && claude-builder ~/src/press-app spec.md'), reading=CRIT)
+check('a heavy job and a builder start in one call get the text for a heavy job',
+      out.get('permissionDecisionReason') == h.DENY % h.near_limit(CRIT), out)
+check('and at normal memory that call loads the heavy jobs skill',
+      loaded(run(bash('make -j8 & claude-builder ~/src/press-app spec.md'))) == ['sttark-heavy-jobs'])
+reset()
+
 L_CRIT = {'os': 'linux', 'avail_pct': 4, 'full_avg10': 0, 'swap_used_mb': 0, 'swap_total_mb': 0}
 L_CRIT_STALL = {'os': 'linux', 'avail_pct': 30, 'full_avg10': 30.0, 'swap_used_mb': 0, 'swap_total_mb': 0}
 L_STALL_20 = {'os': 'linux', 'avail_pct': 30, 'full_avg10': 20.0, 'swap_used_mb': 0, 'swap_total_mb': 0}

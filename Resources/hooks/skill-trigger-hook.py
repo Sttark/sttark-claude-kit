@@ -25,13 +25,15 @@ and its own agent_id, and an agent has its own context, so it gets its own copy.
 SessionStart (matcher compact): a compact drops the skills from the context, so the session's record is cleared and
 each skill goes in again at its next trigger.
 
-The memory guard: before an Agent start, or a Bash call that starts a background or heavy job, the hook reads the
-Mac's memory (one sysctl call, kept CACHE seconds in memory-reading.json) and denies the call when the machine is near
-its limit (near_limit() has the thresholds). The reason tells the session to wait for running jobs to end or to run
-fewer at the same time. A guard reading cannot see jobs that start in the same few seconds: the sttark-heavy-jobs skill
-is the rule, and the guard is the last stop. The guard reads memory_guard in the state file on each call (the
-"Memory guard" choice in Settings), as a running session keeps the hooks it started with: false lets everything
-through, "critical" stops a start only at critical pressure (near_limit(critical_only=True)), anything else is on.
+The memory guard: before an Agent start, or a Bash call that starts a background or heavy job or a builder
+(claude-builder <folder> <spec>, which loads no skill), the hook reads the Mac's memory (one sysctl call, kept CACHE
+seconds in memory-reading.json) and denies the call when the machine is near its limit (near_limit() has the
+thresholds). The reason tells the session to wait for running jobs to end or to run fewer at the same time; for a
+builder (DENY_BUILDER), that its part waits, as a lead does not do the part itself. A guard reading cannot see jobs that
+start in the same few seconds: the sttark-heavy-jobs skill is the rule, and the guard is the last stop. The guard reads
+memory_guard in the state file on each call (the "Memory guard" choice in Settings), as a running session keeps the
+hooks it started with: false lets everything through, "critical" stops a start only at critical pressure
+(near_limit(critical_only=True)), anything else is on.
 
 The working-rules.off marker (the working rules switch off) turns off both parts in a session that started before.
 Any error lets the call through. Logged to ~/Library/Logs/sttark-claude-kit.log with the tags "skills" and "memory".
@@ -74,6 +76,7 @@ HEAVY_SUB = {'cargo': ('build', 'test', 'bench'), 'swift': ('build', 'test'), 'd
 FOAM = re.compile(r'^[a-z][A-Za-z]*Foam$')   # OpenFOAM solvers: simpleFoam, pimpleFoam, ...
 PY_JOB = re.compile(r'(train|finetune|fine_tune|simulat|solve|sweep|optimi[sz]e)', re.I)
 PREFIX = {'sudo', 'env', 'exec', 'command', 'time', 'nice', 'caffeinate', 'then', 'do', 'else', '!', '{'}
+NO_START = {'--list', '--status', '--done', '-h', '--help', 'help'}   # claude-builder calls that start no builder
 SEPARATORS = {';', '&&', '||', '|', '&', '(', ')', '\n', '|&', ';;'}
 
 AGAIN = ("\n\nSttark Claude Kit loaded this rule for this step. Read it, then send the same call again, changed if "
@@ -82,6 +85,10 @@ DENY = ("Sttark Claude Kit stopped this start: this Mac is near its memory limit
         "can fill the swap, and then macOS restarts the Mac and every session on it stops. Wait for the running jobs "
         "to end, or run fewer at the same time, then try again. Do not start it another way. The sttark-heavy-jobs "
         "skill has the rules.")
+DENY_BUILDER = ("Sttark Claude Kit did not start this builder: this Mac is near its memory limit (%s). A new builder "
+                "now can fill the swap, and then macOS restarts the Mac and every session on it stops. This part "
+                "waits: tell the person in one line, and send the same call again when a builder or a job ends. Do not "
+                "do the part in this session, and do not start it another way.")
 
 
 def log(line, tag):
@@ -135,24 +142,23 @@ def command_word(words):
     return (os.path.basename(words[i]), words[i + 1:]) if i < len(words) else ('', [])
 
 
-def heavy_reason(data):
-    """Why a Bash call starts a background or heavy job, or ''."""
+def commands(data):
+    """The commands of a Bash call, as [(command word, arguments), ...], and why it runs in the background, or ''."""
     ti = data.get('tool_input') or {}
-    if ti.get('run_in_background') is True:
-        return 'background command'
     cmd = ti.get('command') or ''
-    if not isinstance(cmd, str) or not cmd.strip():
-        return ''
-    try:
-        segs, bg = segments(cmd)
-    except ValueError:   # an open quote: not a command this hook can read
-        return ''
-    if bg:
-        return 'command ends in &'
-    for words in segs:
-        w, args = command_word(words)
-        if w in ('gradlew', './gradlew'):
-            w = 'gradlew'
+    segs, bg = [], False
+    if isinstance(cmd, str):
+        try:
+            segs, bg = segments(cmd)
+        except ValueError:   # an open quote: not a command this hook can read
+            pass
+    return ([command_word(words) for words in segs],
+            'background command' if ti.get('run_in_background') is True else 'command ends in &' if bg else '')
+
+
+def heavy_command(cmds):
+    """The first command that starts a heavy job, or ''."""
+    for w, args in cmds:
         if w in HEAVY or FOAM.match(w):
             return w
         if w in HEAVY_SUB and any(a in HEAVY_SUB[w] for a in args[:3]):
@@ -162,6 +168,11 @@ def heavy_reason(data):
             if PY_JOB.search(os.path.basename(script)) or ('-m' in args and PY_JOB.search(' '.join(args))):
                 return w + ' ' + os.path.basename(script or ' '.join(args))[:40]
     return ''
+
+
+def builder_start(cmds):
+    """True when a command starts a builder: claude-builder with a folder and a spec, not a list, a status or an end."""
+    return any(w == 'claude-builder' and len(args) > 1 and args[0] not in NO_START for w, args in cmds)
 
 
 def in_git_tree(path, cwd=''):
@@ -179,20 +190,21 @@ def in_git_tree(path, cwd=''):
 
 
 def triggers(data):
-    """([(skill, why), ...] for this call, heavy): heavy is True when the memory guard checks this call."""
+    """([(skill, why), ...] for this call, deny): deny is the memory guard's text for this call, or '' when the guard
+    does not check it."""
     tool = data.get('tool_name') or ''
     if tool in ('Agent', 'Task'):
-        return [('sttark-agents', tool), ('sttark-lead-and-builder', tool)], True
+        return [('sttark-agents', tool), ('sttark-lead-and-builder', tool)], DENY
     if MESSAGE_TOOL.match(tool):
-        return [('sttark-waits', tool.split('__')[-1])], False
+        return [('sttark-waits', tool.split('__')[-1])], ''
     if tool in FILE_TOOLS:
         path = (data.get('tool_input') or {}).get(FILE_TOOLS[tool])
         if in_git_tree(path, data.get('cwd') or ''):
             why = tool + ' in a git work tree'
-            return [('sttark-repo-work', why), ('sttark-lead-and-builder', why)], False
-        return [], False
+            return [('sttark-repo-work', why), ('sttark-lead-and-builder', why)], ''
+        return [], ''
     if tool != 'Bash':
-        return [], False
+        return [], ''
     cmd = (data.get('tool_input') or {}).get('command') or ''
     out = []
     if isinstance(cmd, str):
@@ -206,10 +218,12 @@ def triggers(data):
             out += [('sttark-repo-work', why), ('sttark-lead-and-builder', why)]
         if WAIT.search(body):
             out.append(('sttark-waits', 'claude-wait'))
-    heavy = heavy_reason(data)
-    if heavy:
-        out.append(('sttark-heavy-jobs', heavy))
-    return out, bool(heavy)
+    cmds, background = commands(data)
+    heavy, builder = heavy_command(cmds), builder_start(cmds)
+    if heavy or (background and not builder):   # a builder start in the background is still only a builder start
+        out.append(('sttark-heavy-jobs', background or heavy))
+        return out, DENY
+    return out, DENY_BUILDER if builder else ''
 
 
 # ---- the skills' text and the once-per-session record ----
@@ -395,18 +409,18 @@ def near_limit(r, critical_only=False):
 # ---- the hook ----
 
 def on_tool(data):
-    wanted, heavy = triggers(data)
-    if not wanted and not heavy:
+    wanted, deny_text = triggers(data)
+    if not wanted and not deny_text:
         return
     sid = (data.get('session_id') or '')[:8]
     who = sid + ('.' + str(data.get('agent_id'))[:8] if data.get('agent_id') else '')
     mode = peek().get('memory_guard')
-    if heavy and mode is not False:
+    if deny_text and mode is not False:
         why = near_limit(read_memory(), critical_only=mode == 'critical')
         if why:
             log('%s stopped %s: %s' % (who, data.get('tool_name'), why), 'memory ')
             print(json.dumps({'hookSpecificOutput': {'hookEventName': 'PreToolUse', 'permissionDecision': 'deny',
-                                                     'permissionDecisionReason': DENY % why}}))
+                                                     'permissionDecisionReason': deny_text % why}}))
             return
     names = list(dict.fromkeys(s for s, _ in wanted))
     if not names or not data.get('session_id'):
