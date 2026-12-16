@@ -1,7 +1,8 @@
 // Tests what the Kit sends to the phone (Sources/Phone.swift) on a temporary STTARK_KIT_DIR and log, never the real
 // ones. The sample state has every group the phone shows, waits of each kind, three holds (one with an agent), two
 // agents in the background, the agents under rows (running, done, ended, and one with an id the schema does not take),
-// idle and On this Mac only sessions (which stay on the Mac), archived sessions, and
+// idle and On this Mac only sessions (which stay on the Mac), builders under their lead with an idle lead and idle
+// builders (only a count of those goes up), for a server that takes it and for one that does not, archived sessions, and
 // the Usage by session list of each period (from a made-up usage/by-session.json, as usage-scan.py writes it).
 // Marker words are planted in transcripts, prompts, replies, file and folder paths, wait targets, check scripts and
 // their output, check-prompt questions, the log and the Reach me by settings; the test fails if any shows in a payload.
@@ -437,6 +438,60 @@ import Foundation
         try? fm.removeItem(at: kit.appendingPathComponent("kept.json"))
         Sample.hookWrite(state, kit: kit)
 
+        // ---- builders under their lead, for a server that takes it (welcome, takes) ----
+        let leadState = Sample.leads(state, now: now)
+        Sample.hookWrite(leadState, kit: kit)
+        try? JSONSerialization.data(withJSONObject: ["items": [
+            keptItem("a00000000006", "cse_01PhoneDieIndex", "Die cabinet list · Die index", ago: 900, "The index is done", "Each die has its drawer number."),
+        ]]).write(to: kit.appendingPathComponent("kept.json"))
+        let at = Date(timeIntervalSince1970: Double(now))
+        let oldWay = Phone.snapshot(now: at, mac: mac), newWay = Phone.snapshot(now: at, mac: mac, builders: true)
+        let newRows = list(newWay["rows"]), oldRows = list(oldWay["rows"])
+        func up(_ cse: String) -> [String: Any] { newRows.first { $0["cse"] as? String == cse } ?? [:] }
+        func under(_ cse: String) -> String { let u = obj(up(cse)["under"]); return (u["cse"] as? String ?? "-") + " " + (u["work"] as? String ?? "-") }
+        check("each builder says the lead that it shows under and its work, also one with a hold's lead",
+              under("cse_01PhoneCiWatch") == "cse_01PhoneSiteMap CI watch" && under("cse_01PhonePressColor") == "cse_01PhoneSiteMap Press color"
+              && under("cse_01PhoneNozzle") == "cse_01PhoneKitDesign Nozzle check page" && under("cse_01PhoneDiePhotos") == "cse_01PhoneDieList Die photos")
+        check("a builder of a builder says the top lead that goes up", under("cse_01PhoneDieLabels") == "cse_01PhoneDieList Cabinet labels")
+        let die = up("cse_01PhoneDieList")
+        check("the idle lead of an active project goes up, last, with its name, link and time and its true usage setting",
+              newRows.last?["cse"] as? String == "cse_01PhoneDieList" && die["group"] as? String == "idle" && die["title"] as? String == "Die cabinet list"
+              && die["url"] as? String == "https://claude.ai/code/session_01PhoneDieList" && int(die["time_at"]) == now - 7000
+              && same(die["limit_mode"], ["mode": "hold", "at": 70]))
+        check("... and nothing more: each other field is null or empty, or not there",
+              die["sub"] as? String == "" && list(die["waits"]).isEmpty && die["late"] as? Bool == false
+              && ["sid", "sub_strong", "sub_warn", "session", "background", "hold"].allSatisfy { isNull(die[$0]) }
+              && Set(die.keys) == ["id", "cse", "sid", "group", "title", "sub", "sub_strong", "sub_warn", "late", "time_at", "url", "session",
+                                   "background", "hold", "waits", "limit_mode", "idle_builders"])
+        check("idle builders are a count on their lead, less one that goes up for its message, which shows under its lead too",
+              int(die["idle_builders"]) == 2 && int(up("cse_01PhoneSiteMap")["idle_builders"]) == 1 && up("cse_01PhoneKitDesign")["idle_builders"] == nil
+              && under("cse_01PhoneDieIndex") == "cse_01PhoneDieList Die index" && up("cse_01PhoneDieIndex")["group"] as? String == "idle")
+        check("a builder whose lead is not in the snapshot stays as it is, with its whole title",
+              up("cse_01PhoneLoose")["under"] == nil && up("cse_01PhoneLoose")["title"] as? String == "Roll rack map · Scale test")
+        check("no other idle session goes up: not an idle lead with idle builders only, nor an idle builder",
+              Set(newRows.filter { $0["group"] as? String == "idle" }.compactMap { $0["cse"] as? String }) == ["cse_01PhoneDieList", "cse_01PhoneDieIndex"])
+        let sentCse = Set(newRows.compactMap { $0["cse"] as? String })
+        check("every lead that a row names is in the snapshot, and no row goes up twice",
+              newRows.compactMap { obj($0["under"])["cse"] as? String }.allSatisfy(sentCse.contains) && sentCse.count == newRows.count)
+        // a server from before it: the same payload as before, so with each of the new things taken out the two are equal
+        let stripped = newRows.filter { $0["cse"] as? String != "cse_01PhoneDieList" }
+            .map { r -> [String: Any] in var x = r; x["under"] = nil; x["idle_builders"] = nil; return x }
+        var asOld = newWay
+        asOld["rows"] = stripped
+        check("with no takes in welcome: today's payload, with none of it", Phone.json(asOld) == Phone.json(oldWay)
+              && oldRows.allSatisfy { $0["under"] == nil && $0["idle_builders"] == nil })
+        // more sessions than a snapshot has rows for: an idle lead goes last, so it can fall out, and then no builder names it
+        Sample.hookWrite(Sample.many(leadState, now: now, 230), kit: kit)
+        let full = list(Phone.snapshot(now: at, mac: mac, builders: true)["rows"])
+        let fullCse = Set(full.compactMap { $0["cse"] as? String })
+        check("at most 200 rows, and a builder whose lead fell out names none", full.count == 200 && !fullCse.contains("cse_01PhoneDieList")
+              && full.contains { $0["cse"] as? String == "cse_01PhoneDiePhotos" } && full.compactMap { obj($0["under"])["cse"] as? String }.allSatisfy(fullCse.contains))
+        built.append(("snapshot.builders", newWay))
+        built.append(("snapshot.builders-old-server", oldWay))
+        let builders = newWay
+        try? fm.removeItem(at: kit.appendingPathComponent("kept.json"))
+        Sample.hookWrite(state, kit: kit)
+
         // ---- the empty state ----
         for f in ["state.json", "usage.json", "archived.json", "local-sessions.json"] { try? fm.removeItem(at: kit.appendingPathComponent(f)) }
         Sample.hookWrite(["reach": ["ways": [String](), "email": "empty@sttark.com"]], kit: kit)
@@ -457,7 +512,7 @@ import Foundation
 
         // ---- the fixtures for the server and the pages ----
         let shift = now - fixtureNow
-        let fixtures = [("snapshot.json", moved(snap, by: shift)), ("archived.json", p1), ("archived-delta.json", delta), ("usage.json", week)]
+        let fixtures = [("snapshot.json", moved(snap, by: shift)), ("snapshot-builders.json", moved(builders, by: shift)), ("archived.json", p1), ("archived-delta.json", delta), ("usage.json", week)]
         let out = URL(fileURLWithPath: "phone/fixtures/from-mac")
         try? fm.createDirectory(at: out, withIntermediateDirectories: true)
         for (name, p) in fixtures {
@@ -1027,6 +1082,64 @@ enum Sample {
         return state
     }
 
+    /// The sample with more builders: the idle lead Die cabinet list with one builder at work, that one's own builder which
+    /// waits, two idle ones and one idle one with a message (the test puts it in kept.json); one idle builder of Site map
+    /// plan; a builder whose lead is gone; and a lead whose builders are all idle. Each idle one that must stay has a marker.
+    static func leads(_ state: [String: Any], now: Int) -> [String: Any] {
+        var s = state
+        var sessions = s["sessions"] as? [String: Any] ?? [:], builders = s["builders"] as? [String: Any] ?? [:]
+        var waits = s["waits"] as? [String: Any] ?? [:], modes = s["limit_modes"] as? [String: Any] ?? [:]
+        var app = s["app_list"] as? [String: Any] ?? [:]
+        var listed = app["sessions"] as? [[String: Any]] ?? []
+        func add(_ cse: String, _ title: String, ago: Int, working: Bool = false, lead: String? = nil, _ leadTitle: String = "", _ work: String = "") {
+            sessions[cse] = ["title": title, "level": "medium", "reason": "", "manual": false, "at": now - ago, "turn_at": now - ago,
+                             "app": ["url": "https://claude.ai/code/session_" + cse.dropFirst(4), "working": working, "archived": false,
+                                     "checked": now - 2, "unread": false, "seen": true]] as [String: Any]
+            listed.append(["id": cse, "title": title, "bucket": working ? "working" : "idle", "last": iso(now - ago), "unread": false, "level": ""])
+            if let lead { builders[cse] = ["cse": cse, "lead": lead, "lead_title": leadTitle, "title": title, "work": work, "at": now - ago - 60] as [String: Any] }
+        }
+        let list = "cse_01PhoneDieList", name = "Die cabinet list"
+        add(list, name, ago: 7000)
+        add("cse_01PhoneDiePhotos", name + " · Die photos", ago: 700, working: true, lead: list, name, "Die photos")
+        add("cse_01PhoneDieLabels", "Die photos · Cabinet labels", ago: 800, lead: "cse_01PhoneDiePhotos", "Die photos", "Cabinet labels")
+        add("cse_01PhoneDieIndex", name + " · Die index", ago: 900, lead: list, name, "Die index")
+        add("cse_01PhoneDieIdle1", name + " · IDLEMARK wash log", ago: 5000, lead: list, name, "IDLEMARK wash log")
+        add("cse_01PhoneDieIdle2", name + " · IDLEMARK old drawers", ago: 5200, lead: list, name, "IDLEMARK old drawers")
+        add("cse_01PhoneSiteIdle", "Site map plan · IDLEMARK dock doors", ago: 4000, lead: "cse_01PhoneSiteMap", "Site map plan", "IDLEMARK dock doors")
+        add("cse_01PhoneLoose", "Roll rack map · Scale test", ago: 500, working: true, lead: "cse_01PhoneGone", "IDLEMARK gone", "Scale test")
+        add("cse_01PhoneQuiet", "IDLEMARK quiet lead", ago: 9000)
+        add("cse_01PhoneQuietB", "IDLEMARK quiet lead · IDLEMARK part", ago: 9100, lead: "cse_01PhoneQuiet", "IDLEMARK quiet lead", "IDLEMARK part")
+        // the sample's own builders, as builder.py writes them: the long title's builder has a short work
+        for (cse, title, work) in [("cse_01PhoneCiWatch", sessions["cse_01PhoneCiWatch"].flatMap { ($0 as? [String: Any])?["title"] as? String } ?? "", "CI watch"),
+                                   ("cse_01PhonePressColor", "Press color", "Press color"), ("cse_01PhoneNozzle", "Nozzle check page", "Nozzle check page")] {
+            builders[cse] = (builders[cse] as? [String: Any] ?? [:]).merging(["title": title, "work": work]) { $1 }
+        }
+        waits["f2a3b4"] = ["id": "f2a3b4", "kind": "email-reply", "why": "They answer within a day", "set_at": now - 800, "by": now + 86400,
+                           "cse": "cse_01PhoneDieLabels", "sid": "", "title": "Die photos · Cabinet labels", "target": "18cTARGETMARK05",
+                           "session_url": "https://claude.ai/code/session_01PhoneDieLabels", "what": "Reply about the label stock"] as [String: Any]
+        modes[list] = ["mode": "hold", "at": 70, "cse": list, "title": name, "by": "menu", "set_at": now - 7200] as [String: Any]
+        app["sessions"] = listed
+        s["sessions"] = sessions; s["builders"] = builders; s["waits"] = waits; s["limit_modes"] = modes; s["app_list"] = app
+        return s
+    }
+
+    /// The same with `n` more sessions at work than a snapshot has rows for.
+    static func many(_ state: [String: Any], now: Int, _ n: Int) -> [String: Any] {
+        var s = state
+        var sessions = s["sessions"] as? [String: Any] ?? [:], app = s["app_list"] as? [String: Any] ?? [:]
+        var listed = app["sessions"] as? [[String: Any]] ?? []
+        for i in 0..<n {
+            let cse = "cse_01PhoneMany\(i)"
+            sessions[cse] = ["title": "Plate \(i)", "level": "low", "reason": "", "manual": false, "at": now - 10, "turn_at": now - 10,
+                             "app": ["url": "https://claude.ai/code/session_01PhoneMany\(i)", "working": true, "archived": false, "checked": now - 2,
+                                     "unread": false, "seen": true] as [String: Any]] as [String: Any]
+            listed.append(["id": cse, "title": "Plate \(i)", "bucket": "working", "last": iso(now - 10), "unread": false, "level": ""])
+        }
+        app["sessions"] = listed
+        s["sessions"] = sessions; s["app_list"] = app
+        return s
+    }
+
     /// archived.json as effort-hook.py writes it: full paths that stay on the Mac, the window's `doing`, and a stale rev.
     static func archived(dir: URL, kit: URL, version: Int) {
         let base = dir.appendingPathComponent("PATHMARK-archived")
@@ -1360,9 +1473,14 @@ enum E2E {
         check("challenge and auth: the server checked the signature and said welcome", PhoneLink.status.connected && wait(5) { serverSaid("connected, Kit") == 1 })
         let page = Page()
         wait(10) { page.lastSnapshot(mac) != nil }
-        let want = (Phone.snapshot()["rows"] as? [[String: Any]] ?? []).compactMap { $0["cse"] as? String }
-        let got = (page.lastSnapshot(mac)?["rows"] as? [[String: Any]] ?? []).compactMap { $0["cse"] as? String }
-        check("the snapshot reached a phone page: the four groups' \(got.count) rows, as the Mac builds them", !got.isEmpty && got == want)
+        // a server from before takes (STTARK_PHONE_SERVER) says none, and gets today's payload; one that says it gets the builders' leads
+        let takes = PhoneLink.takes.contains("builders")
+        let want = Phone.snapshot(builders: takes)["rows"] as? [[String: Any]] ?? []
+        let got = page.lastSnapshot(mac)?["rows"] as? [[String: Any]] ?? []
+        func leads(_ rows: [[String: Any]]) -> [String] { rows.map { ($0["cse"] as? String ?? "") + " " + (($0["under"] as? [String: Any])?["cse"] as? String ?? "") } }
+        check("the snapshot reached a phone page: \(got.count) rows, as the Mac builds them for this server"
+              + (takes ? ", builders with their lead" : " (from before builders under their lead)"),
+              !got.isEmpty && leads(got) == leads(want) && leads(got).contains { !$0.hasSuffix(" ") } == takes)
         check("Settings says when it last sent", PhoneLink.status.lastSent != nil && PhoneLink.status.words.contains("Last sent"))
         wait(5) { page.macState(mac) == "live" }
         check("the phone sees this Mac live", page.macState(mac) == "live")
