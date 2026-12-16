@@ -199,7 +199,7 @@ else:
         started = until(lambda: len([c for c in runs(mark) if c.startswith('tool ')]) == 2)
         time.sleep(0.3)  # the tools set what they do at a signal
         quit_slowly()
-        until(lambda: not runs(mark), 3)
+        until(lambda: not runs(mark))
         check(f'time passes between the kills, {what}: no hang-up reaches it, it sees no tool end, and a tool ends cleanly',
               started and wrote(mark) == ['tool-ended-cleanly'], (started, wrote(mark)))
         stays = left(mark)

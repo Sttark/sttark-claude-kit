@@ -1046,7 +1046,10 @@ def hold_loop(sid, agent, tp, c, h, budget, what, key, note='', resume=None):
     def stopped(*_):
         if leave():
             log(f'end    {w} {what} ended: the turn was stopped')
-        sys.exit(0)
+        # not sys.exit(): Python drops an exception raised while it closes a file by itself (open(...).read()), so a
+        # signal in that moment took the row away and the hook went on waiting
+        atexit._run_exitfuncs()
+        os._exit(0)
     for g in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT):
         signal.signal(g, stopped)
     if first:

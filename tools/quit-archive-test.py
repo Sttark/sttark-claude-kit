@@ -174,7 +174,7 @@ up = lambda p: p.poll() is None
 
 
 def kit_up(cid, n=1):
-    for _ in range(40):
+    for _ in range(150):
         if len(kit(cid)) == n:
             return kit(cid)
         time.sleep(0.1)

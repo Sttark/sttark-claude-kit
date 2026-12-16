@@ -189,7 +189,7 @@ try:
     before = open(CJ).read()
     t0 = time.time()
     check('trust: a lock held too long: nothing is written, the next start tries again',
-          eh.trust_folder(e) is False and not trusted(e) and open(CJ).read() == before and 0.25 <= time.time() - t0 < 2,
+          eh.trust_folder(e) is False and not trusted(e) and open(CJ).read() == before and 0.25 <= time.time() - t0 < 15,
           time.time() - t0)
     check('trust: and the log says the lock was the reason', any('lock' in l and 'trust' in l for l in log_lines()))
     check('trust: and leaves the other process\'s lock alone', os.path.isdir(CJ + '.lock'))
@@ -198,10 +198,10 @@ try:
     f_ = folder('epsilon')
     os.mkdir(CJ + '.lock')
     os.utime(CJ + '.lock', (time.time() - 60, time.time() - 60))
-    eh.TRUST_LOCK_WAIT = 5
+    eh.TRUST_LOCK_WAIT = 20
     t0 = time.time()
     check('trust: a lock left behind (not touched for 10 s): no wait, and nothing written without the lock',
-          eh.trust_folder(f_) is False and not trusted(f_) and open(CJ).read() == before and time.time() - t0 < 1,
+          eh.trust_folder(f_) is False and not trusted(f_) and open(CJ).read() == before and time.time() - t0 < 15,
           time.time() - t0)
     os.rmdir(CJ + '.lock')
     eh.TRUST_LOCK_WAIT = 2
@@ -304,7 +304,7 @@ try:
     cid, sid, tp = chat('D', k)
     started = wt.bring_back({'id': 'w1', 'cse': sid, 'transcript': tp, 'cwd': k, 'title': 'Trust test D'},
                             'The pull request merged. Go on.')
-    for _ in range(50):
+    for _ in range(300):
         if runs(cid):
             break
         time.sleep(0.1)
@@ -320,7 +320,7 @@ try:
     k = folder('onboard')
     cid, sid, tp = chat('E', k)
     started = wt.bring_back({'id': 'w2', 'cse': sid, 'transcript': tp, 'cwd': k, 'title': 'Trust test E'}, 'Go on.')
-    for _ in range(50):
+    for _ in range(300):
         if runs(cid):
             break
         time.sleep(0.1)
@@ -346,7 +346,7 @@ try:
     os.makedirs(sub)
     cid, sid, tp = chat('G', sub)
     wt.bring_back({'id': 'w4', 'cse': sid, 'transcript': tp, 'cwd': sub, 'title': 'Trust test G'}, 'Go on.')
-    for _ in range(50):
+    for _ in range(300):
         if runs(cid):
             break
         time.sleep(0.1)

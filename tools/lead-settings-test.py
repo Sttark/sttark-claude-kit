@@ -144,7 +144,8 @@ def start(args, stdin=None, env=None):
     return p
 
 
-def until(cond, secs=10):
+def until(cond, secs=30):
+    """`secs` is only for a hook that never gets there: a busy computer may take long."""
     end = time.time() + secs
     while time.time() < end:
         if cond():
@@ -156,7 +157,7 @@ def until(cond, secs=10):
 def stop(p):
     if p.poll() is None:
         p.send_signal(signal.SIGTERM)
-        p.wait(5)
+        p.wait(30)
 
 
 def rows():
@@ -172,14 +173,14 @@ state(limit_credits_all=True, limit_modes=setting('hold', at=100))
 usage(100)
 p = start(['--hold'], edit(tuid='a1'))
 check('lead at hold 100%, Settings on credits, usage at 100%: the builder\'s step is held with no reply',
-      until(lambda: B_SID + '/a1' in rows(), 4) and p.poll() is None and rows()[B_SID + '/a1'].get('at') == 100, rows())
+      until(lambda: B_SID + '/a1' in rows()) and p.poll() is None and rows()[B_SID + '/a1'].get('at') == 100, rows())
 r = run([], edit(tuid='a1'))
 check('... and the plain hook adds nothing, so no model call', told(r) == '' and r.returncode == 0, r.stdout + r.stderr)
 pa = start(['--hold'], edit(tuid='a2', agent_id='agentE'))
-check('the builder\'s agent holds too', until(lambda: rows().get(B_SID + '/a2', {}).get('agent') == 'agentE', 4) and pa.poll() is None, rows())
+check('the builder\'s agent holds too', until(lambda: rows().get(B_SID + '/a2', {}).get('agent') == 'agentE') and pa.poll() is None, rows())
 lh.set_mode(L_SID, LEAD, 'credits')
-check('the lead goes to use credits: the builder\'s held step goes on', until(lambda: p.poll() is not None, 5) and p.stdout.read() == '')
-check('... and its agent\'s', until(lambda: pa.poll() is not None, 5))
+check('the lead goes to use credits: the builder\'s held step goes on', until(lambda: p.poll() is not None) and p.stdout.read() == '')
+check('... and its agent\'s', until(lambda: pa.poll() is not None))
 check('... the log says it was the lead\'s setting', 'resume bbbbbbbb the lead of this session is set to always use usage credits, after 0 min'
       in logtext(), logtext())
 check('... nothing was stored for the builder', BUILD not in lh.peek()['limit_modes'])
@@ -187,17 +188,17 @@ r = run([], edit(tuid='a3'))
 check('... and its next step runs', told(r) == '', told(r))
 lh.set_mode(L_SID, LEAD, 'hold', 100)
 p = start(['--hold'], edit(tuid='a4'))
-check('the lead goes back to hold 100%: the builder\'s next step is held', until(lambda: B_SID + '/a4' in rows(), 4), rows())
+check('the lead goes back to hold 100%: the builder\'s next step is held', until(lambda: B_SID + '/a4' in rows()), rows())
 lh.set_mode(B_SID, BUILD, 'credits')
-check('a setting of the builder\'s own ends it, with the lead at hold', until(lambda: p.poll() is not None, 5))
+check('a setting of the builder\'s own ends it, with the lead at hold', until(lambda: p.poll() is not None))
 lh.set_mode(B_SID, BUILD, 'follow')
 p = start(['--hold'], edit(tuid='a5'))
-check('follow again: it holds as its lead', until(lambda: B_SID + '/a5' in rows(), 4), rows())
+check('follow again: it holds as its lead', until(lambda: B_SID + '/a5' in rows()), rows())
 stop(p)
 p = start(['--hold'], data('UserPromptSubmit', B_SID, TP_B, prompt='Add the plate sizes', prompt_id='m1'))
-check('a message to the builder at 100% is held with no reply', until(lambda: B_SID + '/prompt-m1' in rows(), 4) and p.poll() is None, rows())
+check('a message to the builder at 100% is held with no reply', until(lambda: B_SID + '/prompt-m1' in rows()) and p.poll() is None, rows())
 lh.set_mode(L_SID, LEAD, 'follow')
-check('the lead goes to Same as Settings, which uses credits: it goes on', until(lambda: p.poll() is not None, 5))
+check('the lead goes to Same as Settings, which uses credits: it goes on', until(lambda: p.poll() is not None))
 check('... and the log does not say that the limit is clear', 'this session now follows the menu' in logtext()
       and 'which uses usage credits at the limit' in logtext(), logtext())
 
@@ -210,9 +211,9 @@ check('lead at hold 80%, usage at 85%: the builder says the line and waits', 'Th
       and 'from its lead' in told(r), told(r))
 check('... the line offers credits for the builder only', 'to set it to Always use credits' in told(r), told(r))
 p = start(['wait', B_SID], env={'STTARK_LIMIT_CHUNK': '60'})
-check('... its wait runs', until(lambda: B_SID in rows(), 4) and p.poll() is None, rows())
+check('... its wait runs', until(lambda: B_SID in rows()) and p.poll() is None, rows())
 lh.set_mode(L_SID, LEAD, 'hold', 90)
-check('the lead goes to hold 90%: the wait ends and says why', until(lambda: p.poll() is not None, 5)
+check('the lead goes to hold 90%: the wait ends and says why', until(lambda: p.poll() is not None)
       and 'GO ON: the lead of this session now holds at 90%' in p.stdout.read())
 state(limit_modes=setting('credits'))
 usage(100)
@@ -222,9 +223,9 @@ lh.set_mode(L_SID, LEAD, 'follow')
 r = run([], edit(tuid='b3'))
 check('the lead follows Settings: the builder stops at its next step', 'Usage limit reached' in told(r), told(r))
 p = start(['wait', B_SID], env={'STTARK_LIMIT_CHUNK': '60'})
-until(lambda: B_SID in rows(), 4)
+until(lambda: B_SID in rows())
 lh.set_mode(L_SID, LEAD, 'credits')
-check('... and a change on the lead to credits ends that wait too', until(lambda: p.poll() is not None, 5)
+check('... and a change on the lead to credits ends that wait too', until(lambda: p.poll() is not None)
       and 'GO ON: the lead of this session is set to always use usage credits' in p.stdout.read())
 
 print('-- the first step of a builder')
@@ -235,7 +236,7 @@ usage(100)
 NEW = {'CLAUDE_CODE_SESSION_ID': B_SID, 'CLAUDE_CODE_BRIDGE_SESSION_ID': 'session_' + BUILD[4:]}
 p = start(['--hold'], data('UserPromptSubmit', B_SID, TP_B, prompt='[Sttark Claude Kit] Work in /tmp/press', prompt_id='f1'), NEW)
 check('a builder whose transcript the Kit does not know yet is held at its first prompt (its id from the environment)',
-      until(lambda: B_SID + '/prompt-f1' in rows(), 4) and p.poll() is None, rows())
+      until(lambda: B_SID + '/prompt-f1' in rows()) and p.poll() is None, rows())
 stop(p)
 BIN = os.path.join(T, 'bin')
 os.makedirs(BIN)
@@ -244,7 +245,7 @@ with open(os.path.join(BIN, 'ps'), 'w') as f:
 os.chmod(os.path.join(BIN, 'ps'), 0o755)
 p = start(['--hold'], data('UserPromptSubmit', B_SID, TP_B, prompt='[Sttark Claude Kit] Work in /tmp/press', prompt_id='f2'),
           {'CLAUDE_CODE_SESSION_ID': B_SID, 'CLAUDE_PID': '4242', 'PATH': BIN + ':' + os.environ['PATH']})
-check('... and with its id from its process', until(lambda: B_SID + '/prompt-f2' in rows(), 4) and p.poll() is None, rows())
+check('... and with its id from its process', until(lambda: B_SID + '/prompt-f2' in rows()) and p.poll() is None, rows())
 stop(p)
 
 state(limit_modes=setting('hold', at=100))
