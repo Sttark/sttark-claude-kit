@@ -8,12 +8,21 @@
 #     Playwright version from the app's package-lock.json
 #     (node_modules/@playwright/test, else node_modules/playwright), and
 #     makes the list of shards;
-#   - "unit" runs the unit input (the server and unit tests);
+#   - "unit" runs the unit input (the server and unit tests). With
+#     unit-shards, it runs as that many jobs, "unit i/n", and the command
+#     takes its own part from UNIT_SHARD (i/n), as in
+#     node --test --test-shard="${UNIT_SHARD:-1/1}" "test/*.test.js";
 #   - "checks" runs the checks input (word, people, style and lint checks);
 #   - "browser i/n" runs the browser-command in shards (Playwright's
 #     --shard=i/n), each in the Playwright image of that version
 #     (mcr.microsoft.com/playwright:v<version>-noble), where Chromium and
 #     its system libraries already are. Nothing installs them with apt.
+#     With browser-on-runner, they run on the runner itself instead, and each
+#     downloads only Chromium, in that same version: the runner already has
+#     Chromium's system libraries, so this saves the pull of the image
+#     (30 to 90 seconds) in each shard. The runner is a fixed version, so a
+#     new runner image never changes the tests. The image stays the default,
+#     and an app that tests in Firefox or WebKit needs it.
 # Each job installs with the npm cache, then runs prepare. A browser shard
 # that fails uploads its playwright-report and test-results folders. No job
 # tries a failed test again: make the test wait on its real condition.
@@ -51,6 +60,8 @@
 #   node-version: '22'                else .nvmrc, engines.node, or 22
 #   install: npm ci                   how to install the app's dependencies
 #   prepare: npm run build            run in each job after install
+#   unit-shards: 3                    how many jobs share the unit tests
+#   browser-on-runner: true           Chromium on the runner, without the image
 #   checks: npm run check:words && npm run check:style
 #   browser-command: npm run test:e2e --   the job adds --shard=i/n
 #   playwright-config: e2e/playwright.config.mjs
@@ -105,6 +116,10 @@ on:
         description: The server and unit tests; the unit job is skipped when empty
         type: string
         default: ''
+      unit-shards:
+        description: How many jobs share the unit tests; the unit input reads its part from UNIT_SHARD (i/n)
+        type: number
+        default: 1
       checks:
         description: The word, people, style and lint checks; the checks job is skipped when empty
         type: string
@@ -125,6 +140,10 @@ on:
         description: How many browser jobs share the Playwright tests
         type: number
         default: 4
+      browser-on-runner:
+        description: The browser jobs run on the runner (ubuntu-24.04) with a downloaded Chromium, and not in the Playwright image
+        type: boolean
+        default: false
     secrets:
       STTARK_DOCS_DEPLOY_KEY:
         description: The read-only deploy key for Sttark/sttark-docs, for a check that reads it over git
@@ -146,6 +165,7 @@ jobs:
       lock: ${{ steps.read.outputs.lock }}
       playwright: ${{ steps.read.outputs.playwright }}
       shards: ${{ steps.read.outputs.shards }}
+      unit-shards: ${{ steps.read.outputs.unit-shards }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -161,6 +181,7 @@ jobs:
           NODE: ${{ inputs.node-version }}
           BROWSER: ${{ inputs.browser }}
           SHARDS: ${{ inputs.shards }}
+          UNIT_SHARDS: ${{ inputs.unit-shards }}
         run: |
           d="${DIR#./}"; d="${d%/}"; [ -n "$d" ] || d=.
           cd "$d"
@@ -181,12 +202,19 @@ jobs:
           fi
           [[ "$SHARDS" =~ ^[1-9][0-9]*$ ]] || { echo "::error::shards must be 1 or more, not $SHARDS"; exit 1; }
           echo "shards=[$(seq -s, 1 "$SHARDS")]" | tee -a "$GITHUB_OUTPUT"
+          [[ "$UNIT_SHARDS" =~ ^[1-9][0-9]*$ ]] || { echo "::error::unit-shards must be 1 or more, not $UNIT_SHARDS"; exit 1; }
+          echo "unit-shards=[$(seq -s, 1 "$UNIT_SHARDS")]" | tee -a "$GITHUB_OUTPUT"
 
   unit:
+    name: ${{ inputs.unit-shards > 1 && format('unit {0}/{1}', matrix.shard, inputs.unit-shards) || 'unit' }}
     needs: setup
     if: inputs.unit != ''
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ${{ fromJSON(needs.setup.outputs.unit-shards) }}
     defaults:
       run:
         working-directory: ${{ inputs.directory }}
@@ -212,6 +240,8 @@ jobs:
         if: inputs.prepare != ''
         run: ${{ inputs.prepare }}
       - name: Unit tests
+        env:
+          UNIT_SHARD: ${{ matrix.shard }}/${{ inputs.unit-shards }}
         run: ${{ inputs.unit }}
       - name: Remove the deploy key
         if: always()
@@ -256,12 +286,15 @@ jobs:
     name: browser ${{ matrix.shard }}/${{ inputs.shards }}
     needs: setup
     if: inputs.browser
-    runs-on: ubuntu-latest
+    # On the runner itself, a fixed version, so that a new runner image never
+    # changes the tests.
+    runs-on: ${{ inputs.browser-on-runner && 'ubuntu-24.04' || 'ubuntu-latest' }}
     timeout-minutes: 15
     # The image of the app's Playwright: Chromium and its system libraries
-    # are in it, so this job installs neither.
+    # are in it, so this job installs neither. With browser-on-runner the
+    # image is empty, and the job runs on the runner.
     container:
-      image: mcr.microsoft.com/playwright:v${{ needs.setup.outputs.playwright }}-noble
+      image: ${{ !inputs.browser-on-runner && format('mcr.microsoft.com/playwright:v{0}-noble', needs.setup.outputs.playwright) || '' }}
     strategy:
       fail-fast: false
       matrix:
@@ -295,11 +328,23 @@ jobs:
       - name: Prepare
         if: inputs.prepare != ''
         run: ${{ inputs.prepare }}
+      # The download, and only the download, gets one more try: a test never
+      # does. Never --with-deps, which installs system libraries with apt.
+      - name: Download Chromium
+        if: inputs.browser-on-runner
+        env:
+          PLAYWRIGHT: ${{ needs.setup.outputs.playwright }}
+        run: |
+          get() { npx --no-install playwright install --only-shell chromium; }
+          get || { echo "::warning::The download of Chromium for Playwright $PLAYWRIGHT failed. One more try."; sleep 5; get; } || {
+            echo "::error::Chromium for Playwright $PLAYWRIGHT did not download in two tries, so no browser test ran in this shard. The tests did not fail: run this job again."
+            exit 1
+          }
       - name: Browser tests, shard ${{ matrix.shard }} of ${{ inputs.shards }}
         env:
           # The image runs as root, and Firefox does not start when HOME
           # (GitHub's /github/home) belongs to another user.
-          HOME: /root
+          HOME: ${{ inputs.browser-on-runner && '/home/runner' || '/root' }}
           SHARD: ${{ matrix.shard }}/${{ inputs.shards }}
           CONFIG: ${{ inputs.playwright-config }}
         run: ${{ inputs.browser-command }} --shard="$SHARD" ${CONFIG:+--config "$CONFIG"}

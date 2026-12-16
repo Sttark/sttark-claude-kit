@@ -8,6 +8,7 @@
   },
   "scripts": {
     "test": "node --test \"test/*.test.mjs\"",
+    "test:shard": "node --test --test-shard=\"$UNIT_SHARD\" \"test/*.test.mjs\"",
     "check": "node --check src/labels.mjs"
   },
   "devDependencies": {
