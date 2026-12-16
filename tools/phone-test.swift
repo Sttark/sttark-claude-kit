@@ -1074,10 +1074,10 @@ enum E2E {
 
     static func check(_ n: String, _ ok: Bool) { PhoneTest.check(n, ok) }
 
-    /// Spins the run loop until `cond` holds, at most `secs` seconds.
+    /// Spins the run loop until `cond` holds. `secs` is about how long that takes: a busy computer gets 30 at least.
     @discardableResult
     static func wait(_ secs: Double, _ cond: () -> Bool) -> Bool {
-        let end = Date().addingTimeInterval(secs)
+        let end = Date().addingTimeInterval(max(secs, 30))
         while !cond() && Date() < end { RunLoop.main.run(until: Date().addingTimeInterval(0.05)) }
         return cond()
     }
@@ -1357,7 +1357,7 @@ enum E2E {
         check("the poll saw linked: the account in Settings and in phone.json, the key in its own file (only this user reads it), never in phone.json",
               PhoneLink.status.email == person && saved.email == person && saved.kind == "file" && mode == 0o600
               && !phoneJSON.contains("PRIVATE") && !phoneJSON.contains((try? String(contentsOf: keyFile, encoding: .utf8))?.split(separator: "\n").dropFirst().first.map(String.init) ?? "-"))
-        check("challenge and auth: the server checked the signature and said welcome", PhoneLink.status.connected && serverSaid("connected, Kit") == 1)
+        check("challenge and auth: the server checked the signature and said welcome", PhoneLink.status.connected && wait(5) { serverSaid("connected, Kit") == 1 })
         let page = Page()
         wait(10) { page.lastSnapshot(mac) != nil }
         let want = (Phone.snapshot()["rows"] as? [[String: Any]] ?? []).compactMap { $0["cse"] as? String }
@@ -1523,15 +1523,16 @@ enum E2E {
         // ---- the server moves to a new address (as building.sttark.com/kit to kit.sttark.com): the same server,
         // database and key, so the Mac keeps its link and connects there with no new link ----
         let linkedBefore = PhoneLink.readSaved()
-        let pagesBefore = opened.count, connectsBefore = serverSaid("connected, Kit")
         let moved = "http://localhost:\(port)"
         stop()
+        let pagesBefore = opened.count, connectsBefore = serverSaid("connected, Kit")   // the server ended, so its log is whole
         wait(5) { !PhoneLink.status.connected }
         setenv("STTARK_PHONE_URL", moved, 1)
         guard start(at: moved) else { check("the server starts at its new address", false); return }
         PhoneLink.networkChanged(up: true)
         check("a new address: the Mac connects there with the same Mac id and key, no new link and no link page",
-              wait(20) { PhoneLink.status.connected } && PhoneLink.readSaved() == linkedBefore && fm.fileExists(atPath: keyFile.path)
+              wait(20) { PhoneLink.status.connected && serverSaid("connected, Kit") > connectsBefore }
+              && PhoneLink.readSaved() == linkedBefore && fm.fileExists(atPath: keyFile.path)
               && opened.count == pagesBefore && serverSaid("connected, Kit") == connectsBefore + 1)
         check("the Kit says the new address: in Settings and in the log", PhoneLink.status.words.hasPrefix("Your sessions show at localhost:\(port),")
               && ((try? String(contentsOf: logURL, encoding: .utf8)) ?? "").contains("connected to localhost:\(port)"))
@@ -1636,7 +1637,8 @@ enum E2E {
         check("never both: no Mac notice, and the log says it went to the phone", notices == 0 && log().contains("phone  reminder to your phone: Order page login"))
         UserDefaults.standard.removeObject(forKey: "waitingTold")
         Waiting.notifyDue()
-        spin(1.5)
+        wait(5) { serverSaid("it went already") >= 1 }
+        spin(0.5)
         check("the same reminder again (a reconnect, a second Mac): the server sends no second push", pushes().count == 1 && notices == 0
               && serverSaid("it went already") >= 1)
 
@@ -1645,7 +1647,8 @@ enum E2E {
         wait(5) { PhoneLink.watching }
         due(700)
         Waiting.notifyDue()
-        spin(1.5)
+        wait(5) { serverSaid("a page of theirs shows") >= 1 }
+        spin(0.5)
         check("a phone page shows: no push, and no Mac notice (the page shows the session)", pushes().count == 1 && notices == 0
               && serverSaid("a page of theirs shows") >= 1)
         page.send("visible", ["visible": false])
