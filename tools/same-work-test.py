@@ -208,9 +208,10 @@ check('a second prompt is never checked', ask(second, '1 - same') is None and mo
 saved = new_session(FIRST, lines=[line(type='queue-operation', operation='enqueue', content=FIRST), prompt_line(FIRST, SRC)])
 check('a first prompt already saved in its conversation still counts as the first', ask(saved, '1 - same') is not None)
 big = conversation('9999big-long', SRC, ['Start of a long one', 'More'] + ['next %d' % i for i in range(400)], pad=20000)
-t0 = time.time()
+t0 = time.process_time()  # its own work, not what else this computer does
 r = m.first_look(big, 'Something new')
-check('a long conversation stops at its first prompt: %.3f s' % (time.time() - t0), r == (False, False) and time.time() - t0 < 0.2)
+took = time.process_time() - t0
+check('a long conversation stops at its first prompt: %.3f s' % took, r == (False, False) and took < 0.2)
 
 # --- never asked ---------------------------------------------------------------------------------------------------
 for what, x in [('the Kit\'s own prompt', new_session('[Sttark Claude Kit] A wait you handed to the Kit has ended.')),

@@ -33,61 +33,61 @@ class Test(object):
 
 
 TESTS = {
-    'actions-test.swift': Test(10),
+    'actions-test.swift': Test(12),
     'agent-effort-test.py': Test(10),
-    'agent-finished-test.py': Test(10),
-    'agent-stopped-test.py': Test(10),
-    'agents-test.swift': Test(10),
-    'alerts-test.py': Test(10),
-    'archive-cause-test.py': Test(10),
-    'archived-test.py': Test(10),
-    'browser-guard-test.py': Test(10),
-    'builder-test.py': Test(10),
-    'checkin-test.py': Test(10),
-    'checkin-timer-test.py': Test(10),
-    'defaults-test.swift': Test(10),
-    'desktop-default-test.py': Test(10),
-    'effort-range-test.py': Test(10),
-    'effort-range-test.swift': Test(10),
-    'events-test.swift': Test(10),
-    'git-pre-push-test.py': Test(10),
-    'handover-test.py': Test(10),
-    'keep-test.py': Test(10),
-    'kit-env-test.py': Test(10),
-    'lead-settings-test.py': Test(10),
-    'lead-settings-test.swift': Test(10),
-    'limit-429-test.py': Test(10),
-    'limit-backoff-test.py': Test(10),
-    'limit-menu-test.swift': Test(10),
-    'limit-mode-test.py': Test(10),
-    'limit-reload-test.py': Test(10),
-    'mail-test.py': Test(10),
-    'manager-check-test.py': Test(10),
-    'migrate-test.py': Test(10),
-    'new-link-test.py': Test(10),
-    'notify-test.py': Test(10),
-    'one-copy-test.py': Test(10),
+    'agent-finished-test.py': Test(6),
+    'agent-stopped-test.py': Test(9),
+    'agents-test.swift': Test(4),
+    'alerts-test.py': Test(11),
+    'archive-cause-test.py': Test(8),
+    'archived-test.py': Test(17),
+    'browser-guard-test.py': Test(58),
+    'builder-test.py': Test(60),
+    'checkin-test.py': Test(26),
+    'checkin-timer-test.py': Test(33),
+    'defaults-test.swift': Test(15),
+    'desktop-default-test.py': Test(4),
+    'effort-range-test.py': Test(38),
+    'effort-range-test.swift': Test(3),
+    'events-test.swift': Test(13),
+    'git-pre-push-test.py': Test(17),
+    'handover-test.py': Test(80),
+    'keep-test.py': Test(11),
+    'kit-env-test.py': Test(15),
+    'lead-settings-test.py': Test(36),
+    'lead-settings-test.swift': Test(5),
+    'limit-429-test.py': Test(1),
+    'limit-backoff-test.py': Test(6),
+    'limit-menu-test.swift': Test(5),
+    'limit-mode-test.py': Test(137),
+    'limit-reload-test.py': Test(8),
+    'mail-test.py': Test(25),
+    'manager-check-test.py': Test(15),
+    'migrate-test.py': Test(14),
+    'new-link-test.py': Test(2),
+    'notify-test.py': Test(8),
+    'one-copy-test.py': Test(12),
     'order-test.swift': Test(10),
-    'phone-test.swift': Test(10, reads=['phone/schema/', 'phone/src/', 'phone/scripts/', 'phone/public/', 'phone/server.mjs',
+    'phone-test.swift': Test(80, reads=['phone/schema/', 'phone/src/', 'phone/scripts/', 'phone/public/', 'phone/server.mjs',
                                         'phone/package', 'phone/astro.config.mjs', 'phone/tsconfig.json']),
-    'quit-archive-test.py': Test(10),
-    'rc-startup-test.sh': Test(10),
-    'rules-behavior-test.py': Test(10, args=['--self-test']),
-    'same-work-test.py': Test(10),
-    'search-test.swift': Test(10),
-    'server-auto-test.swift': Test(10),
-    'server-health-test.swift': Test(120),
-    'skill-trigger-test.py': Test(10),
-    'sync-test.swift': Test(10),
-    'trust-test.py': Test(10),
-    'update-test.sh': Test(10),
-    'usage-scan-test.py': Test(10),
-    'usage-words-test.swift': Test(10),
-    'wait-email-test.py': Test(10),
-    'wait-test.py': Test(10),
-    'watch-test.py': Test(10),
-    'work-test.py': Test(10),
-    'working-rules-test.py': Test(10),
+    'quit-archive-test.py': Test(94),
+    'rc-startup-test.sh': Test(9),
+    'rules-behavior-test.py': Test(2, args=['--self-test']),
+    'same-work-test.py': Test(8),
+    'search-test.swift': Test(4),
+    'server-auto-test.swift': Test(4),
+    'server-health-test.swift': Test(134),
+    'skill-trigger-test.py': Test(72),
+    'sync-test.swift': Test(11),
+    'trust-test.py': Test(25),
+    'update-test.sh': Test(77),
+    'usage-scan-test.py': Test(16),
+    'usage-words-test.swift': Test(3),
+    'wait-email-test.py': Test(5),
+    'wait-test.py': Test(42),
+    'watch-test.py': Test(17),
+    'work-test.py': Test(18),
+    'working-rules-test.py': Test(7),
 }
 
 # Never run here: each needs a real Claude login, a person's Mac, or money. Run one by hand when you change its part.
@@ -240,7 +240,6 @@ class Run(object):
         self.jobs, self.lock = jobs, threading.Condition()
         self.running, self.failed, self.procs = 0, [], set()
         self.tmp = os.path.realpath(tempfile.mkdtemp(prefix='kt-', dir='/tmp'))
-        self.kit = None if any(t.endswith('.swift') for t in tests) else ''  # None: not built yet; False: it did not build
 
     def env(self, t):
         """The test's own folders, and nothing of the session or shell that runs this."""
@@ -292,10 +291,7 @@ class Run(object):
                         '-emit-module', '-emit-library', '-static', '-j', str(os.cpu_count()), '-o', os.path.join(self.tmp, 'libKit.a')]
                        + src, out) == 0
         self.say('Sources', ok, time.time() - t0, out)
-        with self.lock:
-            self.kit = ok
-            self.running -= 1
-            self.lock.notify_all()
+        return ok
 
     def say(self, name, ok, secs, out):
         with self.lock:
@@ -323,20 +319,16 @@ class Run(object):
 
     def go(self):
         try:
+            # the build goes first, with every core: the longest test waits for it
+            if any(t.endswith('.swift') for t in self.todo) and not self.build():
+                self.todo = [t for t in self.todo if not t.endswith('.swift')]  # none of them can run
             with self.lock:
-                if self.kit is None:
-                    self.running += 1
-                    threading.Thread(target=self.build, daemon=True).start()
                 while self.todo:
-                    ready = next((t for t in self.todo if self.kit or not t.endswith('.swift')), None)
-                    if self.kit is False and not ready:
-                        break  # Sources does not build: no Swift test can run
-                    if not ready or self.running >= self.jobs:
+                    if self.running >= self.jobs:
                         self.lock.wait()
                         continue
-                    self.todo.remove(ready)
                     self.running += 1
-                    threading.Thread(target=self.one, args=(ready,), daemon=True).start()
+                    threading.Thread(target=self.one, args=(self.todo.pop(0),), daemon=True).start()
                 while self.running:
                     self.lock.wait()
             for name, out in sorted(self.failed):
