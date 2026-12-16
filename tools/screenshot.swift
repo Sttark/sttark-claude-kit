@@ -16,8 +16,8 @@
 // and the pictures of a few What's new notes in whats-new/ (each crop is named where it is made below).
 // Each is light. STTARK_SHOT_DARK=<folder> also draws the window and the sheet in dark mode into that folder.
 // STTARK_SHOT_PANELS=<folder> also draws the whole window with a wait and a message the person replied to selected.
-// STTARK_SHOT_AGENTS=<folder> also draws the whole window, taller, with each session that started agents selected, and
-// with its finished agents open.
+// STTARK_SHOT_BLOCKS=<folder> also draws the Sessions page at the window's narrowest and wide: the sample project (a lead
+// with its builders) with its folds closed and open, the lead's panel, a builder's panel, the search, and the menu.
 // STTARK_SHOT_SEARCH=<folder> also draws the search's three states, light and dark, at the window's narrowest: the
 // Usage page with nothing typed, a search that finds sessions in several groups, and one that finds none; and the
 // Events page, with its own filter of words in its row of filters.
@@ -91,9 +91,23 @@ import SwiftUI
             Draw.dark = look
             Draw.png(noteMenu.items, hot: nil, menuBar: false, to: "whats-new/menu-groups" + (look ? "-dark" : "") + ".png")
         }
+        // the menu with Claude working open, where a project with nothing for the person shows
+        if let out = ProcessInfo.processInfo.environment["STTARK_SHOT_BLOCKS"] {
+            var calm = snap
+            calm.rows = snap.rows.filter { !($0.group == .needs && !$0.leads.isEmpty) }
+            let m = NSMenu()
+            c.build(m, facts, calm)
+            let row = m.items.firstIndex { $0.submenu != nil && $0.image?.accessibilityDescription == Inbox.Group.working.title }
+            for look in [false, true] {
+                Draw.dark = look
+                Draw.png(m.items, hot: row, menuBar: true, to: out + "/menu-working" + (look ? "-dark" : "-light") + ".png")
+                Draw.png(menu.items, hot: heldRow, menuBar: true, to: out + "/menu-needs" + (look ? "-dark" : "-light") + ".png")
+            }
+        }
         Draw.dark = false
 
         let model = KitModel()
+        model.folds = []
         model.fixedFacts = facts
         model.reload()
         model.reloadFacts()
@@ -113,49 +127,12 @@ import SwiftUI
             w.appearance = NSAppearance(named: look ? .darkAqua : .aqua)
             model.page = .sessions
             Shot.capture(w, to: folder + "/window-sessions.png")
-            // the agents note's picture: the Claude working group's sessions that started agents, each with its agents under
-            // it (three builds at Max; a search that finished and two agents that run), the builds' session selected
-            let builds = "Press 2 job board"
-            let withAgents = model.snap.rows(.working).filter { !$0.agents.isEmpty }.map { r -> Inbox.Row in var r = r; r.checkin = nil; return r }
-                .sorted { a, _ in a.title == builds }   // the builds first
-            let agw = ShotWindow(contentRect: NSRect(x: ShotWindow.away, y: 0, width: 440, height: 280), styleMask: [.borderless], backing: .buffered, defer: false)
-            agw.appearance = w.appearance
-            agw.isReleasedWhenClosed = false
-            agw.contentView = NSHostingView(rootView: VStack(alignment: .leading, spacing: 0) {
-                GroupHeader(group: .working, count: model.snap.rows(.working).count)
-                ForEach(Array(withAgents.enumerated()), id: \.element.id) { i, r in
-                    if i > 0 { Color.clear.frame(height: 1) }
-                    RowView(row: r, selected: r.title == builds, alerts: model.snap.alerts(r), reach: model.snap.reach).underHeading()
-                }
-                Spacer(minLength: 0)
-            }.padding(.horizontal, 14).frame(width: 440, height: 280, alignment: .top).background(K.card).font(K.font(13)).foregroundColor(K.ink))
-            agw.setFrameOrigin(NSPoint(x: ShotWindow.away, y: 0))
-            Shot.capture(agw, to: "whats-new/agents-under-sessions" + (look ? "-dark" : "") + ".png")
-            agw.close()
-            // STTARK_SHOT_AGENTS=<folder>: the whole window, made taller so every row shows, with each session that has agents
-            // selected, and again with its finished agents open when they are one "N finished" row (not in the README)
-            if let ag = ProcessInfo.processInfo.environment["STTARK_SHOT_AGENTS"] {
-                let sel = model.selected, frame = w.frame
-                w.setContentSize(NSSize(width: 1180, height: 1180))
-                w.setFrameOrigin(NSPoint(x: ShotWindow.away, y: 0))
-                for r in model.snap.rows where !r.agents.isEmpty {
-                    model.selected = r.id
-                    let name = "agents-" + r.title.lowercased().replacingOccurrences(of: " ", with: "-") + (look ? "-dark" : "-light")
-                    Shot.capture(w, to: ag + "/" + name + ".png")
-                    if Agents.listed(r.agents, open: false).finished != nil {
-                        model.agentsOpen.insert(r.id)
-                        Shot.capture(w, to: ag + "/" + name + "-open.png")
-                        model.agentsOpen.remove(r.id)
-                    }
-                }
-                // and at the window's narrowest, where the agents' types make room for their tasks
-                w.setContentSize(NSSize(width: 960, height: 1180))
-                w.setFrameOrigin(NSPoint(x: ShotWindow.away, y: 0))
-                model.selected = model.snap.rows.first { $0.title == builds }?.id
-                Shot.capture(w, to: ag + "/agents-narrow" + (look ? "-dark" : "-light") + ".png")
-                w.setFrame(frame, display: true)
-                ShotWindow.check("the window's size again")
-                model.selected = sel
+            // the note's picture: the sample project alone, a lead with its builders
+            Shot.project(model, w.appearance, to: "whats-new/builders-under-lead" + (look ? "-dark" : "") + ".png")
+            // STTARK_SHOT_BLOCKS=<folder>: the Sessions page at the window's narrowest and wide, with the folds closed and
+            // open, a lead's panel, a builder's panel and the search, to look at (not in the README)
+            if let out = ProcessInfo.processInfo.environment["STTARK_SHOT_BLOCKS"] {
+                Shot.blocks(w, model, to: out, tag: look ? "-dark" : "-light")
             }
             model.page = .archived
             model.reload()
@@ -599,6 +576,67 @@ import SwiftUI
         shoot(view, dark: dark, to: path)
     }
 
+    /// The sample project (a lead with builders) as the list shows it, at a note's size.
+    static func project(_ model: KitModel, _ look: NSAppearance?, to: String, width: CGFloat = 440, height: CGFloat = 220) {
+        guard let b = model.snap.blocks.first(where: { !$0.builders.isEmpty }) else { return }
+        let w = ShotWindow(contentRect: NSRect(x: ShotWindow.away, y: 0, width: width, height: height), styleMask: [.borderless], backing: .buffered, defer: false)
+        w.appearance = look
+        w.isReleasedWhenClosed = false
+        w.contentView = NSHostingView(rootView: VStack(alignment: .leading, spacing: 0) {
+            GroupHeader(group: b.group, count: Inbox.count(b.group, in: [b]))
+            BlockView(model: model, block: b, selected: nil) { _ in }.underHeading()
+            Spacer(minLength: 0)
+        }.padding(.horizontal, 14).frame(width: width, height: height, alignment: .top).background(K.card).font(K.font(13)).foregroundColor(K.ink))
+        w.setFrameOrigin(NSPoint(x: ShotWindow.away, y: 0))
+        capture(w, to: to)
+        w.close()
+    }
+
+    /// The Sessions page in each state of its blocks, at the window's narrowest and wide.
+    static func blocks(_ w: NSWindow, _ model: KitModel, to: String, tag: String) {
+        let frame = w.frame, sel = model.selected, snap = model.snap
+        guard let b = snap.blocks.first(where: { !$0.builders.isEmpty }) else { return }
+        let folds: Set<String> = [KitModel.agentsFold(b.id), KitModel.idleFold(b.id)]
+        for (name, width) in [("narrow", 960.0), ("wide", 1500.0)] {
+            w.setContentSize(NSSize(width: width, height: 900))
+            w.setFrameOrigin(NSPoint(x: ShotWindow.away, y: 0))
+            model.folds = []
+            model.selected = b.id
+            capture(w, to: "\(to)/\(name)-lead\(tag).png")
+            model.selected = b.builders.first { $0.group == .working }?.id
+            capture(w, to: "\(to)/\(name)-builder\(tag).png")
+            model.folds = folds
+            capture(w, to: "\(to)/\(name)-open\(tag).png")
+            model.folds = []
+            model.search = "plate room"
+            capture(w, to: "\(to)/\(name)-search-lead\(tag).png")
+            model.search = "wash"
+            capture(w, to: "\(to)/\(name)-search-builder\(tag).png")
+            model.search = ""
+            // long names for the builders
+            for i in model.snap.rows.indices where !model.snap.rows[i].leads.isEmpty { model.snap.rows[i].work += " for each rack in both plate rooms" }
+            model.selected = b.id
+            capture(w, to: "\(to)/\(name)-long-names\(tag).png")
+            // an idle lead with builders at work, once nothing needs the person
+            model.snap = snap
+            for i in model.snap.rows.indices where model.snap.rows[i].id == b.id {
+                let r = model.snap.rows[i]
+                var idle = Inbox.Row(id: r.id, group: .idle, title: r.title, sub: Inbox.effortWords(r.session!), time: "2 hr")
+                idle.session = r.session
+                idle.agents = r.agents.filter { !$0.running }
+                model.snap.rows[i] = idle
+            }
+            model.snap.rows.removeAll { r in b.builders.contains { $0.id == r.id } && r.group == .needs }
+            model.selected = b.id
+            capture(w, to: "\(to)/\(name)-idle-lead\(tag).png")
+            model.snap = snap
+        }
+        w.setFrame(frame, display: true)
+        ShotWindow.check("the window's size again")
+        model.folds = []
+        model.selected = sel
+    }
+
     /// The search note's picture, 440 by 280 points: the top bar's search with the words the model has, and what it
     /// found in the Sessions page's groups and rows, Archived last.
     static func searchNote(_ model: KitModel, _ look: NSAppearance?, to path: String) {
@@ -614,8 +652,8 @@ import SwiftUI
             }
             .padding(.leading, 8)
             ForEach(f.groups, id: \.group) { g in
-                GroupHeader(group: g.group, count: g.rows.count)
-                ForEach(g.rows) { r in RowView(row: r, selected: false, alerts: model.snap.alerts(r), reach: model.snap.reach).underHeading() }
+                GroupHeader(group: g.group, count: Inbox.count(g.group, in: g.blocks))
+                ForEach(g.blocks) { b in BlockView(model: model, block: b, selected: nil, inSearch: true) { _ in }.underHeading() }
             }
             if !f.archived.isEmpty {
                 ListHeader(icon: "archivebox", title: "Archived", count: f.archived.count, column: "Last active", trailing: RowView.afterTime)
@@ -920,7 +958,35 @@ enum Sample {
                                         reads ? "Reads and sorts the steps." : "A short file search.",
                                         started: 77 - Double(i) * 3, done: 67 - Double(i) * 3))
         }
-        let list: [(String, [String: Any])] = [
+        // a project: a lead with 5 builders (one needs the person, two work, two are idle) and 62 agents between them, most
+        // of them finished
+        func crew(_ n: Int, _ tasks: [String], running: Int, since: Double) -> [[String: Any]] {
+            tasks.enumerated().map { i, task in
+                let runs = i < running, start = runs ? since - Double(i) * 3 : since + 12 + Double(i) * 7
+                return agent("\(n)\(i)", i % 3 == 1 ? "Explore" : "general-purpose", task, i % 3 == 1 ? "low" : "high",
+                             i % 3 == 1 ? "A short file search." : "Code changes across a few files.", started: start, done: runs ? nil : start - 9)
+            }
+        }
+        func parts(_ n: Int, _ work: String) -> [String] { (1...n).map { "\(work) \($0)" } }
+        let board = "Plate room board"
+        func builder(_ n: Int, _ work: String, _ level: String, ago: Double, app: [String: Any], turn: Double? = nil,
+                     agents: [[String: Any]]) -> (String, [String: Any]) {
+            session(n, board + " · " + work, level, ago: ago, reason: "Code changes across a few files", app: app, turn: turn, agents: agents)
+        }
+        let project = [
+            session(30, board, "high", ago: 2, reason: "Reviews what its builders did",
+                    app: ["checked": now, "background": ["agents": 3, "bash": 0, "what": "Check the rack list", "since": now - 26 * 60]],
+                    agents: crew(30, ["Check the rack list", "Find the old plate list", "Check the print view"] + parts(14, "Board check"), running: 3, since: 26)),
+            builder(31, "Job card", "high", ago: 7, app: ["needs": true, "why": "which plate number goes on the card", "last_event_at": ago(7)],
+                    agents: crew(31, parts(9, "Card layout"), running: 0, since: 7)),
+            builder(32, "Search", "high", ago: 1, app: ["working": true], turn: 41,
+                    agents: crew(32, ["Search by job number", "Find the rack names", "Search on a phone"] + parts(12, "Search check"), running: 3, since: 19)),
+            builder(33, "Plate counts", "medium", ago: 1, app: ["working": true], turn: 18,
+                    agents: crew(33, ["Count the plates in each rack", "Find the count sheets"] + parts(6, "Count check"), running: 2, since: 11)),
+            builder(34, "Wash log", "medium", ago: 64, app: [:], agents: crew(34, parts(8, "Wash list"), running: 0, since: 64)),
+            builder(35, "Rack labels", "low", ago: 95, app: [:], agents: crew(35, parts(5, "Label size"), running: 0, since: 95)),
+        ]
+        let list: [(String, [String: Any])] = project + [
             session(1, "Order page login", "high", ago: 22, app: ["needs": true, "why": "a plan waits for your go-ahead", "last_event_at": ago(22)]),
             session(2, "Rewinder PM checklist", "medium", ago: 41, app: ["unseen": true, "last_event_at": ago(41)],
                     agents: rewinderAgents),
@@ -983,10 +1049,18 @@ enum Sample {
         let alerts: [String: Any] = [
             "cse_01Sample10": ["on": true, "at": now - 5 * 3600, "by": "window", "title": "Core supplier quote"],
             "cse_01Sample1": ["on": true, "at": now - 3 * 3600, "by": "phone", "title": "Order page login"],
+            "cse_01Sample32": ["on": true, "at": now - 3600, "by": "window", "title": board + " · Search"],
         ]
+        // the records of the project's builders, as builder.py writes them
+        var builders: [String: Any] = [:]
+        for (id, x) in project.dropFirst() {
+            let title = x["title"] as! String
+            builders[id] = ["cse": id, "title": title, "lead": "cse_01Sample30", "lead_title": board, "start": board + " · ",
+                            "work": String(title.dropFirst(board.count + 3)), "at": now - 5 * 3600, "kind": "server"]
+        }
         var state: [String: Any] = [
             "paused": false, "limit_credits_all": false, "limit_modes": modes, "limit_pauses": pauses, "sessions": sessions,
-            "alerts": alerts,
+            "alerts": alerts, "builders": builders,
             "waits": waits, "reach": ["ways": ["chat"], "email": "name@sttark.com", "chat": "https://chat.googleapis.com/v1/spaces/sample"],
             "whats_new_seen": [String](),
             "models": [["id": "claude-sonnet-5-5", "label": "Sonnet 5.5"], ["id": "claude-haiku-5-5", "label": "Haiku 5.5"]],
@@ -1002,6 +1076,12 @@ enum Sample {
             "cse_01Sample5": ["start": now - 31 * 60, "seen": now - 20, "sent": now - 60, "n": 2, "note_at": now - 60,
                               "subject": "Photos of the slitter blades and 1 more agent, working 30 min",
                               "note": "It read the photos of blades 7 to 12 and marked three blades to change. Next it writes the list for the technician."],
+            "cse_01Sample32": ["start": now - 41 * 60, "seen": now - 20, "sent": now - 10 * 60, "n": 2, "note_at": now - 10 * 60,
+                               "subject": "Search by job number and 2 more agents, working 30 min",
+                               "note": "A plate shows when you type its job number. Next it adds the rack to each result."],
+            "cse_01Sample33": ["start": now - 18 * 60, "seen": now - 20, "sent": now - 2 * 60, "n": 1, "note_at": now - 2 * 60,
+                               "subject": "Count the plates in each rack and 1 more agent, working 15 min",
+                               "note": "Racks 1 to 6 show their counts. Next it compares them with the count sheets."],
         ]]
         try! JSONSerialization.data(withJSONObject: checkins).write(to: dir.appendingPathComponent("checkins.json"))
         try! JSONSerialization.data(withJSONObject: usage).write(to: dir.appendingPathComponent("usage.json"))

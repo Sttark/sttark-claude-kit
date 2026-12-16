@@ -46,6 +46,50 @@ enum Lead {
         return out
     }
 
+    /// A session above a builder, with its name: the one it has now, else the one in the builder's own record (an archived
+    /// lead that the Kit no longer knows).
+    struct Ref: Equatable {
+        let id: String
+        let title: String
+    }
+
+    /// The sessions above a builder with their names, the nearest first (above()).
+    static func leads(_ t: Limit.Target, in s: [String: Any]) -> [Ref] {
+        var b = record(s, sid: t.sid, cse: t.cse)
+        return above(sid: t.sid, cse: t.cse, in: s).map { id in
+            let now = (session(id, s)["title"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let ref = Ref(id: id, title: now.nilIfEmpty ?? b?["lead_title"] as? String ?? "")
+            b = record(s, cse: id)
+            return ref
+        }
+    }
+
+    /// The most characters of its lead's title that a builder's title starts with (effort-hook.py LEAD_CHARS).
+    private static let leadChars = 40
+
+    /// A builder's work, without its lead's name, for its line under its lead: the record's `work` while the session has
+    /// the record's title; else its title with no lead's name in front (its lead's name now, or the record's, each whole
+    /// or cut as builder.py cuts it); else its whole title.
+    static func work(_ t: Limit.Target, in s: [String: Any]) -> String {
+        guard let b = record(s, sid: t.sid, cse: t.cse) else { return t.title }
+        if let w = (b["work"] as? String)?.nilIfEmpty, b["title"] as? String == t.title { return w }
+        let mark = "Builder · "   // a builder's title can start with this, before its lead's name
+        let title = t.title.hasPrefix(mark) ? String(t.title.dropFirst(mark.count)) : t.title
+        let lead = session(b["lead"] as? String ?? "", s)["title"] as? String ?? ""
+        var starts = [(b["start"] as? String ?? "").replacingOccurrences(of: mark, with: "")]
+        for name in [lead, b["lead_title"] as? String ?? ""] where !name.isEmpty {
+            let one = name.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+            starts.append(one + " · ")
+            if one.count > leadChars {
+                starts.append(one.prefix(leadChars - 1).trimmingCharacters(in: .whitespaces) + "… · ")
+            }
+        }
+        for start in starts where !start.isEmpty && title.hasPrefix(start) && title.count > start.count {
+            return String(title.dropFirst(start.count))
+        }
+        return title
+    }
+
     private static func session(_ cse: String, _ s: [String: Any]) -> [String: Any] {
         (s["sessions"] as? [String: Any])?[cse] as? [String: Any] ?? [:]
     }

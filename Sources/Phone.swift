@@ -204,11 +204,11 @@ enum Phone {
         }
     }
 
-    /// A row's agents as the phone gets them, in the window's order (`Agents.listed`, every one): running first, the
+    /// A row's agents as the phone gets them, in the window's order (`Agents.sorted`, every one): running first, the
     /// longest running first, then finished, the newest first. At most 30. An agent whose id or start time the schema
     /// does not take is left out, never the snapshot.
     static func agents(_ items: [Agents.Item]) -> [[String: Any]] {
-        Agents.listed(items, open: true).rows.compactMap { a -> [String: Any]? in
+        Agents.sorted(items).compactMap { a -> [String: Any]? in
             guard let aid = id(a.id, max: 64, chars: agentIdChars), let started = time(a.started) as? Int else { return nil }
             return ["id": aid, "type": cut(a.typeName, 60).nilIfEmpty ?? "Agent", "task": cut(a.desc),
                     "level": levels.contains(a.level) ? a.level : NSNull(),

@@ -1,8 +1,8 @@
 // Tests the agents under their sessions (Sources/Agents.swift): how the state's `agents` list of a session is read
 // (running first, the oldest first, then finished, the newest first), the levels, a fork's words, an agent whose end
-// was lost (no SubagentStop) once its session stopped work for 30 min, which agents the Sessions page lists under a
-// row ("8 finished agents"), and that Inbox.snapshot puts each session's agents on its row. Runs on a temporary
-// folder with made-up sessions, never the real state. Run from the repo root:
+// was lost (no SubagentStop) once its session stopped work for 30 min, the one line that they fold into on the
+// Sessions page ("3 agents running · 23 finished"), and that Inbox.snapshot puts each session's agents on its row.
+// Runs on a temporary folder with made-up sessions, never the real state. Run from the repo root:
 //   swiftc -parse-as-library -o /tmp/agents-test tools/agents-test.swift $(ls Sources/*.swift | grep -v main.swift) && /tmp/agents-test
 import Foundation
 
@@ -77,17 +77,15 @@ import Foundation
         let lost = Agents.read(open, busy: false, lastActive: Date(timeIntervalSince1970: now - 31 * 60))[0]
         check(!lost.running && lost.lost && lost.timeWords == "ended", "no end, its session stopped 31 min ago: it ended, with no time")
 
-        // what the Sessions page lists under a row
-        func finished(_ n: Int) -> [Agents.Item] {
-            Agents.read(["agents": (0..<n).map { agent("x\($0)", "Explore", "Part \($0)", "low", started: 60, done: Double(50 - $0)) }
-                         + [agent("run", "general-purpose", "Write the list", "high", started: 3)]], busy: true, lastActive: Date())
+        // the one line that they fold into on the Sessions page, also with one agent
+        func agents(_ running: Int, _ finished: Int) -> [Agents.Item] {
+            Agents.read(["agents": (0..<finished).map { agent("x\($0)", "Explore", "Part \($0)", "low", started: 60, done: Double(50 - $0)) }
+                         + (0..<running).map { agent("run\($0)", "general-purpose", "List \($0)", "high", started: 3) }], busy: true, lastActive: Date())
         }
-        let two = Agents.listed(finished(2), open: false)
-        check(two.rows.count == 3 && two.finished == nil, "1 running and 2 finished: all three rows, no finished row")
-        let eight = Agents.listed(finished(8), open: false)
-        check(eight.rows.map(\.id) == ["toolu_run"] && eight.finished == 8, "1 running and 8 finished: the running one, and one row for 8 finished")
-        let opened = Agents.listed(finished(8), open: true)
-        check(opened.rows.count == 9 && opened.finished == 8 && opened.rows.first?.id == "toolu_run", "opened: every agent, running first, and the row to close them")
+        check(Agents.fold(agents(3, 23)) == "3 agents running · 23 finished", "the fold: \(Agents.fold(agents(3, 23)))")
+        check(Agents.fold(agents(1, 0)) == "1 agent running", "one agent folds too: \(Agents.fold(agents(1, 0)))")
+        check(Agents.fold(agents(1, 2)) == "1 agent running · 2 finished", "one runs: \(Agents.fold(agents(1, 2)))")
+        check(Agents.fold(agents(0, 8)) == "8 agents finished" && Agents.fold(agents(0, 1)) == "1 agent finished", "none runs: \(Agents.fold(agents(0, 8)))")
 
         // Inbox.snapshot puts each session's agents on its row
         let state: [String: Any] = ["sessions": [

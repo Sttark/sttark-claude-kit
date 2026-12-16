@@ -156,7 +156,10 @@ final class KitModel: ObservableObject {
     enum Page: String { case sessions, archived, usage, settings, news, events }
     @Published var page: Page = .sessions
     @Published var snap = Inbox.Snapshot()
-    @Published var selected: String?
+    /// The selected session. One in the fold of idle builders opens that fold, so its line shows.
+    @Published var selected: String? {
+        didSet { if let f = fold(of: selected, in: snap.blocks) { folds.insert(f) } }
+    }
     /// The top bar's search, on every page (Search): while words are typed, the window shows what it found, over the
     /// page it was on, which shows again when the search is cleared.
     @Published var search = ""
@@ -210,12 +213,32 @@ final class KitModel: ObservableObject {
     @Published var usageReading = false
     /// The ⓘ notes that are open, by key (InfoButton and InfoNote).
     @Published var openNotes: Set<String> = []
-    /// The sessions (row ids) whose finished agents the person opened, on the list and in the panel.
+    /// The sessions (row ids) whose finished agents all show in the panel (Show all 8 finished).
     @Published var agentsOpen: Set<String> = []
 
-    /// A session's finished agents shown or hidden ("8 finished" under its row, or Show all in its panel).
     func toggleAgents(_ id: String) {
         if agentsOpen.contains(id) { agentsOpen.remove(id) } else { agentsOpen.insert(id) }
+    }
+
+    /// The folds that the person opened on the list: a session's agents, or a lead's idle builders. Each stays open until
+    /// it is closed, also when the window closes or the Kit starts again.
+    @Published var folds = Set(UserDefaults.standard.stringArray(forKey: KitModel.foldsKey) ?? []) {
+        didSet { if folds != oldValue { UserDefaults.standard.set(folds.sorted(), forKey: KitModel.foldsKey) } }
+    }
+    static let foldsKey = "kitOpenFolds"
+    static func agentsFold(_ id: String) -> String { "agents:" + id }
+    static func idleFold(_ lead: String) -> String { "idle:" + lead }
+
+    /// A click on a fold's line: it opens in place, or closes.
+    func toggleFold(_ key: String) {
+        if folds.contains(key) { folds.remove(key) } else { folds.insert(key) }
+    }
+
+    /// The fold that a session's line is in on the list, open or closed: its lead's idle builders. nil for every session
+    /// that always shows.
+    private func fold(of id: String?, in blocks: [Inbox.Block]) -> String? {
+        guard let id, let b = blocks.first(where: { $0.idle.contains { $0.id == id } }) else { return nil }
+        return KitModel.idleFold(b.id)
     }
 
     /// Whether the ⓘ note `key` is open, for an InfoButton and its InfoNote.
@@ -228,11 +251,20 @@ final class KitModel: ObservableObject {
     var fixedFacts: MenuFacts?
 
     func reload() {
+        let was = fold(of: selected, in: snap.blocks)
         snap = Inbox.snapshot()
+        let blocks = snap.blocks
         usage = Usage.read()
         notes = WhatsNew.shown
         unseen = WhatsNew.unseen.count
-        if selected == nil || !snap.rows.contains(where: { $0.id == selected }) { selected = snap.rows.first?.id }
+        if selected == nil || !snap.rows.contains(where: { $0.id == selected }) { selected = blocks.first?.id }
+        // the selected builder just became idle: its line stays in view
+        if was == nil, let f = fold(of: selected, in: blocks) { folds.insert(f) }
+        // the folds of sessions that are gone; a read with no session at all says nothing about them
+        if !snap.rows.isEmpty {
+            let ids = Set(snap.rows.map(\.id)), kept = folds.filter { ids.contains(String($0.drop { $0 != ":" }.dropFirst())) }
+            if kept != folds { folds = kept }
+        }
         archived = Archived.read()
         if archivedSelected == nil || !archived.items.contains(where: { $0.id == archivedSelected }) { archivedSelected = archived.items.first?.id }
         searchIndex = nil
@@ -272,7 +304,7 @@ final class KitModel: ObservableObject {
             if let x = f.archived.first(where: { "archived:" + $0.id == p }) { return .archived(x) }
             if let r = f.rows.first(where: { $0.id == p }) { return .row(r) }
         }
-        if let r = f.groups.first?.rows.first { return .row(r) }
+        if let r = f.rows.first { return .row(r) }
         return f.archived.first.map { .archived($0) }
     }
 
@@ -300,6 +332,12 @@ final class KitModel: ObservableObject {
     func showOnSessions(_ id: String) {
         go(.sessions)
         selected = id
+    }
+
+    /// A session picked in a panel (a lead's builder, a builder's lead): its own panel shows. In a search that does not
+    /// find it, the Sessions page shows it.
+    func open(_ id: String) {
+        if !searching { selected = id } else if found.rows.contains(where: { $0.id == id }) { searchPick = id } else { showOnSessions(id) }
     }
 
     /// The archived sessions by the day each was last active: "Today", "Yesterday", "Thursday, Nov 12".
@@ -469,8 +507,6 @@ final class KitModel: ObservableObject {
         UserDefaults.standard.set(Double(z), forKey: "kitZoom")
         zoom = z
     }
-
-    func rows(_ g: Inbox.Group) -> [Inbox.Row] { snap.rows(g) }
 
     /// A session's alerts on or off, from the bell on its row or its Alerts switch. The row shows the new state at once;
     /// the state file then says what is so.
@@ -880,22 +916,19 @@ struct SessionsPage: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 0) {
                     MoveNote(model: model)
-                    let groups = Inbox.Group.allCases.filter { !model.rows($0).isEmpty }
+                    let blocks = model.snap.blocks
+                    let groups = Inbox.Group.allCases.filter { g in blocks.contains { $0.group == g } }
                     if groups.isEmpty {
                         Text("No sessions in the last 12 hours.")
                             .foregroundColor(K.steel).padding(.top, 24).padding(.leading, 8)
                     }
                     ForEach(groups, id: \.self) { g in
-                        GroupHeader(group: g, count: model.rows(g).count)
+                        let here = blocks.filter { $0.group == g }
+                        GroupHeader(group: g, count: Inbox.count(g, in: blocks))
                         VStack(alignment: .leading, spacing: 0) {
-                            ForEach(Array(model.rows(g).enumerated()), id: \.element.id) { i, r in
-                                if i > 0 && r.id != model.selected && model.rows(g)[i - 1].id != model.selected {
-                                    Hairline().padding(.horizontal, 10)
-                                } else if i > 0 { Color.clear.frame(height: 1) }
-                                RowView(row: r, selected: r.id == model.selected, alerts: model.snap.alerts(r),
-                                        reach: model.snap.reach, setAlerts: { on in model.setAlerts(r, on: on) },
-                                        agentsOpen: model.agentsOpen.contains(r.id), toggleAgents: { model.toggleAgents(r.id) })
-                                    .onTapGesture { model.selected = r.id }
+                            ForEach(Array(here.enumerated()), id: \.element.id) { i, b in
+                                if i > 0 { BlockView.gap(here[i - 1], b, selected: model.selected, folds: model.folds) }
+                                BlockView(model: model, block: b, selected: model.selected) { model.selected = $0 }
                             }
                         }
                         .underHeading()
@@ -1026,15 +1059,170 @@ struct LevelChip: View {
     }
 }
 
+/// One block of the list: a session's row, then its builders one step in, behind a thin line: a line for each one that
+/// needs the person, works, holds or waits, and one line that the idle ones fold into. In a search each builder it
+/// found has its line, idle or not.
+struct BlockView: View {
+    @ObservedObject var model: KitModel
+    let block: Inbox.Block
+    let selected: String?
+    var inSearch = false
+    /// A click on a session's line: its row id.
+    let pick: (String) -> Void
+
+    var body: some View {
+        let lead = block.lead
+        VStack(alignment: .leading, spacing: 0) {
+            RowView(row: lead, group: block.group, selected: lead.id == selected, alerts: model.snap.alerts(lead),
+                    reach: model.snap.reach, setAlerts: { on in model.setAlerts(lead, on: on) },
+                    agentsOpen: model.folds.contains(KitModel.agentsFold(lead.id)),
+                    toggleAgents: { model.toggleFold(KitModel.agentsFold(lead.id)) })
+                .onTapGesture { pick(lead.id) }
+            if !block.builders.isEmpty {
+                // each line's times and reasons go short together, so the lines agree
+                ViewThatFits(in: .horizontal) {
+                    builders(short: false)
+                    builders(short: true)
+                }
+                .padding(.leading, K.z(6))
+                .overlay(alignment: .leading) { Rectangle().fill(K.gray).frame(width: 1) }
+                .padding(.leading, RowView.lead + AgentLines.rail)
+                .padding(.bottom, K.z(6))
+            }
+        }
+    }
+
+    func builders(short: Bool) -> some View {
+        let key = KitModel.idleFold(block.id), open = model.folds.contains(key)
+        return VStack(alignment: .leading, spacing: 0) {
+            ForEach(inSearch ? block.builders : block.shown) { line($0, short: short) }
+            if !inSearch && !block.idle.isEmpty {
+                FoldLine(words: block.idleWords, open: open, tip: open ? "Hides the idle builders." : "Shows the idle builders.",
+                         mark: StateMark.width) { model.toggleFold(key) }
+                    .padding(.leading, BuilderLine.lead)
+                if open { ForEach(block.idle) { line($0, short: short) } }
+            }
+        }
+    }
+
+    func line(_ r: Inbox.Row, short: Bool) -> some View {
+        BuilderLine(row: r, group: block.group, selected: r.id == selected, short: short, alerts: model.snap.alerts(r) == true)
+            .onTapGesture { pick(r.id) }
+    }
+
+    /// Between two blocks: a hairline, or only its space beside the selected line, whose ground is edge enough.
+    @ViewBuilder static func gap(_ a: Inbox.Block, _ b: Inbox.Block, selected: String?, folds: Set<String> = [], inSearch: Bool = false) -> some View {
+        let last = a.builders.isEmpty ? a.lead.id : inSearch ? a.builders.last?.id
+            : a.idle.isEmpty ? a.shown.last?.id : folds.contains(KitModel.idleFold(a.id)) ? a.idle.last?.id : nil
+        if selected != nil && (b.lead.id == selected || last == selected) { Color.clear.frame(height: 1) } else { Hairline().padding(.horizontal, 10) }
+    }
+}
+
+/// A line that opens and closes what is folded under it: "3 agents running · 23 finished", "3 idle builders".
+struct FoldLine: View {
+    let words: String
+    let open: Bool
+    let tip: String
+    /// The chevron's column.
+    var mark: CGFloat = K.z(12)
+    let toggle: () -> Void
+    var body: some View {
+        Button(action: toggle) {
+            HStack(spacing: 6) {
+                Image(systemName: open ? "chevron.down" : "chevron.right")
+                    .font(.system(size: 9 * K.zoom, weight: .semibold)).frame(width: mark)
+                Text(words).font(K.font(12)).lineLimit(1)
+                Spacer(minLength: 8)
+            }
+            .foregroundColor(K.steel)
+            .frame(minHeight: K.z(22))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help(tip)
+        .accessibilityLabel(words)
+        .accessibilityHint(tip)
+    }
+}
+
+/// A session's state as a mark: its group's symbol, so color is never alone.
+struct StateMark: View {
+    static var width: CGFloat { K.z(14) }
+    let group: Inbox.Group
+    var body: some View {
+        Image(systemName: group.symbol).font(.system(size: 10.5 * K.zoom, weight: .medium))
+            .foregroundColor(group == .needs ? K.warnMark : group == .working ? K.infoMark : K.steel)
+            .frame(width: StateMark.width)
+            .accessibilityLabel(group.title)
+    }
+}
+
+/// A builder under its lead, on one line: its state's mark, its work without its lead's name, its state or the start of
+/// its latest check-in, its agents that run, its time, and a bell only while its alerts are on (the switch is in its
+/// panel). A click selects it.
+struct BuilderLine: View {
+    let row: Inbox.Row
+    /// The group that its block shows in, whose heading names the time column.
+    let group: Inbox.Group
+    let selected: Bool
+    /// In a narrow list: the time and the reason with no state in words (Inbox.Row.line).
+    var short = false
+    var alerts = false
+
+    static var lead: CGFloat { K.z(6) }
+
+    /// All of it, also what the line has no room for.
+    var tip: String {
+        [row.title, row.says, row.agentsWords.nilIfEmpty.map { $0 + " running" } ?? "", row.timeWords,
+         alerts ? "Alerts on. The switch is in its panel." : ""].filter { !$0.isEmpty }.joined(separator: "\n")
+    }
+
+    var body: some View {
+        let line = row.line(in: group, short: short)
+        HStack(spacing: RowView.bellGap) {
+            HStack(spacing: 6) {
+                StateMark(group: row.group)
+                Text(row.work.nilIfEmpty ?? row.title).font(K.font(12.5, true)).lineLimit(1).layoutPriority(1)
+                // ideal: the room that its words ask for; with less, the list shows the short lines. min: what a long name
+                // always leaves them, more for a reason that needs the person
+                Text(line.words).font(K.font(12)).foregroundColor(row.group == .needs || row.subWarn ? K.warnText : K.steel)
+                    .lineLimit(1).truncationMode(.tail)
+                    .frame(minWidth: line.words.isEmpty ? 0 : K.z(row.group == .needs ? 90 : 40),
+                           idealWidth: line.words.isEmpty ? 0 : K.z(120), maxWidth: .infinity, alignment: .leading)
+                if !row.agentsWords.isEmpty { Text(row.agentsWords).font(K.font(12)).foregroundColor(K.steel).fixedSize() }
+                Text(line.time).font(K.font(12, row.late)).foregroundColor(row.late ? K.warnText : K.steel).fixedSize()
+                    .padding(.leading, 4)
+            }
+            Group {
+                if alerts {
+                    Image(systemName: "bell").font(.system(size: 12.5 * K.zoom)).foregroundColor(K.steel)
+                        .accessibilityLabel("Alerts on")
+                } else { Color.clear }
+            }
+            .frame(width: RowView.bellColumn, height: 1)
+        }
+        .padding(.leading, BuilderLine.lead)
+        .padding(.trailing, RowView.edge)
+        .frame(minHeight: K.z(24))
+        .background(selected ? K.wash : .clear, in: RoundedRectangle(cornerRadius: 6))
+        .contentShape(Rectangle())
+        .help(tip)
+        .accessibilityElement(children: .combine)
+        .accessibilityAddTraits(selected ? [.isButton, .isSelected] : .isButton)
+    }
+}
+
 struct RowView: View {
     let row: Inbox.Row
+    /// The group that its block shows in, when that is not the session's own: the time then says what it is ("idle 2 hr").
+    var group: Inbox.Group? = nil
     let selected: Bool
     /// The session's alerts: on or off, with the bell at the row's end that turns them off or on in one click; nil
     /// for a row with no Remote Control id, which has no bell. `reach`: Reach me by's settings, for the bell's tip.
     var alerts: Bool? = nil
     var reach: Reach.Settings? = nil
     var setAlerts: (Bool) -> Void = { _ in }
-    /// The session's finished agents are open under it ("8 finished"), and the click that opens or closes them.
+    /// The session's agents are open under it, and the click on their fold that opens or closes them.
     var agentsOpen = false
     var toggleAgents: () -> Void = {}
 
@@ -1072,7 +1260,7 @@ struct RowView: View {
                             .font(K.font(12)).foregroundColor(K.steel).lineLimit(1).truncationMode(.tail)
                     }
                     Spacer(minLength: 8)
-                    Text(row.time).font(K.font(12, row.late)).foregroundColor(row.late ? K.warnText : K.steel)
+                    Text(row.time(in: group ?? row.group)).font(K.font(12, row.late)).foregroundColor(row.late ? K.warnText : K.steel)
                 }
                 .accessibilityElement(children: .combine)
                 .accessibilityAddTraits(selected ? [.isButton, .isSelected] : .isButton)
@@ -1095,7 +1283,7 @@ struct RowView: View {
             }
             // the latest check-in under both, the row's whole width, so more of the note shows
             if let n = row.checkin { CheckinLine(note: n) }
-            // its agents, one step in, behind a thin line
+            // its agents, folded into one line
             if !row.agents.isEmpty { AgentLines(agents: row.agents, open: agentsOpen, toggle: toggleAgents) }
         }
         .padding(.leading, RowView.lead)
@@ -1120,46 +1308,35 @@ struct CheckinLine: View {
     }
 }
 
-/// A session's agents under its row, one step in, behind a thin line: each running agent, then the finished ones in
-/// steel. More than Agents.inline finished show as one row, "8 finished agents", that opens them. In a narrow list the
-/// agents' types go first, for every row at once (each row's tip still says it), so the tasks show; "Fork" stays. In a
-/// narrower one the times go short too ("31 min", "32 min ago"), and a task that still has no room is cut.
+/// A session's agents under its row: one line with how many run and how many finished, which opens them in place, one
+/// step in, behind a thin line, the running ones first, then the finished ones in steel. In a narrow list the agents'
+/// types go first, for every row at once (each row's tip still says it), so the tasks show; "Fork" stays. In a narrower
+/// one the times go short too ("31 min", "32 min ago"), and a task that still has no room is cut.
 struct AgentLines: View {
     let agents: [Agents.Item]
     let open: Bool
     var toggle: () -> Void = {}
+    /// How far the thin line is in from the row's text: under the middle of the fold's chevron. A lead's builders have
+    /// theirs at the same place.
+    static var rail: CGFloat { K.z(6) }
     var body: some View {
-        ViewThatFits(in: .horizontal) {
-            lines(types: true, whole: true)
-            lines(types: false, whole: true)
-            lines(types: false, whole: false, short: true)
+        VStack(alignment: .leading, spacing: 0) {
+            FoldLine(words: Agents.fold(agents), open: open, tip: open ? "Hides the agents." : "Shows the agents.", toggle: toggle)
+            if open {
+                ViewThatFits(in: .horizontal) {
+                    lines(types: true, whole: true)
+                    lines(types: false, whole: true)
+                    lines(types: false, whole: false, short: true)
+                }
+                .padding(.leading, AgentLines.rail)
+            }
         }
-        .padding(.leading, K.z(4))
         .padding(.trailing, RowView.bellGap + RowView.bellColumn)
-        .padding(.top, K.z(2))
     }
 
     func lines(types: Bool, whole: Bool, short: Bool = false) -> some View {
-        let l = Agents.listed(agents, open: open)
-        return VStack(alignment: .leading, spacing: 0) {
-            ForEach(l.rows.filter(\.running)) { AgentLine(agent: $0, type: types, whole: whole, short: short) }
-            if let n = l.finished {
-                Button(action: toggle) {
-                    HStack(spacing: 6) {
-                        Image(systemName: open ? "chevron.down" : "chevron.right")
-                            .font(.system(size: 9 * K.zoom, weight: .semibold)).foregroundColor(K.steel).frame(width: K.z(10))
-                        Text("\(n) finished agents").font(K.font(12.5)).foregroundColor(K.steel).fixedSize()
-                        Spacer(minLength: 8)
-                    }
-                    .frame(minHeight: K.z(22))
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .help(open ? "Hides the finished agents." : "Shows the finished agents.")
-                .accessibilityLabel("\(n) finished agents")
-                .accessibilityHint(open ? "Hides them." : "Shows them.")
-            }
-            ForEach(l.rows.filter { !$0.running }) { AgentLine(agent: $0, type: types, whole: whole, short: short) }
+        VStack(alignment: .leading, spacing: 0) {
+            ForEach(agents) { AgentLine(agent: $0, type: types, whole: whole, short: short) }
         }
         .padding(.leading, K.z(8))
         .overlay(alignment: .leading) { Rectangle().fill(K.gray).frame(width: 1) }
@@ -1225,6 +1402,7 @@ struct DetailView: View {
                     VStack(alignment: .leading, spacing: 6) {
                         Text(row.title).font(K.font(19, true)).fixedSize(horizontal: false, vertical: true)
                         StatusChip(text: status, warn: row.group == .needs || row.late || row.subWarn)
+                        builderOf
                     }
                     Spacer()
                     if !row.url.isEmpty || row.target?.cse.hasPrefix("cse_") == true {
@@ -1238,6 +1416,7 @@ struct DetailView: View {
                 messages
                 waitList
                 actions
+                builders
                 if let s = row.session, row.wait == nil { effort(s); levelRange(s) }
                 if !row.agents.isEmpty { agents(row.agents) }
                 if let t = row.target { usage(t) }
@@ -1597,6 +1776,65 @@ struct DetailView: View {
         .padding(.top, 20)
     }
 
+    /// On a builder: its lead, which a click shows. With no lead in the list, the name only.
+    @ViewBuilder var builderOf: some View {
+        if let up = row.leads.first(where: { model.snapHas($0.id) }) {
+            Button { model.open(up.id) } label: {
+                (Text("Builder of ").foregroundColor(K.steel) + Text(up.title).underline()).font(K.font(12.5))
+                    .multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
+            }
+            .buttonStyle(.plain)
+            .help("Shows its lead.")
+        } else if let up = row.leads.first, !up.title.isEmpty {
+            Text("Builder of \(up.title), which is not in the list").font(K.font(12.5)).foregroundColor(K.steel)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    /// On a lead: its builders, idle ones too, each with its state, its time, what it says and its agents. A click shows
+    /// its panel.
+    @ViewBuilder var builders: some View {
+        let mine = model.snap.builders(of: row)
+        if !mine.isEmpty {
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(alignment: .firstTextBaseline) {
+                    Text("Builders").font(K.font(12.5, true))
+                    Spacer()
+                    Text(Inbox.states(mine)).font(K.font(12)).foregroundColor(K.steel)
+                }
+                Box {
+                    ForEach(Array(mine.enumerated()), id: \.element.id) { i, b in
+                        if i > 0 { Hairline() }
+                        Button { model.open(b.id) } label: {
+                            VStack(alignment: .leading, spacing: 3) {
+                                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                                    StateMark(group: b.group)
+                                    Text(b.work.nilIfEmpty ?? b.title).font(K.font(12.5, true)).multilineTextAlignment(.leading)
+                                        .fixedSize(horizontal: false, vertical: true)
+                                    Spacer(minLength: 6)
+                                    Text(b.timeWords).font(K.font(12, b.late)).foregroundColor(b.late ? K.warnText : K.steel).fixedSize()
+                                }
+                                if !b.says.isEmpty {
+                                    Text(b.says).font(K.font(12)).foregroundColor(b.group == .needs || b.subWarn ? K.warnText : K.steel)
+                                        .multilineTextAlignment(.leading).lineLimit(2).padding(.leading, StateMark.width + 6)
+                                }
+                                if !b.agentsWords.isEmpty {
+                                    Text(b.agentsWords + " running").font(K.font(12)).foregroundColor(K.steel).padding(.leading, StateMark.width + 6)
+                                }
+                            }
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 7)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .help("Shows this builder: " + b.title)
+                    }
+                }
+            }
+            .padding(.top, 20)
+        }
+    }
+
     /// The session's agents: each one's level, whether it runs, and why it has that level. Running ones first, then the
     /// newest finished (5, or all of them once opened).
     func agents(_ all: [Agents.Item]) -> some View {
@@ -1840,17 +2078,12 @@ struct SearchPage: View {
                         .foregroundColor(K.steel).padding(.top, 24).padding(.horizontal, 8)
                     }
                     ForEach(f.groups, id: \.group) { g in
-                        GroupHeader(group: g.group, count: g.rows.count)
-                        ForEach(Array(g.rows.enumerated()), id: \.element.id) { i, r in
-                            // each line one step in on its own (underHeading), so the list stays lazy
-                            if i > 0 && r.id != pick && g.rows[i - 1].id != pick {
-                                Hairline().padding(.horizontal, 10).underHeading()
-                            } else if i > 0 { Color.clear.frame(height: 1) }
-                            RowView(row: r, selected: r.id == pick, alerts: model.snap.alerts(r),
-                                    reach: model.snap.reach, setAlerts: { on in model.setAlerts(r, on: on) },
-                                    agentsOpen: model.agentsOpen.contains(r.id), toggleAgents: { model.toggleAgents(r.id) })
+                        GroupHeader(group: g.group, count: Inbox.count(g.group, in: f.groups.flatMap(\.blocks)))
+                        ForEach(Array(g.blocks.enumerated()), id: \.element.id) { i, b in
+                            // each block one step in on its own (underHeading), so the list stays lazy
+                            if i > 0 { BlockView.gap(g.blocks[i - 1], b, selected: pick, inSearch: true).underHeading() }
+                            BlockView(model: model, block: b, selected: pick, inSearch: true) { model.searchPick = $0 }
                                 .underHeading()
-                                .onTapGesture { model.searchPick = r.id }
                         }
                     }
                     if !f.archived.isEmpty {
