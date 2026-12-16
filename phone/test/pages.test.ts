@@ -647,6 +647,14 @@ describe('Builders', () => {
     expect(open(s('PlateSearch'), k)).not.toContain('Builder of');
     expect(open(s('PlateBoard'), k)).not.toContain('idle');
   });
+  it('draws what the Mac’s own builder makes: each session once, its builders under their lead', () => {
+    const k = kit({ now: AT, snaps: { [PRO]: fixture('from-mac/snapshot-builders.json') } }, [{ id: PRO, name: 'MacBook Pro', state: 'live', last_seen: AT, kit: '1.150' }]);
+    const h = html({ page: 'sessions' }, k);
+    const rows = k.snaps[PRO].rows;
+    for (const r of rows) expect(h.match(new RegExp(`href="/s/${r.cse}(\\?[^"]*)?"`, 'g'))?.length, r.title).toBe(1);
+    expect(builders(h).length).toBe(rows.filter((r) => r.under).length);
+    expect(h).toContain('<li class="bl-idle">2 idle builders</li>');
+  });
   it('escapes a builder’s work', () => {
     const k = one();
     k.snaps[PRO].rows.find((r) => r.cse === s('PlateSearch'))!.under!.work = '<b>x</b>';

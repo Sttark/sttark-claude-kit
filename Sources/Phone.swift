@@ -4,16 +4,18 @@ import SystemConfiguration
 
 /// Kit on your phone, the Mac side (phone/DESIGN.md, sections 3, 13 and 14): what the Kit sends to the phone server (PhoneLink.address), and
 /// when. Each payload is what phone/schema says, field for field: the snapshot holds the rows of the four groups the
-/// phone shows (Needs you, Claude working, Waiting on someone else, Held at usage limit), the usage and the version of
-/// the archived list; the archived list itself goes up only when the server asks for it, and so does the Usage by
-/// session list of a period (names, ids and numbers only).
+/// phone shows (Needs you, Claude working, Waiting on someone else, Held at usage limit), the idle sessions with a message
+/// of the last day, the idle leads of sessions in those groups (their name, link and time, so that their builders show
+/// under them), the usage and the version of the archived list. The archived list itself goes up only when the server
+/// asks for it, and so does the Usage by session list of a period (names, ids and numbers only).
 ///
 /// No payload holds a prompt, a reply, a transcript line, a file's contents, a path, a wait's target, a check script
 /// or its output, a check-prompt's question or a Reach me by address. The rows come from `Inbox.snapshot()`, the
 /// window's own rows, and every field is picked by name; tools/phone-test.swift plants each of those things in sample
 /// state and fails if one shows. PhoneLink.swift links the Mac, keeps the socket and sends what this builds.
 enum Phone {
-    /// The groups the phone shows, in its order, with the schema's name for each. Idle and On this Mac only stay here.
+    /// The groups the phone shows, in its order, with the schema's name for each. Idle sessions (with two exceptions:
+    /// `snapshot`) and On this Mac only stay here.
     static let groups: [(Inbox.Group, String)] = [(.needs, "needs_you"), (.working, "working"), (.waits, "waiting"), (.held, "held")]
     static let levels: Set<String> = ["low", "medium", "high", "xhigh", "max"]
     static let waitKinds: Set<String> = ["pr", "email-reply", "at", "check-script", "check-prompt"]
@@ -52,19 +54,22 @@ enum Phone {
 
     // MARK: the snapshot
 
-    /// The `snapshot` payload (phone/schema/snapshot.v1.json), from the Kit's state now. `now` is its `at`.
-    static func snapshot(now: Date = Date(), mac: Mac = .current) -> [String: Any] {
+    /// The `snapshot` payload (phone/schema/snapshot.v1.json), from the Kit's state now. `now` is its `at`. `builders`:
+    /// the server takes which lead a builder shows under (`welcome`, `takes`: `underLeads`); one from before that refuses
+    /// a snapshot with a field it does not know, so it gets none of it.
+    static func snapshot(now: Date = Date(), mac: Mac = .current, builders: Bool = false) -> [String: Any] {
         let state = State.read()
         let snap = Inbox.snapshot()
-        var rows: [[String: Any]] = []
+        var rows: [Sent] = []
         for (g, name) in groups {
-            for r in snap.rows(g) { if let x = row(r, group: name, state: state) { rows.append(x) } }
+            for r in snap.rows(g) { if let x = row(r, group: name, state: state) { rows.append((r, x)) } }
         }
         // an idle session goes up only with a message kept in the Kit in the last day (Kept): its message is why the
         // person looks, with alerts off
         for r in snap.rows(.idle) where r.kept.contains(where: { -$0.at.timeIntervalSinceNow < Kept.recent }) {
-            if var x = row(r, group: "idle", state: state) { x["time_at"] = time(r.kept.first?.at); rows.append(x) }
+            if var x = row(r, group: "idle", state: state) { x["time_at"] = time(r.kept.first?.at); rows.append((r, x)) }
         }
+        if builders { rows = underLeads(rows, in: snap, state: state) }
         let usage = Usage.read()
         let list = archived(state)
         let kit = cut(mac.kit, 20), zone = cut(mac.tz, 64)
@@ -86,10 +91,48 @@ enum Phone {
                 },
                 "reached": Limit.reached.map { ["name": cut(limitName($0.name), 60), "until": time($0.until)] as [String: Any] } ?? NSNull(),
             ] as [String: Any],
-            "rows": Array(rows.prefix(200)),
+            "rows": rows.prefix(maxRows).map(\.json),
             "archived_rev": list?.rev ?? NSNull(),
             "archived_count": list?.items.count ?? 0,
         ]
+    }
+
+    /// A row of the window with what goes up of it.
+    typealias Sent = (row: Inbox.Row, json: [String: Any])
+    /// The most rows that a snapshot has (the schema).
+    static let maxRows = 200
+
+    /// The rows with each builder under its lead, as the window's blocks have them (`Inbox.blocks`). An idle lead of a
+    /// session that needs the person, works, holds or waits goes up too (`leadRow`), since its builders show under it.
+    /// Each builder's row names the top lead that goes up (`under`), and that lead's row says how many of its builders
+    /// are idle and did not go up (`idle_builders`): never their names. A builder with no lead that goes up stays as it is.
+    static func underLeads(_ sent: [Sent], in snap: Inbox.Snapshot, state: [String: Any]) -> [Sent] {
+        var up = sent
+        let blocks = Inbox.blocks(snap.rows.filter { $0.group != .local && id($0.id, max: 128) != nil && id($0.target?.cse) != nil })
+        let there = Set(up.map(\.row.id))
+        for b in blocks where b.group != .idle && b.lead.group == .idle && !there.contains(b.lead.id) {
+            if let x = leadRow(b.lead, state: state) { up.append((b.lead, x)) }
+        }
+        up = Array(up.prefix(maxRows))
+        let at = Dictionary(up.enumerated().map { ($1.row.id, $0) }, uniquingKeysWith: { a, _ in a })
+        for b in Inbox.blocks(up.map(\.row)) {
+            guard let lead = id(b.lead.target?.cse) else { continue }
+            for r in b.builders { if let i = at[r.id] { up[i].json["under"] = ["cse": lead, "work": cut(r.work).nilIfEmpty ?? cut(r.title).nilIfEmpty ?? "Builder"] } }
+        }
+        for b in blocks {
+            let idle = b.idle.filter { at[$0.id] == nil }.count
+            if idle > 0, let i = at[b.lead.id] { up[i].json["idle_builders"] = min(idle, 1000) }
+        }
+        return up
+    }
+
+    /// The row of an idle lead that goes up only for its builders: its name, its link and when it was last active. Each
+    /// other field that the schema needs is null or empty, or says what is true (`limit_mode`).
+    static func leadRow(_ r: Inbox.Row, state: [String: Any]) -> [String: Any]? {
+        guard let rid = id(r.id, max: 128), let t = r.target, let cse = id(t.cse) else { return nil }
+        return ["id": rid, "cse": cse, "sid": NSNull(), "group": "idle", "title": cut(r.title), "sub": "", "sub_strong": NSNull(),
+                "sub_warn": NSNull(), "late": false, "time_at": time(r.timeAt), "url": link(r.url, cse: cse), "session": NSNull(),
+                "background": NSNull(), "hold": NSNull(), "waits": [Any](), "limit_mode": limitMode(Limit.mode(t, in: state))]
     }
 
     /// Auto effort off, Use credits at the usage limit, Levels Claude can pick, and Reach me by's alerts off, which goes
@@ -185,7 +228,7 @@ enum Phone {
         if r.archived { x["archived"] = true }   // optional: an archived session that waits; its page offers Unarchive
         x["limit_mode"] = limitMode(r.target.map { Limit.mode($0, in: state) } ?? .follow)
         // optional: what a builder has from its lead when it has no setting of its own, and how many builders a lead's
-        // settings also apply to. Never who the lead is; a Kit from before it sends neither
+        // settings also apply to. Which lead it is goes up as `under` (underLeads); a Kit from before it sends neither
         if let l = r.lead {
             x["lead"] = ["limit_mode": limitMode(l.limit), "effort_range": l.range.map { ["min": $0.min, "max": $0.max] as Any } ?? NSNull()] as [String: Any]
         }
@@ -430,7 +473,7 @@ enum Phone {
 
     /// Builds the snapshot on each change of the Kit's state (Sync posts kitStateChanged 0.2 seconds after any write in
     /// the Kit's folder) and `every` seconds after the last build, and hands it to `send` when the pacer lets it go.
-    /// PhoneLink sends it on the socket. Main thread only.
+    /// PhoneLink sends it on the socket, and says what the server takes. Main thread only.
     final class Feed {
         private(set) var pacer: Pacer
         private let build: () -> [String: Any]
@@ -439,7 +482,7 @@ enum Phone {
         private var timer: DispatchWorkItem?
         private var observer: NSObjectProtocol?
 
-        init(pacer: Pacer = Pacer(), build: @escaping () -> [String: Any] = { Phone.snapshot() },
+        init(pacer: Pacer = Pacer(), build: @escaping () -> [String: Any],
              send: @escaping ([String: Any]) -> Void) {
             self.pacer = pacer
             self.build = build
