@@ -261,6 +261,7 @@ class Run(object):
                 code = p.wait(limit)
             except subprocess.TimeoutExpired:
                 code = -1
+                self.end([p.pid])
                 f.write(b'\nFAIL  stopped: it ran longer than %d seconds\n' % limit)
             try:
                 os.killpg(p.pid, signal.SIGKILL)
@@ -269,6 +270,19 @@ class Run(object):
             p.wait()
             self.procs.discard(p.pid)
             return code
+
+    def end(self, groups, secs=15):
+        """Ends tests that run: SIGTERM first, so that one that gave launchd a job takes it back, then SIGKILL."""
+        until = time.time() + secs
+        for sig in (signal.SIGTERM, 0, signal.SIGKILL):
+            for p in list(groups):
+                try:
+                    os.killpg(p, sig)
+                    while not sig and time.time() < until:
+                        time.sleep(0.1)
+                        os.killpg(p, 0)
+                except OSError:  # it ended
+                    groups.remove(p)
 
     def end_left(self, d):
         """Ends what a test left running outside its own group, such as a screen: a command that names its folder."""
@@ -340,11 +354,7 @@ class Run(object):
                     print('::error title=%s::%s' % (name, '%0A'.join(l.replace('%', '%25') for l in lines[:10])), flush=True)
             return not self.failed
         finally:
-            for p in list(self.procs):
-                try:
-                    os.killpg(p, signal.SIGKILL)
-                except OSError:
-                    pass
+            self.end(list(self.procs))
             self.end_left(self.tmp)
             shutil.rmtree(self.tmp, ignore_errors=True)
 
