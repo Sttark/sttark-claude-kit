@@ -132,12 +132,12 @@ import Foundation
         ServerHealth.stuckAfter = 2; ServerHealth.backoffBase = 4
         let first = lines("started again: ").count
         Server.start(folder: folder.path, quiet: true)
-        var at: [Date] = [], most = 0, problem = false
+        var starts = 0, most = 0, problem = false
         let t0 = Date()
-        while lines("started again: ").count - first < 4 && Date().timeIntervalSince(t0) < 70 {
+        while lines("started again: ").count - first < 4 && Date().timeIntervalSince(t0) < 150 {
             let before = lines("started again: ").count
             ServerHealth.checkNow()
-            if lines("started again: ").count > before { at.append(Date()) }
+            if lines("started again: ").count > before { starts += 1 }
             if case .failing(let why) = health(), why == "it waits on a question the Kit can't answer: Region [1/2]:" { problem = true }
             most = max(most, copies().count)
             spin(0.5)
@@ -145,10 +145,13 @@ import Foundation
         check("Settings shows the question as a problem", problem)
         check("the Events page gets it as a problem", Events.read(kitLog: kitLog, bypassLog: dir.appendingPathComponent("none.log"), names: .init())
             .contains { $0.kind == .problem && $0.text == "Remote Control server not connected: it waits on a question the Kit can't answer: Region [1/2]:" })
-        check("a server stuck at the question starts again: 4 times", at.count == 4,
-              "\(at.count): " + lines("started again: ").suffix(4).joined(separator: " / "))
-        let gaps = zip(at.dropFirst(), at).map { $0.timeIntervalSince($1) }
-        check("each start again waits longer: at least 4, 8 and 16 seconds", gaps.count == 3 && gaps[0] >= 3.6 && gaps[1] >= 7.6 && gaps[2] >= 15.6,
+        check("a server stuck at the question starts again: 4 times", starts == 4,
+              "\(starts): " + lines("started again: ").suffix(4).joined(separator: " / "))
+        // from the log, whose line is written as each wait begins; the end of a start comes later on a busy computer
+        let stamp = DateFormatter(); stamp.dateFormat = "yyyy-MM-dd HH:mm:ss"
+        let began = lines("started again: ").suffix(4).compactMap { stamp.date(from: String($0.prefix(19))) }
+        let gaps = zip(began.dropFirst(), began).map { $0.timeIntervalSince($1) }   // whole seconds, so up to 1 less
+        check("each start again waits longer: at least 4, 8 and 16 seconds", gaps.count == 3 && gaps[0] >= 3 && gaps[1] >= 7 && gaps[2] >= 15,
               gaps.map { String(format: "%.1f", $0) }.joined(separator: ", "))
         check("each one ended the copy before it (it ignored SIGTERM): never more than one at a time", most == 1, "\(most)")
         check("the log says what it showed", lines("started again: not connected after 2 seconds; it showed: Region [1/2]:").count >= 4)
