@@ -174,6 +174,13 @@ ids = lambda items: sorted(w['id'] for w in items)
 ra = {a['aid'] for a in eh.running_agents(tp1, set(), NOW)}
 check('running agents: not finished and written in the last 15 minutes; not a finished, quiet or stopped one; one '
       'continued after its stop runs again', ra == {LABELS, 'ab0000000000again', 'ab0000000000srv01', 'ab0000000000early'}, ra)
+# a session that this Mac's server runs: its hooks name its record in remote-control/, and the agents' meta.json files
+# are in the session's own folder
+rc1 = os.path.join(tp1[:-len('.jsonl')], 'remote-control', os.path.basename(tp1))
+os.makedirs(os.path.dirname(rc1))
+shutil.copy2(tp1, rc1)
+check('a session whose record is in remote-control/: the same agents run', {a['aid'] for a in eh.running_agents(rc1, set(), NOW)} == ra)
+shutil.rmtree(os.path.dirname(rc1))
 w = eh.running_work(tp1, NOW, tasks={'bc1', 'bfg1'})
 check('every copy: its agents, its background command (not one that ended, not a command of the turn), and its '
       'Monitor (not one that ended, ran out or was stopped)',
