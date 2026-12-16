@@ -164,19 +164,21 @@ enum State {
     }
 
     /// One session's own range (effort_range in its record): it replaces the range in Settings for the session and for
-    /// each agent it starts. Nil: Same as Settings. A bad value reads as Same as Settings, as the hook reads it.
+    /// each agent it starts. Nil: none, so Same as Settings, or for a builder Same as its lead (Lead.range()). A bad value
+    /// reads as none, as the hook reads it.
     static func sessionEffortRange(_ id: String, in s: [String: Any]? = nil) -> (min: String, max: String)? {
         effortRange(((s ?? read())["sessions"] as? [String: Any])?[id].flatMap { $0 as? [String: Any] }?["effort_range"])
     }
 
-    /// Sets one session's own range, or Same as Settings (nil), and logs the change as the hook does
-    /// (effort-hook.py set_range()): "range  cse_… medium-xhigh, its own (window)". KitActions.setRange runs it.
+    /// Sets one session's own range, or none (nil: Same as Settings, or Same as its lead), and logs the change as the
+    /// hook does (effort-hook.py set_range()): "range  cse_… medium-xhigh, its own (window)". KitActions.setRange runs it.
     /// True when it changed.
     @discardableResult
     static func setSessionEffortRange(_ id: String, _ r: (min: String, max: String)?, by origin: KitActions.Origin) -> Bool {
         if let r, !(K.levels.contains(r.min) && K.levels.contains(r.max)) { return false }
-        var changed = false
+        var changed = false, builder = false
         change { s in
+            builder = !Lead.above(cse: id, in: s).isEmpty
             var all = s["sessions"] as? [String: Any] ?? [:]
             var x = all[id] as? [String: Any] ?? [:]
             let before = effortRange(x["effort_range"])
@@ -188,7 +190,7 @@ enum State {
             all[id] = x
             s["sessions"] = all
         }
-        if changed { logLine("range", "\(id) " + (r.map { "\($0.min)-\($0.max), its own" } ?? "same as Settings") + " (\(origin.rawValue))") }
+        if changed { logLine("range", "\(id) " + (r.map { "\($0.min)-\($0.max), its own" } ?? (builder ? "same as its lead" : "same as Settings")) + " (\(origin.rawValue))") }
         return changed
     }
 

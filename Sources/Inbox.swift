@@ -77,6 +77,10 @@ enum Inbox {
         var kept: [Kept.Message] = []
         /// The agents the session started (Agents), running first: the page lists them under the row.
         var agents: [Agents.Item] = []
+        /// What a builder has from its lead when it has no setting of its own (Lead); nil for every other session.
+        var lead: Lead.Gives? = nil
+        /// How many open builders have this session's settings too.
+        var followers = Lead.Followers()
         /// When the person replied themselves where the row's item is about: an idle row's newest message (it is
         /// handled now), or a wait's thread (it still waits for the other person). The row says "You replied <time>"
         /// first, so it does not read as an open item.
@@ -289,8 +293,14 @@ enum Inbox {
             r.local = x
             snap.rows.append(r)
         }
+        let hasBuilders = !Limit.dicts(state["builders"]).isEmpty
         for i in snap.rows.indices {
-            if let cse = snap.rows[i].target?.cse, !cse.isEmpty { snap.rows[i].kept = kept[cse] ?? [] }
+            guard let t = snap.rows[i].target else { continue }
+            if !t.cse.isEmpty { snap.rows[i].kept = kept[t.cse] ?? [] }
+            if hasBuilders {
+                snap.rows[i].lead = Lead.gives(t, in: state)
+                snap.rows[i].followers = Lead.followers(t.cse, in: state)
+            }
         }
         // each session's agents: one with no end still runs while the session works or holds at the limit, or worked
         // in the last 30 min; else its end was lost, and it shows as finished

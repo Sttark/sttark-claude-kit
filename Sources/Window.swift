@@ -1538,23 +1538,25 @@ struct DetailView: View {
         .padding(.top, 20)
     }
 
-    /// Levels Claude can pick for this session and the agents it starts: Same as Settings, with the range Settings has
-    /// now (as the usage limit menu shows its setting), or its own From and To levels, which replace the range in Settings.
+    /// Levels Claude can pick for this session and the agents it starts: Same as Settings (on a builder, Same as its lead),
+    /// with the range that has now (as the usage limit menu shows its setting), or its own From and To levels, which
+    /// replace it. On a lead the line under it says how many builders have the same range.
     /// An end picked past the other end moves the other end with it, as in Settings (State.effortRange(_:from:to:)).
     func levelRange(_ s: Session) -> some View {
-        let settings = model.snap.effortRange
+        let lead = row.lead
+        let follows = lead?.range ?? model.snap.effortRange   // what Same as its lead, or Same as Settings, gives now
         func name(_ l: String) -> String { levelNames[l] ?? l }
         func words(_ r: (min: String, max: String)) -> String { r.min == r.max ? name(r.min) + " only" : name(r.min) + " to " + name(r.max) }
         func set(_ r: (min: String, max: String)?) {
             KitActions.setRange(cse: s.id, range: KitActions.Range(r), origin: .window) { _ in model.changed() }
         }
-        // Its own levels starts from the range in Settings; Same as Settings removes the session's own range
-        let pick = Binding<String>(get: { s.ownRange == nil ? "settings" : "own" }, set: { v in
-            if v == "settings" { set(nil) } else if s.ownRange == nil { set(settings) }
+        // Its own levels starts from the range it has now; Same as Settings (or its lead) removes the session's own range
+        let pick = Binding<String>(get: { s.ownRange == nil ? "follow" : "own" }, set: { v in
+            if v == "follow" { set(nil) } else if s.ownRange == nil { set(follows) }
         })
         func end(from: String? = nil, to: String? = nil) {
             // from the state, not the row: the row loads off the main thread, and a quick second pick would undo the first
-            set(State.effortRange(State.sessionEffortRange(s.id) ?? settings, from: from, to: to))
+            set(State.effortRange(State.sessionEffortRange(s.id) ?? follows, from: from, to: to))
         }
         func menu(_ label: String, _ value: String, _ set: @escaping (String) -> Void) -> some View {
             Picker(label, selection: Binding(get: { value }, set: set)) {
@@ -1563,11 +1565,11 @@ struct DetailView: View {
             // shrinks with a narrow panel, so the From and to labels keep their room
             .labelsHidden().pickerStyle(.menu).frame(minWidth: 70, maxWidth: 160)
         }
-        let r = s.ownRange ?? settings
+        let r = s.ownRange ?? follows
         return VStack(alignment: .leading, spacing: 6) {
             Text("Levels Claude can pick").font(K.font(12.5, true))
             Picker("Levels Claude can pick", selection: pick) {
-                Text("Same as Settings (\(words(settings)))").tag("settings")
+                Text("Same as \(lead == nil ? "Settings" : "its lead") (\(words(follows)))").tag("follow")
                 Text("Its own levels").tag("own")
             }
             .labelsHidden()
@@ -1584,10 +1586,12 @@ struct DetailView: View {
                 }
                 .font(K.font(12.5))
             }
-            let who: String = s.ownRange == nil ? "Settings: " : "Only this session: "
+            let from: String = lead?.range != nil ? "its lead" : "Settings"
+            let n = row.followers.range
+            let who: String = s.ownRange == nil ? (from == "Settings" ? "Settings: " : "From its lead: ") : n > 0 ? "Its own: " : "Only this session: "
             let levels: String = r.min == r.max ? "only \(name(r.min))" : "from \(name(r.min)) to \(name(r.max))"
-            let tail: String = s.ownRange == nil ? "." : ", whatever Settings says."
-            Text(who + "Auto effort and its agents pick " + levels + tail + " A level you pick yourself can be any level.")
+            let tail: String = s.ownRange == nil ? "." : ", whatever \(lead == nil ? "Settings" : "its lead") says."
+            Text(who + "Auto effort and its agents pick " + levels + tail + " A level you pick yourself can be any level." + alsoBuilders(n))
                 .font(K.font(12)).foregroundColor(K.steel).fixedSize(horizontal: false, vertical: true)
         }
         .padding(.top, 20)
@@ -1642,6 +1646,9 @@ struct DetailView: View {
         .padding(.top, 20)
     }
 
+    /// On a lead, after the line under a setting: that it counts for its builders too, and for how many.
+    func alsoBuilders(_ n: Int) -> String { n == 0 ? "" : n == 1 ? " This setting also applies to its builder." : " This setting also applies to its \(n) builders." }
+
     func usage(_ t: Limit.Target) -> some View {
         let mode = Limit.mode(t)
         var choices = Limit.holdChoices
@@ -1653,14 +1660,14 @@ struct DetailView: View {
         return VStack(alignment: .leading, spacing: 6) {
             Text("At the usage limit").font(K.font(12.5, true))
             Picker("At the usage limit", selection: pick) {
-                Text("Same as Settings (" + (model.snap.creditsAll ? "use credits at the limit" : "hold at the limit") + ")").tag("follow")
+                Text("Same as \(row.lead == nil ? "Settings" : "its lead") (" + (row.lead?.limit ?? .follow).short(creditsAll: model.snap.creditsAll) + ")").tag("follow")
                 Text("Always use credits").tag("credits")
                 Divider()
                 ForEach(choices, id: \.self) { n in Text("Never use credits; hold at \(n)%").tag("hold:\(n)") }
             }
             .labelsHidden()
             .pickerStyle(.menu)
-            Text(usageWords(mode)).font(K.font(12)).foregroundColor(K.steel).fixedSize(horizontal: false, vertical: true)
+            Text(usageWords(mode) + alsoBuilders(row.followers.limit)).font(K.font(12)).foregroundColor(K.steel).fixedSize(horizontal: false, vertical: true)
         }
         .padding(.top, 20)
     }
@@ -1696,9 +1703,14 @@ struct DetailView: View {
 
     func usageWords(_ m: Limit.Mode) -> String {
         switch m {
-        case .follow: return model.snap.creditsAll ? "Settings: go on with usage credits at the limit."
-                                                   : "Settings: hold at the limit, and go on by itself when it resets."
-        case .credits: return "Goes on with usage credits at the limit, whatever Settings says."
+        case .follow:
+            if let its = row.lead?.limit, its != .follow {
+                let w = its == .credits ? "goes on with usage credits at the limit." : usageWords(its)
+                return "From its lead: " + w.prefix(1).lowercased() + w.dropFirst()
+            }
+            return model.snap.creditsAll ? "Settings: go on with usage credits at the limit."
+                                         : "Settings: hold at the limit, and go on by itself when it resets."
+        case .credits: return "Goes on with usage credits at the limit, whatever \(row.lead == nil ? "Settings" : "its lead") says."
         case .hold(let n): return n >= 100
             ? "Never uses usage credits. At the limit it holds with no model calls, and goes on by itself when the limit resets."
             : "Never uses usage credits. When the 5-hour or weekly limit reaches \(n)%, it holds with no model calls, and goes on by itself when the limit resets under \(n)%."
@@ -2103,7 +2115,7 @@ struct SettingsPage: View {
         // as a SettingRow, with the two menus on a line of their own under the words: beside them the words had no room
         return VStack(alignment: .leading, spacing: 2) {
             Text("Levels Claude can pick").font(K.font(13))
-            Text("Auto effort and agents pick only levels in this range, except in a session with its own levels. A level you pick yourself can be any level.")
+            Text("Auto effort and agents pick only levels in this range, except in a session with its own levels, and its builders. A level you pick yourself can be any level.")
                 .font(K.font(12)).foregroundColor(K.steel).fixedSize(horizontal: false, vertical: true)
             HStack(spacing: 8) {
                 Text("From").foregroundColor(K.steel).lineLimit(1).fixedSize()
@@ -2127,8 +2139,8 @@ struct SettingsPage: View {
         heading("Usage limit")
         Box {
             toggle("Use credits at the usage limit",
-                   f.creditsAll ? "On: at your 5-hour or weekly limit, sessions go on with usage credits. A session with its own setting keeps it."
-                                : "Off: at your 5-hour or weekly limit, sessions hold and go on by themselves when it resets. A session with its own setting keeps it.",
+                   f.creditsAll ? "On: at your 5-hour or weekly limit, sessions go on with usage credits. A session with its own setting keeps it, and so do its builders."
+                                : "Off: at your 5-hour or weekly limit, sessions hold and go on by themselves when it resets. A session with its own setting keeps it, and so do its builders.",
                    f.creditsAll) { c?.toggleCredits() }
         }
     }

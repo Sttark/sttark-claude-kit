@@ -208,6 +208,17 @@ import Foundation
               NSDictionary(dictionary: obj(obj(rangeRows.first { $0["cse"] as? String == "cse_01PhoneKitDesign" }?["session"])["effort_range"]))
                 .isEqual(to: ["min": "high", "max": "max"])
               && obj(rangeRows.first { $0["cse"] as? String == "cse_01PhoneNozzle" }?["session"])["effort_range"] is NSNull)
+        // ---- a builder and its lead ----
+        func same(_ a: Any?, _ b: [String: Any]) -> Bool { NSDictionary(dictionary: obj(a)).isEqual(to: b) }
+        check("a builder's row has what Same as its lead gives it, each setting by itself, and never who the lead is",
+              same(row("cse_01PhoneCiWatch")["lead"], ["limit_mode": ["mode": "hold", "at": 80], "effort_range": NSNull()])
+              && same(row("cse_01PhoneNozzle")["lead"], ["limit_mode": ["mode": "follow", "at": NSNull()], "effort_range": ["min": "high", "max": "max"]]))
+        check("a builder with its own setting has both: its own, and its lead's",
+              same(row("cse_01PhonePressColor")["limit_mode"], ["mode": "credits", "at": NSNull()])
+              && same(row("cse_01PhonePressColor")["lead"], ["limit_mode": ["mode": "hold", "at": 80], "effort_range": NSNull()]))
+        check("a lead's row has how many builders each setting also applies to; one with its own does not count",
+              same(row("cse_01PhoneSiteMap")["builders"], ["limit": 1, "range": 2]) && same(row("cse_01PhoneKitDesign")["builders"], ["limit": 1, "range": 1]))
+        check("no other row has a lead or builders", list(snap["rows"]).filter { $0["lead"] != nil }.count == 3 && list(snap["rows"]).filter { $0["builders"] != nil }.count == 2)
         check("this Mac", obj(snap["mac"])["name"] as? String == "MacBook Pro" && obj(snap["mac"])["kit"] as? String == "1.150"
               && obj(snap["mac"])["tz"] as? String == "America/New_York" && obj(snap["mac"])["account"] as? String == Phone.account("name@sttark.com"))
         check("at: the time it was built", int(snap["at"]) == now)
@@ -966,6 +977,11 @@ enum Sample {
         let state: [String: Any] = [
             "paused": false, "limit_credits_all": false, "effort_range": ["min": "medium", "max": "xhigh"], "sessions": sessions, "app_list": appList, "limit_pauses": pauses, "limit_modes": modes,
             "waits": waits,
+            // Site map plan (it holds at 80%) leads the long CI session and Press color, which has its own setting; Sttark
+            // Claude Kit (its own levels) leads the Nozzle check page
+            "builders": ["cse_01PhoneCiWatch": ["cse": "cse_01PhoneCiWatch", "lead": "cse_01PhoneSiteMap", "lead_title": "Site map plan", "at": now - 900],
+                         "cse_01PhonePressColor": ["cse": "cse_01PhonePressColor", "lead": "cse_01PhoneSiteMap", "lead_title": "Site map plan", "at": now - 1800],
+                         "cse_01PhoneNozzle": ["cse": "cse_01PhoneNozzle", "lead": "cse_01PhoneKitDesign", "lead_title": "Sttark Claude Kit", "at": now - 3000]],
             // each session's alerts start off: the person turned on the three the reminder and message tests use, and
             // turned one off by hand; every other session has no choice, so its alerts are off
             "alerts": ["cse_01PhoneOrderLogin": ["on": true, "at": now - 3600, "by": "window", "title": "Order page login"],
@@ -1402,6 +1418,7 @@ enum E2E {
         let actions: [(String, String, [String: Any], String)] = [
             ("set an effort level", "set_level", ["cse": "cse_01PhoneKitDesign", "level": "high"], "ok"),
             ("Auto on", "set_auto", ["cse": "cse_01PhonePressColor", "on": true], "ok"),
+            ("At the usage limit on a lead: credits, for its builder too", "set_limit", ["cse": "cse_01PhoneKitDesign", "sid": NSNull(), "mode": "credits", "at": NSNull()], "ok"),
             ("At the usage limit: hold at 70%", "set_limit", ["cse": "cse_01PhoneNozzle", "sid": NSNull(), "mode": "hold", "at": 70], "ok"),
             ("Alerts off", "set_alerts", ["cse": "cse_01PhoneNozzle", "alerts": false], "ok"),
             ("Levels Claude can pick: its own", "set_range", ["cse": "cse_01PhoneNozzle", "range": ["min": "low", "max": "high"]], "ok"),
@@ -1444,6 +1461,14 @@ enum E2E {
               })
         check("levels from the phone: the record's words", page.payloads("record").contains {
             $0["act"] as? String == "set_range" && $0["words"] as? String == "Set Levels Claude can pick to Low to High from the phone." })
+        check("credits on a lead from the phone: the answer and the record say its builder too, and its builder's row has it", page.payloads("action_result").contains {
+            $0["words"] as? String == "It and its builder always use usage credits at the limit now." }
+              && page.payloads("record").contains { $0["words"] as? String == "Set At the usage limit to Always use credits from the phone, also for its builder." }
+              && wait(10) {
+                  let rows = page.lastSnapshot(mac)?["rows"] as? [[String: Any]] ?? []
+                  let l = rows.first { $0["cse"] as? String == "cse_01PhoneNozzle" }?["lead"] as? [String: Any]
+                  return (l?["limit_mode"] as? [String: Any])?["mode"] as? String == "credits"
+              })
         check("after the actions the Kit is still connected", PhoneLink.status.connected)
 
         // ---- Needs you reminders: where they go, end to end ----

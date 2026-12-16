@@ -4,9 +4,19 @@ import Foundation
 /// limit-hook.py through the state file (limit_credits_all, limit_credits, limit_modes, limit_pauses) and its usage
 /// cache (usage.json).
 enum Limit {
-    /// A session's own setting (limit_modes). Follow the menu is stored as no entry.
+    /// A session's own setting (limit_modes). Follow the menu is stored as no entry; on a builder it means its lead's
+    /// setting (Lead).
     enum Mode: Equatable {
         case follow, credits, hold(Int)
+
+        /// In the window's words, as after "Same as": what it does at the limit.
+        func short(creditsAll: Bool) -> String {
+            switch self {
+            case .follow: return creditsAll ? "use credits at the limit" : "hold at the limit"
+            case .credits: return "always use credits"
+            case .hold(let n): return "hold at \(n)%"
+            }
+        }
 
         /// As the log and the hook write it.
         var words: String {
@@ -96,7 +106,8 @@ enum Limit {
         return false
     }
 
-    /// The session's setting. With several entries for it (set under different ids), the newest wins.
+    /// The session's own setting. With several entries for it (set under different ids), the newest wins. What the
+    /// session does, with its lead's setting when it is a builder, is Lead.limit().
     static func mode(_ t: Target, in s: [String: Any]? = nil) -> Mode {
         let all = dicts((s ?? State.read())["limit_modes"])
         let mine = all.filter { matches($0.key, $0.value, t) }.map(\.value)
@@ -105,7 +116,7 @@ enum Limit {
         case "credits": return .credits
         case "hold":
             let n = num(v["at"]).map { Int($0) } ?? Int((v["at"] as? String ?? "").trimmingCharacters(in: .whitespaces)) ?? defaultHold
-            return .hold(min(100, max(1, n)))
+            return .hold(n == 0 ? defaultHold : min(100, max(1, n)))   // 0 is no percentage, as the hook reads it
         default: return .follow
         }
     }
@@ -126,10 +137,11 @@ enum Limit {
     /// Sets the session's setting, under its Remote Control id when it has one, and logs the change with where it
     /// came from: KitActions.setLimit, from the window or the phone.
     static func setMode(_ m: Mode, for t: Target, by origin: KitActions.Origin) {
-        var changed = false
+        var changed = false, builder = false
         State.change { s in
             guard mode(t, in: s) != m else { return }
             changed = true
+            builder = !Lead.above(sid: t.sid, cse: t.cse, in: s).isEmpty
             var all = s["limit_modes"] as? [String: Any] ?? [:]
             for (k, v) in all where matches(k, v as? [String: Any] ?? [:], t) { all.removeValue(forKey: k) }
             var e: [String: Any] = ["by": origin.rawValue, "set_at": Date().timeIntervalSince1970, "title": t.title]
@@ -142,7 +154,7 @@ enum Limit {
             }
             s["limit_modes"] = all
         }
-        if changed { logLine("limit", "mode   \(t.short) \(m.words) (\(origin.rawValue))") }
+        if changed { logLine("limit", "mode   \(t.short) \(builder && m == .follow ? "follow its lead" : m.words) (\(origin.rawValue))") }
     }
 
     // MARK: sessions holding now
