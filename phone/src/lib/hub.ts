@@ -309,6 +309,11 @@ function acceptMac(req: IncomingMessage, socket: Duplex, head: Buffer): void {
   });
 }
 
+/** What this server takes beyond the first version of the messages, in
+ *  welcome (schema/messages.v1.json, takes): a server refuses a snapshot with
+ *  a field it does not know, so a Kit sends these only to one that names them. */
+const TAKES = ['builders'];
+
 function onAuth(m: MacSock, value: unknown): void {
   const c = checkMessage('mac_to_server', value);
   if (!c.ok || c.message.event !== 'auth') return close(m.ws, 4400, 'the first message must be auth');
@@ -333,7 +338,7 @@ function onAuth(m: MacSock, value: unknown): void {
   if (kit !== row.kitVersion) db().prepare('UPDATE macs SET kit_version = ? WHERE id = ?').run(kit, id);
   m.watching = watchingOf(row.email);
   m.phones = phonesFor(row.email);
-  send(m.ws, 'server_to_mac', { event: 'welcome', success: true, payload: { phones: m.phones, watching: m.watching } });
+  send(m.ws, 'server_to_mac', { event: 'welcome', success: true, payload: { phones: m.phones, watching: m.watching, takes: TAKES } });
   console.log(`[hub] ${row.name} (${id}) connected, Kit ${kit}`);
   showMacs(row.email);
   // A Usage tab is open: its list from this Mac.

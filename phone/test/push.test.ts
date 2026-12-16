@@ -247,7 +247,7 @@ describe('the sender', () => {
         body: 'Waiting 11 min: a plan waits for your go-ahead.',
         tag: 'needs-session_01SampleOrderLogin',
         url: 'https://kit.sttark.com/s/session_01SampleOrderLogin',
-        badge: 1,
+        badge: 2,
       });
       expect(g.vapid).toMatchObject({ aud: sink.url, sub: 'https://kit.sttark.com', key: pushKey() });
       expect(g.vapid.exp).toBeGreaterThan(now());
@@ -370,7 +370,7 @@ describe('on the sockets', () => {
     subscribe(ADA, null, a, IPHONE);
     const c = await macConnect(at, linkedMac(ADA.email));
     conns.push({ c, dir: 'server_to_mac' });
-    expect(c.welcome).toEqual({ phones: 1, watching: false });
+    expect(c.welcome).toMatchObject({ phones: 1, watching: false });
     setNotices(ADA, a.endpoint, false);
     expect((await c.next('phones')).payload).toEqual({ phones: 0 });
     subscribe(ADA, null, sink.subscription('b'), ANDROID);

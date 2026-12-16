@@ -160,5 +160,17 @@
         }
       }
     }
+  },
+  {
+    "why": "what a server takes as one word, not a list",
+    "value": {
+      "event": "welcome",
+      "success": true,
+      "payload": {
+        "phones": 1,
+        "watching": false,
+        "takes": "builders"
+      }
+    }
   }
 ]

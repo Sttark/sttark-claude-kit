@@ -118,7 +118,12 @@
           "type": "object", "additionalProperties": false, "required": ["phones", "watching"],
           "properties": {
             "phones": { "type": "integer", "minimum": 0, "maximum": 50, "description": "How many of the person's phones can get a push now. A change after this comes as phones." },
-            "watching": { "type": "boolean", "description": "A phone page of the person is visible now." }
+            "watching": { "type": "boolean", "description": "A phone page of the person is visible now." },
+            "takes": {
+              "type": "array", "maxItems": 20,
+              "description": "Optional: what this server takes beyond the first version of the messages, as an old server refuses a whole message with a field it does not know. builders: rows[].under, rows[].idle_builders and the rows of idle leads in a snapshot. The Mac sends those only after a welcome that names it, and does nothing for a name it does not know. A server from before it sends none.",
+              "items": { "type": "string", "minLength": 1, "maxLength": 40, "pattern": "^[a-z_]+$" }
+            }
           }
         }
       }

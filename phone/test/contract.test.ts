@@ -55,7 +55,7 @@ describe('contract', () => {
     const snapshot = (payload: any) => ({ event: 'snapshot', success: true, payload });
     const snap = read('snapshot.macbook-pro.json');
     expect(snap.flags.alerts_off).toBe(true);
-    const idle = snap.rows.filter((r: any) => r.group === 'idle');
+    const idle = snap.rows.filter((r: any) => r.group === 'idle' && r.messages);
     expect(idle.length).toBeGreaterThan(0);
     expect(idle.every((r: any) => r.messages.length > 0 && r.sub.startsWith('Message: '))).toBe(true);
     expect(snap.rows.some((r: any) => r.group !== 'idle' && r.messages)).toBe(true);
@@ -87,6 +87,38 @@ describe('contract', () => {
     expect(checkMessage('mac_to_server', snapshot({ ...snap, flags: { ...snap.flags, alerts_off: 'yes' } })).ok).toBe(false);
     // Every invalid snapshot case fails here too.
     for (const c of read('invalid', 'snapshot.json')) expect(checkMessage('mac_to_server', snapshot(c.value)).ok, c.why).toBe(false);
+  });
+
+  it('a snapshot takes which lead a builder shows under, its count of idle builders, and an idle lead with only its name; one from a Kit before them still passes', () => {
+    const snapshot = (payload: any) => ({ event: 'snapshot', success: true, payload });
+    const snap = read('snapshot.macbook-pro.json');
+    const here = new Set(snap.rows.map((r: any) => r.cse));
+    const built = snap.rows.filter((r: any) => r.under);
+    expect(built.length).toBeGreaterThan(3);
+    expect(built.every((r: any) => here.has(r.under.cse))).toBe(true);
+    // the one idle row with no message: the lead of sessions that are active, with nothing else in it
+    const lead = snap.rows.filter((r: any) => r.group === 'idle' && !r.messages);
+    expect(lead.length).toBe(1);
+    expect(snap.rows.some((r: any) => r.under?.cse === lead[0].cse && r.group !== 'idle')).toBe(true);
+    expect(lead[0]).toMatchObject({ sid: null, sub: '', sub_strong: null, sub_warn: null, background: null, session: null, waits: [] });
+    for (const x of ['messages', 'agents', 'folder', 'alerts', 'checkin', 'lead', 'under']) expect(lead[0]).not.toHaveProperty(x);
+    // a count, never names; a lead's id, never its title
+    const bad = (change: (r: any) => void) => {
+      const s = structuredClone(snap);
+      change(s.rows.find((r: any) => r.cse === built[0].cse));
+      return checkMessage('mac_to_server', snapshot(s)).ok;
+    };
+    expect(bad(() => {})).toBe(true);
+    expect(bad((r) => (r.idle_builders = ['Wash log']))).toBe(false);
+    expect(bad((r) => (r.under.title = 'Plate room board'))).toBe(false);
+    expect(bad((r) => delete r.under.work)).toBe(false);
+    const old = structuredClone(snap);
+    old.rows = old.rows.filter((r: any) => r.group !== 'idle' || r.messages);
+    for (const r of old.rows) {
+      delete r.under;
+      delete r.idle_builders;
+    }
+    expect(checkMessage('mac_to_server', snapshot(old))).toMatchObject({ ok: true });
   });
 
   it('a snapshot takes Levels Claude can pick, in Settings and for one session; one from a Kit before it still passes', () => {

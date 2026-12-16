@@ -8,7 +8,8 @@
 
 export type Level = 'low' | 'medium' | 'high' | 'xhigh' | 'max';
 /** The four groups, and idle: a session that needs nothing now but has a
- *  message kept in the Kit in the last 24 hours (only those go up). */
+ *  message kept in the Kit in the last 24 hours, or is the lead of a session
+ *  in the four groups (blocks.ts, nameOnly). No other idle session goes up. */
 export type Group = 'needs_you' | 'working' | 'waiting' | 'held' | 'idle';
 export type MacState = 'live' | 'updating' | 'asleep' | 'quit' | 'not_heard';
 
@@ -67,6 +68,7 @@ export type Row = {
    *  only): the Kit's short note and when it wrote it. A Kit from before it
    *  sends none. */
   checkin?: { note: string; at: number } | null;
+  /** On a row of any group: a session that works can also wait. */
   waits: Wait[];
   hold: { hold: boolean; at: number | null; percent: number | null; limit: string; since: number | null; until: number | null; agents: number } | null;
   /** Its own At the usage limit setting; follow: Same as Settings, or on a
@@ -79,6 +81,12 @@ export type Row = {
   /** Only on a lead: how many open builders each of its settings also
    *  applies to. */
   builders?: { limit: number; range: number };
+  /** Only on a builder whose lead is in the snapshot: the cse of that lead,
+   *  which it shows under, and its work without its lead's name. A Kit from
+   *  before it sends none. */
+  under?: { cse: string; work: string };
+  /** Only on a lead: how many idle builders it has that did not go up. */
+  idle_builders?: number;
   /** At most 3, newest first; only when there is one. */
   messages?: KeptMessage[];
   /** The session's alerts: true only when the person turned them on for it;
@@ -114,9 +122,9 @@ export type Agent = {
  *  page; more than this fold into one line, "8 finished agents", that opens
  *  them (Agents.inline in the Kit). */
 export const AGENTS_INLINE = 2;
-/** At most this many running agents show under a row on Sessions; the
- *  rest are one line, "2 more running". */
-export const AGENTS_ON_ROW = 3;
+/** The most agents a row has (the schema). With as many, the session can
+ *  have more finished ones, so the page says "27+ finished". */
+export const AGENTS_MAX = 30;
 export const agentRuns = (a: Agent) => a.state === 'running';
 /** A session's agents as its page lists them: the running ones, then the
  *  finished ones; fold: their count when there are more than AGENTS_INLINE,
@@ -127,19 +135,21 @@ export function agentsListed(agents: Agent[]): { running: Agent[]; finished: Age
   const finished = agents.filter((a) => !agentRuns(a));
   return { running, finished, fold: finished.length > AGENTS_INLINE ? finished.length : null };
 }
-/** The running agents a row on Sessions shows: all of them when they fit,
- *  else the first AGENTS_ON_ROW and how many more run. A "1 more" line never
- *  stands where the agent itself fits. */
-export function agentsOnRow(agents: Agent[] | undefined): { shown: Agent[]; more: number } {
-  const running = (agents ?? []).filter(agentRuns);
-  if (running.length <= AGENTS_ON_ROW + 1) return { shown: running, more: 0 };
-  return { shown: running.slice(0, AGENTS_ON_ROW), more: running.length - AGENTS_ON_ROW };
-}
+/** How many finished, in words: "8", or "27+" when the list is full. */
+export const finishedCount = (agents: Agent[]): string => `${agents.filter((a) => !agentRuns(a)).length}${agents.length >= AGENTS_MAX ? '+' : ''}`;
 /** "2 running · 8 finished", "3 running", "1 finished". */
 export function agentCounts(agents: Agent[]): string {
   const r = agents.filter(agentRuns).length;
-  const f = agents.length - r;
-  return [r ? `${r} running` : '', f ? `${f} finished` : ''].filter(Boolean).join(' · ');
+  return [r ? `${r} running` : '', r < agents.length ? `${finishedCount(agents)} finished` : ''].filter(Boolean).join(' · ');
+}
+/** The line that a row's agents fold into on a list: "3 agents running · 23
+ *  finished", "1 agent running", "23 agents finished" (Agents.fold in the
+ *  Kit). */
+export function agentFold(agents: Agent[]): string {
+  const r = agents.filter(agentRuns).length;
+  const n = (count: string) => `${count} ${count === '1' ? 'agent' : 'agents'}`;
+  if (!r) return `${n(finishedCount(agents))} finished`;
+  return `${n(String(r))} running${r < agents.length ? ` · ${finishedCount(agents)} finished` : ''}`;
 }
 
 /** A session's alerts, as its Mac says them (on for a Kit that sends none). */
@@ -320,12 +330,23 @@ export type Ui = {
   usageAsked?: number | null;
   /** One session: its finished agents are open under the fold line. */
   agentsOpen: boolean;
+  /** A list: the sessions (cse) whose agents are open under their row. The
+   *  phone keeps them (FOLDS_COOKIE), so each stays open until the person
+   *  closes it. */
+  folds: string[];
 };
 
 export type Reason = 'ok' | 'gone' | 'not_now' | 'not_here' | 'bad' | 'offline' | 'timeout' | 'denied';
 export type Result = { scope: string; sec: 'top' | 'waits' | 'effort' | 'range' | 'limit' | 'alerts'; reason: Reason; words: string };
 
-export const emptyUi = (): Ui => ({ notes: [], sending: null, result: null, confirm: null, q: '', find: false, notices: null, agentsOpen: false });
+export const emptyUi = (): Ui => ({ notes: [], sending: null, result: null, confirm: null, q: '', find: false, notices: null, agentsOpen: false, folds: [] });
+
+/** The sessions whose agents are open on the lists (Ui.folds) are in a
+ *  cookie that the page's script writes, so the server draws each list as it
+ *  was left and nothing moves as the page opens. At most 40 sessions. */
+export const FOLDS_COOKIE = 'kit_folds';
+export const foldsIn = (v: string | null | undefined): string[] => (v ?? '').split('~').filter((x) => /^[A-Za-z0-9_.:-]{1,80}$/.test(x)).slice(0, 40);
+export const foldsOut = (folds: string[]): string => folds.slice(-40).join('~');
 
 /** Menu's notices before the page checked its browser: what the server knows
  *  of this sign-in. */
@@ -385,24 +406,39 @@ export function findRow(k: Kit, cse: string): Placed | null {
   return rowsOf(k, liveMacs(k)).find((p) => p.row.cse === cse) ?? rowsOf(k, awayMacs(k)).find((p) => p.row.cse === cse) ?? null;
 }
 
+/** The row that a builder shows under, when it is in the list: the one with
+ *  that id from the same Mac, as two Macs can each have the session. */
+export function leadsIn(list: Placed[]): (p: Placed) => Placed | null {
+  const by = new Map<string, Placed>();
+  for (const p of list) {
+    const key = `${p.mac.id} ${p.row.cse}`;
+    if (!by.has(key)) by.set(key, p);
+  }
+  return (p) => {
+    const up = p.row.under && by.get(`${p.mac.id} ${p.row.under.cse}`);
+    return up && up !== p ? up : null;
+  };
+}
+
+
 // ---------- the search ----------
 // One search, from the top bar on every page, over every session the phone
 // has: the rows of the live Macs and every Mac's archived sessions. Each word
 // must be in what the phone knows of a session, with case and accents
 // ignored: its name, the words on its row, its folder, its Mac's name, what
 // each wait is for, why then and from whom, what each of its agents does,
-// its last check-in and its kept messages; for an archived session, its
-// name, its folder and its Mac's name.
+// its last check-in and its kept messages, and for a builder its lead's name;
+// for an archived session, its name, its folder and its Mac's name.
 // The window's search does the same over what the Mac has (Sources/Search.swift).
 
 /** Case and accents ignored: "Café" and "cafe" are the same word. */
 export const fold = (s: string) => s.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase();
 /** The words typed, folded; none for spaces only. */
 export const searchWords = (q: string) => fold(q).split(/\s+/).filter(Boolean);
-/** What a session row is found by, folded. */
-export function searchText(p: Placed): string {
+/** What a session row is found by, folded. lead: the row a builder is under. */
+export function searchText(p: Placed, lead: Placed | null = null): string {
   const { row, mac } = p;
-  const parts = [row.title, row.sub, row.sub_strong, row.sub_warn, row.folder, mac.name, row.session?.reason, row.session?.why, row.background?.what, row.checkin?.note];
+  const parts = [row.title, lead?.row.title, row.sub, row.sub_strong, row.sub_warn, row.folder, mac.name, row.session?.reason, row.session?.why, row.background?.what, row.checkin?.note];
   for (const w of row.waits) parts.push(w.what, w.why, w.from);
   for (const m of row.messages ?? []) parts.push(m.subject, m.text);
   for (const a of row.agents ?? []) parts.push(a.task);
@@ -412,13 +448,15 @@ export function searchText(p: Placed): string {
 export const archivedText = (a: PlacedArchived) => fold([a.item.title, a.item.folder, a.mac.name].filter(Boolean).join('\n'));
 const matches = (text: string, words: string[]) => words.every((w) => text.includes(w));
 
-/** What a search found: the rows that match, the live Macs' first, then
- *  those of the Macs that are away (their last list), and the archived
- *  sessions that match, newest first. */
+/** What a search found: the rows that match (a lead's name finds its
+ *  builders too), the live Macs' first, then those of the Macs that are away
+ *  (their last list), and the archived sessions that match, newest first. */
 export function searchAll(k: Kit, q: string): { rows: Placed[]; archived: PlacedArchived[] } {
   const words = searchWords(q);
   if (!words.length) return { rows: [], archived: [] };
-  const rows = [...liveRows(k), ...rowsOf(k, awayMacs(k))].filter((p) => matches(searchText(p), words));
+  const all = [...liveRows(k), ...rowsOf(k, awayMacs(k))];
+  const lead = leadsIn(all);
+  const rows = all.filter((p) => matches(searchText(p, lead(p)), words));
   return { rows, archived: archivedOf(k).filter((a) => matches(archivedText(a), words)) };
 }
 
