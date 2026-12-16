@@ -1,0 +1,82 @@
+# The tests of the Mac app, the hooks and the tools (tools/test.py), on each pull request to main, and for each
+# release: release.yml calls this on main, and publishes nothing when a test fails.
+#
+# On a pull request that changes the app, the hooks or the tools, every test runs. One that changes only phone/ runs
+# only the test of the link between the Mac and the phone. One that reaches no test, such as a README, runs none.
+# "Kit tests" at the end is one check for all of it, and it always reports, so it can be a required check.
+#
+# It runs on macOS, as the tests read macOS things. It needs no secret. Which tests do not run here, and why, is in
+# BY_HAND in tools/test.py.
+name: Kit tests
+on:
+  pull_request:
+    branches: [main]
+  workflow_call:
+permissions:
+  contents: read
+concurrency:
+  # a new push to a pull request stops its older run; each run for a release finishes
+  group: kit-tests-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+jobs:
+  plan:
+    name: Which tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      run: ${{ steps.plan.outputs.run }}
+      names: ${{ steps.plan.outputs.names }}
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 0 }
+      - id: plan
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          names=""
+          if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
+            reached=$(python3 tools/test.py --changed --base "$BASE" --list)
+            if [ -z "$reached" ]; then
+              echo "The change reaches no test." | tee -a "$GITHUB_STEP_SUMMARY"
+              echo "run=false" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            [ "$reached" = phone-test.swift ] && names=phone-test
+          fi
+          echo "Tests: ${names:-all}" | tee -a "$GITHUB_STEP_SUMMARY"
+          echo "run=true" >> "$GITHUB_OUTPUT"
+          echo "names=$names" >> "$GITHUB_OUTPUT"
+  test:
+    name: Part ${{ matrix.part }} of 2
+    needs: plan
+    if: needs.plan.outputs.run == 'true'
+    runs-on: macos-26
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: phone/package-lock.json
+      - run: python3 tools/test.py --shard ${{ matrix.part }}/2 ${{ needs.plan.outputs.names }}
+  all:
+    name: Kit tests
+    needs: [plan, test]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - env:
+          PLAN: ${{ needs.plan.result }}
+          TEST: ${{ needs.test.result }}
+          RUN: ${{ needs.plan.outputs.run }}
+        run: |
+          [ "$PLAN" = success ] || { echo "::error::Which tests to run is not known: the plan is $PLAN"; exit 1; }
+          if [ "$RUN" = false ]; then echo "The change reaches no test."; exit 0; fi
+          [ "$TEST" = success ] || { echo "::error::The tests did not pass ($TEST): see the parts"; exit 1; }
+          echo "Every test passed."

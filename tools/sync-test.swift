@@ -1,8 +1,7 @@
 // Tests Sync: a hook's write to the state reaches the app quickly, many writes make one reload, and the Claude
 // app's list from the state file wins over an older minute's check. Runs on a temporary folder, never the real state.
 // Run from the repo root:
-//   swiftc -parse-as-library -o /tmp/sync-test tools/sync-test.swift $(ls Sources/*.swift | grep -v main.swift) \
-//     && STTARK_KIT_DIR=$(mktemp -d) /tmp/sync-test
+//   swiftc -parse-as-library -o /tmp/sync-test tools/sync-test.swift $(ls Sources/*.swift | grep -v main.swift) && /tmp/sync-test
 import Foundation
 
 @main struct SyncTest {
@@ -17,9 +16,10 @@ import Foundation
     }
 
     static func main() {
-        guard ProcessInfo.processInfo.environment["STTARK_KIT_DIR"] != nil else {
-            print("Set STTARK_KIT_DIR to a temporary folder."); exit(2)
-        }
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("kit-synctest-\(getpid())")
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        setenv("STTARK_KIT_DIR", dir.path, 1)
+        setenv("STTARK_KIT_LOG", dir.appendingPathComponent("log").path, 1)
         hookWrite(["sessions": [:]])
         var times: [Date] = []
         NotificationCenter.default.addObserver(forName: .kitStateChanged, object: nil, queue: .main) { _ in times.append(Date()) }
@@ -79,6 +79,7 @@ import Foundation
         let snap = Inbox.snapshot(hours: 24)
         check(snap.rows.first { $0.id == "cse_A" }?.group == .working, "the list's working shows as Claude working")
 
+        try? FileManager.default.removeItem(at: dir)
         print(failed == 0 ? "all passed" : "\(failed) failed")
         exit(failed == 0 ? 0 : 1)
     }

@@ -1,16 +1,57 @@
-# Builds, signs and publishes a new version whenever the app's code changes on main.
+# Builds, signs and publishes a new version whenever the app's code changes on main, if every test passes.
 # The app checks this repo's latest release every hour and installs it by itself.
+#
+# The tests (kit-tests.yml) run beside the build, and Publish waits for both. A failed test means no release, and a
+# mail to each person whose change is in it (tools/tell-failed.py). A push that changes only the tests or the tools
+# runs the tests, and releases only when main holds a change to the app that no release has yet: so the correction of a
+# test that stopped a release also sends that release out.
+#
+# In an emergency, release without the tests: gh workflow run release.yml -f skip-tests=true
 name: Release
 on:
   push:
     branches: [main]
-    paths: [Sources/**, Resources/**, Helpers/**, Info.plist, build.sh, whats-new/**, tools/whats-new.py]
+    paths: [Sources/**, Resources/**, Helpers/**, Info.plist, build.sh, whats-new/**, tools/**, .github/workflows/release.yml, .github/workflows/kit-tests.yml]
   workflow_dispatch:
+    inputs:
+      skip-tests:
+        description: Release without the tests (only in an emergency)
+        type: boolean
+        default: false
 permissions:
-  contents: write
+  contents: read
 jobs:
-  release:
+  plan:
+    name: Is there something to release
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      release: ${{ steps.plan.outputs.release }}
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 0 }
+      - id: plan
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: |
+          release=true
+          if [ "$GITHUB_EVENT_NAME" = push ]; then
+            last=$(gh release view --json tagName -q .tagName)
+            # what goes into the app: the paths above without the tests, the tools and the workflows
+            if git diff --quiet "$last" HEAD -- Sources Resources Helpers Info.plist build.sh whats-new tools/whats-new.py; then release=false; fi
+            echo "Changes to the app since $last: $release" | tee -a "$GITHUB_STEP_SUMMARY"
+          fi
+          echo "release=$release" >> "$GITHUB_OUTPUT"
+  tests:
+    name: Tests
+    if: ${{ !inputs.skip-tests }}
+    uses: ./.github/workflows/kit-tests.yml
+  build:
+    name: Build
+    needs: plan
+    if: needs.plan.outputs.release == 'true'
     runs-on: macos-26
+    outputs:
+      version: ${{ steps.zip.outputs.version }}
     steps:
       - uses: actions/checkout@v4
         with: { fetch-depth: 0 }
@@ -42,10 +83,48 @@ jobs:
         run: ./build.sh
       - name: Check the signature
         run: codesign -dr- build/SttarkClaudeKit.app 2>&1 | grep -E "certificate (leaf|root)"
-      - name: Publish
-        env: { GH_TOKEN: "${{ github.token }}" }
+      - id: zip
+        name: Zip
         run: |
-          V=$(/usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" build/SttarkClaudeKit.app/Contents/Info.plist)
+          echo "version=$(/usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" build/SttarkClaudeKit.app/Contents/Info.plist)" >> "$GITHUB_OUTPUT"
           ditto -c -k --keepParent build/SttarkClaudeKit.app SttarkClaudeKit.zip
-          gh release create "v$V" SttarkClaudeKit.zip --title "Sttark Claude Kit $V" --latest \
+      - uses: actions/upload-artifact@v4
+        with: { name: SttarkClaudeKit, path: SttarkClaudeKit.zip, retention-days: 1, compression-level: 0, if-no-files-found: error }
+  publish:
+    name: Publish
+    needs: [build, tests]
+    if: ${{ !cancelled() && needs.build.result == 'success' && (needs.tests.result == 'success' || (inputs.skip-tests && needs.tests.result == 'skipped')) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { name: SttarkClaudeKit }
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          V: ${{ needs.build.outputs.version }}
+        run: |
+          # two pushes close together: the older version can be ready last, and must not become the latest
+          last=$(gh release view --json tagName -q .tagName)
+          newest=$(printf '%s\n' "${last#v}" "$V" | sort -V | tail -1)
+          gh release create "v$V" SttarkClaudeKit.zip --title "Sttark Claude Kit $V" --target "$GITHUB_SHA" \
+            --latest=$([ "$newest" = "$V" ] && echo true || echo false) \
             --notes "$(git log -1 --format=%s)"$'\n\n'"The app installs this by itself within an hour. For a first install, download SttarkClaudeKit.zip below."
+  tell:
+    name: Tell the person whose change failed
+    needs: [plan, tests, build, publish]
+    if: failure()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      checks: read
+      actions: write   # to start notify.yml, which sends the mail
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 0 }
+      - env: { GH_TOKEN: "${{ github.token }}" }
+        run: python3 tools/tell-failed.py "$GITHUB_RUN_ID" --send
