@@ -145,6 +145,47 @@ import Foundation
         snap = read()
         check(snap.summary.hasPrefix("1 held, the first goes on at "), "a builder's hold gives the summary its time", snap.summary)
 
+        // a session that also waits on someone else is in the list once, in its more urgent state, with its waits
+        for state in [Inbox.Group.needs, .working, .held, .idle] {
+            clear()
+            session("Lead", "Plate room board", .working, ago: 26)
+            session("One", "Plate room board · Search", state, ago: 9)
+            session("Alone", "Dock door repair", state, ago: 8)
+            builder("One", of: "Lead")
+            for x in ["One", "Alone"] {
+                waits["w1" + x] = ["cse": "cse_" + x, "title": x, "kind": "at", "what": "The plate delivery", "by": now + 3600, "set_at": now - 60]
+                waits["w2" + x] = ["cse": "cse_" + x, "title": x, "kind": "at", "what": "The rack quote", "by": now + 7200, "set_at": now - 60]
+            }
+            snap = read()
+            let want = state == .idle ? Inbox.Group.waits : state
+            let mine = snap.rows.filter { $0.id != "cse_Lead" }
+            check(mine.count == 2 && mine.allSatisfy { $0.group == want && $0.waits.map(\.what) == ["The plate delivery", "The rack quote"] && $0.wait?.what == "The plate delivery" },
+                  "\(state.rawValue) and it waits: once, as \(want.rawValue), with both waits", "\(snap.rows.map { "\($0.id) \($0.group.rawValue) \($0.waits.count)" })")
+            check(Search.Index(snap, []).find(Search.words("rack quote")).count == 2, "... the search finds it by what it waits for")
+            let row = mine.first { $0.id == "cse_Alone" }!, plain = row.says
+            check(!row.subWarn && (want == .waits || !plain.contains("set times")), "... its line says its own state", plain)
+            // a wait whose check fails still shows on its line, in the menu, and in the group's count there
+            waits["w1Alone"] = (waits["w1Alone"] as! [String: Any]).merging(["failing": "the connector did not load", "failing_since": now - 600]) { $1 }
+            snap = read()
+            let bad = snap.rows.first { $0.id == "cse_Alone" }!
+            check(bad.subWarn && bad.says.lowercased().contains("1 check failing"), "... a check that fails shows on its line", bad.says)
+            let c = Controller()
+            check(c.sessionRow(bad).attributedTitle?.string.hasSuffix("check failing") == true
+                  && c.groupRow(want, snap.blocks.filter { $0.group == want }).attributedTitle?.string.hasSuffix("1 check failing") == true, "... and in the menu",
+                  c.sessionRow(bad).attributedTitle?.string ?? "")
+        }
+        // ... also one that only the Claude app's list has, with no record of the Kit yet
+        for bucket in ["blocked", "working", "idle"] {
+            clear()
+            waits["w1"] = ["cse": "cse_App", "title": "Core quote", "kind": "at", "what": "The quote", "by": now + 3600, "set_at": now - 60]
+            let item: [String: Any] = ["id": "cse_App", "title": "Core quote", "bucket": bucket, "last": ISO8601DateFormatter().string(from: Date())]
+            try! JSONSerialization.data(withJSONObject: ["sessions": [:], "waits": waits, "app_list": ["at": now, "sessions": [item]]] as [String: Any])
+                .write(to: supportDir.appendingPathComponent("state.json"))
+            let rows = Inbox.snapshot().rows
+            check(rows.map(\.id) == ["cse_App"] && rows[0].waits.count == 1 && !rows[0].archived
+                  && rows[0].group == (bucket == "blocked" ? .needs : bucket == "working" ? .working : .waits), "only in the app's list, \(bucket), and it waits: once", "\(rows.map { "\($0.id) \($0.group.rawValue)" })")
+        }
+
         // the lead is not in the list: each of its builders is a block of its own
         clear()
         session("One", "Plate room board · Search", .working, ago: 20)

@@ -1401,7 +1401,7 @@ struct DetailView: View {
                 HStack(alignment: .top, spacing: 8) {
                     VStack(alignment: .leading, spacing: 6) {
                         Text(row.title).font(K.font(19, true)).fixedSize(horizontal: false, vertical: true)
-                        StatusChip(text: status, warn: row.group == .needs || row.late || row.subWarn)
+                        StatusChip(text: status, warn: row.group == .needs || row.late || row.group == .waits && row.subWarn)
                         builderOf
                     }
                     Spacer()
@@ -1414,10 +1414,10 @@ struct DetailView: View {
                 facts
                 if let n = row.checkin { checkin(n) }
                 messages
-                waitList
                 actions
+                waits
                 builders
-                if let s = row.session, row.wait == nil { effort(s); levelRange(s) }
+                if let s = row.session, row.group != .waits { effort(s); levelRange(s) }
                 if !row.agents.isEmpty { agents(row.agents) }
                 if let t = row.target { usage(t) }
                 if let on = model.snap.alerts(row) { alerts(on) }
@@ -1561,17 +1561,22 @@ struct DetailView: View {
         }
     }
 
-    /// A session with several waits: each one, with its deadline, its reason and how the Kit checks it.
-    @ViewBuilder var waitList: some View {
-        if row.waits.count > 1 {
+    /// A session with several waits, or one that waits while it needs the person, works or holds: each wait, with its
+    /// deadline, its reason and how the Kit checks it. Then what the person can do with them.
+    @ViewBuilder var waits: some View {
+        let also = row.group != .waits
+        if also, !row.waits.isEmpty { Text("Also waits on someone else").font(K.font(12.5, true)).padding(.top, 16) }
+        if also || row.waits.count > 1 {
             ForEach(row.waits, id: \.id) { w in
                 Box {
                     VStack(alignment: .leading, spacing: 4) {
                         HStack(alignment: .firstTextBaseline) {
                             Text(w.what + (w.from.isEmpty ? "" : ", from \(w.from)")).font(K.font(12.5, true)).fixedSize(horizontal: false, vertical: true)
                             Spacer(minLength: 6)
-                            Button("Stop") { KitActions.stopWaits([w.id], origin: .window) { _ in model.changed() } }
-                                .controlSize(.small).help("Drops this wait only. The session's other waits stay.")
+                            if row.waits.count > 1 {
+                                Button("Stop") { KitActions.stopWaits([w.id], origin: .window) { _ in model.changed() } }
+                                    .controlSize(.small).help("Drops this wait only. The session's other waits stay.")
+                            }
                         }
                         if let by = w.by {
                             Text("Deadline " + Inbox.longDay(by)).font(K.font(12.5)).foregroundColor(by < Date() ? K.warnText : K.ink)
@@ -1591,9 +1596,6 @@ struct DetailView: View {
                 .padding(.top, 8)
             }
         }
-    }
-
-    @ViewBuilder var actions: some View {
         if let w = row.wait {
             VStack(alignment: .leading, spacing: 8) {
                 HStack(spacing: 8) {
@@ -1614,7 +1616,11 @@ struct DetailView: View {
             }
             .controlSize(K.control)
             .padding(.top, 12)
-        } else if let x = row.local {
+        }
+    }
+
+    @ViewBuilder var actions: some View {
+        if let x = row.local {
             moveActions(x)
         } else if let h = row.hold {
             // the session's own setting below is the one control: to go on now, set it to Always use credits

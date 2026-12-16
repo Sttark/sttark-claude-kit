@@ -81,6 +81,7 @@ enum Inbox {
         var late = false
         var session: Session? = nil
         /// The first wait (by deadline) and every wait of the session: a session that waits on several things is one row.
+        /// A session in a more urgent group keeps its waits here too.
         var wait: Waits.Wait? = nil
         var waits: [Waits.Wait] = []
         /// `subStrong` is a warning (a check that fails).
@@ -136,9 +137,14 @@ enum Inbox {
         /// What a builder says beside its state: the start of its latest check-in, why it needs the person, or what it holds
         /// or waits for. Empty when there is nothing to say but that it works or is idle.
         var says: String {
+            // a wait whose check fails never fails silently: first on the line of a session that does more than wait
+            group != .waits && subWarn ? [subStrong.prefix(1).uppercased() + subStrong.dropFirst(), doing].filter { !$0.isEmpty }.joined(separator: " · ") : doing
+        }
+        private var doing: String {
             if let n = checkin { return n.text }
             switch group {
-            case .needs, .held, .waits: return [sub, subStrong].filter { !$0.isEmpty }.joined(separator: " · ")
+            case .needs, .held: return sub
+            case .waits: return [sub, subStrong].filter { !$0.isEmpty }.joined(separator: " · ")
             case .working:
                 // its count of agents has its own place on the line
                 guard let b = background else { return "" }
@@ -377,7 +383,8 @@ enum Inbox {
             snap.rows.append(r)
         }
 
-        // waits handed to the Kit, one row per session, by its first wait in Waits.before's order
+        // waits handed to the Kit, one row per session, by its first wait in Waits.before's order. A session that needs
+        // you, works or holds keeps its one row above, with its waits on it
         var bySession: [String: [Waits.Wait]] = [:], order: [String] = []
         for w in Waits.list(state) {
             let key = w.cse.isEmpty ? "wait:" + w.id : w.cse
@@ -386,21 +393,23 @@ enum Inbox {
         }
         for key in order {
             let ws = bySession[key]!, w = ws[0]
-            let s = session(cse: w.cse, sid: "")
-            if let s { used.insert(s.id) }
-            var r = Row(id: s?.id ?? (w.cse.isEmpty ? "wait:" + w.id : w.cse), group: .waits, title: w.title,
-                        sub: ws.count == 1 ? w.what : waitsWords(ws), time: w.by.map(day) ?? "")
-            if ws.count == 1, !w.from.isEmpty { r.subStrong = "from " + w.from }
+            if !w.cse.isEmpty { used.insert(w.cse) }
+            let there = w.cse.isEmpty ? nil : snap.rows.firstIndex { $0.target?.cse == w.cse }
+            var r = there.map { snap.rows[$0] } ?? Row(id: key, group: .waits, title: w.title, sub: ws.count == 1 ? w.what : waitsWords(ws),
+                                                       time: w.by.map(day) ?? "")
+            if there == nil {
+                if ws.count == 1, !w.from.isEmpty { r.subStrong = "from " + w.from }
+                r.timeAt = w.by
+                r.late = w.by.map { $0 < Date() } ?? false
+                r.session = session(cse: w.cse, sid: "")
+                r.replied = ws.compactMap(\.replied).max()
+            }
             let failing = ws.filter { !$0.failing.isEmpty }.count
             if failing > 0 { r.subStrong = ws.count == 1 || failing == ws.count ? "check failing" : "\(failing) check\(failing == 1 ? "" : "s") failing"; r.subWarn = true }
-            r.timeAt = w.by
-            r.late = w.by.map { $0 < Date() } ?? false
-            r.session = s
             r.wait = w
             r.waits = ws
-            r.replied = ws.compactMap(\.replied).max()
             r.archived = !w.cse.isEmpty && listedIds.map { !$0.contains(w.cse) } ?? false
-            snap.rows.append(r)
+            if let there { snap.rows[there] = r } else { snap.rows.append(r) }
         }
 
         // the rest: every other session the app lists (or, without the list, the last `hours`), newest first

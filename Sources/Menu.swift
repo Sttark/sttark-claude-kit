@@ -355,8 +355,9 @@ final class Controller: NSObject, NSMenuDelegate {
     /// by its work only, without its lead's name.
     func sessionRow(_ r: Inbox.Row, in g: Inbox.Group? = nil, builder: Bool = false, width: CGFloat = 360) -> NSMenuItem {
         let i = action("", #selector(openSession(_:)))
-        let warn = r.group == .waits && r.subWarn
-        let tail = warn ? "check failing" : g == nil || g == r.group ? r.timeLabel : r.timeWords
+        let warn = r.subWarn
+        let time = warn && r.group == .waits ? "" : g == nil || g == r.group ? r.timeLabel : r.timeWords
+        let tail = [time, warn ? "check failing" : ""].filter { !$0.isEmpty }.joined(separator: " · ")
         let right = NSAttributedString(string: tail.isEmpty ? "" : " · " + tail,
                                        attributes: [.font: font(14, r.late || warn),
                                                     .foregroundColor: warn ? Tokens.warnText : NSColor.secondaryLabelColor])
