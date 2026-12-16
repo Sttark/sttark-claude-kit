@@ -1591,6 +1591,7 @@ QUIT_CLOCK = 2  # seconds that this Mac's clock and the one of Claude's server m
 QUIT_AFTER = 30  # seconds that the Claude app takes at most to quit, from its line in its log until its copies ended
 QUIT_GAP = 60  # its process alone says when it quit when two checks of it are at most this many seconds apart
 EXIT_MARK = 5  # seconds before its archive in which Claude Code that ends writes its worker_shutting_down event
+END_WAIT = 2  # seconds that the tools and MCP servers of a copy get to end after SIGTERM, before SIGKILL (end_copy())
 QUIT_WAIT = 600  # seconds the Kit waits at most for the turn and the agents of a copy that lost its link at a quit
 LINK_LOST = 30  # seconds after which Claude Code's record of a copy names no link when the copy lost it (about 15)
 APP_LINK = 30  # seconds a copy that the Claude app starts may take to connect to its link
@@ -1654,29 +1655,54 @@ def is_claude(command):
 def end_copy(pids, rows=None):
     """End the Claude Code processes `pids` (and what runs under them) without letting any archive its chat. Claude
     Code archives a Remote Control chat when it ends on its own (a hang-up, SIGTERM, /exit), and only the person
-    archives a session. SIGKILL runs none of its exit steps, so the chat stays in the person's list as it is; every
-    Claude Code process in the tree gets it first. The rest (its tools and MCP servers) gets SIGTERM after, so they
-    end cleanly. Returns the pids that got SIGKILL."""
+    archives a session. SIGKILL runs none of its exit steps, so the chat stays in the person's list as it is.
+    The order keeps each other end away from it, also on a busy Mac where time passes between two steps:
+    1. Claude Code itself, SIGKILL. Were the shell or login of its screen first, the system would close the terminal
+       and send it a hang-up; were its tools first, it would see them end and could record a step that failed. In a
+       screen that has not started it yet, the shell counts as Claude Code: it becomes it, under the same pid, and
+       would go on to that when what it runs now ended first.
+    2. Once it is gone, what ran under it (its tools and MCP servers), SIGTERM so they end cleanly, and SIGKILL for one
+       that still runs after END_WAIT seconds, so none stays behind.
+    3. What it ran in (a shell, the screen's login), the deepest first.
+    Returns the pids that got SIGKILL in 1 and 3."""
     rows = rows if rows is not None else ps_rows()
     kids, cmd = {}, {}
     for pid, ppid, command in rows:
         kids.setdefault(ppid, []).append(pid)
         cmd[pid] = command
-    tree, todo = [], list(pids)
-    while todo:
-        p = todo.pop(0)
-        if p in tree or p <= 1 or p == os.getpid():
-            continue
-        tree.append(p)
-        todo += kids.get(p, [])
-    killed = [p for p in tree if p in pids or is_claude(cmd.get(p, ''))]
-    for sig, group in ((signal.SIGKILL, killed), (signal.SIGTERM, [p for p in tree if p not in killed])):
+
+    def tree(tops):  # with all that runs under them, a parent before its children
+        out, todo = [], list(tops)
+        while todo:
+            p = todo.pop(0)
+            if p in out or p <= 1 or p == os.getpid():
+                continue
+            out.append(p)
+            todo += kids.get(p, [])
+        return out
+
+    def send(group, sig):
         for p in group:
             try:
                 os.kill(p, sig)
             except OSError:
                 pass
-    return killed
+
+    claude = []
+    for top in pids:
+        runs = [p for p in tree([top]) if is_claude(cmd.get(p, ''))]
+        login = os.path.basename((cmd.get(top, '').split() or [''])[0]) == 'login'
+        claude += runs or (kids.get(top, []) if login else [top])
+    under = [p for p in tree(claude) if p not in claude]
+    around = [p for p in reversed(tree(pids)) if p not in claude and p not in under]
+    send(claude, signal.SIGKILL)
+    if under:
+        gone(claude)
+        send(under, signal.SIGTERM)
+        if not gone(under, END_WAIT):
+            send(under, signal.SIGKILL)
+    send(around, signal.SIGKILL)
+    return claude + around
 
 
 def gone(pids, wait=5):
