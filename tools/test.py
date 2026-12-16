@@ -52,6 +52,7 @@ TESTS = {
     'events-test.swift': Test(13),
     'git-pre-push-test.py': Test(17),
     'handover-test.py': Test(80),
+    'inbox-blocks-test.swift': Test(4),
     'keep-test.py': Test(11),
     'kit-env-test.py': Test(15),
     'lead-settings-test.py': Test(36),

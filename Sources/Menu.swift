@@ -175,11 +175,16 @@ final class Controller: NSObject, NSMenuDelegate {
         KitWindow.shared.model.phone = PhoneLink.status
     }
 
+    /// What the menu shows of the sessions.
+    static func signature(_ snap: Inbox.Snapshot) -> String {
+        snap.rows.map { r in "\(r.id)|\(r.group.rawValue)|\(r.title)|\(r.work)|\(r.timeLabel)|\(r.leads.map(\.id).joined(separator: ","))" }.joined(separator: ";")
+    }
+
     /// The open menu again, only when what it shows changed, so it doesn't flicker on a write that changed nothing.
     private var shown = ""
     func rebuildOpen(_ menu: NSMenu) {
         let snap = Inbox.snapshot()
-        let sig = snap.rows.map { "\($0.id)|\($0.group.rawValue)|\($0.title)|\($0.timeLabel)" }.joined(separator: ";")
+        let sig = Controller.signature(snap)
         guard sig != shown else { return }
         shown = sig
         build(menu, MenuFacts.current(updater), snap)
@@ -209,7 +214,7 @@ final class Controller: NSObject, NSMenuDelegate {
         menuOpen = true
         updater.check()
         let snap = Inbox.snapshot()
-        shown = snap.rows.map { "\($0.id)|\($0.group.rawValue)|\($0.title)|\($0.timeLabel)" }.joined(separator: ";")
+        shown = Controller.signature(snap)
         build(menu, MenuFacts.current(updater), snap)
         // the Claude app's list now, unless it was read in the last 3 seconds; the menu updates when it changes
         Sync.readList(minGap: 3)
@@ -249,11 +254,13 @@ final class Controller: NSObject, NSMenuDelegate {
             menu.addItem(caption("No sessions in the last 12 hours"))
         }
         // the most urgent first; only Needs you lists its sessions here, every other group opens them in a submenu
+        let blocks = snap.blocks
         for g in Controller.menuGroups {
-            let rows = snap.rows(g)
-            guard !rows.isEmpty else { continue }
-            menu.addItem(groupRow(g, rows))
+            let here = blocks.filter { $0.group == g }
+            guard !here.isEmpty else { continue }
+            menu.addItem(groupRow(g, here))
             guard g == .needs else { continue }
+            let rows = snap.rows(.needs)
             for r in rows.prefix(5) {
                 let i = sessionRow(r)
                 i.image = Controller.spacer   // its name starts under the group's name, one step in
@@ -261,6 +268,15 @@ final class Controller: NSObject, NSMenuDelegate {
                 menu.addItem(i)
             }
             if rows.count > 5 { menu.addItem(caption("and \(rows.count - 5) more", indent: 1)) }
+            // a project is in one group only: what else it has at work shows here, not under Claude working
+            for b in here {
+                let n = b.rows.filter { $0.group == .working }.count
+                guard n > 0 else { continue }
+                let i = quiet(fit(b.lead.title, font(14), 250) + ": \(n) more at work", b.lead.id)
+                i.image = Controller.spacer
+                i.indentationLevel = 1
+                menu.addItem(i)
+            }
         }
 
         menu.addItem(.separator())
@@ -284,47 +300,68 @@ final class Controller: NSObject, NSMenuDelegate {
     /// The most sessions a group's submenu lists; the window has the rest.
     static let submenuRows = 25
 
-    /// One row for a group: its icon, its name and its count. Needs you opens the window at its first session;
-    /// every other group has its sessions in a submenu.
-    func groupRow(_ g: Inbox.Group, _ rows: [Inbox.Row]) -> NSMenuItem {
+    /// One row for a group: its icon, its name and its count, as in the window. Needs you opens the window at its first
+    /// session; every other group has its sessions in a submenu, a lead's builders under it, one step in.
+    func groupRow(_ g: Inbox.Group, _ blocks: [Inbox.Block]) -> NSMenuItem {
         let i = action("", #selector(openGroup(_:)))
         let t = NSMutableAttributedString(string: g.title, attributes: [.font: font(14), .foregroundColor: NSColor.labelColor])
-        t.append(NSAttributedString(string: " (\(rows.count))", attributes: [.font: font(14), .foregroundColor: NSColor.secondaryLabelColor]))
+        t.append(NSAttributedString(string: " (\(Inbox.count(g, in: blocks)))", attributes: [.font: font(14), .foregroundColor: NSColor.secondaryLabelColor]))
         // a wait whose check fails shows on the group's row, so it never fails silently
-        let failing = g == .waits ? rows.filter(\.subWarn).count : 0
+        let failing = blocks.flatMap(\.rows).filter(\.subWarn).count
         if failing > 0 {
             t.append(NSAttributedString(string: " · \(failing) check\(failing == 1 ? "" : "s") failing",
                                         attributes: [.font: font(14, true), .foregroundColor: Tokens.warnText]))
         }
         i.attributedTitle = t
         i.image = Controller.groupIcon(g)
-        i.representedObject = rows.first?.id
+        i.representedObject = blocks.first?.rows.first { $0.group == g }?.id
         i.toolTip = g == .needs ? "Opens Sttark Claude Kit at what needs you." : nil
         if g != .needs {
             let sub = NSMenu()
             sub.autoenablesItems = false
-            for r in rows.prefix(Controller.submenuRows) { sub.addItem(sessionRow(r)) }
-            if rows.count > Controller.submenuRows {
-                let more = action("\(rows.count - Controller.submenuRows) more in Sttark Claude Kit", #selector(openGroup(_:)))
-                more.attributedTitle = NSAttributedString(string: more.title, attributes: [.font: font(14), .foregroundColor: NSColor.secondaryLabelColor])
-                more.representedObject = rows[Controller.submenuRows].id
-                sub.addItem(more)
+            // whole blocks, up to the most rows
+            var left = blocks[...]
+            while let b = left.first, sub.items.isEmpty || sub.items.count + 1 + b.shown.count + (b.idle.isEmpty ? 0 : 1) <= Controller.submenuRows {
+                sub.addItem(sessionRow(b.lead, in: g))
+                for r in b.shown {
+                    let i = sessionRow(r, in: g, builder: true)
+                    i.indentationLevel = 1
+                    sub.addItem(i)
+                }
+                if !b.idle.isEmpty {
+                    let i = quiet(b.idleWords, b.idle[0].id)
+                    i.indentationLevel = 1
+                    sub.addItem(i)
+                }
+                left = left.dropFirst()
             }
+            if let next = left.first { sub.addItem(quiet("\(left.count) more in Sttark Claude Kit", next.id)) }
             i.submenu = sub
         }
         return i
     }
 
+    /// A line in steel that opens the window at a session.
+    func quiet(_ words: String, _ id: String) -> NSMenuItem {
+        let i = action(words, #selector(openGroup(_:)))
+        i.attributedTitle = NSAttributedString(string: words, attributes: [.font: font(14), .foregroundColor: NSColor.secondaryLabelColor])
+        i.representedObject = id
+        return i
+    }
+
     /// One session: its name, then what its time is ("waiting 15 min", "continues Sat 2:00 AM") in steel. A wait
     /// whose check fails says so instead. Click it to open the session in the Claude app (the window when it has no link).
-    func sessionRow(_ r: Inbox.Row, width: CGFloat = 360) -> NSMenuItem {
+    /// `in`: the group that its block shows in; one in another state says which ("idle 2 hr"). `builder`: under its lead,
+    /// by its work only, without its lead's name.
+    func sessionRow(_ r: Inbox.Row, in g: Inbox.Group? = nil, builder: Bool = false, width: CGFloat = 360) -> NSMenuItem {
         let i = action("", #selector(openSession(_:)))
-        let warn = r.group == .waits && r.subWarn
-        let tail = warn ? "check failing" : r.timeLabel
+        let warn = r.subWarn
+        let time = warn && r.group == .waits ? "" : g == nil || g == r.group ? r.timeLabel : r.timeWords
+        let tail = [time, warn ? "check failing" : ""].filter { !$0.isEmpty }.joined(separator: " · ")
         let right = NSAttributedString(string: tail.isEmpty ? "" : " · " + tail,
                                        attributes: [.font: font(14, r.late || warn),
                                                     .foregroundColor: warn ? Tokens.warnText : NSColor.secondaryLabelColor])
-        let t = NSMutableAttributedString(string: fit(r.title, font(14), width - right.size().width),
+        let t = NSMutableAttributedString(string: fit(builder ? r.work.nilIfEmpty ?? r.title : r.title, font(14), width - right.size().width),
                                           attributes: [.font: font(14), .foregroundColor: NSColor.labelColor])
         t.append(right)
         i.attributedTitle = t

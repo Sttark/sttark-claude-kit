@@ -269,10 +269,10 @@ enum KitActions {
         }
     }
 
-    /// Why an effort change can't run now: the session is in no group, or it waits on someone else.
+    /// Why an effort change can't run now: the session is in no group, or it only waits on someone else.
     private static func effortRefusal(_ cse: String) -> Result? {
         guard let r = row(cse: cse) else { return Result(reason: .gone, words: Words.sessionGone) }
-        if r.wait != nil { return Result(reason: .notNow, words: Words.waiting) }
+        if r.group == .waits { return Result(reason: .notNow, words: Words.waiting) }
         return nil
     }
 

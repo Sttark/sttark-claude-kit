@@ -134,7 +134,7 @@ import Foundation
         // the groups: the Sessions page's order, Archived last, each session once
         let all = find("src")
         check(all.groups.map(\.group) == [.needs, .working, .waits, .local, .idle], "the groups in the Sessions page's order")
-        check(all.groups.first { $0.group == .waits }?.rows.count == 1, "a session with two waits is one row")
+        check(all.groups.first { $0.group == .waits }?.blocks.count == 1, "a session with two waits is one row")
         check(!all.archived.contains { $0.title == "Core supplier quote" }, "a session that waits is under Waiting on someone else, not under Archived")
         check(all.archived.map(\.title) == ["Waste report totals", "Café menu labels", "Dryer belt change"], "Archived last, newest first")
         check(all.count == 9, "the count: every row and every archived session (\(all.count))")

@@ -2,8 +2,8 @@ import Foundation
 
 /// The agents a session started, as the effort hook records them in the state file: `sessions[<cse>].agents`, a list of
 /// {tool_use_id, agent_id, type ("fork" for a fork), desc, level (a LEVELS key), set_by ("kit" or "session"), reason,
-/// started_at, done_at (null while it runs)}. The Sessions page shows them under their session, and the session's panel
-/// shows each one's level with its reason.
+/// started_at, done_at (null while it runs)}. The Sessions page folds them into one line under their session, and the
+/// session's panel shows each one's level with its reason.
 enum Agents {
     struct Item: Identifiable, Equatable {
         /// The Agent call's tool_use_id, else the agent's own id: one key for each agent.
@@ -97,10 +97,6 @@ enum Agents {
     /// After this long with no work in its session, an agent the Kit saw no end of shows as finished (a lost
     /// SubagentStop).
     static let lostAfter: TimeInterval = 30 * 60
-    /// A session's finished agents that show on the list as rows of their own; more than this show as one row,
-    /// "8 finished", that opens them.
-    static let inline = 2
-
     /// The agents in one session's state, running first (the oldest first), then finished (the newest first). None when
     /// the state has no `agents` list. `busy`: the session works now (a turn, agents or background commands, or it holds
     /// at the usage limit), so an agent with no end still runs. `lastActive`: when the session last worked. A fork that
@@ -143,13 +139,13 @@ enum Agents {
         return levelNames[k] != nil ? k : ""
     }
 
-    /// What the Sessions page lists under a session: every running agent, then the finished ones while there are at most
-    /// `inline` of them or the person opened them. `finished`: the count for the "N finished" row, nil when there is
-    /// no such row (it shows whenever more than `inline` finished).
-    static func listed(_ items: [Item], open: Bool) -> (rows: [Item], finished: Int?) {
-        let run = items.filter(\.running), fin = items.filter { !$0.running }
-        if fin.count <= inline { return (run + fin, nil) }
-        return (open ? run + fin : run, fin.count)
+    /// The one line that a session's agents fold into on the list: "3 agents running · 23 finished", "1 agent running",
+    /// "23 agents finished".
+    static func fold(_ items: [Item]) -> String {
+        let r = items.filter(\.running).count, f = items.count - r
+        func agents(_ n: Int) -> String { n == 1 ? "1 agent" : "\(n) agents" }
+        if r == 0 { return agents(f) + " finished" }
+        return agents(r) + " running" + (f > 0 ? " · \(f) finished" : "")
     }
 
     /// "2 running · 8 finished", "3 running", "1 finished".
