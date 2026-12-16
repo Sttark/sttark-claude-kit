@@ -21,7 +21,8 @@ its agents in the state file up to date. Not every agent gets a SubagentStop
 (one that was stopped or failed, a web-fetch agent), so the session's own
 events, and the minute check (--track), also read each end from Claude Code's
 records: the agent's meta.json marks it finished, or the session's record says
-it was stopped or failed (close_ended_agents()).
+it was stopped or failed. A call that started no agent leaves the list
+(close_ended_agents()).
 
 Hands off when the app's "Auto effort" is off, when a session is set to Manual
 in the app, or when the person changes a session's effort themselves (the hook
@@ -902,6 +903,32 @@ def agent_ends(data):
             for i in ids:
                 k = i.decode()
                 out[k] = min(out.get(k) or times[s], times[s])
+    return out
+
+
+IS_ERROR = b'"is_error":true'  # a tool result that is an error, in a record's line
+
+
+def call_errors(data):
+    """The tool calls that got an error result, from whole lines `data` of a session's record: {tool_use_id: when}. An
+    Agent call has one when its agent never started (another hook, the memory guard or the person refused the call), or
+    when its agent started and then failed. A line with no time of its own (Claude Code's copy of a request to the API,
+    which can be long) is left out."""
+    out, i = {}, data.find(IS_ERROR)
+    while i >= 0:
+        s, e = data.rfind(b'\n', 0, i) + 1, data.find(b'\n', i)
+        e = len(data) if e < 0 else e
+        t = STAMP.search(data, s, e)
+        try:
+            d = json.loads(data[s:e]) if t else {}
+        except ValueError:
+            d = {}
+        m = d.get('message')
+        blocks = m.get('content') if isinstance(m, dict) else None
+        for b in blocks if isinstance(blocks, list) else []:
+            if isinstance(b, dict) and b.get('type') == 'tool_result' and b.get('is_error'):
+                out.setdefault(b.get('tool_use_id'), iso_time(t.group(1).decode()))
+        i = data.find(IS_ERROR, e)
     return out
 
 
@@ -3598,6 +3625,8 @@ def agent_def_effort(typ, cwd):
 
 AGENTS_KEEP = 50  # entries kept in a session's list of its agents (`agents` in its record in the state file)
 AGENTS_DAYS = 7   # days the list keeps an agent that ended, or one that started and never showed an end
+AGENTS_LATE = 10  # entries kept in `agents_late`: they left the list because no agent started in START_WAIT
+START_WAIT = 600  # seconds an entry stays in the list while no agent starts for it
 
 
 def start_level(own, current):
@@ -3611,13 +3640,14 @@ def start_level(own, current):
     return current
 
 
-def agent_rows(x, now=None):
+def agent_rows(x, now=None, key='agents'):
     """The session's list of its agents, less the ones that ended more than AGENTS_DAYS ago (or started that long
-    ago and never showed an end), at most AGENTS_KEEP, oldest first."""
+    ago and never showed an end), at most AGENTS_KEEP, oldest first. With `key` 'agents_late': the entries that left
+    the list because no agent started in START_WAIT, for as many days, at most AGENTS_LATE."""
     old = (now or time.time()) - AGENTS_DAYS * 86400
-    rows = [a for a in (x.get('agents') or []) if isinstance(a, dict)
+    rows = [a for a in (x.get(key) or []) if isinstance(a, dict)
             and (a.get('done_at') or a.get('started_at') or 0) > old]
-    return rows[-AGENTS_KEEP:]
+    return rows[-(AGENTS_KEEP if key == 'agents' else AGENTS_LATE):]
 
 
 def agent_entry(sid, data, typ, desc, level, set_by, reason):
@@ -3627,7 +3657,9 @@ def agent_entry(sid, data, typ, desc, level, set_by, reason):
     SubagentStop, or the answer of an agent in the foreground, the time the agent ended (on_subagent(),
     on_agent_answer()). An agent with no SubagentStop gets its end from Claude Code's records (close_ended_agents()):
     its meta.json marks it finished, or the session's record, read from `pos` (the record's size now, since the end
-    comes after it), says it was stopped or failed. `level` is the level the agent starts at; `set_by` is 'kit' when
+    comes after it), says it was stopped or failed. A call can also start no agent: another hook, the memory guard or
+    the person refuses it. close_ended_agents() takes such an entry out of the list, so an entry with no agent id is a
+    call that waits, not an agent at work. `level` is the level the agent starts at; `set_by` is 'kit' when
     the Kit picked that level, else 'session' (Auto effort off, Manual, or no pick; a fork gets an entry only then, at
     the session's level). Only for a Remote Control session, which has a record in the state file."""
     if not sid or level not in LEVELS:
@@ -3643,42 +3675,56 @@ def agent_entry(sid, data, typ, desc, level, set_by, reason):
         rows.append({'tool_use_id': data.get('tool_use_id') or '', 'agent_id': None, 'type': typ, 'desc': desc,
                      'level': level, 'set_by': set_by, 'reason': reason, 'started_at': now, 'done_at': None,
                      'pos': pos})
-        x['agents'] = rows[-AGENTS_KEEP:]
-        for other in s['sessions'].values():  # old entries also leave the lists of sessions that start no agent now
-            if isinstance(other, dict) and other is not x and other.get('agents'):
-                kept = agent_rows(other, now)
-                if kept:
-                    other['agents'] = kept
-                else:
-                    other.pop('agents', None)
+        x['agents'] = rows
+        for y in s['sessions'].values():  # old entries also leave the lists of sessions that start no agent now
+            for key in ('agents', 'agents_late'):
+                if isinstance(y, dict) and y.get(key):
+                    y[key] = agent_rows(y, now, key)
+                    if not y[key]:
+                        del y[key]
 
 
-def set_agent_id(rows, e, aid):
-    """Gives entry `e` the agent's id. Another entry that has the id got it by type and order, so it was wrong."""
+def set_agent_id(x, rows, e, aid):
+    """Gives entry `e` of session `x`, whose list is `rows`, the agent's id. Another entry that has the id got it by
+    type and order, so it was wrong. An entry from `agents_late` goes back in the list: its agent started after all."""
     for a in rows:
         if a is not e and a.get('agent_id') == aid:
             a['agent_id'] = None
     e['agent_id'] = aid
-
-
-def agent_meta_tool(data, aid):
-    """The tool_use_id of the Agent call that started agent `aid`, from the record Claude Code keeps beside the
-    agent's transcript (`<session>/subagents/agent-<id>.meta.json`, `toolUseId`), or ''. Claude Code writes it
-    as the agent starts, so it can be missing at SubagentStart; at SubagentStop it is there."""
-    tp = data.get('agent_transcript_path') or ''
-    if not tp and (data.get('transcript_path') or '').endswith('.jsonl'):
-        tp = os.path.join(data['transcript_path'][:-len('.jsonl')], 'subagents', f'agent-{aid}.jsonl')
-    if not tp.endswith('.jsonl'):
-        return ''
-    try:
-        with open(tp[:-len('.jsonl')] + '.meta.json') as f:
-            meta = json.load(f)
-    except (OSError, ValueError):
-        return ''
-    return (meta.get('toolUseId') or '') if isinstance(meta, dict) else ''
+    if not any(a is e for a in rows):
+        rows.append(e)
+        x['agents_late'] = [a for a in x['agents_late'] if a is not e]
 
 
 AGENT_ID = re.compile(r'\w+')
+
+
+def agents_folder(tp):
+    """Where Claude Code keeps an agent-<id>.meta.json for each agent of the session whose record is `tp`, and the
+    agent's own record: `<session>/subagents`. A chat that this Mac's server runs has a second record,
+    `<session>/remote-control/<cid>.jsonl` (copy_file()), which its hooks name: the folder beside that one has copies
+    of the agents' records, but no meta.json. '' when `tp` is no record."""
+    if not (tp or '').endswith('.jsonl'):
+        return ''
+    folder = os.path.dirname(tp)
+    session = os.path.dirname(folder) if os.path.basename(folder) == 'remote-control' else tp[:-len('.jsonl')]
+    return os.path.join(session, 'subagents')
+
+
+def agent_meta(tp, aid):
+    """(Claude Code's record of agent `aid`, agent-<id>.meta.json in agents_folder(); its path). ({}, '') when there is
+    none. Claude Code writes it as the agent starts, so it can be missing at SubagentStart; at SubagentStop it is
+    there. `toolUseId` is the Agent call that started the agent."""
+    folder = agents_folder(tp)
+    if not folder or not AGENT_ID.fullmatch(aid or ''):
+        return {}, ''
+    path = os.path.join(folder, f'agent-{aid}.meta.json')
+    try:
+        with open(path) as f:
+            m = json.load(f)
+    except (OSError, ValueError):
+        return {}, ''
+    return (m, path) if isinstance(m, dict) else ({}, '')
 
 
 def agent_finished(tp, aid):
@@ -3688,16 +3734,12 @@ def agent_finished(tp, aid):
     web-fetch agent, for one). running_agents() counts an agent as at work by the same mark, so the list and the
     Claude working group agree. The time: that of the newest entry in the agent's own record (last_time()), or the
     meta file's time when that is earlier or the record has no time. 0 while it is not marked finished."""
-    if not (tp or '').endswith('.jsonl') or not AGENT_ID.fullmatch(aid or ''):
+    m, meta = agent_meta(tp, aid)
+    if not m.get('finished'):
         return 0
-    meta = os.path.join(tp[:-len('.jsonl')], 'subagents', f'agent-{aid}.meta.json')
     try:
-        with open(meta) as f:
-            m = json.load(f)
         when = os.path.getmtime(meta)
-    except (OSError, ValueError):
-        return 0
-    if not isinstance(m, dict) or not m.get('finished'):
+    except OSError:
         return 0
     t = last_time(meta[:-len('.meta.json')] + '.jsonl')
     return min(t, when) if t else when
@@ -3708,9 +3750,9 @@ def agent_by_call(tp, tool, since=0):
     (`toolUseId` in each `subagents/agent-<id>.meta.json`), or ''. For an entry that has no agent id: SubagentStart and
     the Agent tool's answer did not give it one. Claude Code writes the file as the agent starts, so only files changed
     since `since` (when the entry was made, less a minute) are read."""
-    if not (tp or '').endswith('.jsonl') or not tool:
+    sub = agents_folder(tp)
+    if not sub or not tool:
         return ''
-    sub = os.path.join(tp[:-len('.jsonl')], 'subagents')
     try:
         names = [n for n in os.listdir(sub) if n.startswith('agent-') and n.endswith('.meta.json')]
     except OSError:
@@ -3732,43 +3774,62 @@ def agent_by_call(tp, tool, since=0):
 def on_subagent(data, sid, event):
     """SubagentStart and SubagentStop, in the background: the agent's id, and the time it ended, in its entry in the
     session's list. The hook names the agent's id and type, not the Agent call. So the entry is the one that Claude
-    Code's record of the agent names (agent_meta_tool()), else the one with this id, else the oldest one of this type
-    that has no id yet."""
+    Code's record of the agent names (agent_meta()), also one in `agents_late`, else the one with this id. While that
+    record is not there yet, it is the oldest one of this type with no id, else the newest one of this type in
+    `agents_late` (the person allowed the call after START_WAIT). That last choice can be wrong when two calls of one
+    type wait; the Agent tool's answer, or the next read once the record is there, puts it right.
+    main() runs close_ended_agents() before this, so an entry whose call was refused is gone and cannot take the id of
+    the call that Claude sent again: the error is in the session's record before that call. Only a call that an agent
+    made has its error in that agent's record, which is not read: its entry leaves the list after START_WAIT, and an id
+    it took goes to the right entry at the next read."""
     aid = data.get('agent_id') or ''
-    if not aid or not (peek().get('sessions', {}).get(sid) or {}).get('agents'):
+    x = peek().get('sessions', {}).get(sid) or {}
+    if not aid or not (x.get('agents') or x.get('agents_late')):
         return
-    tool, typ, now = agent_meta_tool(data, aid), (data.get('agent_type') or '').lower(), time.time()
+    tool = agent_meta(data.get('transcript_path'), aid)[0].get('toolUseId')
+    typ, now = (data.get('agent_type') or '').lower(), time.time()
+
+    def waits(rows):
+        return [a for a in rows if not a.get('agent_id') and not a.get('done_at') and (a.get('type') or '').lower() == typ]
+
     with state() as s:
         x = s['sessions'].get(sid)
         if not x:
             return
-        rows = agent_rows(x, now)
-        e = (next((a for a in rows if tool and a.get('tool_use_id') == tool), None)
-             or next((a for a in rows if a.get('agent_id') == aid), None)
-             or min((a for a in rows if not a.get('agent_id') and not a.get('done_at')
-                     and (a.get('type') or '').lower() == typ), key=lambda a: a.get('started_at') or 0, default=None))
+        rows, late = agent_rows(x, now), agent_rows(x, now, 'agents_late')
+        e = (next((a for a in rows + late if tool and a.get('tool_use_id') == tool), None)
+             or next((a for a in rows if a.get('agent_id') == aid), None))
+        if e is None and not tool:
+            e = next(iter(waits(rows) or waits(late)[::-1]), None)
         if e is not None:
-            set_agent_id(rows, e, aid)
+            set_agent_id(x, rows, e, aid)
             if event == 'SubagentStop' and not e.get('done_at'):
                 e['done_at'] = now
         x['agents'] = rows
 
 
 def close_ended_agents(sid, tp):
-    """The end of each agent in the session's list that has no end yet. SubagentStop does not come for each agent: Claude
-    Code sends none for an agent that was stopped (TaskStop, for one) or that failed, and none reaches the Kit for a
-    web-fetch agent. So an entry would show its agent at work for good. Two records say that an agent ended:
+    """The end of each agent in the session's list that has no end yet, and the entries whose call started no agent.
+    SubagentStop does not come for each agent: Claude Code sends none for an agent that was stopped (TaskStop, for one)
+    or that failed, and none reaches the Kit for a web-fetch agent. No event at all comes for a call that was refused.
+    So an entry would show its agent at work for good. Two records tell:
     - Claude Code's record of the agent marks it `finished` when it ends its work, for each type of agent, in the
-      foreground or the background (agent_finished()). An entry with no agent id gets it from the same records, by its
-      Agent call (agent_by_call()).
-    - The session's record (`tp`) says when an agent was stopped or failed (agent_ends()). Each entry with no end is
-      read for from its `pos`: where the last read stopped, or the record's size when the entry was made. An entry from
-      before `pos` was kept reads from the start of the record, once. So a call reads only what the record gained, and
-      nothing while every entry has its end. An agent that another agent started gets its notice in that agent's
-      record, not the session's.
+      foreground or the background (agent_finished()). It also names the agent's call: an entry with no agent id gets
+      it from there (agent_by_call()), and an entry with the id of another call's agent loses it.
+    - The session's record (`tp`) says when an agent was stopped or failed (agent_ends()), and which calls got an error
+      (call_errors()). An agent that started ends at its error. An entry with an error and no agent never started, so
+      it leaves the list. Each entry with no end is read for from its `pos`: where the last read stopped, or the
+      record's size when the entry was made. An entry from before `pos` was kept reads from the start of the record,
+      once. So a call reads only what the record gained, and nothing while every entry has its end. An agent that
+      another agent started gets its notice, and its call its error, in that agent's record, not the session's.
+    An entry for which no agent started in START_WAIT leaves the list too: its error can be in an agent's record, or
+    gone. It goes to `agents_late` in the session's record in the state file (at most AGENTS_LATE, for AGENTS_DAYS),
+    since a permission prompt can stay open longer. No read looks for its agent there: SubagentStart, SubagentStop or
+    the Agent tool's answer puts it back in the list, with its level, who set it and the reason.
     The hook runs it on the session's own events (each prompt, and a <task-notification> comes as one; each step of the
-    session itself, not of its agents; SubagentStart and SubagentStop), and track() runs it each minute for each
-    session with an entry that has no end (close_agents()), also when the session sends no event after its agent ends."""
+    session itself, not of its agents; SubagentStart and SubagentStop, before on_subagent()), and track() runs it each
+    minute for each session with an entry that has no end (close_agents()), also when the session sends no event after
+    its agent ends."""
     try:
         read_agent_ends(sid, tp)
     except Exception as e:  # never stop the prompt, the step or the effort check for this
@@ -3776,22 +3837,32 @@ def close_ended_agents(sid, tp):
 
 
 def read_agent_ends(sid, tp):
-    """close_ended_agents() without its guard. Writes the state only when an entry gets an id, an end or a new `pos`."""
+    """close_ended_agents() without its guard. Writes the state only when an entry gets or loses an id, gets an end or a
+    new `pos`, or leaves the list."""
     if not sid or not tp:
         return
     now = time.time()
     open_ = [a for a in agent_rows((peek().get('sessions') or {}).get(sid) or {}, now) if not a.get('done_at')]
     if not open_:
         return
-    ids, ends = {}, {}  # {tool_use_id: the agent id its call started}, {agent id or tool_use_id: when it ended}
+    overdue = lambda a: not a.get('agent_id') and (a.get('started_at') or 0) < now - START_WAIT
+    ids, wrong = {}, set()  # {tool_use_id: the agent id its call started}, {(tool_use_id, an agent id that is not its)}
+    ends, errors = {}, {}   # {agent id or tool_use_id: when it ended}, {tool_use_id: when its call got an error}
+    rest = []               # the entries whose end is not in their agent's own record
     for a in open_:
-        aid = a.get('agent_id') or agent_by_call(tp, a.get('tool_use_id') or '', a.get('started_at') or 0)
-        if aid and not a.get('agent_id'):
-            ids[a.get('tool_use_id')] = aid
+        tool, aid = a.get('tool_use_id') or '', a.get('agent_id') or ''
+        if aid and tool and agent_meta(tp, aid)[0].get('toolUseId', tool) != tool:
+            wrong.add((tool, aid))
+            aid = ''
+        if not aid:
+            aid = agent_by_call(tp, tool, a.get('started_at') or 0)
+            if aid:
+                ids[tool] = aid
         t = agent_finished(tp, aid)
         if t:
             ends[aid] = t
-    rest = [a for a in open_ if not ends.get(a.get('agent_id') or ids.get(a.get('tool_use_id')) or '')]
+        else:
+            rest.append(a)
     end = size = None
     if rest:
         try:
@@ -3807,32 +3878,46 @@ def read_agent_ends(sid, tp):
                 end = e
                 for k, t in agent_ends(data).items():
                     ends.setdefault(k, t)
-    if not ids and not ends and end is None:
+                errors = call_errors(data)
+    if not ids and not wrong and not ends and end is None and not any(map(overdue, rest)):
         return
+    seen = {a.get('tool_use_id') for a in open_}
     with state() as s:
         x = s['sessions'].get(sid)
         if not x:
             return
-        rows = agent_rows(x, now)
+        rows, kept = agent_rows(x, now), []
         for a in rows:
-            if a.get('done_at'):
+            tool = a.get('tool_use_id')
+            if a.get('done_at') or tool not in seen:  # an entry made after the look above: the next read is for it
+                kept.append(a)
                 continue
-            if not a.get('agent_id') and ids.get(a.get('tool_use_id')):
-                set_agent_id(rows, a, ids[a['tool_use_id']])
-            t = ends.get(a.get('agent_id') or '') or ends.get(a.get('tool_use_id') or '')
+            if (tool, a.get('agent_id')) in wrong:
+                a['agent_id'] = None
+            if not a.get('agent_id') and ids.get(tool):
+                set_agent_id(x, rows, a, ids[tool])
+            aid = a.get('agent_id')
+            t = ends.get(aid or '') or ends.get(tool or '') or (errors.get(tool) if aid else 0)
             if t:
                 a['done_at'] = t
+            elif not aid and tool in errors:  # refused: its agent never started
+                continue
+            elif overdue(a):
+                x['agents_late'] = ((x.get('agents_late') or []) + [a])[-AGENTS_LATE:]
+                continue
             elif end is not None and ((a.get('pos') or 0) <= end or (a.get('pos') or 0) > size):
                 a['pos'] = end  # read up to here
-        x['agents'] = rows
+            kept.append(a)
+        x['agents'] = kept
 
 
 def close_agents():
     """Each minute, from track(): close_ended_agents() for each session in the state file that has an entry with no
     end in its list of its agents. The hook reads ends only on the session's own events, and a session can send none
     after its agent ends: a foreground agent's end is often the last step of a turn, and a session can stop with an
-    agent stopped in it. So an agent that ended shows as done on the Sessions page within a minute. It reads only for
-    entries with no end: their agents' meta.json files, and what the session's record gained since the last read."""
+    agent stopped in it. So an agent that ended shows as done on the Sessions page within a minute, and a call that
+    started no agent leaves it. It reads only for entries with no end: their agents' meta.json files, and what the
+    session's record gained since the last read. An entry with no agent id is looked for at most START_WAIT."""
     now = time.time()
     for sid, x in list((peek().get('sessions') or {}).items()):
         if (isinstance(x, dict) and isinstance(x.get('transcript'), str) and x['transcript']
@@ -3843,7 +3928,8 @@ def close_agents():
 def on_agent_answer(data, sid):
     """After the Agent tool, in the background: its answer names the agent's id, at once for an agent in the
     background and at its end for one in the foreground. The entry of this call gets that id, also when
-    SubagentStart gave it the id of another agent of the same type that started at the same time. An answer with the
+    SubagentStart gave it the id of another agent of the same type that started at the same time, or when the entry
+    is in `agents_late` (it left the list while a permission prompt was open). An answer with the
     status `completed` comes when the agent ended in the foreground (an agent in the background answers
     `async_launched`, and one sent to the background while it ran answers `backgrounded`). So the entry also gets its
     end, for each type of agent, with no SubagentStop: the time Claude Code's record of the agent gives
@@ -3852,19 +3938,21 @@ def on_agent_answer(data, sid):
     res = res if isinstance(res, dict) else {}
     aid, tool = res.get('agentId') or '', data.get('tool_use_id') or ''
     ended = res.get('status') == 'completed'
-    rows = (peek().get('sessions', {}).get(sid) or {}).get('agents') or []
+    x = peek().get('sessions', {}).get(sid) or {}
     if not (aid and tool) or not any(a.get('tool_use_id') == tool and (a.get('agent_id') != aid
                                                                        or (ended and not a.get('done_at')))
-                                     for a in rows if isinstance(a, dict)):
+                                     for a in agent_rows(x) + agent_rows(x, key='agents_late')):
         return
     t = (agent_finished(data.get('transcript_path') or '', aid) or time.time()) if ended else 0
     with state() as s:
-        rows = (s['sessions'].get(sid) or {}).get('agents') or []
-        e = next((a for a in rows if isinstance(a, dict) and a.get('tool_use_id') == tool), None)
+        x = s['sessions'].get(sid) or {}
+        rows = agent_rows(x)
+        e = next((a for a in rows + agent_rows(x, key='agents_late') if a.get('tool_use_id') == tool), None)
         if e is not None:
-            set_agent_id(rows, e, aid)
+            set_agent_id(x, rows, e, aid)
             if t and not e.get('done_at'):
                 e['done_at'] = t
+            x['agents'] = rows
 
 
 FORK_STOP = ("Sttark Claude Kit stopped this fork before it started. A fork runs at the session's effort level, so "
@@ -4122,8 +4210,8 @@ def main():
         return
     if event in ('SubagentStart', 'SubagentStop'):  # an agent started or ended: its entry in the session's list
         if sid:
+            close_ended_agents(sid, data.get('transcript_path'))  # first: a refused call's entry must not take the id
             on_subagent(data, sid, event)
-            close_ended_agents(sid, data.get('transcript_path'))
         return
     if not sid:
         if event == 'UserPromptSubmit':
