@@ -110,6 +110,23 @@ describe('contract', () => {
     expect(bad((s) => (s.rows[0].session.effort_range = 'low'))).toBe(false);
   });
 
+  it('a row takes what a builder has from its lead, and how many builders a lead has; one from a Kit before it still passes', () => {
+    const snap = read('snapshot.macbook-pro.json');
+    const ok = (change: (builder: any, lead: any) => void) => {
+      const s = structuredClone(snap);
+      change(s.rows.find((r: any) => r.lead), s.rows.find((r: any) => r.builders));
+      return checkMessage('mac_to_server', { event: 'snapshot', success: true, payload: s }).ok;
+    };
+    expect(ok(() => {})).toBe(true);
+    expect(ok((b, l) => (delete b.lead, delete l.builders))).toBe(true);
+    expect(ok((b) => (b.lead = { limit_mode: { mode: 'follow', at: null }, effort_range: { min: 'medium', max: 'xhigh' } }))).toBe(true);
+    expect(ok((b) => (b.lead = null))).toBe(false);
+    expect(ok((b) => (b.lead.cse = 'session_01SampleHvacUpdates'))).toBe(false);
+    expect(ok((b) => (b.lead.limit_mode.mode = 'lead'))).toBe(false);
+    expect(ok((_, l) => (l.builders.limit = -1))).toBe(false);
+    expect(ok((_, l) => delete l.builders.range)).toBe(false);
+  });
+
   it('refuses an event of the other direction, and what is not a message', () => {
     expect(checkMessage('mac_to_server', { event: 'welcome', success: true, payload: { phones: 0, watching: false } }).ok).toBe(false);
     expect(checkMessage('phone_to_server', [1]).ok).toBe(false);

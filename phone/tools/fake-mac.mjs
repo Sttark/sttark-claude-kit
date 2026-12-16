@@ -351,6 +351,9 @@ export class FakeMac {
   decide(act, args) {
     const rows = this.snap.rows;
     const byCse = (cse) => rows.find((r) => r.cse === cse);
+    // The snapshot never says who a builder's lead is; here it is the row whose name starts the builder's name.
+    const buildersOf = (lead) => rows.filter((r) => r.lead && r.title.startsWith(`${lead.title} · `));
+    const its = (n) => (n === 1 ? 'its builder' : `its ${n} builders`);
     const byWaits = (ids) => rows.filter((r) => r.waits.some((w) => ids.includes(w.id)));
     const now = Math.floor(Date.now() / 1000);
     const out = (reason, words, before = null, after = null, change = null) => ({ reason, words, before, after, change });
@@ -397,13 +400,15 @@ export class FakeMac {
         if (!row?.session) return out('gone', W.sessionGone);
         const at = (l) => Object.keys(LEVEL).indexOf(l);
         if (args.range && at(args.range.min) > at(args.range.max)) return out('bad', W.bad);
-        const set = this.snap.flags.effort_range ?? { min: 'low', max: 'max' };
+        const set = row.lead?.effort_range ?? this.snap.flags.effort_range ?? { min: 'low', max: 'max' };
         const span = (r) => (r.min === r.max ? LEVEL[r.min] : `${LEVEL[r.min]} to ${LEVEL[r.max]}`);
+        const n = row.builders?.range ?? 0;
         const words = args.range
-          ? `Claude picks only ${span(args.range)} for this session and its agents now.`
-          : `It uses the levels in Settings now: ${set.min === set.max ? `${LEVEL[set.min]} only` : span(set)}.`;
+          ? `Claude picks only ${span(args.range)} for this session${n ? `, ${its(n)}` : ''} and ${n ? 'their' : 'its'} agents now.`
+          : `${n ? `It and ${its(n)} use` : 'It uses'} the levels ${row.lead ? 'of its lead' : 'in Settings'} now: ${set.min === set.max ? `${LEVEL[set.min]} only` : span(set)}.`;
         return out('ok', words, { effort_range: row.session.effort_range ?? null }, { effort_range: args.range }, () => {
           row.session.effort_range = args.range;
+          for (const b of buildersOf(row)) b.lead.effort_range = args.range;
         });
       }
       case 'set_limit': {
@@ -411,9 +416,18 @@ export class FakeMac {
         if (!row) return out('gone', W.sessionGone);
         if (args.mode === 'hold' && !args.at) return out('bad', W.bad);
         const mode = { mode: args.mode, at: args.mode === 'hold' ? args.at : null };
-        const words = { follow: 'It uses the usage limit setting in Settings now.', credits: 'It always uses usage credits at the limit now.', hold: `It never uses usage credits now. It holds at ${args.at}%.` }[args.mode];
+        const n = row.builders?.limit ?? 0;
+        const it = n ? `It and ${its(n)}` : 'It';
+        const lead = row.lead?.limit_mode;
+        const leads = lead?.mode === 'credits' ? 'always use credits' : lead?.mode === 'hold' ? `hold at ${lead.at}%` : this.snap.flags.credits_all ? 'use credits at the limit' : 'hold at the limit';
+        const words = {
+          follow: `${it} ${n ? 'use' : 'uses'} the usage limit setting ${lead ? `of its lead now: ${leads}` : 'in Settings now'}.`,
+          credits: `${it} always ${n ? 'use' : 'uses'} usage credits at the limit now.`,
+          hold: n ? `${it} never use usage credits now. They hold at ${args.at}%.` : `It never uses usage credits now. It holds at ${args.at}%.`,
+        }[args.mode];
         return out('ok', words, { limit_mode: row.limit_mode }, { limit_mode: mode }, () => {
           row.limit_mode = mode;
+          for (const b of buildersOf(row)) b.lead.limit_mode = mode;
         });
       }
       case 'set_alerts': {

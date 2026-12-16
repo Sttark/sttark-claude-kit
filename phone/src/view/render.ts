@@ -16,13 +16,16 @@ import {
   agentsListed,
   agentsOnRow,
   alertsOn,
+  alsoBuilders,
   archivedOf,
   awayMacs,
   findArchived,
   findRow,
+  followedRange,
   isLive,
   levelLabel,
   limitChoices,
+  limitNote,
   limitValue,
   liveMacs,
   liveRows,
@@ -33,7 +36,6 @@ import {
   rowsOf,
   searchAll,
   sessionLink,
-  settingsRange,
   tzOf,
   usageBlocks,
   waitsInWords,
@@ -46,6 +48,7 @@ import {
   type PlacedArchived,
   type Result,
   type Row,
+  type Snapshot,
   type Ui,
   type UsageList,
   type UsagePick,
@@ -626,14 +629,13 @@ function pageSession(k: Kit, cse: string, from: string, ui: Ui): Drawn {
     }
   }
 
-  // Levels Claude can pick: the range in Settings, or its own. A lasting
+  // Levels Claude can pick: the range in Settings (on a builder, its lead's), or its own. A lasting
   // setting, like At the usage limit, so a session that waits gets it too.
-  if (row.session && 'effort_range' in row.session) html += rangeHtml(ui, cse, row.session.effort_range ?? null, settingsRange(snap), ro);
+  if (row.session && 'effort_range' in row.session) html += rangeHtml(ui, row, snap, ro);
 
   // At the usage limit.
   const choices = limitChoices(row, snap.flags.credits_all);
   const value = limitValue(row);
-  const settings = snap.flags.credits_all ? 'Settings on your Mac: use credits at the limit.' : 'Settings on your Mac: hold at the limit, and go on by itself when it resets.';
   if (ro) {
     html += `<section class="sec" aria-labelledby="lim-h"><h2 class="sub-h" id="lim-h">At the usage limit</h2><div class="card readout"><span>${esc(choices.find((c) => c.value === value)?.label ?? '')}</span></div></section>`;
   } else {
@@ -644,7 +646,7 @@ function pageSession(k: Kit, cse: string, from: string, ui: Ui): Drawn {
       (sending ? `<option>Sending...</option>` : choices.map((c) => `<option value="${c.value}"${c.value === value ? ' selected' : ''}>${esc(c.label)}</option>`).join('')) +
       `</select>${ic('chevron-down')}</div>` +
       resultAt(ui, cse, 'limit') +
-      `<p class="why">${esc(settings)}</p></section>`;
+      `<p class="why">${esc(limitNote(row, snap.flags.credits_all))}</p></section>`;
   }
 
   // Alerts: whether this session may reach the person the Reach me by ways.
@@ -678,11 +680,15 @@ const rangeWords = (r: EffortRange) => (r.min === r.max ? `${levelLabel(r.min)} 
 /** "from High to Max", or "only High" for a range of one level. */
 const pickWords = (r: EffortRange) => (r.min === r.max ? `only ${levelLabel(r.min)}` : `from ${levelLabel(r.min)} to ${levelLabel(r.max)}`);
 
-/** Levels Claude can pick for one session: Same as Settings or Its own
- *  levels, and with its own, From and To under it. As the Mac window has it
- *  under Effort. */
-function rangeHtml(ui: Ui, cse: string, own: EffortRange | null, set: EffortRange, ro: boolean): string {
-  const same = `Same as Settings (${rangeWords(set)})`;
+/** Levels Claude can pick for one session: Same as Settings (on a builder,
+ *  Same as its lead) or Its own levels, and with its own, From and To under
+ *  it. As the Mac window has it under Effort. */
+function rangeHtml(ui: Ui, row: Row, snap: Snapshot, ro: boolean): string {
+  const cse = row.cse;
+  const own = row.session?.effort_range ?? null;
+  const set = followedRange(snap, row);
+  const who = row.lead ? 'its lead' : 'Settings';
+  const same = `Same as ${who} (${rangeWords(set)})`;
   if (ro) {
     return `<section class="sec" aria-labelledby="rng-h"><h2 class="sub-h" id="rng-h">Levels Claude can pick</h2><div class="card readout"><span>${esc(own ? `Its own levels: ${rangeWords(own)}` : same)}</span></div></section>`;
   }
@@ -709,9 +715,10 @@ function rangeHtml(ui: Ui, cse: string, own: EffortRange | null, set: EffortRang
     (own ? `<div class="range-ends">${end('min', 'From', own.min)}${end('max', 'To', own.max)}</div>` : '') +
     resultAt(ui, cse, 'range') +
     `<p class="why">${esc(
-      own
-        ? `Only this session: Auto effort and its agents pick ${pickWords(own)}, whatever Settings says. A level you pick yourself can be any level.`
-        : `Settings: Auto effort and its agents pick ${pickWords(set)}. A level you pick yourself can be any level.`,
+      (own
+        ? `${row.builders?.range ? 'Its own' : 'Only this session'}: Auto effort and its agents pick ${pickWords(own)}, whatever ${who} says.`
+        : `${row.lead?.effort_range ? 'From its lead' : 'Settings'}: Auto effort and its agents pick ${pickWords(set)}.`) +
+        ` A level you pick yourself can be any level. ${alsoBuilders(row.builders?.range)}`.trimEnd(),
     )}</p></section>`
   );
 }

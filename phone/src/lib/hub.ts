@@ -441,17 +441,23 @@ function target(macId: string, act: string, args: any): { cse: string | null; ti
   return { cse: args.cse, title: item?.title ?? null };
 }
 
-/** The record's words for a change the Mac made. */
-function describe(act: string, args: any): string {
+/** The record's words for a change the Mac made. A builder's Same as is its
+ *  lead, and a setting on a lead also applies to its builders, so the record
+ *  says so (from the Mac's last snapshot): credits are money. */
+function describe(act: string, args: any, macId: string): string {
+  const row: any = act === 'set_range' || act === 'set_limit' ? (lastSnapshot(macId)?.rows ?? []).find((r: any) => r.cse === args.cse) : undefined;
+  const same = `Same as ${row?.lead ? 'its lead' : 'Settings'}`;
+  const n: number = row?.builders?.[act === 'set_range' ? 'range' : 'limit'] ?? 0;
+  const also = n ? `, also for its ${n === 1 ? 'builder' : `${n} builders`}` : '';
   switch (act) {
     case 'set_level':
       return `Set effort to ${LEVEL[args.level] ?? args.level} from the phone.`;
     case 'set_auto':
       return args.on ? 'Turned Auto on from the phone.' : 'Turned Auto off from the phone.';
     case 'set_range':
-      return `Set Levels Claude can pick to ${!args.range ? 'Same as Settings' : args.range.min === args.range.max ? `${LEVEL[args.range.min] ?? args.range.min} only` : `${LEVEL[args.range.min] ?? args.range.min} to ${LEVEL[args.range.max] ?? args.range.max}`} from the phone.`;
+      return `Set Levels Claude can pick to ${!args.range ? same : args.range.min === args.range.max ? `${LEVEL[args.range.min] ?? args.range.min} only` : `${LEVEL[args.range.min] ?? args.range.min} to ${LEVEL[args.range.max] ?? args.range.max}`} from the phone${also}.`;
     case 'set_limit':
-      return `Set At the usage limit to ${args.mode === 'follow' ? 'Same as Settings' : args.mode === 'credits' ? 'Always use credits' : `Never use credits; hold at ${args.at}%`} from the phone.`;
+      return `Set At the usage limit to ${args.mode === 'follow' ? same : args.mode === 'credits' ? 'Always use credits' : `Never use credits; hold at ${args.at}%`} from the phone${also}.`;
     case 'set_alerts':
       return args.alerts ? 'Turned alerts on from the phone.' : 'Turned alerts off from the phone.';
     case 'stop_waits':
@@ -488,7 +494,7 @@ function reply(phone: PhoneSock | null, id: string, reason: string, words: strin
  *  page that is open lists it) unless it was denied. */
 function record(a: Asked, reason: string, words: string, before: unknown, after: unknown, tell: boolean): void {
   const at = nowS();
-  const said = cut(reason === 'ok' ? describe(a.act, a.args) : words, 160);
+  const said = cut(reason === 'ok' ? describe(a.act, a.args, a.macId) : words, 160);
   addRecord({ at, who: a.email, whoName: a.name, macId: a.macId, macName: a.macName, session: a.cse, sessionName: a.title, action: a.act, before: before ?? null, after: after ?? null, result: reason, words: said });
   if (!tell || !a.cse) return;
   toPhones(a.email, {

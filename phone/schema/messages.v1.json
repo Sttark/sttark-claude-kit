@@ -29,7 +29,7 @@
     "args.set_auto": { "type": "object", "additionalProperties": false, "required": ["cse", "on"], "properties": { "cse": { "$ref": "#/$defs/id" }, "on": { "type": "boolean" } } },
     "effort_range": {
       "type": ["object", "null"], "additionalProperties": false, "required": ["min", "max"],
-      "description": "A session's Levels Claude can pick: the lowest and highest level Auto effort and the agents it starts may get. null: Same as Settings (the snapshot's flags.effort_range).",
+      "description": "A session's Levels Claude can pick: the lowest and highest level Auto effort and the agents it starts may get. null: Same as Settings (the snapshot's flags.effort_range), or on a builder Same as its lead.",
       "properties": { "min": { "enum": ["low", "medium", "high", "xhigh", "max"] }, "max": { "enum": ["low", "medium", "high", "xhigh", "max"] } }
     },
     "args.set_range": { "type": "object", "additionalProperties": false, "required": ["cse", "range"], "description": "The session's Levels Claude can pick. {min, max}: its own range, which replaces the range in Settings for the session and each agent it starts. null: Same as Settings. The Mac answers bad for a min above the max.", "properties": { "cse": { "$ref": "#/$defs/id" }, "range": { "$ref": "#/$defs/effort_range" } } },

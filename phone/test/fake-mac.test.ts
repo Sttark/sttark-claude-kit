@@ -75,6 +75,22 @@ describe('the fake Mac', () => {
     c.close();
   });
 
+  it('answers for a lead and its builder as the Kit does, and a change on the lead is on the builder at once', () => {
+    const m = new FakeMac();
+    const of = (cse: string) => m.snap.rows.find((r: any) => r.cse === cse);
+    const lead = 'session_01SampleHvacUpdates', builder = 'session_01SampleHvacFilters';
+    const act = (name: string, args: object) => {
+      const r: any = m.decide(name, args);
+      r.change?.();
+      return r.words;
+    };
+    expect(act('set_limit', { cse: builder, sid: null, mode: 'follow', at: null })).toBe('It uses the usage limit setting of its lead now: hold at 100%.');
+    expect(act('set_limit', { cse: lead, sid: null, mode: 'credits', at: null })).toBe('It and its builder always use usage credits at the limit now.');
+    expect(of(builder)).toMatchObject({ limit_mode: { mode: 'follow' }, lead: { limit_mode: { mode: 'credits', at: null } } });
+    expect(act('set_range', { cse: lead, range: { min: 'low', max: 'high' } })).toBe('Claude picks only Low to High for this session, its builder and their agents now.');
+    expect(act('set_range', { cse: builder, range: null })).toBe('It uses the levels of its lead now: Low to High.');
+  });
+
   it('moves only times, never percentages', () => {
     expect(shiftTimes({ at: 1794587400, hold: { at: 80, percent: 100, until: 1794606000 } }, 100)).toEqual({ at: 1794587500, hold: { at: 80, percent: 100, until: 1794606100 } });
   });

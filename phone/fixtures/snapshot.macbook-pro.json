@@ -160,8 +160,12 @@
       "waits": [],
       "hold": null,
       "limit_mode": {
-        "mode": "follow",
-        "at": null
+        "mode": "hold",
+        "at": 100
+      },
+      "builders": {
+        "limit": 1,
+        "range": 1
       },
       "alerts": false,
       "agents": [
@@ -229,6 +233,44 @@
           "done": null
         }
       ]
+    },
+    {
+      "id": "session_01SampleHvacFilters",
+      "cse": "session_01SampleHvacFilters",
+      "sid": null,
+      "group": "working",
+      "title": "HVAC updates · Filter dates",
+      "sub": "Auto: Claude sets the effort",
+      "sub_strong": "Medium",
+      "sub_warn": null,
+      "late": false,
+      "time_at": 1794586920,
+      "url": "https://claude.ai/code/session_01SampleHvacFilters",
+      "session": {
+        "level": "medium",
+        "manual": false,
+        "reason": "Adds a date to each filter on the page",
+        "needs_you": false,
+        "why": null,
+        "waiting_since": null,
+        "turn_at": 1794586920,
+        "effort_range": null
+      },
+      "background": null,
+      "waits": [],
+      "hold": null,
+      "limit_mode": {
+        "mode": "follow",
+        "at": null
+      },
+      "lead": {
+        "limit_mode": {
+          "mode": "hold",
+          "at": 100
+        },
+        "effort_range": null
+      },
+      "alerts": false
     },
     {
       "id": "session_01SampleKitDesign",
