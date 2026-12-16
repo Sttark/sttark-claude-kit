@@ -345,6 +345,7 @@ class Run(object):
                     os.killpg(p, signal.SIGKILL)
                 except OSError:
                     pass
+            self.end_left(self.tmp)
             shutil.rmtree(self.tmp, ignore_errors=True)
 
 
