@@ -32,7 +32,7 @@ A large build uses a lead and its builders, each in its own session. The person 
 - **One builder for each part that can run alone.** Parts that change the same files, or that continue the same work, share one builder. Send a spec only to your own builder, and only when it continues that builder's work or is small (a text fix, one value). When two builders work in one repo, each spec names the other builder's part and its files. `claude-builder --list <repo>` also shows the builders of other leads in the repo.
 - **Work already under way in this session:** let the agents that run now finish and merge here. Send each new spec to a builder.
 - Do not use the `create_session` or `send_message` tools: the server does not approve them on this Mac.
-- If `claude-builder` cannot start the builder, do the work in this session, and tell the person why in one line.
+- If `claude-builder` cannot start the builder, do the work in this session, and tell the person why in one line. But when the Kit stops the start because the Mac is near its memory limit, the part waits: tell the person in one line, and start it when another builder ends.
 
 ## Messages
 
