@@ -12,6 +12,10 @@ Set it on the session's row in the menu, by typing "no credits", "no credits 90"
 "follow the menu" as a message, or with `claude-limit-mode [<session>] follow | credits | hold [N]`.
 It lasts for the life of the session: kept by the Remote Control id (cse_...), which a restart, a wake or
 a reattach keeps, and by the session id.
+A builder (claude-builder, builder.py) with no setting of its own has its lead's, and only when no lead above it has
+one, the menu's. It is looked up each time (mode_from()), never copied, so a change on the lead counts for its
+builders at once, also for one that holds now. effort-hook.py range_of() does the same for the effort levels, and
+Sources/Lead.swift for the app; tools/lead-settings-cases.json keeps the answers equal.
 
 PreToolUse: before each tool call the hook checks the limit (one usage read a minute or less, shared by
 every session through a cache file). When the session must wait, it denies the tool call with a reason that
@@ -336,8 +340,69 @@ def matches(k, v, sid, c):
     return bool((sid and (k == sid or v.get('sid') == sid)) or (c and (k == c or v.get('cse') == c)))
 
 
+def builder_of(s, sid='', c=''):
+    """The record of the builder that this session is (`builders` in the state file, builder.py), or None. It is kept
+    under its cse, one from an older Kit under its conversation's id. With more than one, the newest."""
+    best = None
+    for k, b in (s.get('builders') or {}).items():
+        if isinstance(b, dict) and ((c and (k == c or b.get('cse') == c)) or (sid and k == sid)):
+            if best is None or (b.get('at') or 0) > (best.get('at') or 0):
+                best = b
+    return best
+
+
+def leads(s, sid='', c=''):
+    """The sessions (cse ids) whose setting this session has when it has none of its own, the nearest first: its lead
+    when it is a builder, that one's lead when it is a builder too, and so on. A loop ends it. A builder that is done
+    has its lead still, so one that comes back never spends credits that its lead may not."""
+    out, seen = [], {c or sid}
+    b = builder_of(s, sid, c)
+    while b:
+        lead = b.get('lead')
+        if not isinstance(lead, str) or not lead or lead in seen:
+            break
+        out.append(lead)
+        seen.add(lead)
+        b = builder_of(s, '', lead)
+    return out
+
+
+def followers(s, c, has):
+    """How many open builders have this session's setting: those whose way up (leads()) comes to it before any session
+    that has a setting of its own. has(s, cse): whether that session has one. Open: not done, and not archived."""
+    if not c:
+        return 0
+    found = set()
+    for k, b in (s.get('builders') or {}).items():
+        if not isinstance(b, dict) or not b.get('cse') or b.get('done_at'):
+            continue
+        x = b['cse']
+        if (((s.get('sessions') or {}).get(x) or {}).get('app') or {}).get('archived'):
+            continue
+        up = leads(s, '', x)
+        if c in up and not any(has(s, y) for y in [x] + up[:up.index(c)]):
+            found.add(x)
+    return len(found)
+
+
+def has_mode(s, c):
+    return own_mode(s, sid_of_cse(c, s), c)[0] != 'follow'
+
+
+def follow_count(s, sid, c):
+    """How many builders this session's usage setting also counts for."""
+    if not s.get('builders'):
+        return 0
+    return followers(s, c or cse_of(sid, s, here=False), has_mode)
+
+
+def and_builders(n, what='this session'):
+    """"this session", or "this session and its 3 builders" when its setting also counts for 3."""
+    return what + (f' and its {n} builders' if n > 1 else ' and its builder' if n else '')
+
+
 def find_mode(s, sid='', c=''):
-    """The stored setting of this session (a dict), or None for Follow the menu. Matched by key, sid or cse;
+    """The stored setting of this session itself (a dict), or None when it has none. Matched by key, sid or cse;
     the newest wins."""
     best = None
     for k, v in (s.get('limit_modes') or {}).items():
@@ -347,8 +412,8 @@ def find_mode(s, sid='', c=''):
     return best
 
 
-def mode_of(s, sid='', c=''):
-    """('follow', None), ('credits', None) or ('hold', N)."""
+def own_mode(s, sid='', c=''):
+    """The session's own stored setting: ('credits', None), ('hold', N), or ('follow', None) when it has none."""
     m = find_mode(s, sid, c)
     if not m or m.get('mode') not in ('credits', 'hold'):
         return 'follow', None
@@ -359,6 +424,46 @@ def mode_of(s, sid='', c=''):
             n = DEFAULT_AT
         return 'hold', max(1, min(100, n))
     return 'credits', None
+
+
+def mode_from(s, sid='', c=''):
+    """(mode, n, lead): what this session does at the usage limit, and the lead it has that from ('' for its own
+    setting, and for the menu's, which is 'follow'). Its own setting, else the nearest lead's that has one
+    (leads()), else the menu."""
+    mode, n = own_mode(s, sid, c)
+    if mode != 'follow':
+        return mode, n, ''
+    for lead in leads(s, sid, c):
+        mode, n = own_mode(s, sid_of_cse(lead, s), lead)
+        if mode != 'follow':
+            return mode, n, lead
+    return 'follow', None, ''
+
+
+def mode_of(s, sid='', c=''):
+    """What this session does at the usage limit: mode_from() without the lead."""
+    return mode_from(s, sid, c)[:2]
+
+
+def title_of(s, c):
+    """A session's name in quotes, or its id when the Kit has no name for it."""
+    t = ((s.get('sessions') or {}).get(c) or {}).get('title')
+    return f'"{t.strip()}"' if isinstance(t, str) and t.strip() else c
+
+
+def setting_words(s, sid, c):
+    """A session's setting for the person: for a builder with where it comes from, and for a lead with the builders
+    that it also counts for."""
+    own, up = own_mode(s, sid, c), leads(s, sid, c)
+    n = follow_count(s, sid, c)
+    tail = f', for {and_builders(n)}' if n else ''
+    if not up:
+        return describe(*own) + tail
+    if own[0] != 'follow':
+        return f'{describe(*own)}, its own setting{tail}'
+    mode, at, lead = mode_from(s, sid, c)
+    return (f'same as its lead {title_of(s, up[0])} ({describe(mode, at)}'
+            + (f', from {title_of(s, lead)}' if lead and lead != up[0] else '') + f'){tail}')
 
 
 def describe(mode, n=None):
@@ -409,11 +514,12 @@ def session_cse(sid, s):
     """The cse needed to find this session's setting. Every session's hooks run this, so it stays cheap: '' when
     no setting can need it (none at all, or one names this session id); else from the app's list of sessions (it
     has each Remote Control session's transcript) or the environment; a `ps` only when some setting names no
-    session id (set in the menu before the session's transcript was known)."""
+    session id (set in the menu before the session's transcript was known), or when this can be an open builder
+    whose transcript the app does not know yet: without its cse it would not have its lead's setting."""
     m = s.get('limit_modes') or {}
     if not m:
         return ''
-    if sid and any(isinstance(v, dict) and (k == sid or v.get('sid') == sid) for k, v in m.items()):
+    if sid and own_mode(s, sid)[0] != 'follow':
         return ''
     c = cse_of(sid, s, here=False) if sid else ''
     if c:
@@ -421,7 +527,8 @@ def session_cse(sid, s):
     b = os.environ.get('CLAUDE_CODE_BRIDGE_SESSION_ID', '')
     if b and os.environ.get('CLAUDE_CODE_SESSION_ID', sid) in (sid, ''):
         return 'cse_' + b.split('_', 1)[1] if b.startswith('session_') else b
-    if any(isinstance(v, dict) and not v.get('sid') for v in m.values()):
+    if any(isinstance(v, dict) and not v.get('sid') for v in m.values()) or any(
+            isinstance(b, dict) and b.get('lead') and not b.get('done_at') for b in (s.get('builders') or {}).values()):
         return cse_of(sid, s)
     return ''
 
@@ -435,15 +542,22 @@ def mtime(p):
 
 def prune(s):
     """Inside the state lock: drop the settings of sessions not used for KEEP_DAYS (KEEP_ARCHIVED_DAYS when
-    archived), and the old one-time "use credits" entries."""
+    archived), and the old one-time "use credits" entries. The setting of a session that leads a builder that is not
+    done stays, however old, at each step up from that builder: without it the builder would have the menu's, and
+    could spend usage credits with no word to the person."""
     now = time.time()
     m = s.get('limit_modes') or {}
     sessions = s.get('sessions') or {}
+    used_by = {x for k, b in (s.get('builders') or {}).items() if isinstance(b, dict) and not b.get('done_at')
+               for x in leads(s, '', b.get('cse') or k)}
+    used_by |= {sid_of_cse(x, s) for x in used_by} - {''}
     for k, v in list(m.items()):
         if not isinstance(v, dict):
             m.pop(k)
             continue
         c = v.get('cse') or (k if k.startswith('cse_') else '')
+        if used_by & {k, c, v.get('sid')}:
+            continue
         x = sessions.get(c) or {}
         tp = x.get('transcript') or transcript_of(v.get('sid'))
         used = max(mtime(tp), v.get('set_at') or 0, x.get('at') or 0)
@@ -464,9 +578,10 @@ def drop_old_credits(s):
 
 
 def set_mode(sid, c, mode, n=None, by='command', name=''):
-    """Store a session's setting ('follow' removes it). Logs and returns True when it changed."""
+    """Store a session's own setting ('follow' removes it). Logs and returns True when that changed, also when a
+    builder's lead has the same setting, so what the session does stays the same."""
     with state() as s:
-        before = mode_of(s, sid, c)
+        before = own_mode(s, sid, c)
         m = s.get('limit_modes') or {}
         for k in [k for k, v in m.items() if isinstance(v, dict) and matches(k, v, sid, c)]:
             m.pop(k)
@@ -484,16 +599,18 @@ def set_mode(sid, c, mode, n=None, by='command', name=''):
             m[c or sid] = e
         s['limit_modes'] = m
         prune(s)
-        after = mode_of(s, sid, c)
+        after = own_mode(s, sid, c)
+        builder = bool(leads(s, sid, c))
     if after != before:
-        log(f'mode   {short(sid, c)} {describe(*after)} ({by})')
+        words = 'follow its lead' if builder and after[0] == 'follow' else describe(*after)
+        log(f'mode   {short(sid, c)} {words} ({by})')
         return True
     return False
 
 
 def hold_for(sid, c, transcript, u, s=None):
-    """The Hold this session must wait for now under its setting, or None. c None: look it up if needed. The
-    session's own setting is the only thing that decides for it; nothing else overrides it."""
+    """The Hold this session must wait for now under its setting, or None. c None: look it up if needed. The one
+    setting that mode_from() finds (its own, else its lead's, else the menu's) decides for it; nothing else does."""
     s = s if s is not None else peek()
     if c is None:
         c = session_cse(sid, s)
@@ -702,25 +819,28 @@ def wait_cmd(sid, agent=''):
     return f'python3 "{os.path.realpath(__file__)}" wait {key}'
 
 
-def line(h):
+def line(h, n=0):
+    """The one line at the hold. n: how many builders "use credits" here would also let spend (follow_count())."""
     if h.mode == 'hold':
         return (f'This session holds at {h.at}% usage. I continue at {clock(h.until)}. '
-                'Type use credits to set it to Always use credits and continue now.')
+                f'Type use credits to set {and_builders(n, "it")} to Always use credits and continue now.')
     return (f'Usage limit reached. I continue at {clock(h.until)}. '
-            'Type use credits to set this session to Always use credits and continue now.')
+            f'Type use credits to set {and_builders(n)} to Always use credits and continue now.')
 
 
-def say(sid, h, agent=''):
+def say(sid, h, agent='', s=None, c=''):
     """What Claude is told when the session must wait: one line to the person, then the wait command, in the
     foreground."""
+    s = s if s is not None else peek()
+    n, lead = follow_count(s, sid, c), mode_from(s, sid, c)[2]
     if h.mode == 'hold':
         head = (f'Sttark Claude Kit: this session is set to never use usage credits and to hold when a usage limit '
-                f'reaches {h.at}%. The {h.name} limit is at {h.percent}%; it resets at {clock(h.until)}. ')
+                f'reaches {h.at}%{" (it has that setting from its lead)" if lead else ""}. The {h.name} limit is at {h.percent}%; it resets at {clock(h.until)}. ')
     else:
         head = (f'Sttark Claude Kit: the {h.name} usage limit is reached; it resets at {clock(h.until)}. '
                 'Usage credits are spent only if the person chooses them. ')
     return (head + 'Do this, and nothing else first: '
-            f'1) say exactly this one line: "{line(h)}" '
+            f'1) say exactly this one line: "{line(h, n)}" '
             f'2) run this Bash command in the foreground with timeout 600000: {wait_cmd(sid, agent)} '
             '3) when it prints "WAIT AGAIN", run the same command again, with no other words. '
             'When it prints "GO ON", go on with the task (retry the step that was stopped, if any). '
@@ -735,17 +855,19 @@ def where(h):
 
 def why_go(sid, c, s, h=None):
     """Why a session no longer waits (for GO ON), from the state and the hold it waited for, if any."""
-    mode, n = mode_of(s, sid, c)
+    mode, n, lead = mode_from(s, sid, c)
+    who_ = 'the lead of this session' if lead else 'this session'
     if mode == 'credits':
-        return 'this session is set to always use usage credits.'
+        return f'{who_} is set to always use usage credits.'
     if mode == 'follow' and s.get('limit_credits_all') and (h is None or h.mode == 'follow'):
         return 'usage credits were chosen in the Kit menu for every session.'
     if mode == 'hold':
         if h is not None and h.mode == 'hold' and h.at != n:
-            return f'this session now holds at {n}%, and every usage limit is under it.'
+            return f'{who_} now holds at {n}%, and every usage limit is under it.'
         return f'every usage limit is under {n}%.'
     if h is not None and h.mode == 'hold':
-        return 'this session now follows the menu, and the usage limit is clear.'
+        return 'this session now follows the menu, ' + (
+            'which uses usage credits at the limit.' if s.get('limit_credits_all') else 'and the usage limit is clear.')
     if h is not None:
         return f'the {h.name} usage limit reset.'
     return 'the usage limit is clear.'
@@ -989,12 +1111,13 @@ def hold_loop(sid, agent, tp, c, h, budget, what, key, note='', resume=None):
     return None
 
 
-def waiting_line(h):
+def waiting_line(h, n=0):
     if h.mode == 'hold':
         return (f'Holding at {h.at}%: the {h.name} limit is at {h.percent}%. It goes on at {clock(h.until)}, when '
-                'the limit resets. Type "use credits" to set it to Always use credits and continue now.')
+                f'the limit resets. Type "use credits" to set {and_builders(n, "it")} to Always use credits and '
+                'continue now.')
     return (f'Waiting for the {h.name} usage limit to reset at {clock(h.until)}. '
-            'Type "use credits" to set this session to Always use credits and continue now.')
+            f'Type "use credits" to set {and_builders(n)} to Always use credits and continue now.')
 
 
 def wait_main(key):
@@ -1007,7 +1130,7 @@ def wait_main(key):
     if not h:
         print('GO ON: ' + why_go(sid, c, s))
         return
-    print(waiting_line(h), flush=True)
+    print(waiting_line(h, follow_count(s, sid, c)), flush=True)
     why = hold_loop(sid, agent, tp, c, h, CHUNK, 'wait', key)
     wait_end(sid, c, tp, h, why)
 
@@ -1061,7 +1184,7 @@ def on_tool(data):
     else:
         log(f'stop   {w} {tool} {where(h)}')
     print(json.dumps({'hookSpecificOutput': {'hookEventName': 'PreToolUse', 'permissionDecision': 'deny',
-                                             'permissionDecisionReason': say(sid, h, agent)}}))
+                                             'permissionDecisionReason': say(sid, h, agent, s, c)}}))
 
 
 def on_hold(data):
@@ -1138,13 +1261,16 @@ def on_prompt(data):
     if p:
         said = prompt if isinstance(prompt, str) else ' '.join(
             b.get('text', '') for b in prompt if isinstance(b, dict) and b.get('type') == 'text')
+        n = follow_count(s, sid, c)
         head = (f'Sttark Claude Kit: the person typed "{said.strip()}". '
-                + f'This session is now set to: {describe(*mode_of(s, sid, c))}. '
+                + (f'This session and its {"builder" if n == 1 else f"{n} builders"} are now set to: '
+                   f'{describe(*own_mode(s, sid, c))}. Name the {"builder" if n == 1 else "builders"} too. '
+                   if n and not leads(s, sid, c) else f'This session is now set to: {setting_words(s, sid, c)}. ')
                 + ('(In the Sttark Claude Kit window, this session\'s At the usage limit menu shows it; '
                    'picking another item there undoes it.) ' if p[0] == 'credits' else ''))
         if h and not quiet:
             log(f'message {short(sid, c)} {where(h)}: Claude says so and waits')
-            ctx = head + 'Say so in one line. Then: ' + say(sid, h) + \
+            ctx = head + 'Say so in one line. Then: ' + say(sid, h, '', s, c) + \
                 ' After "GO ON", go on with the task you were doing before, if there was one.'
         else:   # going on now, or held in the --hold entry until the hold ends
             ctx = head + 'Say so in one line, then go on with the task you were doing before, if there was one.'
@@ -1157,7 +1283,7 @@ def on_prompt(data):
              if isinstance(prompt, str) and prompt.startswith('<task-notification>')
              else ' After "GO ON", answer the message the person just sent.')
     print(json.dumps({'hookSpecificOutput': {'hookEventName': 'UserPromptSubmit', 'additionalContext':
-                      say(sid, h) + after}}))
+                      say(sid, h, '', s, c) + after}}))
 
 
 # ---- claude-limit-mode -----------------------------------------------------------------------------------------
@@ -1166,9 +1292,10 @@ USAGE_TEXT = """usage: claude-limit-mode [<session>] [follow | credits | hold [N
        claude-limit-mode --list
 
 Sets what a Claude Code session does at the usage limit (Sttark Claude Kit):
-  follow      follow the menu's "Use credits at the usage limit" (the default)
+  follow      follow the menu's "Use credits at the usage limit" (the default); a builder follows its lead
   credits     always use credits at the usage limit
   hold [N]    never use credits; hold when a 5-hour or weekly limit reaches N% (80 if left out)
+A lead's setting also counts for each of its builders that has none of its own.
 With no setting, prints the session's setting. <session>: left out or "." for this session, a session id,
 a cse_ or session_ id, a unique start of one (6 or more characters), or a session's full name."""
 
@@ -1267,10 +1394,11 @@ def mode_main(args):
             print('No session has its own setting: every session follows the menu.')
         for at, k, v in rows:
             c = v.get('cse') or (k if k.startswith('cse_') else '')
-            mode, n = mode_of({'limit_modes': {k: v}}, v.get('sid', ''), c or k)
+            mode, n = own_mode({'limit_modes': {k: v}}, v.get('sid', ''), c or k)
+            also = follow_count(s, v.get('sid', ''), c)
             when = datetime.datetime.fromtimestamp(at).strftime('%b %d %I:%M %p')
             print(f'{name_of(s, v.get("sid", ""), c)} ({short(v.get("sid", ""), c or k)}): '
-                  f'{describe(mode, n)} (set by {v.get("by", "?")}, {when})')
+                  f'{describe(mode, n)}{f", for {and_builders(also)}" if also else ""} (set by {v.get("by", "?")}, {when})')
         return 0
     settings = ('follow', 'credits', 'hold')
     if args and args[0].lower() in settings:
@@ -1304,7 +1432,7 @@ def mode_main(args):
         name = name_of(s, sid, c)
         set_mode(sid, c, what, n, 'command', '' if name == 'Session' else name)
         s = peek()
-    print(f'{name_of(s, sid, c)} ({short(sid, c)}): {describe(*mode_of(s, sid, c))}')
+    print(f'{name_of(s, sid, c)} ({short(sid, c)}): {setting_words(s, sid, c)}')
     return 0
 
 

@@ -340,33 +340,51 @@ def range_value(r):
     return None
 
 
-def range_of(st=None, sid=None):
-    """The levels Auto effort may pick for this session, and whose they are: (lo, hi, own). own is True for the
-    session's own range (`effort_range` in its record in the state file, set in the window's session detail or with
-    claude-effort-range), which replaces the Settings range for the session and for every agent it starts. Else the
-    Settings range: `effort_range` at the top of the state file (the Settings row "Levels Claude can pick"). No key:
-    the next one; a value that is not a range of levels is logged once and the next one is used; at the end every
-    level, low to max. It limits only the Kit's own picks (at a prompt, at 10, 25 and 50 steps, for an agent, for a
-    prompt the Kit types in); a level the person picks can still be any level."""
-    st = peek() if st is None else st
-    if sid:
-        r = ((st.get('sessions') or {}).get(sid) or {}).get('effort_range')
+OWN_RANGE, LEAD_RANGE, SETTINGS_RANGE = 'session range', "lead's range", 'range'  # whose range moved a pick, in the log
+
+
+def leads_of(st, sid):
+    """The sessions whose range this session has when it has none of its own, the nearest first: the leads above a
+    builder (limit-hook.py leads(), the same way up as for the usage limit setting). [] for any other session."""
+    return hook('limit-hook').leads(st, '', sid) if sid and st.get('builders') else []
+
+
+def range_from(st, sid):
+    """(lo, hi, where): the levels Auto effort may pick for this session, and the session that has that range: itself,
+    a lead above it (leads_of()), or '' for the range in Settings. Looked up each time, so a change on a lead counts
+    for its builders at once."""
+    leads = leads_of(st, sid)
+    for i, c in enumerate([sid] + leads if sid else []):
+        r = ((st.get('sessions') or {}).get(c) or {}).get('effort_range')
         v = range_value(r)
         if v:
-            return v + (True,)
-        if r is not None and sid not in RANGE_LOGGED:
-            RANGE_LOGGED.append(sid)
-            log(f'error  {sid} Levels Claude can pick: the session\'s effort_range {json.dumps(r)[:120]} is not a range '
-                f'of levels, so Auto effort uses the range in Settings')
+            return v + (c,)
+        if r is not None and c not in RANGE_LOGGED:
+            RANGE_LOGGED.append(c)
+            log(f'error  {c} Levels Claude can pick: the session\'s effort_range {json.dumps(r)[:120]} is not a range '
+                f'of levels, so Auto effort uses the range {"of its lead" if i < len(leads) else "in Settings"}')
     r = st.get('effort_range')
     v = range_value(r)
     if v:
-        return v + (False,)
+        return v + ('',)
     if r is not None and '' not in RANGE_LOGGED:
         RANGE_LOGGED.append('')
         log(f'error  Levels Claude can pick: effort_range {json.dumps(r)[:120]} is not a range of levels, '
             f'so Auto effort uses every level')
-    return LEVELS[0], LEVELS[-1], False
+    return LEVELS[0], LEVELS[-1], ''
+
+
+def range_of(st=None, sid=None):
+    """The levels Auto effort may pick for this session, and whose they are: (lo, hi, whose), whose is OWN_RANGE,
+    LEAD_RANGE or SETTINGS_RANGE. The session's own range (`effort_range` in its record in the state file, set in the
+    window's session detail or with claude-effort-range) replaces the Settings range for the session and for every
+    agent it starts. A builder with none has its lead's, and so on up (range_from()). Else the Settings range:
+    `effort_range` at the top of the state file (the Settings row "Levels Claude can pick"). No key: the next one; a
+    value that is not a range of levels is logged once and the next one is used; at the end every level, low to max.
+    It limits only the Kit's own picks (at a prompt, at 10, 25 and 50 steps, for an agent, for a prompt the Kit types
+    in); a level the person picks can still be any level, and it is never passed on to a builder."""
+    lo, hi, where = range_from(peek() if st is None else st, sid)
+    return lo, hi, OWN_RANGE if where and where == sid else LEAD_RANGE if where else SETTINGS_RANGE
 
 
 def level_range(st=None, sid=None):
@@ -397,14 +415,14 @@ def ranged_rules(system, st=None, sid=None):
 def ranged(level, answer, st=None, sid=None):
     """The model's pick and its answer, moved into the session's range (clamp()). When the range changed the pick,
     the answer's reason says from which level and whose range it was, e.g. 'medium - Simple lookup [low->medium
-    (range medium-xhigh)]', or '(session range medium-xhigh)' for the session's own, so the stored reason and the
-    log line show both. (level, answer)."""
+    (range medium-xhigh)]', '(session range medium-xhigh)' for the session's own, or '(lead's range medium-xhigh)' for
+    a builder that has its lead's, so the stored reason and the log line show both. (level, answer)."""
     to = clamp(level, st, sid)
     if to == level:
         return level, answer
-    lo, hi, own = range_of(st, sid)
+    lo, hi, whose = range_of(st, sid)
     why = answer.split(' - ', 1)[1].strip() if ' - ' in answer else ''
-    return to, f'{to} - {why + " " if why else ""}[{level}->{to} ({"session range" if own else "range"} {lo}-{hi})]'
+    return to, f'{to} - {why + " " if why else ""}[{level}->{to} ({whose} {lo}-{hi})]'
 
 
 def list_models():
@@ -3925,8 +3943,9 @@ RANGE_USAGE = """usage: claude-effort-range [<session>] [<lowest> <highest> | fo
 
 Sets the levels Auto effort can pick for one Claude Code session and for each agent it starts (Sttark Claude Kit):
   <lowest> <highest>   its own range, for example medium xhigh (levels: low, medium, high, xhigh or extra, max)
-  follow               the range in Settings, "Levels Claude can pick" (the default)
-With no range, prints the session's range. Its own range replaces the range in Settings for this session. A level
+  follow               the range in Settings, "Levels Claude can pick" (the default); a builder follows its lead
+With no range, prints the session's range. Its own range replaces the range in Settings for this session. A lead's
+range also counts for each of its builders that has none of its own. A level
 that you pick yourself can still be any level. <session>: left out or "." for this session, a session id, a cse_ or
 session_ id, a unique start of one (6 or more characters), or a session's full name."""
 
@@ -3934,8 +3953,9 @@ RANGE_WORDS = {'extra': 'xhigh'}  # the window's name for xhigh
 
 
 def set_range(sid, lo=None, hi=None, by='command'):
-    """A session's own range (lo, hi), or the range in Settings again (no lo): effort_range in its record. Logged as
-    'range  <cse> medium-xhigh, its own (command)' or 'range  <cse> same as Settings (window)'. True when it changed."""
+    """A session's own range (lo, hi), or none again (no lo): effort_range in its record. Logged as
+    'range  <cse> medium-xhigh, its own (command)', 'range  <cse> same as Settings (window)' or, for a builder, 'range
+    <cse> same as its lead (window)'. True when it changed."""
     with state() as s:
         x = s['sessions'].setdefault(sid, {})
         before = range_value(x.get('effort_range'))
@@ -3943,10 +3963,11 @@ def set_range(sid, lo=None, hi=None, by='command'):
             x.pop('effort_range', None)
         else:
             x['effort_range'] = {'min': lo, 'max': hi, 'by': by, 'set_at': time.time()}
+        follows = 'its lead' if leads_of(s, sid) else 'Settings'
     after = (lo, hi) if lo is not None else None
     if after == before:
         return False
-    log(f'range  {sid} {f"{lo}-{hi}, its own" if after else "same as Settings"} ({by})')
+    log(f'range  {sid} {f"{lo}-{hi}, its own" if after else f"same as {follows}"} ({by})')
     return True
 
 
@@ -3960,6 +3981,10 @@ def range_main(args):
     s = peek()
     sessions = s.get('sessions') or {}
     settings = range_value(s.get('effort_range')) or (LEVELS[0], LEVELS[-1])
+
+    def also(c):  # the builders that its range also counts for
+        n = lim.followers(s, c, lambda st, x: range_value(((st.get('sessions') or {}).get(x) or {}).get('effort_range')))
+        return f', for {lim.and_builders(n)}' if n else ''
     if args[:1] == ['--list']:
         rows = sorted(((x['effort_range'].get('set_at') or 0, k, x) for k, x in sessions.items()
                        if isinstance(x, dict) and range_value(x.get('effort_range'))), key=lambda r: r[0])
@@ -3970,7 +3995,7 @@ def range_main(args):
             r = x['effort_range']
             when = time.strftime('%b %d %I:%M %p', time.localtime(at)) if at else '?'
             print(f'{(x.get("title") or "Session").strip()} ({lim.short("", k)}): {r["min"]} to {r["max"]}, '
-                  f'its own range (set by {r.get("by") or "?"}, {when})')
+                  f'its own range{also(k)} (set by {r.get("by") or "?"}, {when})')
         return 0
     words = [RANGE_WORDS.get(a.lower(), a.lower()) for a in args]
     if words and (words[0] == 'follow' or words[0] in LEVELS):
@@ -4006,8 +4031,12 @@ def range_main(args):
     x = sessions.get(c) or {}
     own = range_value(x.get('effort_range'))
     name = (x.get('title') or lim.name_of(s, sid, c)).strip()
-    print(f'{name} ({lim.short(sid, c)}): ' + (f'{own[0]} to {own[1]}, its own range' if own
-                                               else f'same as Settings ({settings[0]} to {settings[1]})'))
+    up = leads_of(s, c)
+    lo, hi, where = range_from(s, c)
+    print(f'{name} ({lim.short(sid, c)}): ' + (
+        f'{lo} to {hi}, its own range' if own else f'same as Settings ({lo} to {hi})' if not up
+        else f'same as its lead {lim.title_of(s, up[0])} ({lo} to {hi}'
+        + (', from Settings)' if not where else f', from {lim.title_of(s, where)})' if where != up[0] else ')')) + also(c))
     return 0
 
 

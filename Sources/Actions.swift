@@ -157,8 +157,9 @@ enum KitActions {
         }
     }
 
-    /// The session's Levels Claude can pick: Same as Settings, or its own range, which replaces the range in Settings for
-    /// the session and each agent it starts. A session that waits on someone else can get it too: it counts at its next
+    /// The session's Levels Claude can pick: Same as Settings (on a builder, Same as its lead), or its own range, which
+    /// replaces that range for the session and each agent it starts, and on a lead also for its builders that have none of
+    /// their own. A session that waits on someone else can get it too: it counts at its next
     /// check, as a range never moves a level by itself.
     static func setRange(cse: String, range: Range, origin: Origin, done: @escaping (Result) -> Void = { _ in }) {
         run(done) {
@@ -174,20 +175,24 @@ enum KitActions {
             let before = Values(range: Range(State.sessionEffortRange(cse)))
             State.setSessionEffortRange(cse, range.pair, by: origin)
             let after = Values(range: Range(State.sessionEffortRange(cse)))
+            let s = State.read()
+            let n = Lead.followers(cse, in: s).range
             let words: String
             if let p = range.pair {
                 let lo = levelNames[p.min] ?? p.min, hi = levelNames[p.max] ?? p.max
-                words = "Claude picks only \(p.min == p.max ? lo : lo + " to " + hi) for this session and its agents now."
+                words = "Claude picks only \(p.min == p.max ? lo : lo + " to " + hi) for this session\(n > 0 ? ", \(Lead.builders(n))" : "") and \(n > 0 ? "their" : "its") agents now."
             } else {
-                let s = State.effortRange
-                let lo = levelNames[s.min] ?? s.min, hi = levelNames[s.max] ?? s.max
-                words = "It uses the levels in Settings now: \(s.min == s.max ? lo + " only" : lo + " to " + hi)."
+                let r = Lead.range(cse, in: s)
+                let lo = levelNames[r.min] ?? r.min, hi = levelNames[r.max] ?? r.max
+                let lead = !Lead.above(cse: cse, in: s).isEmpty
+                words = (n > 0 ? "It and \(Lead.builders(n)) use" : "It uses") + " the levels \(lead ? "of its lead" : "in Settings") now: \(r.min == r.max ? lo + " only" : lo + " to " + hi)."
             }
             return Result(reason: .ok, words: words, before: before, after: after)
         }
     }
 
-    /// The session's At the usage limit setting. `cse` or `sid` finds the session; a session that runs only on this
+    /// The session's At the usage limit setting; on a lead it also counts for its builders that have none of their own,
+    /// and the answer says so, since credits are money. `cse` or `sid` finds the session; a session that runs only on this
     /// Mac has no `cse`.
     static func setLimit(cse: String, sid: String?, mode: Limit.Mode, origin: Origin, done: @escaping (Result) -> Void = { _ in }) {
         run(done) {
@@ -199,11 +204,18 @@ enum KitActions {
             let before = Values(limitMode: Limit.mode(t))
             Limit.setMode(mode, for: t, by: origin)
             let after = Values(limitMode: Limit.mode(t))
+            let s = State.read()
+            let n = Lead.followers(t.cse, in: s).limit
+            let it = n > 0 ? "It and \(Lead.builders(n))" : "It"
             let words: String
             switch mode {
-            case .follow: words = "It uses the usage limit setting in Settings now."
-            case .credits: words = "It always uses usage credits at the limit now."
-            case .hold(let n): words = "It never uses usage credits now. It holds at \(n)%."
+            case .follow:
+                let lead = !Lead.above(sid: t.sid, cse: t.cse, in: s).isEmpty
+                words = it + (n > 0 ? " use" : " uses") + (lead
+                    ? " the usage limit setting of its lead now: \(Lead.limit(t, in: s).mode.short(creditsAll: Limit.creditsAll))."
+                    : " the usage limit setting in Settings now.")
+            case .credits: words = it + (n > 0 ? " always use" : " always uses") + " usage credits at the limit now."
+            case .hold(let at): words = it + (n > 0 ? " never use usage credits now. They hold at \(at)%." : " never uses usage credits now. It holds at \(at)%.")
             }
             return Result(reason: .ok, words: words, before: before, after: after)
         }

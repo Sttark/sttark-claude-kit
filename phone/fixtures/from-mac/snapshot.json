@@ -66,6 +66,16 @@
       "hold": null,
       "id": "cse_01PhoneNozzle",
       "late": false,
+      "lead": {
+        "effort_range": {
+          "max": "max",
+          "min": "high"
+        },
+        "limit_mode": {
+          "at": null,
+          "mode": "follow"
+        }
+      },
       "limit_mode": {
         "at": null,
         "mode": "follow"
@@ -131,6 +141,13 @@
       "hold": null,
       "id": "cse_01PhonePressColor",
       "late": false,
+      "lead": {
+        "effort_range": null,
+        "limit_mode": {
+          "at": 80,
+          "mode": "hold"
+        }
+      },
       "limit_mode": {
         "at": null,
         "mode": "credits"
@@ -236,6 +253,10 @@
     {
       "alerts": true,
       "background": null,
+      "builders": {
+        "limit": 1,
+        "range": 1
+      },
       "checkin": null,
       "cse": "cse_01PhoneKitDesign",
       "folder": "src",
@@ -284,6 +305,13 @@
       "hold": null,
       "id": "cse_01PhoneCiWatch",
       "late": false,
+      "lead": {
+        "effort_range": null,
+        "limit_mode": {
+          "at": 80,
+          "mode": "hold"
+        }
+      },
       "limit_mode": {
         "at": null,
         "mode": "follow"
@@ -652,6 +680,10 @@
     {
       "alerts": false,
       "background": null,
+      "builders": {
+        "limit": 1,
+        "range": 2
+      },
       "checkin": null,
       "cse": "cse_01PhoneSiteMap",
       "folder": "src",

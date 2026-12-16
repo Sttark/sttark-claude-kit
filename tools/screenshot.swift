@@ -468,6 +468,44 @@ import SwiftUI
                 Shot.capture(lw, to: "whats-new/session-levels" + (look ? "-dark" : "") + ".png")
                 lw.close()
             }
+            // the lead's-settings note's picture: At the usage limit as a lead's panel shows it (it never uses credits, and
+            // has 3 builders), and as the panel of one of its builders does, which has no setting of its own
+            let boss = Limit.Target(sid: "", cse: "cse_01SampleLead", title: "Press 2 job board")
+            let built = Limit.Target(sid: "", cse: "cse_01SampleBuilder", title: "Press 2 job board · Roll count")
+            State.change { s in
+                var m = s["limit_modes"] as? [String: Any] ?? [:]
+                m[boss.cse] = ["mode": "hold", "at": 100, "cse": boss.cse, "title": boss.title, "by": "window", "set_at": Date().timeIntervalSince1970]
+                s["limit_modes"] = m
+            }
+            var leadRow = Inbox.Row(id: boss.cse, group: .working, title: boss.title, sub: "", time: "")
+            leadRow.followers = Lead.Followers(limit: 3, range: 3)
+            var builtRow = Inbox.Row(id: built.cse, group: .working, title: built.title, sub: "", time: "")
+            builtRow.lead = Lead.Gives(title: boss.title, limit: .hold(100), min: nil, max: nil)
+            let lw = ShotWindow(contentRect: NSRect(x: ShotWindow.away, y: 0, width: 440, height: 272), styleMask: [.borderless], backing: .buffered, defer: false)
+            lw.appearance = w.appearance
+            lw.isReleasedWhenClosed = false
+            lw.contentView = NSHostingView(rootView: VStack(alignment: .leading, spacing: 0) {
+                Text(boss.title).font(K.font(15, true))
+                DetailView(model: model, row: leadRow).usage(boss).padding(.top, -10)
+                HStack(alignment: .top, spacing: 14) {
+                    Rectangle().fill(K.line).frame(width: 1)
+                    VStack(alignment: .leading, spacing: 0) {
+                        Text(built.title).font(K.font(15, true))
+                        DetailView(model: model, row: builtRow).usage(built).padding(.top, -10)
+                    }
+                }
+                .fixedSize(horizontal: false, vertical: true).padding(.leading, 8).padding(.top, 18)
+                Spacer(minLength: 0)
+            }.padding(16).frame(width: 440, height: 272, alignment: .top)
+                .background(K.card).font(K.font(13)).foregroundColor(K.ink).controlSize(K.control))
+            lw.setFrameOrigin(NSPoint(x: ShotWindow.away, y: 0))
+            Shot.capture(lw, to: "whats-new/builders-follow-lead-settings" + (look ? "-dark" : "") + ".png")
+            lw.close()
+            State.change { s in
+                var m = s["limit_modes"] as? [String: Any] ?? [:]
+                m.removeValue(forKey: boss.cse)
+                s["limit_modes"] = m
+            }
             model.selected = before
             // Reach me by's alerts off: the Settings box (the alerts-off note's picture), and a session's message kept in
             // the Kit on the Sessions page and the Events page. The log and the state go back as they were after.

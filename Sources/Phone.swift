@@ -156,7 +156,7 @@ enum Phone {
                 "why": label(s.why),
                 "waiting_since": time(s.waitingSince),
                 "turn_at": r.group == .working && r.background == nil ? time(r.timeAt) : NSNull(),
-                // its own Levels Claude can pick, or null for Same as Settings (flags.effort_range); a Kit from before
+                // its own Levels Claude can pick, or null for Same as Settings (or its lead: `lead` below); a Kit from before
                 // it sends no key, and the phone then shows no control for it
                 "effort_range": s.ownRange.map { ["min": $0.min, "max": $0.max] as Any } ?? NSNull(),
             ] as [String: Any]
@@ -183,12 +183,25 @@ enum Phone {
         let folder = folderName(r.folder)
         if !folder.isEmpty { x["folder"] = folder }
         if r.archived { x["archived"] = true }   // optional: an archived session that waits; its page offers Unarchive
-        switch r.target.map({ Limit.mode($0, in: state) }) ?? .follow {
-        case .follow: x["limit_mode"] = ["mode": "follow", "at": NSNull()]
-        case .credits: x["limit_mode"] = ["mode": "credits", "at": NSNull()]
-        case .hold(let n): x["limit_mode"] = ["mode": "hold", "at": clamp(n, 1, 100)] as [String: Any]
+        x["limit_mode"] = limitMode(r.target.map { Limit.mode($0, in: state) } ?? .follow)
+        // optional: what a builder has from its lead when it has no setting of its own, and how many builders a lead's
+        // settings also apply to. Never who the lead is; a Kit from before it sends neither
+        if let l = r.lead {
+            x["lead"] = ["limit_mode": limitMode(l.limit), "effort_range": l.range.map { ["min": $0.min, "max": $0.max] as Any } ?? NSNull()] as [String: Any]
+        }
+        if r.followers != Lead.Followers() {
+            x["builders"] = ["limit": clamp(r.followers.limit, 0, 1000), "range": clamp(r.followers.range, 0, 1000)]
         }
         return x
+    }
+
+    /// An At the usage limit setting as the phone gets it.
+    static func limitMode(_ m: Limit.Mode) -> [String: Any] {
+        switch m {
+        case .follow: return ["mode": "follow", "at": NSNull()]
+        case .credits: return ["mode": "credits", "at": NSNull()]
+        case .hold(let n): return ["mode": "hold", "at": clamp(n, 1, 100)]
+        }
     }
 
     /// A row's agents as the phone gets them, in the window's order (`Agents.listed`, every one): running first, the
