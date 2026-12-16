@@ -578,6 +578,8 @@ enum Events {
                     e.detail = ["The Kit's copy stood down, so the Kit ended it, and the work in it."]
                 case "archived": e.text = "Work stopped: archived"
                     e.detail = ["The Kit ended its copy, and the work in it."]
+                case "quit": e.text = "Work stopped: the Claude app quit"
+                    e.detail = ["The app archived the session as it quit, and the Kit's copy had lost its link, so the Kit started that copy again."]
                 case "halt": e.text = "Work stopped: the Mac shut down"
                     e.detail = ["The Kit ended its copy before the Mac shut down, so the session was not archived."]
                 default: e.text = "Work stopped: brought back after 2 hours"
@@ -744,8 +746,10 @@ enum Events {
                 e.kind = .restart
                 let from = main.contains("(phone)") ? "the phone" : "the Kit window"
                 if main.contains(" brought back from the archive") && !main.contains("not brought back") {
-                    e.text = "Unarchived, on the same link"
+                    let moved = main.contains(" on a new link ")
+                    e.text = moved ? "Unarchived, on a new link" : "Unarchived, on the same link"
                     e.detail = ["Asked from \(from). It came back with its whole conversation, and nothing was sent to it."]
+                    if moved { e.detail.append("Claude Code could not keep its old link. The Kit moved what it keeps for the session to the new link. The old entry has \"(old link)\" after its name.") }
                 } else {
                     e.kind = .problem; e.level = .warn
                     e.text = main.contains("not archived now") ? "Not unarchived: it is not archived now"

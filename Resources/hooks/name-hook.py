@@ -16,6 +16,9 @@ and looks again as above, always with its lead's "<lead title> · " start (the n
 never with a title that another open builder of the same lead has. A work name that is the lead's title gives
 "<lead title> · Builder" (builder.py work_in()). Other builders it leaves alone.
 
+A session that names other sessions by their id (to ask about them, say) never takes one of their titles
+(named_others()).
+
 Every handle it sees on a named session is remembered, so new names follow your own. Decisions go to the
 same log as the effort checks, the Kit log (kitplatform.kit_log()).
 """
@@ -77,6 +80,33 @@ BUILDER_WAIT = 10  # seconds the hook waits on a builder's first prompt for clau
 
 def known_handles(state):
     return state.get('handles', [])
+
+
+LINK_ID = re.compile(r'\b(?:cse|session|cshk)_([A-Za-z0-9]{12,})')  # a claude.ai id, or a session link (id + more)
+CONV_ID = re.compile(r'\b([0-9a-f]{8})(?:-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})?\b')  # a conversation id, or its start
+
+
+def named_others(sid, local_id, text, state):
+    """The titles of the other sessions that `text` names by id: their claude.ai id (cse_, session_ or a link), or
+    their conversation id (whole, or its first 8 characters as in the Kit's log). This session asks about them but is
+    not them, so none of these is its name. Lowercase."""
+    tokens = set(LINK_ID.findall(text or ''))
+    starts = set(CONV_ID.findall(text or '')) - {(local_id or '')[:8]}
+    known = {}
+    for x in ((state.get('app_list') or {}).get('sessions') or []):
+        if x.get('id') and x.get('title'):
+            known.setdefault(x['id'], [x['title'], ''])
+    for cse, x in (state.get('sessions') or {}).items():
+        k = known.setdefault(cse, ['', ''])
+        k[0] = k[0] or x.get('title') or ''
+        k[1] = os.path.basename(x.get('transcript') or '')[:8]
+    out = set()
+    for cse, (t, cid) in known.items():
+        body = cse.split('_', 1)[-1]
+        if t.strip() and cse != sid and ((len(body) >= 12 and any(x.startswith(body) for x in tokens))
+                                         or (cid and cid in starts)):
+            out.add(t.strip().lower())
+    return out
 
 
 def push(sid, name):
@@ -164,12 +194,23 @@ def first_prompts(path, n=2, cut=400):
     return out
 
 
+def not_theirs(others):
+    """The line of the ask that names the other sessions' titles (named_others()), or ''."""
+    return (f'This session refers to other sessions by their id. Their names are never its name: '
+            f'{", ".join(sorted(others))}\n\n') if others else ''
+
+
 def rename(data, sid, current):
     prompt = effort.clean(data.get('prompt'))
-    handles = [h for h in known_handles(effort.peek()) if h != current]
+    st = effort.peek()
     start = first_prompts(data.get('transcript_path', ''))
     context = effort.recent(data.get('transcript_path', ''), prompt, turns=10)
-    ask = (f'Current name: {current}\n\nThe person\'s other names: {", ".join(handles) or "(none)"}\n\n'
+    others = named_others(sid, data.get('session_id'), '\n'.join([prompt, context] + start), st)
+    if current.lower() in others:  # it took the name of a session it only asks about: a new name, not KEEP
+        effort.log(f'name   {sid[4:12]} "{current}" is the name of a session it names by id; names it again')
+        return name_it(data, sid)
+    handles = [h for h in known_handles(st) if h != current and h.lower() not in others]
+    ask = (f'Current name: {current}\n\nThe person\'s other names: {", ".join(handles) or "(none)"}\n\n' + not_theirs(others) +
            f'How the session started:\n' + '\n'.join('- ' + p for p in start) +
            f'\n\nRecent conversation:\n{context or "(none)"}\n\nLatest message:\n{prompt[:2000]}\n\nKEEP or new name?')
     t0 = time.time()
@@ -178,8 +219,9 @@ def rename(data, sid, current):
     except Exception as e:
         effort.log(f'name   {sid[4:12]} recheck failed: {e!r}')
         return
-    if not name or name.upper() in ('KEEP', 'WAIT') or len(name) > 40 or name == current:
-        effort.log(f'name   {sid[4:12]} keeps "{current}" ({time.time() - t0:.1f}s)')
+    if not name or name.upper() in ('KEEP', 'WAIT') or len(name) > 40 or name == current or name.lower() in others:
+        effort.log(f'name   {sid[4:12]} keeps "{current}" ({time.time() - t0:.1f}s)'
+                   + (f': "{name}" is the name of a session it names by id' if name and name.lower() in others else ''))
         return
     effort.log(f'name   {sid[4:12]} "{current}" -> "{name}": the session moved on ({time.time() - t0:.1f}s)')
     apply(sid, name)
@@ -283,9 +325,11 @@ def name_it(data, sid):
     if not prompt:
         effort.log(f'name   {data.get("session_id", "")[:8]} wait: only automatic notes, nothing from the person yet')
         return
-    handles = known_handles(effort.peek())
+    st = effort.peek()
     context = effort.recent(data.get('transcript_path', ''), prompt)
-    ask = (f'The person\'s existing handles: {", ".join(handles) if handles else "(none yet)"}\n\n'
+    others = named_others(sid, data.get('session_id'), prompt + '\n' + context, st)
+    handles = [h for h in known_handles(st) if h.lower() not in others]
+    ask = (f'The person\'s existing handles: {", ".join(handles) if handles else "(none yet)"}\n\n' + not_theirs(others) +
            f'Conversation so far:\n{context or "(none)"}\n\nLatest message:\n{prompt[:3000]}\n\nName?')
     t0 = time.time()
     try:
@@ -294,6 +338,10 @@ def name_it(data, sid):
         effort.log(f'name   {data.get("session_id", "")[:8]} failed: {e!r}')
         return
     snippet = re.sub(r'\s+', ' ', prompt)[:60]
+    if name and name.lower() in others:
+        effort.log(f'name   {data.get("session_id", "")[:8]} wait ({time.time() - t0:.1f}s): "{name}" is the name of a '
+                   f'session it names by id | {snippet}')
+        return
     if not name or name.upper() == 'WAIT' or len(name) > 40:
         effort.log(f'name   {data.get("session_id", "")[:8]} wait ({time.time() - t0:.1f}s) | {snippet}')
         return

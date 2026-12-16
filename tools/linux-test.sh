@@ -229,7 +229,7 @@ LINUX_TESTS=${LINUX_TESTS:-"agent-effort-test agent-finished-test agent-stopped-
   browser-guard-test checkin-timer-test desktop-default-test effort-range-test handover-test keep-test
   limit-429-test limit-backoff-test limit-mode-test limit-reload-test mail-test manager-check-test migrate-test
   move-test notify-test same-work-test trust-test usage-scan-test wait-email-test watch-test work-test working-rules-test
-  kitd-test kit-env-test git-pre-push-test builder-test"}
+  kitd-test kit-env-test git-pre-push-test builder-test new-link-test one-copy-test quit-archive-test archive-cause-test"}
 for t in $LINUX_TESTS; do
   log=$T/$t.log
   if (cd "$ROOT" && clean "$T/h-$t" timeout 900 "$PY" "tools/$t.py") >"$log" 2>&1; then ok "tools/$t.py"

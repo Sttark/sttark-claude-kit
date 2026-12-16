@@ -57,7 +57,11 @@ def claude_app_dir():
 
 
 def claude_app_log():
-    """The Claude desktop app's log (which session is open in it)."""
+    """The Claude desktop app's log (which session is open in it, and when it quit). With STTARK_APP_LOGS (tests),
+    main.log in that folder."""
+    env = os.environ.get('STTARK_APP_LOGS')
+    if env:
+        return os.path.join(env, 'main.log')
     if MAC:
         return _home('Library/Logs/Claude/main.log')
     return os.path.join(claude_app_dir(), 'logs', 'main.log')

@@ -2047,8 +2047,8 @@ struct SettingsPage: View {
     /// A switch, saved at once through the menu's own action.
     func memoryGuardWords(_ m: MemoryGuard.Mode) -> String {
         switch m {
-        case .on: return "Stops a new agent or heavy job while this Mac is near its memory limit."
-        case .critical: return "Stops a new agent or heavy job only at critical memory pressure."
+        case .on: return "Stops a new agent, builder or heavy job while this Mac is near its memory limit."
+        case .critical: return "Stops a new agent, builder or heavy job only at critical memory pressure."
         case .off: return "Stops nothing. A full swap can restart this Mac."
         }
     }
@@ -2258,7 +2258,7 @@ struct SettingsPage: View {
                 }
                 .labelsHidden().pickerStyle(.menu).fixedSize()
             }
-            .help("Part of the Sttark working rules, for this Mac and your user. Before a session or an agent starts an agent, a background command or a heavy job such as a build or a solver, the Kit reads memory pressure and swap. Near the limit, it stops the start and tells the session to wait for running jobs or run fewer, so the swap does not fill and restart the Mac. Critical only stops a start only at critical pressure, the last level before macOS restarts the Mac.")
+            .help("Part of the Sttark working rules, for this Mac and your user. Before a session or an agent starts an agent, a builder, a background command or a heavy job such as a build or a solver, the Kit reads memory pressure and swap. Near the limit, it stops the start and tells the session to wait for running jobs or run fewer, so the swap does not fill and restart the Mac. Critical only stops a start only at critical pressure, the last level before macOS restarts the Mac.")
             Hairline()
             toggle("Sync Claude profile instructions",
                    f.profileSettingUp ? "Setting up…" : f.profile ? (f.profileLast.map { "Last sync: " + $0 } ?? "On") : "Copies your Claude profile instructions into Claude Code.",

@@ -44,7 +44,7 @@ kp = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(kp)  # macOS or Linux: the Kit's folders, the login, ps
 LOG = kp.kit_log()
 STATE = os.path.join(kp.kit_dir(), 'state.json')
-CLAUDE_LOG = kp.claude_app_log()  # the Claude app's log: which session is open in it
+CLAUDE_LOG = kp.claude_app_log()  # the Claude app's log: which session is open in it, and when it quit
 FRONT = os.path.join(os.path.dirname(STATE), 'claude-front.json')  # when the Claude app was in front, from the menu bar app
 CLAUDE = os.path.expanduser('~/.local/bin/claude')
 CLAUDE_JSON = os.environ.get('STTARK_CLAUDE_JSON') or os.path.expanduser('~/.claude.json')  # Claude Code's own settings file
@@ -1152,6 +1152,8 @@ STOP_WHY = {
                 "copy it had started",
     'standdown': 'this session was taken over in another place, so the Kit ended the copy it had started',
     'archived': 'this session was archived, so the Kit ended its copy',
+    'quit': "the Claude app quit and archived this session, which no longer reached the Kit's copy, so the Kit started "
+            'that copy again',
     'halt': 'the Mac shut down, restarted or logged out',
     'bring-back': 'the Kit brought this session back for what it waited on, and its work had run %s, the most the '
                   'Kit waits for it',
@@ -1303,6 +1305,106 @@ def started(pids):
 
 
 COPY_ENTRY = {'kit': 'cli', 'server': 'sdk-cli'}  # what a copy writes in its records' `entrypoint`
+APP_ENTRY = ('claude-desktop', 'claude-desktop-3p')  # `entrypoint` in the record of a copy that the Claude app runs
+
+
+def app_conversations():
+    """The conversations that Claude Code's own records (~/.claude/sessions) name for copies that the Claude app runs, or
+    ran: a quick look, before app_copies() checks the processes of one."""
+    out = set()
+    for f in glob.glob(os.path.join(CLAUDE_DIR, 'sessions', '*.json')):
+        d = copy_record(os.path.basename(f)[:-len('.json')])
+        if d.get('entrypoint') in APP_ENTRY and d.get('sessionId'):
+            out.add(d['sessionId'])
+    return out
+
+
+def app_copies(cid, rows=None):
+    """The process ids of the copies of conversation `cid` that the Claude app itself runs (a session started under This
+    computer, or opened there): 'other' in copies(), with the app's entrypoint in Claude Code's own record. Not a copy
+    in a terminal: the person has that one open. A record can outlive its process, and its id can be another program's
+    by then: that one is no Claude Code, or started after the record was made."""
+    rows = rows if rows is not None else ps_rows()
+    cmd = {pid: command for pid, _, command in rows}
+    out = [pid for pid, kind in copies('', cid, rows).items() if kind == 'other'
+           and copy_record(pid).get('entrypoint') in APP_ENTRY and 'claude' in cmd.get(pid, '').lower()]
+    begun = started(out)
+    return sorted(pid for pid in out
+                  if begun.get(pid, 0) <= float(copy_record(pid).get('startedAt') or 9e15) / 1000 + 5)
+
+
+def record_link(pid):
+    """The link that Claude Code's own record of a copy names (copy_record(): bridgeSessionId), as cse_; '' with none. A
+    copy in a screen that lost its link names none after about 15 seconds, and keeps it through a loss of the network.
+    A copy in the Claude app keeps the name of a link that it lost."""
+    b = str(copy_record(pid).get('bridgeSessionId') or '')
+    return 'cse_' + b.split('_', 1)[1] if b.startswith('session_') else b
+
+
+def app_has(cse, cid, rows, now):
+    """Whether the Claude app runs a copy of conversation `cid` (app_copies()) on link `cse`: its record names the link,
+    or it started at most APP_LINK seconds ago and can still connect."""
+    pids = app_copies(cid, rows)
+    return any(record_link(p) == cse for p in pids) or any(now - t < APP_LINK for t in started(pids).values())
+
+
+def app_took(cse, a, cid, rows, now):
+    """Whether the Claude app took link `cse` from the Kit's copy, also when that copy's screen does not show it
+    (stood_down()): a question hides the line with /rc failed, and much output moves the message out of the screen. Sure
+    from Claude Code's own records: the one of the Kit's copy names no link, LINK_LOST after its start, and the one of a
+    copy in the app names `cse`."""
+    if now - a.get('at', 0) < LINK_LOST:
+        return False
+    kits = [p for p, kind in copies('', cid, rows).items() if kind == 'kit']
+    return (bool(kits) and all(copy_record(p) and not record_link(p) for p in kits)
+            and any(record_link(p) == cse for p in app_copies(cid, rows)))
+
+
+def app_turn(pids):
+    """Whether a turn runs in one of these copies of the Claude app: Claude Code's own record says that it is not idle,
+    or that it waits on the person (they can answer it in the app). A record with no status can't say, so it counts as
+    a turn: the Kit never ends a copy while one may run."""
+    return any(copy_state(p) != ('idle', '') for p in pids)
+
+
+def end_app_copy(cse, cid, title, pids):
+    """End the Claude app's copies `pids` of a session before the Kit starts its own, so the session has one copy: with
+    end_copy(), which never archives it. Two copies on one link lose it: when the app quits, its copy ends by itself,
+    and Claude Code then archives the session when that copy holds the link. The caller looked first that no turn runs
+    in them (app_turn()). False when one still runs."""
+    if not pids:
+        return True
+    ok = gone(end_copy(pids))
+    log(f'keep   {cse} "{title}" ' + ('ended its copy in the Claude app' if ok else 'could not end its copy in the Claude app')
+        + f' (process {", ".join(map(str, pids))}), so it runs in one copy: the Kit starts its own')
+    return ok
+
+
+def app_lets_go(cse, cid, title, tp, rec, rows, dry=False):
+    """keep(), before it starts a copy of its own: True when the Claude app runs no copy of the session any more. An
+    idle one is ended (end_app_copy()). While its turn, agents, background commands or Monitors run, the Kit waits and
+    starts nothing: logged once, and again when what works changes (`app_waits` in `rec`)."""
+    pids = app_copies(cid, rows)
+    words = ''
+    if pids:
+        try:
+            work = copy_work(tp, cse, 'other', rows)[0]
+            words = 'its turn runs' if app_turn(pids) else work_words(work) if work_ids(work) else ''
+        except Exception as e:
+            words = f'what runs in it can\'t be read: {e!r}'[:160]
+    if dry:
+        if pids:
+            print(f'would wait for {cse} "{title}" in the Claude app: {words}' if words
+                  else f'would end the copy of {cse} "{title}" in the Claude app')
+        return not words
+    if words:
+        if rec.get('app_waits') != words:
+            log(f'keep   {cse} "{title}" runs in the Claude app, and its copy there works ({words}); the Kit starts '
+                'none of its own until it ends')
+            rec['app_waits'] = words
+        return False
+    rec.pop('app_waits', None)
+    return end_app_copy(cse, cid, title, pids)
 
 
 def copy_work(tp, cse='', which=None, rows=None, tasks=None):
@@ -1479,6 +1581,14 @@ KEEP_FEWER = 2  # a read of the list looks incomplete when the last complete rea
 KEEP_SETTLE = 600  # seconds a count that low must last before it is the count of a complete read (chats were deleted)
 KEEP_ASK = 120  # seconds before keep() reads again a session that the list calls archived and its own read does not
 KEEP_FORGET = 86400  # seconds a chat's wakes are remembered while the list does not show it
+KEEP_QUITS = 10  # times the Claude app ended that keep() remembers (app_quits())
+QUIT_CLOCK = 2  # seconds that this Mac's clock and the one of Claude's server may differ
+QUIT_AFTER = 30  # seconds that the Claude app takes at most to quit, from its line in its log until its copies ended
+QUIT_GAP = 60  # its process alone says when it quit when two checks of it are at most this many seconds apart
+EXIT_MARK = 5  # seconds before its archive in which Claude Code that ends writes its worker_shutting_down event
+QUIT_WAIT = 600  # seconds the Kit waits at most for the turn and the agents of a copy that lost its link at a quit
+LINK_LOST = 30  # seconds after which Claude Code's record of a copy names no link when the copy lost it (about 15)
+APP_LINK = 30  # seconds a copy that the Claude app starts may take to connect to its link
 TRIGGERS = 'https://api.anthropic.com/v1/code/triggers'
 
 
@@ -1873,7 +1983,10 @@ def chat_folder(transcript):
 
 def start_alone(transcript, model=''):
     """Start a saved conversation as a chat of its own with Remote Control (start_screen()), in the folder it last
-    ran in. The first time it gets a new link; after that, starting it again reattaches the same link.
+    ran in. Claude Code reattaches the link in the last bridge-session line of the file it reads (copy_file(); the
+    Kit's point_at() writes one there first). With none it makes a new link, and it may make one when it can't
+    reattach that link (an archived link, for one): keep() reads which link the copy came up on (copy_link()) and
+    the chat follows it (adopt()).
     `model`: the model it ran on, for a session moved from this Mac only (migrate.py), which the server never ran."""
     cid = os.path.basename(transcript)[:-len('.jsonl')]
     start_screen(cid, chat_folder(transcript), model)
@@ -1932,17 +2045,11 @@ def one_line_text(s, n):
     return s if len(s) <= n else s[:n - 1].rstrip() + '…'
 
 
-def copy_linked(cid, rows=None):
-    """Whether Claude Code's own record of the Kit's copy of `cid` (~/.claude/sessions/<pid>.json) names its Remote
-    Control link: then the copy is connected, and a question in it shows in the Claude app too."""
-    for pid, kind in copies('', cid, rows).items():
-        try:
-            with open(os.path.join(CLAUDE_DIR, 'sessions', '%d.json' % pid)) as f:
-                if kind == 'kit' and json.load(f).get('bridgeSessionId'):
-                    return True
-        except (OSError, ValueError, AttributeError):
-            pass
-    return False
+def copy_linked(cid, rows=None, cse=''):
+    """Whether Claude Code's own record of the Kit's copy of `cid` names its Remote Control link (record_link()), and
+    with `cse` that link: then the copy is connected, and a question in it shows in the Claude app too."""
+    links_ = [record_link(p) for p, kind in copies('', cid, rows).items() if kind == 'kit']
+    return any(b == cse if cse else b for b in links_)
 
 
 def watch_question(sid, a, cid, name, title, rows, now):
@@ -2024,28 +2131,80 @@ def waiting_since_reply(events):
     return (min(sent) - 1 if sent else max(map(seq, events), default=0)), archived
 
 
+def copy_file(transcript):
+    """The saved conversation that a Kit copy of `transcript` reads and writes. `claude --resume <cid>`
+    (start_screen()) uses <project folder>/<cid>.jsonl. A chat that this Mac's server runs writes that file and also
+    <project folder>/<cid>/remote-control/<cid>.jsonl, and its hooks give the second one, so the Kit records that path
+    for it: a bridge-session line written there reaches no Kit copy. `transcript` itself when it is not a
+    remote-control/ file, or when the first file is not there."""
+    folder, name = os.path.split(transcript or '')
+    if os.path.basename(folder) != 'remote-control':
+        return transcript
+    conv = os.path.dirname(folder)
+    top = conv + '.jsonl'
+    return top if os.path.basename(conv) + '.jsonl' == name and os.path.exists(top) else transcript
+
+
+KIT_POINTER = b'{"type": "bridge-session"'  # how point_at()'s lines start; Claude Code writes its own with no spaces
+
+
 def point_at(transcript, sid, seq):
-    """Tell a saved conversation which link to reconnect to, and from where. Claude Code reads the last such line
-    when it's started with --remote-control: it reattaches that link, unarchiving it if needed."""
+    """Tell a saved conversation which link to reconnect to, and from where, in the file a Kit copy reads
+    (copy_file()). Claude Code reads the last such line when it's started with --remote-control: it reattaches that
+    link, unarchiving it if needed. The line starts with KIT_POINTER, so bridge_lines() knows it is the Kit's."""
     with open(CLAUDE_JSON) as f:
         acct = json.load(f).get('oauthAccount') or {}
     cid = os.path.basename(transcript)[:-len('.jsonl')]
-    with open(transcript, 'a') as f:
+    with open(copy_file(transcript), 'a') as f:
         f.write(json.dumps({'type': 'bridge-session', 'sessionId': cid, 'bridgeSessionId': sid, 'lastSequenceNum': seq,
                             'ownerAccountUuid': acct.get('accountUuid', ''),
-                            'ownerOrganizationUuid': acct.get('organizationUuid', '')}) + '\n')
+                            'ownerOrganizationUuid': acct.get('organizationUuid', '')}, separators=(', ', ': ')) + '\n')
+
+
+def bridge_lines(path):
+    """[(link, by_kit)]: each bridge-session line in the file `path`, oldest first, the link as cse_; by_kit for a line
+    point_at() wrote (KIT_POINTER), not Claude Code."""
+    out = []
+    try:
+        with open(path, 'rb') as f:
+            for line in f:
+                if b'"bridge-session"' not in line:
+                    continue
+                try:
+                    d = json.loads(line)
+                except ValueError:
+                    continue
+                b = d.get('bridgeSessionId') if isinstance(d, dict) and d.get('type') == 'bridge-session' else ''
+                if b and isinstance(b, str):
+                    out.append(('cse_' + b.split('_', 1)[1] if b.startswith('session_') else b,
+                                line.startswith(KIT_POINTER)))
+    except OSError:
+        pass
+    return out
 
 
 def links(transcript):
-    with open(transcript) as f:
-        return [json.loads(l)['bridgeSessionId'] for l in f if '"type":"bridge-session"' in l]
+    """The links Claude Code recorded in the file a Kit copy of `transcript` writes (copy_file()), oldest first; not
+    the Kit's own pointers."""
+    return [b for b, kit in bridge_lines(copy_file(transcript)) if not kit]
+
+
+def copy_link(transcript):
+    """(file, link): the file a Kit copy of `transcript` writes (copy_file()), and the link that copy runs on now: the
+    last bridge-session line in that file, when Claude Code wrote it. '' while the last one is the Kit's own pointer
+    (the copy has not connected since the Kit started it), or when there is none."""
+    path = copy_file(transcript)
+    lines = bridge_lines(path)
+    return path, (lines[-1][0] if lines and not lines[-1][1] else '')
 
 
 LINK_WAIT = 90  # seconds a chat started on its own has to record its link
+LINK_LOOK = 180  # seconds after keep() or bring_back() starts a copy in which keep() reads which link it came up on
 
 
 def new_link(transcript, wait=None, after=0):
-    """The link a chat started with start_alone records in its transcript, once it has one (past the first `after`)."""
+    """The link a chat started with start_alone records in the file its copy writes, once it has one (past the first
+    `after` of links())."""
     for _ in range(max(1, (wait or LINK_WAIT) // 3)):
         ids = links(transcript)
         if len(ids) > after:
@@ -2072,14 +2231,116 @@ def move_routines(old, new):
     return moved
 
 
+MOVED_DAYS = 30  # days the state file remembers that a link moved (`moved`), for records that name the old one
+SESSION_LINK_KEYS = ('app', 'url', 'proc', 'server_title', 'ids', 'sent_id', 'seen_id', 'checks')  # the old link's own
+PER_LINK = ('limit_modes', 'alerts', 'auto_names', 'name_prompts', 'work_wait', 'reach_sent', 'builders')
+
+
+def moved_to(cse, s=None):
+    """The link that chat `cse` runs on now: the end of its `moved` chain in the state file (adopt()), else `cse`."""
+    m = (s if s is not None else peek()).get('moved') or {}
+    seen = {cse}
+    while (m.get(cse) or {}).get('to') and m[cse]['to'] not in seen:
+        cse = m[cse]['to']
+        seen.add(cse)
+    return cse
+
+
+def rekey(s, old, new, tp, alone=None):
+    """adopt(), in the state file `s` (and keep()'s `alone`, else s's keep.alone): what the Kit keeps for chat `old`
+    is kept for `new`, with `tp` (the file the copy writes) as its transcript. What `new` has already stays."""
+    url = 'https://claude.ai/code/session_' + new.split('_', 1)[-1]
+    al = alone if alone is not None else s.setdefault('keep', {}).setdefault('alone', {})
+    a = al.pop(old, None)
+    if a is not None and new not in al:
+        al[new] = dict({k: v for k, v in a.items() if k not in ('unsure', 'asked', 'hold', 'quit')}, transcript=tp)
+    sessions = s.setdefault('sessions', {})
+    x = sessions.pop(old, None)
+    if x is not None:
+        n = sessions.setdefault(new, {})
+        for k, v in x.items():
+            if k not in SESSION_LINK_KEYS:
+                n.setdefault(k, v)
+        n['transcript'] = tp
+    typed = s.get('typed') or {}
+    if typed.get(old):
+        typed[new] = (typed.get(new) or []) + [dict(r, transcript=tp) for r in typed.pop(old)]
+    for w in (s.get('waits') or {}).values():
+        if w.get('cse') == old:
+            w.update(cse=new, transcript=tp, **({'session_url': url} if w.get('session_url') else {}))
+    for key in PER_LINK:
+        m = s.get(key)
+        if isinstance(m, dict) and old in m:
+            v = m.pop(old)
+            if new not in m:
+                m[new] = v
+            if isinstance(m[new], dict) and m[new].get('cse') == old:
+                m[new]['cse'] = new
+    for b in (s.get('builders') or {}).values():
+        if isinstance(b, dict) and b.get('lead') == old:
+            b['lead'] = new
+
+
+def adopt(old, new, title, transcript, why, alone=None):
+    """A Kit copy of chat `old` runs on a new link, `new`: Claude Code could not reattach `old` and made `new`. What
+    the Kit keeps for the chat follows it (rekey(): keep.alone, the session's record, the prompts the Kit typed in,
+    open waits, its usage setting, alerts, its name, its builder records), so the copy is never stopped for the old
+    link's status. `moved` in the state file names the move for what keeps its own records (moved_to(): wait.py
+    bring_back(), watch.py, checkin.py). Once for each move: its Routines follow it (move_routines()), the old entry
+    is renamed "<title> (old link)" and leaves the Archived page, and one log line says why (`why`). It is never
+    archived: only the person archives a session.
+    `alone`: keep()'s own copy of keep.alone, when keep() calls this (it holds keep.lock); else this takes keep.lock.
+    Returns the chat's keep.alone entry on the new link ({} when it had none)."""
+    tp, now = copy_file(transcript), time.time()
+    lock = None
+    if alone is None:  # keep() writes keep.alone whole when it ends: one at a time
+        lock = open(os.path.join(os.path.dirname(STATE), 'keep.lock'), 'w')
+        fcntl.flock(lock, fcntl.LOCK_EX)
+    try:
+        with state() as s:
+            moved = s.setdefault('moved', {})
+            first = (moved.get(old) or {}).get('to') != new
+            moved[old] = {'to': new, 'at': now}
+            for k, v in list(moved.items()):
+                if v.get('to') == old:  # an older link that moved to `old` runs on `new` now too
+                    v['to'] = new
+                if v.get('to') == k or now - (v.get('at') or 0) > MOVED_DAYS * 86400:
+                    moved.pop(k)
+            rekey(s, old, new, tp, alone)
+            entry = dict(((alone if alone is not None else (s.get('keep') or {}).get('alone')) or {}).get(new) or {})
+    finally:
+        if lock:
+            lock.close()
+    if not first:
+        return entry
+    try:  # the Archived page drops the old link at once
+        with open(ARCHIVED) as f:
+            items = json.load(f).get('items') or []
+        if any(x.get('cse') == old for x in items):
+            write_archived([x for x in items if x.get('cse') != old], force=True)
+    except FileNotFoundError:
+        pass
+    except Exception as e:
+        log(f'error  {old} could not take the old link off the Archived page: {e!r}'[:200])
+    try:
+        routines = move_routines(old, new)
+        sse().rename(old, f'{title} (old link)'[:200])
+    except Exception as e:
+        log(f'move   {old} "{title}" came back on a new link {new} ({why}), but moving its Routines or renaming the '
+            f'old entry failed: {e!r}'[:300])
+        return entry
+    log(f'move   {old} "{title}" came back on a new link {new} ({why}); {routines} Routine(s) moved, old entry renamed '
+        '"(old link)"')
+    return entry
+
+
 def move(c, seq, why='it was archived, then unarchived'):
     """A chat the server won't start (`why`: it was archived, then unarchived, or wakes did not start it) starts as
     a chat of its own with its whole conversation, on the same link, picking up at `seq` so messages sent while it
     was stopped are answered.
-    If Claude Code can't reattach the link it makes a new one: then its Routines follow it, and the old entry is
-    renamed "<title> (old link)". It is never archived: only the person archives a session."""
+    If Claude Code can't reattach the link it makes a new one: adopt() moves the chat's records to it."""
     sid, title = c['id'], c.get('title', '')
-    transcript = peek().get('sessions', {}).get(sid, {}).get('transcript', '')
+    transcript = copy_file(peek().get('sessions', {}).get(sid, {}).get('transcript', ''))
     if not os.path.exists(transcript):
         log(f'keep   {sid} "{title}" won\'t start, and its conversation isn\'t on this Mac')
         return None
@@ -2096,14 +2357,7 @@ def move(c, seq, why='it was archived, then unarchived'):
                if asks_trust(name) else '')  # after " - ", the Events page shows it as the reason
         log(f'keep   {sid} "{title}" won\'t start, and starting it on a new link didn\'t work either{why}')
         return None
-    try:
-        moved = move_routines(sid, new)
-        sse().rename(sid, f'{title} (old link)'[:200])
-    except Exception as e:
-        log(f'keep   {sid} "{title}" moved to {new}, but moving its Routines or renaming the old entry failed: {e!r}'[:300])
-        return {'id': new, 'transcript': transcript, 'title': title}
-    log(f'move   {sid} "{title}" the server won\'t start it ({why}), so it runs on its own as {new}; '
-        f'{moved} Routine(s) moved, old entry renamed "(old link)" and left in the list')
+    adopt(sid, new, title, transcript, f'the server won\'t start it: {why}', {})
     return {'id': new, 'transcript': transcript, 'title': title}
 
 
@@ -2314,6 +2568,7 @@ TYPED_WHY = {  # why the copy that received a prompt ended before it answered, i
     'handover': "this Mac's server took control of the session",
     'standdown': 'a copy in another place took control of the session',
     'archived': 'the session was archived',
+    'quit': 'the Claude app quit and archived the session, so the Kit started its copy again',
     'halt': 'the Mac shut down',
     'stopped': 'its copy stopped',
     'missing': 'its copy did not take the prompt',
@@ -2395,7 +2650,7 @@ def copy_record(pid):
     """Claude Code's own record of a copy (~/.claude/sessions/<pid>.json: status, statusUpdatedAt in ms, waitingFor,
     sessionId, ...), or {} with none."""
     try:
-        with open(os.path.join(CLAUDE_DIR, 'sessions', '%d.json' % pid)) as f:
+        with open(os.path.join(CLAUDE_DIR, 'sessions', '%s.json' % pid)) as f:
             d = json.load(f)
         return d if isinstance(d, dict) else {}
     except (OSError, ValueError, TypeError):
@@ -2409,12 +2664,12 @@ def copy_state(pid):
     return str(d.get('status') or ''), str(d.get('waitingFor') or '')
 
 
-def kit_copy_works(cse, a, cid, rows=None, now=None):
+def kit_copy_works(cse, a, cid, rows=None, now=None, only_ends=False):
     """What still works in the Kit's own copy of a session, in words for the log; [] when nothing does: its turn runs
     (Claude Code's own record of the copy, ~/.claude/sessions/<pid>.json, says it is not idle, and it waits on no one:
     a question to the person can't be answered in that copy any more), a prompt the Kit typed in has no answer yet and
     the copy got it moments ago (TYPED_START), or its agents, background commands or Monitors run (copy_work(), as
-    before a bring-back)."""
+    before a bring-back). `only_ends`: of those three its agents only, as a command or a Monitor can run for ever."""
     now = now or time.time()
     rows = rows if rows is not None else ps_rows()
     tp = a.get('transcript') or ''
@@ -2434,6 +2689,8 @@ def kit_copy_works(cse, a, cid, rows=None, now=None):
     except Exception as e:
         work = None
         log(f'error  {cse} could not read what runs in the Kit\'s copy: {e!r}'[:300])
+    if work and only_ends:
+        work = {'agents': work['agents']}
     if work_ids(work):
         out.append(work_words(work))
     return out
@@ -2572,6 +2829,232 @@ def not_sure(sid, a, st, listed, short, now):
     return why
 
 
+def app_process():
+    """The Claude app's own process on this Mac, (its id, when it started), or None when it does not run."""
+    out = subprocess.run(['ps', '-xww', '-o', 'pid=,lstart=,command='], capture_output=True, encoding='utf-8',
+                         errors='replace').stdout
+    for line in out.splitlines():
+        p = line.split(None, 6)  # 712 Mon Jan 5 10:00:00 2026 /Applications/Claude.app/Contents/MacOS/Claude
+        if len(p) == 7 and re.match(r'/.*/Claude\.app/Contents/MacOS/Claude( -|$)', p[6]):
+            try:
+                return int(p[0]), time.mktime(time.strptime(' '.join(p[1:6]), '%a %b %d %H:%M:%S %Y'))
+            except ValueError:
+                pass
+    return None
+
+
+def app_quits(k, now):
+    """What keep() remembers of the Claude app between its checks: (app, quits). `app`: {pid, start, seen}, its process
+    and when a check last saw it, {} when it does not run. `quits`: the last KEEP_QUITS times it ended, [{seen, gone,
+    next}]: a check saw that process for the last time, a check found it gone, and the next one started. The process
+    has an end for each way the app ends (a quit, an update, a crash), and a new id and start time when the app quits
+    and starts again between two checks."""
+    was, quits = k.get('app') or {}, [dict(q) for q in k.get('quits') or []]
+    p = app_process()
+    if was and not (p and p[0] == was['pid'] and abs(p[1] - was['start']) < 2):
+        quits.append({'seen': was['seen'], 'gone': now})
+    if p and quits and not was and p[1] < quits[-1]['seen'] - QUIT_CLOCK:
+        quits.pop()  # the same process all along: the read before this one failed
+    elif p and quits and not quits[-1].get('next') and p[1] >= quits[-1]['seen'] - QUIT_CLOCK:
+        quits[-1]['next'] = p[1]
+    return ({'pid': p[0], 'start': p[1], 'seen': now} if p else {}), quits[-KEEP_QUITS:]
+
+
+APP_QUIT = re.compile(rb'^(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d)\S* \[\w+\] (?:beforeQuit: handler fired|\[CCD\] Stopping \d+ active '
+                      rb'session)', re.M)
+
+
+def quit_lines():
+    """When the Claude app said in its log (and the one before it) that it quits, as Unix times."""
+    out = set()
+    for path in (CLAUDE_LOG, CLAUDE_LOG.replace('main.log', 'main1.log')):
+        for m in APP_QUIT.finditer(tail_bytes(path, 4_000_000)):
+            out.add(time.mktime(time.strptime(m.group(1).decode(), '%Y-%m-%d %H:%M:%S')))
+    return sorted(out)
+
+
+def quit_at(t, quits):
+    """Whether the Claude app quit at the time `t` of an archive. Its process says that it ended between two checks
+    (app_quits()). The line that it writes in its log as it quits says which second: `t` must be in the QUIT_AFTER
+    seconds from that line, so an archive just before the quit is not the quit's, and not after the app started again.
+    With no such line (a crash, or other words in the log) the process alone is enough, when the two checks were at
+    most QUIT_GAP apart."""
+    for q in quits:
+        last = min(q['gone'] + QUIT_AFTER, q['next'] + QUIT_CLOCK if q.get('next') else q['gone'] + QUIT_AFTER)
+        if not q['seen'] - QUIT_AFTER <= t <= last:
+            continue
+        said = [x for x in quit_lines() if q['seen'] - QUIT_AFTER <= x <= last]
+        if any(x - QUIT_CLOCK <= t <= x + QUIT_AFTER for x in said):
+            return True
+        if not said and t >= q['seen'] - QUIT_CLOCK and q['gone'] - q['seen'] <= QUIT_GAP:
+            return True
+    return False
+
+
+def newest_archive(sid):
+    """The session's newest archive event, (when, whether a copy of it that ended made it), or None when its events show
+    none. Claude Code that archives its session as it ends first writes a worker_shutting_down event, at most EXIT_MARK
+    before; the archive of a person has none. A mark from before another archive belongs to that one. Raises when the
+    events can't be read."""
+    rows, cursor = [], ''
+    for _ in range(5):
+        d = api('GET', f'https://api.anthropic.com/v1/code/sessions/{sid}/events?limit=100' + (f'&cursor={cursor}' if cursor else ''))
+        if not isinstance(d.get('data'), list):
+            raise ValueError('an answer with no list of events')
+        for e in d['data']:
+            p = e.get('payload')
+            try:
+                p = p if isinstance(p, dict) else json.loads(p or '{}')
+            except ValueError:
+                p = {}
+            q = p.get('request') if isinstance(p.get('request'), dict) else p
+            rows.append((int(e.get('sequence_num') or 0), iso_time(e.get('created_at')), q.get('subtype'), q.get('reason')))
+        rows.sort(reverse=True)
+        ends = [i for i, r in enumerate(rows) if r[2:] == ('end_session', 'archived')]
+        cursor = d.get('next_cursor')
+        if not cursor or (ends and rows[-1][1] < rows[ends[0]][1] - EXIT_MARK):
+            break
+    if not ends:
+        return None
+    at, older = rows[ends[0]][1], rows[ends[0] + 1:ends[1] if len(ends) > 1 else None]
+    return at, any(r[2] == 'worker_shutting_down' and at - r[1] <= EXIT_MARK for r in older)
+
+
+def quit_archive(sid, title, app, quits):
+    """When the Claude app archived a session as it quit (the Unix time of the archive event). 0 when the person archived
+    it, or it can't be told. None when it is too early: the archive can show before the app's process is gone.
+    Not the person: the newest archive has the mark of a copy that ended (newest_archive()), and the app quit then
+    (quit_at()). With no mark, no quit then, or events that can't be read, it counts as the person's archive, which
+    always wins. Called only when keep() is about to take a session as archived."""
+    if not app and not quits:
+        return 0
+    try:
+        at, ended = newest_archive(sid) or (0, False)
+    except Exception as e:
+        log(f'keep   {sid} "{title}" what archived it can\'t be read, so the Kit takes it as your archive: {e!r}'[:300])
+        return 0
+    if not ended:
+        return 0
+    return at if quit_at(at, quits) else None if time.time() - at < QUIT_AFTER else 0
+
+
+def put_back(sid, a, title, at):
+    """The Claude app's quit archived a session that the Kit runs, or ran until the app took it: put it back in the
+    person's list (unarchive() in set-session-effort.py), logged once for each archive, and mark it for quit_back():
+    `quit` on it, {at (the archive), since, what}. Each archive counts once (`quit_done`): False when the session still
+    shows as archived by the same one after its copy started again, and keep() then stops it as before."""
+    if a.get('quit_done') == at:
+        return False
+    if (a.get('quit') or {}).get('at') != at:
+        a['quit'] = {'at': at, 'since': time.time()}
+        log(f'keep   {sid} "{title}" the Claude app archived it as it quit at {hm(at)}, not you, so the Kit puts it back '
+            'in your list and runs it again in one copy')
+    try:
+        code, d = sse().unarchive(sid)
+    except Exception as e:
+        code, d = 0, repr(e)
+    if not 200 <= code < 300 and not a['quit'].get('failed'):  # its new copy does it too, as it connects (point_at())
+        log(f'keep   {sid} "{title}" could not be unarchived now ({code}: {str(d)[:120]}); its new copy does it when it connects')
+        a['quit']['failed'] = True
+    return True
+
+
+def quit_back(sid, a, cid, name, title, up, rows, now):
+    """keep(), each check, for a session that the Claude app's quit archived (put_back()), until one copy that answers
+    runs it again. Returns 'on' while keep() has nothing more to do for it in this check, 'kept' when the Kit's copy has
+    the link again, and 'app' when the Claude app runs it again.
+    A Kit copy that is still up proves nothing: the app's copy had the link when it archived the session, so the Kit's
+    copy had lost it, and it does not connect again by itself. So that copy ends (end_copy(), which archives nothing)
+    and a new one starts on the link. Its turn, its agents and a prompt that the Kit typed in can end first, QUIT_WAIT
+    at most. A background command or a Monitor can run for ever, so it ends with the copy. note_stopped() tells the
+    session what stopped, and a typed prompt with no answer goes again (lose_typed()). The copy stays only when it has
+    the link for sure, LINK_LOST after the unarchive: Claude Code's record of it names the link, and the server says
+    that a copy is connected."""
+    q, has = a['quit'], app_has(sid, cid, rows, now)
+    if up and not has:
+        if now - q['since'] > LINK_LOST and copy_linked(cid, rows, sid) and live(sid).get('connection_status') == 'connected':
+            log(f'keep   {sid} "{title}" its copy connected to its link again, so it stays')
+            return 'kept'
+        works = kit_copy_works(sid, a, cid, rows, now, only_ends=True) if now - q['since'] < QUIT_WAIT else []
+        if works:
+            words = '; '.join(works)
+            if q.get('what') != words:
+                log(f'keep   {sid} "{title}" its copy lost the link to the app and still works ({words}); the Kit starts '
+                    f'it again when that ends, {QUIT_WAIT // 60} minutes at most')
+                q['what'] = words
+            return 'on'
+    if up:
+        work = end_kit_copy(sid, a, name)
+        if work:
+            note_stopped(sid, title, work, 'quit')
+    lose_typed(sid, title, a['transcript'], 'quit')
+    if has:
+        return 'app'
+    if app_lets_go(sid, cid, title, a['transcript'], a, rows):  # one session, one copy
+        start_again(sid, a, title, 'the Claude app archived it as it quit')
+        a['quit_done'] = a.pop('quit')['at']
+    return 'on'
+
+
+def start_again(sid, a, title, why):
+    """keep(): start a copy of the Kit's own again for a session in keep.alone, on its link, from where it left off."""
+    try:
+        point_at(a['transcript'], sid, waiting_since_reply(chat_events(sid))[0])
+    except Exception as e:
+        log(f'keep   {sid} couldn\'t read where it left off: {e!r}'[:200])
+    start_alone(a['transcript'], a.get('model', ''))
+    a.update(at=time.time(), tries=0)
+    a.pop('halted', None)
+    log(f'start  {sid} "{title}" ran on its own, had stopped, and {why}; started it on its own again')
+
+
+def give_to_app(sid, a, in_app, now):
+    """keep(): the Claude app has a session that the Kit's copy ran: remember it in keep.in_app, so that it comes back when
+    the app has it no more (from_app())."""
+    in_app[sid] = dict({k: a[k] for k in ('transcript', 'title', 'model', 'own', 'quit_done') if a.get(k)}, at=now)
+
+
+def from_app(sid, g, in_app, alone, status, short, app, quits, rows, now, dry):
+    """keep(), each check, for a session that the Claude app took over from the Kit's copy (give_to_app()). While the app
+    has a copy of it, the Kit starts nothing. It goes back to keep.alone, where one copy of the Kit's runs it:
+    - when the app's quit archived it (quit_archive()), at once;
+    - when the app has no copy of it in two checks, and it is not archived: as a session that stopped.
+    It is forgotten when the person archived it, and when the list does not show it for KEEP_FORGET."""
+    title, st = g.get('title', ''), status.get(sid)
+    if st not in ('active', 'archived'):
+        if now - g.get('listed', g.get('at', 0)) > KEEP_FORGET:
+            in_app.pop(sid)
+        return
+    g['listed'] = now
+    has = app_has(sid, os.path.basename(g['transcript'])[:-len('.jsonl')], rows, now)
+    if st == 'archived':
+        if not_sure(sid, g, st, True, short, now):
+            return
+        at = quit_archive(sid, title, app, quits)
+        if at is None or (at and has):  # too early to tell, or the app started again and connects it
+            return
+        if dry:
+            print(f'would {"bring back" if at else "leave archived"} {sid} "{title}", which the Claude app had')
+            return
+        if not at or not put_back(sid, g, title, at):
+            log(f'keep   {sid} "{title}" was archived while the Claude app had it; the Kit leaves it so')
+            in_app.pop(sid)
+            return
+        status[sid] = 'active'
+    elif has:
+        g.pop('gone', None)
+        return
+    elif now - g.setdefault('gone', now) < 10:  # its archive can still be on its way
+        return
+    elif dry:
+        print(f'would run {sid} "{title}" again: the Claude app has no copy of it any more')
+        return
+    else:
+        log(f'keep   {sid} "{title}" the Claude app has no copy of it any more, so the Kit runs it again')
+    alone[sid] = dict({k: v for k, v in g.items() if k not in ('gone', 'listed', 'asked')}, at=0)
+    in_app.pop(sid)
+
+
 def keep(dry=False, server_down=False):
     """Every 15 seconds, from the app: keep every chat on this Mac running unless it's archived, in one copy.
     A Mac restart ends every chat, and the server only starts a chat again when something reaches it. Each stopped
@@ -2580,10 +3063,20 @@ def keep(dry=False, server_down=False):
     The server won't start a chat that was archived and then unarchived, so after KEEP_MOVE wakes that bring
     nothing, move() starts it as a chat of its own (`alone`). After a restart those are woken through the server
     first like any other chat; only after KEEP_MOVE wakes that bring nothing are they started on their own again,
-    which brings back the same link.
+    pointed at the same link (point_at()).
+    A copy can come up on a new link instead (start_alone()): in the first LINK_LOOK seconds after a start, and
+    before its link's archived status stops it, keep() reads the link the copy runs on now (copy_link()). On a new
+    link the chat follows it (adopt()), and the copy stays: only a copy whose own link is archived is stopped.
     One chat, one copy: once the server runs a chat that was started on its own, or the copy it runs in was taken
-    over elsewhere (code 4090), that copy is quit and the chat is dropped from `alone`. A taken-over copy stays
+    over elsewhere (code 4090), that copy is quit and the chat is dropped from `alone`. Before keep() starts a copy of
+    its own, it ends the one that the Claude app runs, when that one is idle, and waits while it works (app_lets_go());
+    when the person opens the chat in the app after that, the app takes it over (stood_down(), app_took()), and the Kit
+    leaves it there and remembers it (`in_app`, from_app()) for when the app has it no more. A taken-over copy stays
     open doing nothing, and while it lives, reminders for the chat are sent in a form only it reads, so they're lost.
+    When the Claude app quits, each copy it runs ends, and Claude Code archives the chat when that copy has its link.
+    That is not the person's archive: before keep() takes a chat it runs, or one in `in_app`, as archived, it reads what
+    archived it (quit_archive()). The quit's archive is undone, and one copy that answers runs the chat again
+    (put_back(), quit_back()). The person's own archive always wins, also when it can't be told.
     The server's environment (the place the Claude app lists for this Mac) is learned from the chats it runs,
     and remembered for after a restart.
     `server_down`: the Kit's own server is not connected (it starts, waits on a question, or fails), which the app
@@ -2604,16 +3097,21 @@ def keep(dry=False, server_down=False):
     running = server_chats(ps)
     if running is None:
         return
+    k = peek().get('keep') or {}
+    app, quits = app_quits(k, time.time())
     try:
         chats, more = all_chats()
     except Exception as e:
         log(f'keep   can\'t list chats: {e!r}'[:300])
+        if not dry and (app, quits) != (k.get('app') or {}, k.get('quits') or []):
+            with state() as s:  # a quit of the Claude app is remembered also when the list can't be read
+                s.setdefault('keep', {}).update(app=app, quits=quits)
         return
     k = peek().get('keep', {})
     envs = set(k.get('envs', [])) | {c.get('environment_id') for c in chats if c['id'] in running}
     envs.discard(None)
     envs.discard('')
-    now, woke, alone = time.time(), k.get('woke', {}), k.get('alone', {})
+    now, woke, alone, in_app = time.time(), k.get('woke', {}), k.get('alone', {}), k.get('in_app') or {}
     status = {c['id']: c.get('status') for c in chats}
     # A read that is not all of the list is logged once for each run of such reads (list_short()).
     short, words, listed = list_short(chats, more, k.get('list') or {}, now)
@@ -2624,13 +3122,23 @@ def keep(dry=False, server_down=False):
     # the Mac shuts down it ends them all that way (halt_copies(), which marks them `halted`). Only the person
     # archives: archived while it's still running, or while it was halted, means the person archived it, so it's
     # stopped and forgotten. A copy that ended any other way (a forced shutdown, a crash) may have archived the
-    # chat as it ended, so that one is started again even when it shows as archived: the same link comes back.
-    # Archived means archived for sure (not_sure()). A chat that the list does not show, or shows with another
+    # chat as it ended, so that one is started again even when it shows as archived, pointed at the same link.
+    # A copy started again is pointed at its link, which Claude Code may not reattach: then it runs on a new link,
+    # which the chat follows (below). Archived means archived for sure (not_sure()). A chat that the list does not
+    # show, or shows with another
     # status, is not known: its copy and the prompts the Kit typed in stay, nothing is started, and it is logged
     # once (`unsure` on it), until the list shows it again.
     by_id = {c['id']: c for c in chats}
     rows = []  # every process, read once, when a copy's work is looked at
+    for sid, g in list(in_app.items()):  # the ones that the Claude app took over
+        if sid in alone or sid in running:  # a copy of the Kit's or of the server's runs it again
+            in_app.pop(sid)
+            continue
+        rows = rows or ps_rows()
+        from_app(sid, g, in_app, alone, status, short, app, quits, rows, now, dry)
+    apps = app_conversations() if alone else set()
     for sid, a in list(alone.items()):
+        a['transcript'] = copy_file(a['transcript'])  # the file the Kit's copy writes (an older record names the server's)
         cid = os.path.basename(a['transcript'])[:-len('.jsonl')]
         name, title = 'kit-' + cid[:8], a.get('title', '')
         up = bool(kit_copy_re(cid).search(ps))
@@ -2645,7 +3153,25 @@ def keep(dry=False, server_down=False):
         # one, a message the person sends runs in both copies, and both write into the same record. So the Kit ends its
         # copy, note_stopped() keeps the list of work that stopped for the session's next prompt, and a prompt the Kit
         # typed in with no answer goes again (lose_typed()): the server's copy reads the record the server keeps.
-        taken = 'handover' if sid in running else 'standdown' if up and stood_down(name) else ''
+        # When the Claude app took it over, the Kit remembers that (give_to_app()). The app's quit can have archived it by
+        # now: that one comes back at once (below).
+        st, taken = status.get(sid), 'handover' if sid in running else ''
+        if a.get('quit') and st == 'archived' and chat_status(sid) == 'active':
+            st = 'active'  # the list is from before put_back()
+        if up and not taken and not a.get('quit'):
+            if cid in apps:
+                rows = rows or ps_rows()
+            if stood_down(name) or (cid in apps and app_took(sid, a, cid, rows, now)):
+                taken = 'standdown'
+        if taken == 'standdown' and st == 'archived' and not not_sure(sid, a, st, True, short, now):
+            at = quit_archive(sid, title, app, quits)
+            if at is None:
+                continue
+            if dry and at:
+                print(f'would bring back {sid} "{title}", which the Claude app archived as it quit')
+                continue
+            if at and put_back(sid, a, title, at):
+                st, taken = 'active', ''
         if taken:
             works, hold = [], a.get('hold') or {}
             since = hold.get('since') or now
@@ -2657,8 +3183,10 @@ def keep(dry=False, server_down=False):
                     mark_taken(sid, start)
                 if taken == 'handover' and now - start < HANDOVER_GRACE and not stood_down(name):
                     works = kit_copy_works(sid, a, cid, rows, now)
+            to_app = taken == 'standdown' and st != 'archived' and (
+                app_has(sid, cid, rows, now) or bool(quits) and now - quits[-1]['gone'] < QUIT_GAP)
             where = ('the server runs it now' if taken == 'handover'
-                     else 'its own copy was taken over elsewhere (code 4090)')
+                     else 'its own copy was taken over elsewhere (code 4090)' + (', by the Claude app' if to_app else ''))
             if works:
                 words = '; '.join(works)
                 if dry:
@@ -2677,14 +3205,25 @@ def keep(dry=False, server_down=False):
                 if work:
                     note_stopped(sid, title, work, taken)
                 lose_typed(sid, title, a['transcript'], taken)
+                if to_app:
+                    give_to_app(sid, a, in_app, now)
             alone.pop(sid)
             continue
         if a.pop('hold', None):  # the other copy is gone before the Kit's copy ended: the Kit's copy keeps the session
             log(f'keep   {sid} "{title}" the other copy ended, so the Kit\'s copy runs it on its own again')
             if not dry and typed:  # and what it writes from now on counts again
                 typed_edit(sid, lambda rs: [{k: v for k, v in r.items() if k != 'taken'} for r in rs])
-        st = status.get(sid)
-        stop = st == 'archived' and ((up and now - a.get('at', 0) > 120) or (not up and a.get('halted')))
+        if up and (now - a.get('at', 0) < LINK_LOOK or st == 'archived'):
+            # the link the copy runs on now: one that Claude Code made because it could not reattach `sid` (after an
+            # archive) is the chat's link from now on, and an archived `sid` does not stop the copy that serves it
+            link = copy_link(a['transcript'])[1]
+            if link and link != sid and status.get(link) != 'archived':
+                if dry:
+                    print(f'would follow {sid} "{title}" to the new link its copy runs on, {link}')
+                else:
+                    adopt(sid, link, title, a['transcript'], 'the Kit\'s copy came up on it', alone)
+                continue
+        stop = st == 'archived' and ((up and now - a.get('at', 0) > 120) or (not up and a.get('halted')) or bool(a.get('quit')))
         why = not_sure(sid, a, st, sid in status, short, now) if stop or st not in ('active', 'archived') else ''
         if why:
             if dry:
@@ -2696,6 +3235,24 @@ def keep(dry=False, server_down=False):
             continue
         a.pop('unsure', None)
         a.pop('asked', None)
+        if stop:
+            at = quit_archive(sid, title, app, quits)
+            if at is None:  # too early to tell: the next check does
+                continue
+            if at and dry:
+                print(f'would bring back {sid} "{title}", which the Claude app archived as it quit')
+                continue
+            stop = not (at and put_back(sid, a, title, at))
+        if a.get('quit') and not stop and not dry:  # until one copy that answers runs it again
+            rows = rows or ps_rows()
+            how = quit_back(sid, a, cid, name, title, up, rows, now)
+            if how == 'app':
+                log(f'keep   {sid} "{title}" the Claude app runs it again, so the Kit starts no copy of it')
+                give_to_app(sid, a, in_app, now)
+                alone.pop(sid)
+            if how != 'kept':
+                continue
+            a.pop('quit')
         if stop:
             if dry:
                 print(f'would stop {sid} "{title}": archived in the Claude app')
@@ -2741,24 +3298,19 @@ def keep(dry=False, server_down=False):
             log(f'wake   {sid} "{title}" ran on its own and had stopped; sent {level} so the server starts it'
                 + ('' if 200 <= code < 300 else f' (failed {code}: {text[:120]})'))
             continue
+        rows = rows or ps_rows()
+        if not app_lets_go(sid, cid, title, a['transcript'], a, rows, dry):  # one session, one copy
+            continue
         if dry:
             print(f'would start {sid} "{title}" again on its own')
             continue
-        try:
-            point_at(a['transcript'], sid, waiting_since_reply(chat_events(sid))[0])
-        except Exception as e:
-            log(f'keep   {sid} couldn\'t read where it left off: {e!r}'[:200])
-        start_alone(a['transcript'], a.get('model', ''))
-        a.update(at=now, tries=0)
-        a.pop('halted', None)
-        log(f'start  {sid} "{title}" ran on its own, had stopped, and '
-            + ('it was moved from this Mac only, so the server doesn\'t run it' if a.get('own')
-               else 'it is not on this Mac\'s server, so the server doesn\'t run it' if c.get('environment_id') not in envs
-               else f'{KEEP_MOVE} wakes didn\'t start it')
-            + '; started it on its own again')
+        start_again(sid, a, title, 'it was moved from this Mac only, so the server doesn\'t run it' if a.get('own')
+                    else 'it is not on this Mac\'s server, so the server doesn\'t run it' if c.get('environment_id') not in envs
+                    else f'{KEEP_MOVE} wakes didn\'t start it')
 
     mine = [c for c in chats if c.get('environment_id') in envs and c.get('environment_kind') == 'bridge']
-    stopped = [c for c in mine if c.get('status') == 'active' and c['id'] not in running and c['id'] not in alone]
+    stopped = [c for c in mine if c.get('status') == 'active' and c['id'] not in running and c['id'] not in alone
+               and c['id'] not in in_app]
     held = bool(k.get('held')) and server_down  # logged once for each time the server is down
     if server_down:  # they wait for the server: no wake (it can't reach it) and no start on its own (a second copy)
         if dry and stopped:
@@ -2778,6 +3330,14 @@ def keep(dry=False, server_down=False):
             log(f'keep   {sid} can\'t read its events: {e!r}'[:200])
             continue
         if (was_archived or w.get('tries', 0) >= KEEP_MOVE) and not w.get('failed'):
+            tp = copy_file(peek().get('sessions', {}).get(sid, {}).get('transcript', ''))
+            if tp.endswith('.jsonl'):  # one session, one copy
+                rows = rows or ps_rows()
+                clear = app_lets_go(sid, os.path.basename(tp)[:-len('.jsonl')], c.get('title', ''), tp, w, rows, dry)
+                if not clear:
+                    if w:
+                        woke[sid] = w
+                    continue
             if dry:
                 print(f'would start {sid} "{c.get("title", "")}" on its own, from {seq}')
                 continue
@@ -2787,7 +3347,7 @@ def keep(dry=False, server_down=False):
                 alone[new] = dict(a, at=now)
                 woke.pop(sid, None)
             else:
-                woke[sid] = {'at': now, 'tries': w['tries'], 'failed': True}
+                woke[sid] = {'at': now, 'tries': w.get('tries', 0), 'failed': True}
             continue
         meta, cfg = c.get('external_metadata') or {}, c.get('config') or {}
         level = meta.get('effort_level') or cfg.get('effort_level') or 'high'
@@ -2805,7 +3365,8 @@ def keep(dry=False, server_down=False):
             woke.pop(sid)
     if not dry:
         with state() as s:
-            s['keep'] = {'envs': sorted(envs), 'woke': woke, 'alone': alone, 'list': listed,
+            s['keep'] = {'envs': sorted(envs), 'woke': woke, 'alone': alone, 'list': listed, 'app': app, 'quits': quits,
+                         **({'in_app': in_app} if in_app else {}),
                          **({'held': True} if held else {}), **({'short': short} if short else {})}
         lock.close()  # the Archived page's list, from the same read, after keep.lock is free: its first scan can take a while
         if short == 'fewer':  # a list with chats missing would take archived sessions off the page: it stays as it was

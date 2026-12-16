@@ -4,7 +4,8 @@ message the Claude app's effort picker sends. Signs in with the Claude Code
 login: this Mac's Keychain, or ~/.claude/.credentials.json on Linux.
 
 It also makes and reaches a session on this Mac's Remote Control server, with the request shapes of the Claude
-app's own sessions code (claude-builder and claude-send, builder.py): create(), say(), events() and archive().
+app's own sessions code (claude-builder and claude-send, builder.py): create(), say(), events() and archive(); and
+unarchive(), for a session that the Claude app's quit archived (effort-hook.py keep()).
 
 STTARK_SESSIONS_API (tests): the base URL of a stand-in for https://api.anthropic.com. All requests here go to
 it, and no token is read from the Keychain (or the Linux credentials file).
@@ -125,6 +126,12 @@ def archive(session):
     """Archive the session: (status, the answer). 409 means it is archived already."""
     cse = 'cse_' + session.split('_', 1)[1]
     return call('POST', API + cse + '/archive', {})
+
+
+def unarchive(session):
+    """Put an archived session back in the person's list, as the Claude app's own Unarchive does: (status, the answer)."""
+    cse = 'cse_' + session.split('_', 1)[1]
+    return call('POST', API + cse + '/unarchive', {})
 
 
 if __name__ == '__main__':

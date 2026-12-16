@@ -24,6 +24,12 @@ if sys.platform != 'linux':
     print('kitd-test.py runs on Linux only')
     sys.exit(0)
 
+# kitd's server check ends old copies of the server, which it finds in the real process list: next to a live server it
+# would end that one.
+if subprocess.run(['pgrep', '-u', str(os.getuid()), '-fi', r'^\S*screen .*-DmS claude-rc( |$)'], capture_output=True).returncode == 0:
+    sys.exit("kitd-test.py: this user's Claude Code server (screen claude-rc) runs on this computer, and the test would "
+             'end it. Run it as another user or in CI.')
+
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 KITD = os.path.join(ROOT, 'Resources', 'hooks', 'kitd.py')
 T = tempfile.mkdtemp(prefix='kitd-test-')

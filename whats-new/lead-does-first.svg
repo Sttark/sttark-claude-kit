@@ -1,0 +1,25 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="880" height="560" viewBox="0 0 440 280">
+<rect width="440" height="280" fill="#f8f5f2"/>
+<rect x="16" y="16" width="408" height="248" rx="6" fill="#ffffff" stroke="#e6e1da"/>
+<text x="32" y="42" font-family='Helvetica Neue, Arial, sans-serif' font-size="14" font-weight="600" fill="#000000">The lead first does what its builders wait for</text>
+<text x="32" y="70" font-family='Helvetica Neue, Arial, sans-serif' font-size="12" fill="#5b6570">First</text>
+<text x="200" y="70" font-family='Helvetica Neue, Arial, sans-serif' font-size="12" fill="#5b6570">Then, at the same time</text>
+<rect x="32" y="84" width="132" height="40" rx="6" fill="#e8f1fb"/>
+<text x="42" y="101" font-family='Helvetica Neue, Arial, sans-serif' font-size="12" font-weight="600" fill="#1d5fa8">Press 2 job board</text>
+<text x="42" y="116" font-family='Helvetica Neue, Arial, sans-serif' font-size="12" fill="#000000">Writes the roll states</text>
+<path d="M164,104 H178 V98 H190" fill="none" stroke="#5b6570" stroke-width="1.5"/>
+<path d="M190,93 L198,98 L190,103 z" fill="#5b6570"/>
+<path d="M164,104 H178 V146 H190" fill="none" stroke="#5b6570" stroke-width="1.5"/>
+<path d="M190,141 L198,146 L190,151 z" fill="#5b6570"/>
+<rect x="200" y="78" width="208" height="40" rx="6" fill="#e8f1fb"/>
+<text x="210" y="95" font-family='Helvetica Neue, Arial, sans-serif' font-size="12" font-weight="600" fill="#1d5fa8">Press 2 job board · Stock filter</text>
+<text x="210" y="110" font-family='Helvetica Neue, Arial, sans-serif' font-size="12" fill="#000000">Uses the roll states</text>
+<rect x="200" y="126" width="208" height="40" rx="6" fill="#e8f1fb"/>
+<text x="210" y="143" font-family='Helvetica Neue, Arial, sans-serif' font-size="12" font-weight="600" fill="#1d5fa8">Press 2 job board · Reorder mail</text>
+<text x="210" y="158" font-family='Helvetica Neue, Arial, sans-serif' font-size="12" fill="#000000">Uses the roll states</text>
+<path d="M32,184 H408" stroke="#e6e1da" stroke-width="1"/>
+<text x="32" y="204" font-family='Helvetica Neue, Arial, sans-serif' font-size="12" fill="#5b6570">Only one builder works for 45 minutes?</text>
+<rect x="32" y="212" width="376" height="40" rx="6" fill="#f0ede9"/>
+<text x="42" y="229" font-family='Helvetica Neue, Arial, sans-serif' font-size="12" font-weight="600" fill="#000000">The Kit asks the lead</text>
+<text x="42" y="244" font-family='Helvetica Neue, Arial, sans-serif' font-size="12" fill="#000000">Can another part start now, or does a part wait for you?</text>
+</svg>
