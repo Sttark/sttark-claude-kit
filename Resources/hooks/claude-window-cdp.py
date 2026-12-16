@@ -790,16 +790,16 @@ def show_window(message):
     where = CONF.get('remote') or socket.gethostname()
     what = message or 'Please look at this page.'
     who = f'Session {session}' + (f' (agent {agent})' if agent else '')
-    body = f"{who} needs you.\n\n{what}\n\nPage: {page}\n{url}\n\nOpen RustDesk to {where}: the page is on the screen there."
+    body = f"{who} needs you.\n\n{what}\n\nPage: {page}\n{url}\n\nLook in the Xpra window of {where}: the page is on the screen there."
     try:
         n = kp.load('notify')
-        out = n.send(f'Claude needs you in RustDesk: {page}'[:120], body)
+        out = n.send(f'Claude needs you in Xpra: {page}'[:120], body)
         sent = ', '.join(n.NAMES.get(w, w) for w, (ok, _) in out if ok and w != n.IN_KIT) or 'not sent'
     except Exception as e:   # the notice is a help; the window is in front whatever happens to it
         sent = f'not sent ({type(e).__name__})'
     log(f'Claude window: shown for a{"n agent" if agent else " session"}; notice: {sent}')
     print(f'The page "{page}" is on the remote desktop\'s screen. Notice to the person: {sent}.\n'
-          f'Tell the person in your reply: {what} Open RustDesk to {where}; the page is on the screen there.')
+          f'Tell the person in your reply: {what} Look in the Xpra window of {where}; the page is on the screen there.')
     return 0
 
 

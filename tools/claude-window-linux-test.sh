@@ -181,7 +181,7 @@ if command -v xdotool >/dev/null; then
   as sessT "" $ME go "$U/f.html" >/dev/null 2>&1
   out=$(as sessS "" $ME show "Sign in to the test site" 2>&1)
   check "show: session S's window is in front${RP:+ (ratpoison)}" "$(has "$(fname)" 'Page E')" "$(fname) / $out"
-  check 'show: prints the line for the person, with the address' "$( [ "$(has "$out" 'Sign in to the test site')" = 0 ] && [ "$(has "$out" 'Open RustDesk to test-server')" = 0 ]; echo $?)" "$out"
+  check 'show: prints the line for the person, with the address' "$( [ "$(has "$out" 'Sign in to the test site')" = 0 ] && [ "$(has "$out" 'Look in the Xpra window of test-server')" = 0 ]; echo $?)" "$out"
   check 'show: the notice went (dry)' "$(has "$out" 'Notice to the person: Email')" "$out"
   check 'show: the page title is back' "$(is "$(as sessS "" $ME url)" "Page E
 $U/e.html")"
