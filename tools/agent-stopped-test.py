@@ -1,5 +1,6 @@
 #!/usr/bin/python3
-"""Tests that an agent that was stopped or failed shows as done: close_ended_agents() in Resources/hooks/effort-hook.py
+"""Tests that an agent that was stopped or failed shows as done, and that a call that started no agent leaves the list:
+close_ended_agents() in Resources/hooks/effort-hook.py
 gives each entry with no end in a session's list of its agents the time its agent ended, from the session's record,
 since Claude Code sends no SubagentStop for such an agent. On copies: a temp state folder, log and HOME, and a made-up
 record of about 12 MB, in Claude Code's own line shapes, whose ends are 10 MB from its end, past the 4 MB that
@@ -9,7 +10,12 @@ Agent call's id), and a TaskStop alone. Not ends: a pending notice, an agent sti
 its own. Also: the time of the first line that says an agent ended; a read that starts where the entry was made and
 then reads only what the record gained; a line still in the writing; entries from before `pos` was kept (read once
 from the start); a `pos` past the record's end; and the hook itself on the session's step, a prompt and SubagentStop,
-and no read on an agent's own step or outside Remote Control. No model call. Prints each case; exits 1 if any fails.
+and no read on an agent's own step or outside Remote Control.
+The calls that started no agent, with the session's record in its own place and in remote-control/: refused and sent
+again, with and without the agent's meta.json at SubagentStart; two calls in one message, the first refused; refused
+and not sent again; old entries with the error before their `pos`, and with no error line; a permission that came after
+START_WAIT; an agent that started and then got an error; an agent that runs for hours; and an entry that took the id of
+another call's agent. No model call. Prints each case; exits 1 if any fails.
 Run: /usr/bin/python3 tools/agent-stopped-test.py"""
 import importlib.util, json, os, shutil, subprocess, sys, tempfile, time
 
@@ -280,6 +286,224 @@ log = open(LOG).read().splitlines()
 check('the hook: an entry it cannot read logs an error, and the prompt goes on to the effort hook\'s next steps',
       r.returncode == 0 and any(f'error  {SID} the ends of its agents could not be read' in x for x in log)
       and f'paused {SID} left at high | Go on' in log[-1], (r, log[-2:]))
+
+# ---- calls that started no agent ----
+SID2 = 'cse_01TESTrefused'
+ENV2 = dict(os.environ, CLAUDE_CODE_BRIDGE_SESSION_ID=SID2)
+REFUSAL = 'PreToolUse:Agent hook error: Sttark skill sttark-agents, loaded for this step. Send the call again.'
+count = [0]
+
+
+class Session(object):
+    """A made-up session with an empty list. `rc`: its hooks name its record in remote-control/, as for a chat that this
+    Mac's server runs; Claude Code keeps the agents' meta.json files beside the other record only."""
+    def __init__(self, rc=False):
+        count[0] += 1
+        self.cid = f'f46255ef-5555-4666-8777-{count[0]:012d}'
+        top = os.path.join(T, 'projects', self.cid)
+        self.sub = os.path.join(top, 'subagents')
+        self.tp = os.path.join(top, 'remote-control', self.cid + '.jsonl') if rc else top + '.jsonl'
+        for d in (self.sub, os.path.dirname(self.tp)):
+            os.makedirs(d, exist_ok=True)
+        self.add(line({'type': 'user', 'message': {'role': 'user', 'content': 'Check the core stock'}, 'timestamp': iso(BASE)}))
+        with open(eh.STATE, 'w') as f:
+            json.dump({'paused': True, 'sessions': {SID2: {'level': 'high', 'transcript': self.tp,
+                                                           'title_at': time.time() + 3600}}}, f)
+
+    def add(self, *lines):
+        with open(self.tp, 'a') as f:
+            f.write(''.join(lines))
+
+    def call(self, tool, desc='Count the core stock', age=0):
+        """The Agent call in the record, and its entry, as on_agent() makes it; `age`: seconds ago."""
+        self.add(line({'type': 'assistant', 'message': {'role': 'assistant', 'content': [{'type': 'tool_use', 'id': tool,
+                 'name': 'Agent', 'input': {'description': desc}}]}, 'timestamp': iso(time.time() - age)}))
+        eh.agent_entry(SID2, {'tool_use_id': tool, 'transcript_path': self.tp}, 'general-purpose', desc, 'low', 'kit', 'A count.')
+        self.change(tool, started_at=time.time() - age)
+
+    def error(self, tool, text=REFUSAL, t=None):
+        self.add(line({'type': 'user', 'message': {'role': 'user', 'content': [{'type': 'tool_result', 'content': text,
+                 'is_error': True, 'tool_use_id': tool}]}, 'uuid': 'e' + tool, 'timestamp': iso(t or time.time())}))
+
+    def meta(self, aid, tool, **more):
+        with open(os.path.join(self.sub, f'agent-{aid}.meta.json'), 'w') as f:
+            json.dump(dict({'agentType': 'general-purpose', 'toolUseId': tool, 'spawnDepth': 1}, **more), f)
+
+    def change(self, tool, **new):
+        with eh.state() as s:
+            next(a for a in s['sessions'][SID2]['agents'] if a['tool_use_id'] == tool).update(new)
+
+    def rows(self, key='agents'):
+        return {a['tool_use_id']: a for a in json.load(open(eh.STATE))['sessions'][SID2].get(key) or []}
+
+    def hook(self, event, **more):
+        r = hook(dict({'hook_event_name': event, 'session_id': self.cid, 'transcript_path': self.tp, 'cwd': T}, **more), ENV2)
+        if r.returncode or r.stdout.strip() or r.stderr.strip():
+            check(f'the hook on {event} runs and prints nothing', False, r)
+
+    def start(self, aid, event='SubagentStart'):
+        self.hook(event, agent_id=aid, agent_type='general-purpose')
+
+    def step(self):
+        self.hook('PostToolUse', tool_name='Read', tool_input={'file_path': os.path.join(T, 'notes.txt')}, tool_response={})
+
+
+X, Y, Z = 'toolu_01TESTrefusedX', 'toolu_01TESTretryY', 'toolu_01TESTotherZ'
+AY = 'a5top00000000000y'
+
+# call_errors() on its own
+two = line({'type': 'user', 'message': {'role': 'user', 'content': [
+    {'tool_use_id': X, 'type': 'tool_result', 'content': REFUSAL, 'is_error': True},
+    {'type': 'tool_result', 'content': 'All good', 'is_error': False, 'tool_use_id': Y}]}, 'timestamp': iso(BASE + 5)})
+quoted = line({'type': 'user', 'message': {'role': 'user', 'content': [{'type': 'tool_result', 'tool_use_id': Z, 'is_error': False,
+               'content': line({'type': 'tool_result', 'is_error': True, 'tool_use_id': Z})}]}, 'timestamp': iso(BASE + 6)})
+copy = line({'type': 'api-request-blob', 'message': {'role': 'user', 'content': [
+    {'type': 'tool_result', 'content': REFUSAL, 'is_error': True, 'tool_use_id': Z}]}})
+odd = '{"is_error":true,"timestamp":"' + iso(BASE) + '","message":"text"}\n{"is_error":true,"timestamp":"' + iso(BASE) + '", broken\n'
+check('call_errors: the call with the error, in any key order; not a good result, quoted text, a copy with no time or a broken line',
+      eh.call_errors((two + quoted + copy + odd).encode()) == {X: BASE + 5}, eh.call_errors((two + quoted + copy + odd).encode()))
+
+for rc in (False, True):
+    where = 'record in remote-control/' if rc else 'record in its own place'
+    for early in (True, False):
+        s = Session(rc)
+        s.call(X)
+        s.error(X)
+        s.call(Y)
+        if early:
+            s.meta(AY, Y)
+        s.start(AY)
+        r = s.rows()
+        check(f'refused, then sent again ({where}, {"with" if early else "no"} meta.json at SubagentStart): the second entry '
+              'gets the id, the refused one is gone', list(r) == [Y] and r[Y]['agent_id'] == AY and not r[Y]['done_at'], r)
+        s.meta(AY, Y)
+        s.start(AY, 'SubagentStop')
+        r = s.rows()
+        check('  then SubagentStop gives it its end, and nothing is kept of the refused one',
+              list(r) == [Y] and bool(r[Y]['done_at']) and not s.rows('agents_late'), (r, s.rows('agents_late')))
+
+    s = Session(rc)
+    s.call(X, 'Part 1')  # two calls in one message: Claude Code runs the second after the first was refused
+    s.error(X)
+    s.call(Y, 'Part 2')
+    s.step()
+    r = s.rows()
+    check(f'two calls in one message, the first refused ({where}): the read that sees the error takes it out, the second stays',
+          list(r) == [Y] and r[Y]['pos'] == os.path.getsize(s.tp) and r[Y]['agent_id'] is None, r)
+    s.start(AY)
+    check('  the second one gets its agent\'s id', s.rows()[Y]['agent_id'] == AY, s.rows())
+
+    s = Session(rc)
+    s.call(X)
+    s.error(X, 'The user doesn\'t want to proceed with this tool use.')
+    eh.close_agents()
+    check(f'refused, not sent again ({where}): the minute check takes the entry out',
+          not s.rows() and not s.rows('agents_late'), (s.rows(), s.rows('agents_late')))
+
+    # an agent that started: its meta.json is in the folder beside the session's first record
+    s = Session(rc)
+    s.call(X, age=7200)
+    s.change(X, agent_id=AY)
+    s.call(Y, age=7200)
+    s.meta('a5top00000000000z', Y)
+    s.call(Z, age=7200)
+    s.change(Z, agent_id='a5top00000000000n')  # no meta.json at all
+    eh.close_agents()
+    r = s.rows()
+    check(f'agents that run for hours stay ({where}): by their id, or by the meta.json that names their call',
+          [a['agent_id'] for a in r.values()] == [AY, 'a5top00000000000z', 'a5top00000000000n']
+          and not any(a['done_at'] for a in r.values()), r)
+    s.error(X, '[Request interrupted by user for tool use]', BASE + 60)
+    s.error(Y, 'API Error', BASE + 90)
+    s.meta('a5top00000000000n', Z, finished=True)
+    eh.close_agents()
+    r = s.rows()
+    check('  an agent that started and then got an error stays, and ended at that time; a finished one ended too',
+          len(r) == 3 and r[X]['done_at'] == BASE + 60 and r[Y]['done_at'] == BASE + 90 and bool(r[Z]['done_at']), r)
+
+    # a permission prompt that is open longer than START_WAIT
+    for how in ('SubagentStart with its meta.json', 'SubagentStart with no meta.json', "the Agent tool's answer"):
+        s = Session(rc)
+        s.call(X, 'Part 1', age=eh.START_WAIT + 120)
+        before = s.rows()[X]
+        eh.close_agents()
+        gone, kept = s.rows(), s.rows('agents_late')
+        stamp, looks = os.stat(eh.STATE).st_mtime_ns, []
+        by_call, eh.agent_by_call = eh.agent_by_call, lambda *a: looks.append(a) or ''
+        eh.close_agents()
+        eh.agent_by_call = by_call
+        check(f'a slow permission ({where}): the entry leaves the list, and no later minute check reads or writes for it',
+              not gone and list(kept) == [X] and not looks and os.stat(eh.STATE).st_mtime_ns == stamp, (gone, kept, looks))
+        if how.startswith('Sub'):
+            if 'with its' in how:
+                s.meta(AY, X)
+            s.start(AY)
+        else:
+            s.hook('PostToolUse', tool_name='Agent', tool_use_id=X, tool_input={},
+                   tool_response={'isAsync': True, 'status': 'async_launched', 'agentId': AY})
+        r = s.rows()
+        check(f'  {how} puts it back, with its level, who set it and the reason',
+              list(r) == [X] and {k: v for k, v in r[X].items() if k != 'pos'} == {k: v for k, v in dict(before, agent_id=AY).items() if k != 'pos'}
+              and not s.rows('agents_late'), (r, s.rows('agents_late')))
+        s.meta(AY, X)
+        s.start(AY, 'SubagentStop')
+        check('  then SubagentStop gives it its end', bool(s.rows()[X]['done_at']), s.rows())
+
+s = Session()
+s.call(X, age=eh.START_WAIT + 120)
+s.meta(AY, X)
+s.start(AY, 'SubagentStop')
+check('a slow permission, and SubagentStop is the first event: the entry has its id and its end',
+      s.rows()[X]['agent_id'] == AY and bool(s.rows()[X]['done_at']), s.rows())
+
+# Entries that are dead in a state file now: the error is before their `pos`, or no record has it
+s = Session()
+s.call(X, age=5 * 86400)
+s.error(X)
+s.change(X, pos=os.path.getsize(s.tp))
+s.call(Y, 'Waits for a permission', age=eh.START_WAIT - 60)
+for i in range(14):
+    s.call(f'toolu_01TESTdead{i:02d}', age=3 * 86400 - i)
+s.call(Z, age=5 * 86400)
+s.error(Z)
+s.change(Z, pos=0)
+eh.close_agents()
+r, kept = s.rows(), s.rows('agents_late')
+check('old entries with the error before their `pos`, or with none, leave the list; one that waits less than START_WAIT stays',
+      list(r) == [Y], list(r))
+check('  `agents_late` keeps the newest 10, and none whose error the read found',
+      list(kept) == [f'toolu_01TESTdead{i:02d}' for i in range(4, 14)], list(kept))
+with eh.state() as st:
+    for a in st['sessions'][SID2]['agents_late'][:6]:
+        a['started_at'] -= 5 * 86400
+    st['sessions']['cse_01TESTnext'] = {'level': 'low'}
+eh.agent_entry('cse_01TESTnext', {'tool_use_id': 'toolu_01TESTnext', 'transcript_path': s.tp}, 'Explore', 'x', 'low', 'kit', '')
+check('  a new entry in any session takes the ones older than 7 days out of it', len(s.rows('agents_late')) == 4, s.rows('agents_late'))
+
+# A call that an agent made has its error in that agent's record: its entry can take an id, until the next read
+s = Session()
+s.call(X)
+s.call(Y)
+s.start(AY)
+check('(a refused call whose error is in an agent\'s record: its entry takes the id while there is no meta.json)',
+      s.rows()[X]['agent_id'] == AY and s.rows()[Y]['agent_id'] is None, s.rows())
+s.meta(AY, Y)
+eh.close_agents()
+r = s.rows()
+check('the next read gives the id to the entry of its own call', r[X]['agent_id'] is None and r[Y]['agent_id'] == AY, r)
+s.change(X, started_at=time.time() - eh.START_WAIT - 1)
+s.meta(AY, Y, finished=True)
+eh.close_agents()
+r = s.rows()
+check('  and the refused one leaves the list after START_WAIT', list(r) == [Y] and bool(r[Y]['done_at']), r)
+s.start('a5top00000000000q')  # an agent with no entry, and no meta.json yet: the old entry takes its id
+s.meta('a5top00000000000q', 'toolu_01TESTnoentry')
+s.start('a5top00000000000q', 'SubagentStop')
+r = s.rows()
+check('an old entry that took the id of an agent with no entry leaves the list again, with no end',
+      list(r) == [Y] and [(a['agent_id'], a['done_at']) for a in s.rows('agents_late').values()] == [(None, None)],
+      (r, s.rows('agents_late')))
+check('no error in the log from these cases', sum(' could not be read' in x for x in open(LOG)) == 1, open(LOG).read()[-600:])
 
 shutil.rmtree(T)
 print('all passed' if not failed else f'{len(failed)} failed')
