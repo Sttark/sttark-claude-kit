@@ -57,8 +57,9 @@ export type Row = {
     waiting_since: number | null;
     turn_at: number | null;
     /** Its own Levels Claude can pick, which replaces the range in
-     *  Settings for it and each agent it starts; null: Same as Settings. A
-     *  Kit from before it sends no key, and cannot set one: no control. */
+     *  Settings for it and each agent it starts; null: Same as Settings, or
+     *  on a builder Same as its lead. A Kit from before it sends no key, and
+     *  cannot set one: no control. */
     effort_range?: EffortRange | null;
   } | null;
   background: { agents: number; bash: number; what: string; since: number | null } | null;
@@ -68,7 +69,16 @@ export type Row = {
   checkin?: { note: string; at: number } | null;
   waits: Wait[];
   hold: { hold: boolean; at: number | null; percent: number | null; limit: string; since: number | null; until: number | null; agents: number } | null;
-  limit_mode: { mode: 'follow' | 'credits' | 'hold'; at: number | null };
+  /** Its own At the usage limit setting; follow: Same as Settings, or on a
+   *  builder Same as its lead. */
+  limit_mode: LimitMode;
+  /** Only on a builder: what it has from its lead when it has no setting of
+   *  its own. follow and null: no lead above has one, so Settings. A Kit from
+   *  before it sends none, and its builders use Settings. */
+  lead?: { limit_mode: LimitMode; effort_range: EffortRange | null };
+  /** Only on a lead: how many open builders each of its settings also
+   *  applies to. */
+  builders?: { limit: number; range: number };
   /** At most 3, newest first; only when there is one. */
   messages?: KeptMessage[];
   /** The session's alerts: true only when the person turned them on for it;
@@ -141,9 +151,16 @@ export const REACH_WAYS = { email: 'Email', push: 'Claude app', chat: 'Google Ch
 /** Levels Claude can pick: the lowest and the highest level Auto effort and
  *  the agents it starts may get. */
 export type EffortRange = { min: Level; max: Level };
+/** What a session does at the usage limit. */
+export type LimitMode = { mode: 'follow' | 'credits' | 'hold'; at: number | null };
 /** Levels Claude can pick in Settings on a Mac; a Kit from before it sends
  *  none, which is every level. */
 export const settingsRange = (snap: Snapshot): EffortRange => snap.flags.effort_range ?? { min: 'low', max: 'max' };
+/** The range a session with none of its own has: its lead's, else the one in
+ *  Settings. */
+export const followedRange = (snap: Snapshot, row: Row): EffortRange => row.lead?.effort_range ?? settingsRange(snap);
+/** On a lead, in the line under a setting: that its builders have it too. */
+export const alsoBuilders = (n = 0): string => (n ? `This setting also applies to its ${n === 1 ? 'builder' : `${n} builders`}.` : '');
 /** A range with one end picked: an end picked past the other end moves the
  *  other end with it, as in the Mac window. */
 export function rangeWith(r: EffortRange, end: 'min' | 'max', level: Level): EffortRange {
@@ -463,13 +480,35 @@ export function waitsInWords(waits: Wait[]): string {
   return `${n} ${kinds.length === 1 ? kinds[0] : 'things'}`;
 }
 
+/** What Same as Settings, or Same as its lead, does at the usage limit. */
+function followWords(row: Row, creditsAll: boolean): string {
+  const lead = row.lead?.limit_mode;
+  if (lead?.mode === 'credits') return 'always use credits';
+  if (lead?.mode === 'hold') return `hold at ${lead.at ?? 100}%`;
+  return creditsAll ? 'use credits' : 'hold at the limit';
+}
+/** The line under At the usage limit: what its lead or Settings says. On a
+ *  lead, first that its builders have the setting too: after the words about
+ *  Settings, "this setting" would read as the one there. */
+export function limitNote(row: Row, creditsAll: boolean): string {
+  const lead = row.lead?.limit_mode;
+  const says =
+    lead?.mode === 'credits'
+      ? 'Its lead: always use credits at the limit.'
+      : lead?.mode === 'hold'
+        ? `Its lead: never use credits. Hold at ${lead.at ?? 100}%, and go on by itself when the limit resets.`
+        : creditsAll
+          ? 'Settings on your Mac: use credits at the limit.'
+          : 'Settings on your Mac: hold at the limit, and go on by itself when it resets.';
+  return `${alsoBuilders(row.builders?.limit)} ${says}`.trim();
+}
 /** At the usage limit choices. */
 export const HOLD_AT = [50, 60, 70, 80, 90, 100];
 export function limitChoices(row: Row, creditsAll: boolean): { value: string; label: string }[] {
   const ats = [...HOLD_AT];
   if (row.limit_mode.mode === 'hold' && row.limit_mode.at && !ats.includes(row.limit_mode.at)) ats.push(row.limit_mode.at), ats.sort((a, b) => a - b);
   return [
-    { value: 'follow', label: `Same as Settings (${creditsAll ? 'use credits' : 'hold at the limit'})` },
+    { value: 'follow', label: `Same as ${row.lead ? 'its lead' : 'Settings'} (${followWords(row, creditsAll)})` },
     { value: 'credits', label: 'Always use credits' },
     ...ats.map((n) => ({ value: `hold:${n}`, label: `Never use credits; hold at ${n}%` })),
   ];

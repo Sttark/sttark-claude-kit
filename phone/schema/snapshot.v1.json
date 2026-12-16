@@ -27,7 +27,7 @@
       "properties": {
         "paused": { "type": "boolean", "description": "Auto effort is off for every session." },
         "credits_all": { "type": "boolean", "description": "Use credits at the usage limit, from the Kit's Settings." },
-        "effort_range": { "$ref": "#/$defs/effort_range", "description": "Levels Claude can pick in the Kit's Settings: the range of each session with no range of its own. Optional: a Kit from before it sends none, and the phone reads that as Low to Max." },
+        "effort_range": { "$ref": "#/$defs/effort_range", "description": "Levels Claude can pick in the Kit's Settings: the range of each session with no range of its own, and for a builder none on its lead. Optional: a Kit from before it sends none, and the phone reads that as Low to Max." },
         "alerts_off": { "type": "boolean", "description": "Sent, as true, only while Alerts are off in Reach me by on this Mac: nothing alerts outside the Kit (no email, Chat, text, Mac notice or Needs you push), and each message is kept in the Kit (rows[].messages). Absent: alerts are on, as from a Kit before this field." }
       }
     },
@@ -124,7 +124,7 @@
             "why": { "$ref": "#/$defs/label_or_null", "description": "Why it needs the person, in one short line." },
             "waiting_since": { "$ref": "#/$defs/time_or_null" },
             "turn_at": { "$ref": "#/$defs/time_or_null", "description": "When the turn now running started." },
-            "effort_range": { "oneOf": [{ "$ref": "#/$defs/effort_range" }, { "type": "null" }], "description": "The session's own Levels Claude can pick, which replaces flags.effort_range for it and each agent it starts; null: Same as Settings. Optional: a Kit from before it sends none, and the phone then shows no control for it, as that Kit cannot run set_range." }
+            "effort_range": { "oneOf": [{ "$ref": "#/$defs/effort_range" }, { "type": "null" }], "description": "The session's own Levels Claude can pick, which replaces flags.effort_range (on a builder, its lead's range) for it and each agent it starts; null: Same as Settings, or on a builder Same as its lead. Optional: a Kit from before it sends none, and the phone then shows no control for it, as that Kit cannot run set_range." }
           }
         },
         "background": {
@@ -173,10 +173,39 @@
           "type": "object",
           "additionalProperties": false,
           "required": ["mode", "at"],
-          "description": "The session's At the usage limit setting.",
+          "description": "The session's own At the usage limit setting.",
           "properties": {
-            "mode": { "enum": ["follow", "credits", "hold"], "description": "follow: same as Settings. credits: always use credits. hold: never use credits; hold at the percentage." },
+            "mode": { "enum": ["follow", "credits", "hold"], "description": "follow: same as Settings, or on a builder (lead) same as its lead. credits: always use credits. hold: never use credits; hold at the percentage." },
             "at": { "type": ["integer", "null"], "minimum": 1, "maximum": 100 }
+          }
+        },
+        "lead": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["limit_mode", "effort_range"],
+          "description": "Optional, only on a builder: what Same as its lead gives it now, for each setting. The lead's own setting, or the one the lead has from its own lead. A Kit from before it sends none, and the phone then says Same as Settings, which is what that Kit does. Never who the lead is.",
+          "properties": {
+            "limit_mode": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["mode", "at"],
+              "description": "At the usage limit. follow: no lead above has a setting, so Settings.",
+              "properties": {
+                "mode": { "enum": ["follow", "credits", "hold"] },
+                "at": { "type": ["integer", "null"], "minimum": 1, "maximum": 100 }
+              }
+            },
+            "effort_range": { "oneOf": [{ "$ref": "#/$defs/effort_range" }, { "type": "null" }], "description": "Levels Claude can pick. null: no lead above has a range, so flags.effort_range." }
+          }
+        },
+        "builders": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["limit", "range"],
+          "description": "Optional, only on a lead with an open builder that follows it: how many builders each of its settings also applies to. A builder with a setting of its own does not count for that one.",
+          "properties": {
+            "limit": { "type": "integer", "minimum": 0, "maximum": 1000, "description": "At the usage limit." },
+            "range": { "type": "integer", "minimum": 0, "maximum": 1000, "description": "Levels Claude can pick." }
           }
         },
         "messages": {

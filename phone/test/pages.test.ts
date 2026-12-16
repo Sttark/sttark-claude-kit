@@ -5,7 +5,7 @@
 import { describe, it, expect, beforeEach } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { agentTime, draw, resultHtml, type View } from '../src/view/render.ts';
-import { emptyUi, periodOf, rangeWith, usageQuery, usageView, type Kit, type MacInfo, type Snapshot, type UsageView } from '../src/view/model.ts';
+import { emptyUi, followedRange, periodOf, rangeWith, usageQuery, usageView, type Kit, type MacInfo, type Snapshot, type UsageView } from '../src/view/model.ts';
 import { ago, span, until, when } from '../src/view/time.ts';
 import { db, resetDbForTests } from '../src/lib/db.ts';
 import { loadKit, kitJson } from '../src/lib/state.ts';
@@ -293,6 +293,68 @@ describe('One session', () => {
     expect(own).not.toContain('id="range-sel"');
     expect(own).toContain('<h2 class="sub-h" id="rng-h">Levels Claude can pick</h2><div class="card readout"><span>Its own levels: High to Max</span></div>');
     expect(html({ page: 'session', cse: 'session_01SampleLaminator', from: 'sessions' }, away)).toContain('<div class="card readout"><span>Same as Settings (Medium to Extra)</span></div>');
+  });
+  describe('a builder and its lead', () => {
+    const LEAD = 'session_01SampleHvacUpdates';
+    const BUILDER = 'session_01SampleHvacFilters';
+    const page = (cse: string, change: (row: any, snap: Snapshot) => void = () => {}, macs?: MacInfo[]) => {
+      const k = kit({}, macs);
+      change(k.snaps[PRO].rows.find((r) => r.cse === cse), k.snaps[PRO]);
+      return html({ page: 'session', cse, from: 'sessions' }, k);
+    };
+    it('a builder has Same as its lead in both, with what that is now', () => {
+      const h = page(BUILDER);
+      expect(h).toContain('<option value="follow" selected>Same as its lead (hold at 100%)</option>');
+      expect(h).toContain('<p class="why">Its lead: never use credits. Hold at 100%, and go on by itself when the limit resets.</p>');
+      // its lead has no range, so it is the one in Settings
+      expect(h).toContain('<option value="settings" selected>Same as its lead (Medium to Extra)</option>');
+      expect(h).toContain('<p class="why">Settings: Auto effort and its agents pick from Medium to Extra.');
+      expect(h).not.toContain('Same as Settings');
+      expect(h).not.toContain('also applies');
+    });
+    it('says its lead always uses credits, and has its lead\'s range', () => {
+      const h = page(BUILDER, (r) => (r.lead = { limit_mode: { mode: 'credits', at: null }, effort_range: { min: 'low', max: 'high' } }));
+      expect(h).toContain('>Same as its lead (always use credits)</option>');
+      expect(h).toContain('<p class="why">Its lead: always use credits at the limit.</p>');
+      expect(h).toContain('>Same as its lead (Low to High)</option>');
+      expect(h).toContain('<p class="why">From its lead: Auto effort and its agents pick from Low to High.');
+    });
+    it('says what Settings does when its lead has no setting', () => {
+      const none = (credits: boolean) => page(BUILDER, (r, s) => ((r.lead = { limit_mode: { mode: 'follow', at: null }, effort_range: null }), (s.flags.credits_all = credits)));
+      expect(none(true)).toContain('>Same as its lead (use credits)</option>');
+      expect(none(true)).toContain('Settings on your Mac: use credits at the limit.');
+      expect(none(false)).toContain('>Same as its lead (hold at the limit)</option>');
+    });
+    it('keeps a setting of its own, each one by itself', () => {
+      const h = page(BUILDER, (r) => ((r.limit_mode = { mode: 'credits', at: null }), (r.session.effort_range = { min: 'high', max: 'max' })));
+      expect(h).toContain('<option value="credits" selected>Always use credits</option>');
+      expect(h).toContain('<option value="own" selected>Its own levels</option>');
+      expect(h).toContain('Only this session: Auto effort and its agents pick from High to Max, whatever its lead says.');
+    });
+    it('a lead says each setting also applies to its builders, and how many', () => {
+      const h = page(LEAD);
+      expect(h).toContain('Same as Settings (hold at the limit)');
+      expect(h).toContain('<option value="hold:100" selected>');
+      expect(h.match(/This setting also applies to its builder\./g)?.length).toBe(2);
+      const three = page(LEAD, (r) => (r.builders = { limit: 3, range: 0 }));
+      expect(three.match(/This setting also applies to its 3 builders\./g)?.length).toBe(1);
+      expect(three).toContain('<p class="why">This setting also applies to its 3 builders. Settings on your Mac: hold at the limit, and go on by itself when it resets.</p>');
+      expect(page(LEAD, (r) => (r.session.effort_range = { min: 'high', max: 'max' }))).toContain('Its own: Auto effort and its agents pick from High to Max, whatever Settings says. A level you pick yourself can be any level. This setting also applies to its builder.');
+    });
+    it('shows the same words for a Mac that is away, and Same as Settings for a builder of a Kit from before it', () => {
+      const away: MacInfo[] = [{ id: PRO, name: 'MacBook Pro', state: 'asleep', last_seen: AT, kit: '1.140' }];
+      const h = page(BUILDER, () => {}, away);
+      expect(h).toContain('<div class="card readout"><span>Same as its lead (hold at 100%)</span></div>');
+      expect(h).toContain('<div class="card readout"><span>Same as its lead (Medium to Extra)</span></div>');
+      expect(page(BUILDER, (r) => delete r.lead)).toContain('>Same as Settings (hold at the limit)</option>');
+    });
+    it('starts a builder\'s own levels from its lead\'s', () => {
+      const snap: Snapshot = fixture('snapshot.macbook-pro.json');
+      const b = snap.rows.find((r) => r.cse === BUILDER)!;
+      expect(followedRange(snap, b)).toEqual({ min: 'medium', max: 'xhigh' });
+      b.lead!.effort_range = { min: 'low', max: 'high' };
+      expect(followedRange(snap, b)).toEqual({ min: 'low', max: 'high' });
+    });
   });
   it('moves the other end with an end picked past it', () => {
     const r = { min: 'medium', max: 'xhigh' } as const;

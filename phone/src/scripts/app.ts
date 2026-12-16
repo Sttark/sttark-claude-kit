@@ -12,7 +12,7 @@
 // It knows nothing of how the socket is served: only the messages.
 import { draw, drawList, type View } from '../view/render.ts';
 import {
-  NO_SERVER_WORDS, emptyUi, findArchived, findRow, needsCount, noticesOf, periodOf, rangeWith, settingsRange, usageQuery,
+  NO_SERVER_WORDS, emptyUi, findArchived, findRow, followedRange, needsCount, noticesOf, periodOf, rangeWith, usageQuery,
   type Kit, type Level, type MacInfo, type Notices, type Reason, type Result, type Ui, type UsagePick, type UsageView,
 } from '../view/model.ts';
 import { dayKey } from '../view/time.ts';
@@ -347,9 +347,10 @@ function run(kit: Kit, view: View, ui: Ui, root: HTMLElement) {
         act('limit', 'limit', 'set_limit', { cse: row.cse, sid: row.sid, mode, at: mode === 'hold' ? Number(at) : null });
         return;
       }
-      // Levels Claude can pick: its own starts from the range in Settings.
+      // Levels Claude can pick: its own starts from the range it has now,
+      // its lead's or the one in Settings.
       case 'range-sel':
-        act('range', 'range', 'set_range', { cse: row.cse, range: sel.value === 'own' ? settingsRange(snap) : null });
+        act('range', 'range', 'set_range', { cse: row.cse, range: sel.value === 'own' ? followedRange(snap, row) : null });
         return;
       // From or To: an end picked past the other end moves the other end with it.
       case 'range-min':
