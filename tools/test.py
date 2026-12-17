@@ -82,6 +82,7 @@ TESTS = {
     'sync-test.swift': Test(11),
     'trust-test.py': Test(25),
     'update-test.sh': Test(35),
+    'usage-blocks-test.swift': Test(4),
     'usage-scan-test.py': Test(16),
     'usage-words-test.swift': Test(3),
     'wait-email-test.py': Test(5),

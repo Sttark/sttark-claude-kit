@@ -104,7 +104,11 @@ each Mac's sessions, biggest share first: the name, the share, when it was
 last active, how many agents it started and its human work ("≈ 1 person for
 2.5 days"), and a bar (the session's part in the info blue, its agents' in a
 lighter tint of it; never green). The top 15, then how many more and their
-share, with Show all. A row with a session link has the ↗ Open in Claude; a
+share, with Show all. From a Kit whose server takes `usage_blocks`, a lead
+and its builders are one row with the block's total, and a line under it,
+"3 builders", closed at first, opens them in place: the lead's own part, then
+each builder by its work, with its share and its ↗ (`DESIGN.md`, section 14).
+A row with a session link has the ↗ Open in Claude; a
 row opens nothing else (`../DESIGN-DECISIONS.md`, Phone pages, Usage by
 session). No folder or path. A Mac that is away shows its last list for the
 period, "As of" its time, in gray; a live Mac with no list yet says "Getting
@@ -144,8 +148,8 @@ first run; `--approve` clicks Link as `DEV_FAKE_USER`, else open the link
 page it prints), opens `/mac`, signs the challenge, sends a fixture's
 snapshot with every time moved to now, sends its archived list when the
 server asks, sends its Usage by session list for the period the server asks
-for (`fixtures/usage.macbook-pro.json`; `--usage none` never does, as a Kit
-from before it), answers each action (`--answer auto` from its own state, as a
+for (`fixtures/usage.macbook-pro.json`, where HVAC updates leads 3 builders;
+`--usage none` never does, as a Kit from before it), answers each action (`--answer auto` from its own state, as a
 Kit would; or `ok`, `gone`, `not_now`, `not_here`, `bad`, `cycle` for each
 in turn, `silent` for a timeout), sends the snapshot the change makes, and
 says bye when it stops (`--for <seconds>`, `--bye sleep|quit|update`, or
@@ -579,7 +583,11 @@ Neue. A deploy runs `npm run fonts` before `npm run build`.
   no use, Custom's days, and the address. The human work estimate: its words
   (`test/human.test.ts`, the same examples as the Mac window's tests), the
   line under the totals and its ⓘ note, the end of each row's line, one line
-  per Mac, and a list from an older Kit shown as before.
+  per Mac, and a list from an older Kit shown as before. A lead with its
+  builders: the block's total on its line, the fold closed at first and
+  open in place, the lead's own part only when it had use, a builder with no
+  work by its title, the builders that did not fit, the sessions of a block
+  in the rest's count, and a list with no block fields drawn as before.
 - **CI** (`../.github/workflows/phone-checks.yml`): the tests and the build
   on each change under `phone/`, then the page check and, on pull requests,
   the AI review against the guide.

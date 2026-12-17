@@ -3,8 +3,10 @@ import SwiftUI
 
 /// The window's Usage page: each session's share of the person's use in the period picked at the top of the list (Today,
 /// 7 days, 30 days or Custom), the biggest first, with what the same work takes people (human work, an estimate), and the
-/// selected session on the right: its share split between the session and its agents, its tokens, the agents it
+/// selected line on the right: its share split between the session and its agents, its tokens, the agents it
 /// started, its use at API prices, its time at work and its human work, a bar for each day and its models.
+/// A lead and its builders are one block, as on the Sessions page: the lead's line has the block's total, and the
+/// builders fold under it, one line each, closed at first. The lead's panel has the block's total too, with each part.
 /// No folder or path shows. The data colors are the brand's blue for the session and a tint of it for its agents,
 /// with a legend; never green, which means the main action and "you are here".
 struct UsagePage: View {
@@ -19,20 +21,19 @@ struct UsagePage: View {
                     period.padding(.top, 12)
                     if model.usagePeriod.isCustom { range.padding(.top, 12) }
                     note.padding(.top, 12)
-                    if r.lines.isEmpty {
+                    if r.blocks.isEmpty {
                         Text(model.usageData.empty ? (model.usageReading ? "Reading your sessions' records…" : "No records of Claude Code use on this Mac yet.")
                              : "No use in this period.")
                             .foregroundColor(K.steel).padding(.top, 24).padding(.leading, 8)
                     } else {
                         totals(r).padding(.top, 12)
-                        let top = r.lines.first?.usd ?? 1
-                        let lines = model.usageAll ? r.lines : Array(r.lines.prefix(UsagePage.shown))
-                        ForEach(Array(lines.enumerated()), id: \.element.id) { i, l in
-                            if i > 0 && l.id != model.usageSelected && lines[i - 1].id != model.usageSelected {
+                        let top = r.blocks.first?.total.usd ?? 1
+                        let blocks = model.usageAll ? r.blocks : Array(r.blocks.prefix(UsagePage.shown))
+                        ForEach(Array(blocks.enumerated()), id: \.element.id) { i, b in
+                            if i > 0 && b.id != model.usageSelected && lastShown(blocks[i - 1]) != model.usageSelected {
                                 Hairline().padding(.horizontal, 10)
                             } else if i > 0 { Color.clear.frame(height: 1) }
-                            UsageRow(line: l, share: r.share(l.usd), top: top, selected: l.id == model.usageSelected, multiDay: r.from != r.to)
-                                .onTapGesture { model.usageSelected = l.id }
+                            UsageBlockView(model: model, block: b, report: r, top: top)
                         }
                         more(r)
                     }
@@ -43,15 +44,23 @@ struct UsagePage: View {
             }
             DetailEdge()
             Group {
-                if let l = r.lines.first(where: { $0.id == model.usageSelected }) {
-                    UsageDetail(model: model, line: l, report: r).id(l.id + r.from + r.to)
+                if let b = r.blocks.first(where: { $0.id == model.usageSelected }) {
+                    UsageDetail(model: model, line: b.total, report: r, block: b.builders.isEmpty ? nil : b).id(b.id + r.from + r.to)
+                } else if let b = r.blocks.first(where: { $0.builders.contains { $0.id == model.usageSelected } }),
+                          let l = b.builders.first(where: { $0.id == model.usageSelected }) {
+                    UsageDetail(model: model, line: l, report: r, leadTitle: b.lead.session.title).id(l.id + r.from + r.to)
                 } else {
-                    Text(r.lines.isEmpty ? "" : "Pick a session to see it here.").foregroundColor(K.steel).frame(maxWidth: .infinity, maxHeight: .infinity)
+                    Text(r.blocks.isEmpty ? "" : "Pick a session to see it here.").foregroundColor(K.steel).frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
             }
             .detailWidth()
             .background(K.panel)
         }
+    }
+
+    /// The id of a block's last line on the list: its last builder when they are open, else its lead's.
+    func lastShown(_ b: SessionUsage.Block) -> String {
+        !b.builders.isEmpty && model.usageFolds.contains(b.id) ? b.builders[b.builders.count - 1].id : b.id
     }
 
     /// The period, at the top of the list (the top bar holds the search): a choice among a few, the chosen one in ink.
@@ -128,13 +137,14 @@ struct UsagePage: View {
         }
     }
 
+    /// Under the top 15 blocks: how many sessions the rest hold, and their share.
     @ViewBuilder func more(_ r: SessionUsage.Report) -> some View {
-        if r.lines.count > UsagePage.shown {
-            let rest = r.lines.dropFirst(UsagePage.shown)
+        if r.blocks.count > UsagePage.shown {
+            let rest = r.blocks.dropFirst(UsagePage.shown), n = rest.reduce(0) { $0 + $1.lines.count }
             Hairline().padding(.horizontal, 10).padding(.top, 2)
             HStack {
                 Text(model.usageAll ? "All \(r.lines.count) sessions"
-                     : "\(rest.count) more session\(rest.count == 1 ? "" : "s") · " + SessionUsage.percent(r.share(rest.reduce(0) { $0 + $1.usd })) + " of your use")
+                     : "\(n) more session\(n == 1 ? "" : "s") · " + SessionUsage.percent(r.share(rest.reduce(0) { $0 + $1.total.usd })) + " of your use")
                     .font(K.font(12.5)).foregroundColor(K.steel)
                 Spacer()
                 Button(model.usageAll ? "Show the top \(UsagePage.shown)" : "Show all") { model.usageAll.toggle() }
@@ -201,10 +211,12 @@ struct InfoNote: View {
 struct UsageLegend: View {
     var own: String = ""
     var agents: String = ""
+    /// A lead's block: the sessions and their agents.
+    var many = false
     var body: some View {
         HStack(spacing: 14) {
-            item(K.session, "The session" + (own.isEmpty ? "" : " " + own))
-            item(K.agents, "Its agents" + (agents.isEmpty ? "" : " " + agents))
+            item(K.session, (many ? "The sessions" : "The session") + (own.isEmpty ? "" : " " + own))
+            item(K.agents, (many ? "Their agents" : "Its agents") + (agents.isEmpty ? "" : " " + agents))
         }
         .font(K.font(12)).foregroundColor(K.steel)
     }
@@ -244,6 +256,8 @@ struct UsageRow: View {
     let top: Double
     let selected: Bool
     let multiDay: Bool
+    /// A lead's builders, whose use the line has too.
+    var builders = 0
 
     var body: some View {
         VStack(alignment: .leading, spacing: 3) {
@@ -256,7 +270,8 @@ struct UsageRow: View {
             UsageBar(own: line.own, agents: line.agents, fraction: top > 0 ? line.usd / top : 0)
                 .frame(height: 8)
                 .padding(.top, 4)
-                .help("The session: \(SessionUsage.percent(share * line.own / max(line.usd, 1e-12))) of your use · its agents: "
+                .help((builders > 0 ? "The lead and its builders together. " : "")
+                      + "The session: \(SessionUsage.percent(share * line.own / max(line.usd, 1e-12))) of your use · its agents: "
                       + "\(SessionUsage.percent(share * line.agents / max(line.usd, 1e-12))) of your use · "
                       + "\(SessionUsage.tokens(line.tokens)) tokens · \(SessionUsage.dollars(line.usd)) at API prices")
         }
@@ -279,12 +294,80 @@ struct UsageRow: View {
     }
 }
 
-/// The selected session: its share and its split, tokens, agents started, its use at API prices, a bar for each day,
-/// and its models. Open opens it in the Claude app, as on the Sessions page.
+/// One block of the list: the line of a session alone, or of a lead with its builders' use added, then a line that its
+/// builders fold into, "3 builders", closed at first, which opens them in place: one line each, one step in, behind a
+/// thin line, as on the Sessions page.
+struct UsageBlockView: View {
+    @ObservedObject var model: KitModel
+    let block: SessionUsage.Block
+    let report: SessionUsage.Report
+    let top: Double
+
+    var body: some View {
+        let open = model.usageFolds.contains(block.id)
+        VStack(alignment: .leading, spacing: 0) {
+            UsageRow(line: block.total, share: report.share(block.total.usd), top: top, selected: block.id == model.usageSelected,
+                     multiDay: report.from != report.to, builders: block.builders.count)
+                .onTapGesture { model.usageSelected = block.id }
+            if !block.builders.isEmpty {
+                VStack(alignment: .leading, spacing: 0) {
+                    FoldLine(words: block.builderWords, open: open, tip: open ? "Hides the builders." : "Shows the builders.") {
+                        if open { model.usageFolds.remove(block.id) } else { model.usageFolds.insert(block.id) }
+                    }
+                    if open {
+                        VStack(alignment: .leading, spacing: 0) {
+                            ForEach(block.builders) { l in
+                                UsageBuilderLine(line: l, share: report.share(l.usd), selected: l.id == model.usageSelected)
+                                    .onTapGesture { model.usageSelected = l.id }
+                            }
+                        }
+                        .padding(.leading, K.z(6))
+                        .overlay(alignment: .leading) { Rectangle().fill(K.gray).frame(width: 1) }
+                        .padding(.leading, AgentLines.rail)
+                    }
+                }
+                .padding(.leading, K.z(10))
+                .padding(.bottom, K.z(4))
+            }
+        }
+    }
+}
+
+/// A builder under its lead on the Usage page, on one line: its work and its share of the person's use. Its panel has
+/// the rest.
+struct UsageBuilderLine: View {
+    let line: SessionUsage.Line
+    let share: Double
+    let selected: Bool
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Text(line.name).font(K.font(12.5)).lineLimit(1).truncationMode(.tail)
+            Spacer(minLength: 8)
+            Text(SessionUsage.percent1(share)).font(K.font(12.5, true)).monospacedDigit().frame(minWidth: K.z(44), alignment: .trailing)
+        }
+        .padding(.horizontal, K.z(8))
+        .frame(minHeight: K.z(26))
+        .background(selected ? K.wash : .clear, in: RoundedRectangle(cornerRadius: 6))
+        .contentShape(Rectangle())
+        .help(line.session.title + " · " + SessionUsage.tokens(line.tokens) + " tokens · " + SessionUsage.dollars(line.usd) + " at API prices")
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("\(line.name), \(SessionUsage.percent1(share)) of your use")
+        .accessibilityAddTraits(selected ? [.isButton, .isSelected] : .isButton)
+    }
+}
+
+/// The selected line: its share and its split, tokens, agents started, its use at API prices, a bar for each day,
+/// and its models. Open opens it in the Claude app, as on the Sessions page. A lead's panel has the total of the lead and
+/// its builders, and the part of each, the lead's own first; a click on a part selects it.
 struct UsageDetail: View {
     @ObservedObject var model: KitModel
     let line: SessionUsage.Line
     let report: SessionUsage.Report
+    /// A lead's block: `line` is its total.
+    var block: SessionUsage.Block? = nil
+    /// A builder's lead.
+    var leadTitle = ""
 
     var body: some View {
         let share = report.share(line.usd)
@@ -302,8 +385,10 @@ struct UsageDetail: View {
                 }
                 .padding(.top, 14)
                 UsageBar(own: line.own, agents: line.agents).frame(height: 10).padding(.top, 6)
-                UsageLegend(own: SessionUsage.percent(line.own / max(line.usd, 1e-12)), agents: SessionUsage.percent(line.agents / max(line.usd, 1e-12)))
+                UsageLegend(own: SessionUsage.percent(line.own / max(line.usd, 1e-12)), agents: SessionUsage.percent(line.agents / max(line.usd, 1e-12)),
+                            many: block != nil)
                     .padding(.top, 8)
+                if let block { parts(block) }
                 FactsBox(pairs: [("Tokens", SessionUsage.tokens(line.tokens)), ("Agents", "\(line.started) started"),
                                  ("At API prices", SessionUsage.dollars(line.usd))]
                          + (line.active > 0 ? [("At work", SessionUsage.hoursWords(line.active) + ", waits left out")] : []))
@@ -330,16 +415,46 @@ struct UsageDetail: View {
         }
     }
 
-    /// What the row is, and when it was last active.
+    /// Each part of a lead's block: the lead's own share, then each builder's, as a share of all the person's use.
+    func parts(_ b: SessionUsage.Block) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Text("In this block").font(K.font(13, true)).padding(.bottom, 4)
+            part(id: b.id, name: "The lead itself", line: b.lead)
+            ForEach(b.builders) { part(id: $0.id, name: $0.name, line: $0) }
+        }
+        .padding(.top, 16)
+    }
+
+    func part(id: String, name: String, line l: SessionUsage.Line) -> some View {
+        let share = report.share(l.usd)
+        return HStack(spacing: 10) {
+            Text(name).font(K.font(12.5)).foregroundColor(id == block?.id ? K.steel : K.ink).lineLimit(1).truncationMode(.tail)
+            Spacer(minLength: 8)
+            Text(SessionUsage.percent1(share)).font(K.font(12.5, true)).monospacedDigit()
+        }
+        .padding(.vertical, 4)
+        .overlay(alignment: .bottom) { Rectangle().fill(K.line).frame(height: 1) }
+        .contentShape(Rectangle())
+        .onTapGesture { if id != block?.id { model.usageSelected = id } }
+        .help(id == block?.id ? "The lead's own use, with its agents." : "Shows this builder.")
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("\(name), \(SessionUsage.percent1(share)) of your use")
+        .accessibilityAddTraits(id == block?.id ? [] : .isButton)
+    }
+
+    /// What the line is, and when it was last active.
     var what: String {
         let last = line.session.last.map { "last active " + SessionUsage.lastWords($0) } ?? ""
+        if let block {
+            return ["The lead and its " + block.builderWords + ", together", last].filter { !$0.isEmpty }.joined(separator: " · ")
+        }
         let kind: String
         switch line.session.kind {
         case "local": kind = "Only on this Mac, with no Remote Control link"
         case "runs": kind = "Runs with no name and no link in this folder, as one row"
         case "kit": kind = "The Kit's own checks, such as wait checks"
         case "temp": kind = "Claude Code runs in temporary folders, such as tests"
-        default: kind = ""
+        default: kind = leadTitle.isEmpty ? "" : "A builder of " + leadTitle
         }
         return [kind, last].filter { !$0.isEmpty }.joined(separator: " · ")
     }
@@ -410,7 +525,7 @@ struct UsageDetail: View {
     func dayHelp(_ d: String, _ v: (own: Double, agents: Double)) -> String {
         let s = v.own + v.agents
         guard s > 0 else { return SessionUsage.dayWords(d, weekday: true) + ": no use" }
-        return SessionUsage.dayWords(d, weekday: true) + ": " + SessionUsage.percent(s / max(line.usd, 1e-12)) + " of this session's use · "
+        return SessionUsage.dayWords(d, weekday: true) + ": " + SessionUsage.percent(s / max(line.usd, 1e-12)) + (block == nil ? " of this session's use · " : " of this block's use · ")
             + SessionUsage.percent(s / max(report.byDay[d] ?? s, 1e-12)) + " of all your use that day · agents " + SessionUsage.percent(v.agents / s)
             + " · " + SessionUsage.dollars(s)
     }

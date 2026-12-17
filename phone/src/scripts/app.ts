@@ -12,7 +12,7 @@
 // It knows nothing of how the socket is served: only the messages.
 import { draw, drawList, type View } from '../view/render.ts';
 import {
-  FOLDS_COOKIE, NO_SERVER_WORDS, emptyUi, findArchived, findRow, foldsOut, followedRange, needsCount, noticesOf, periodOf, rangeWith, usageQuery,
+  FOLDS_COOKIE, NO_SERVER_WORDS, emptyUi, findArchived, findRow, foldsOut, followedRange, needsCount, noticesOf, periodOf, rangeWith, usageFold, usageQuery,
   type Kit, type Level, type MacInfo, type Notices, type Reason, type Result, type Ui, type UsagePick, type UsageView,
 } from '../view/model.ts';
 import { dayKey } from '../view/time.ts';
@@ -429,10 +429,17 @@ function run(kit: Kit, view: View, ui: Ui, root: HTMLElement) {
         drawAll();
         return;
       case 'fold': {
-        // a row's agents open or close in place, and stay so on this phone; a session that is gone leaves the cookie
-        const cse = el.dataset.cse!;
-        const here = new Set(Object.values(kit.snaps).flatMap((s) => s.rows.map((r) => r.cse)));
-        ui.folds = ui.folds.includes(cse) ? ui.folds.filter((x) => x !== cse) : [...ui.folds.filter((x) => here.has(x)), cse];
+        // a row's agents, or a lead's builders on Usage, open or close in place, and stay so on this phone; a fold
+        // of the same kind whose session is gone leaves the cookie
+        const key = el.dataset.fold ?? el.dataset.cse!;
+        const usage = el.dataset.fold !== undefined;
+        const here = new Set(
+          usage
+            ? Object.entries(kit.usage ?? {}).flatMap(([mac, l]) => l.rows.map((r, i) => usageFold(mac, r, i)))
+            : Object.values(kit.snaps).flatMap((s) => s.rows.map((r) => r.cse)),
+        );
+        const mine = (x: string) => x.startsWith('u-') === usage;
+        ui.folds = ui.folds.includes(key) ? ui.folds.filter((x) => x !== key) : [...ui.folds.filter((x) => !mine(x) || here.has(x)), key];
         document.cookie = `${FOLDS_COOKIE}=${foldsOut(ui.folds)}; path=${base}/; max-age=31536000; samesite=lax${location.protocol === 'https:' ? '; secure' : ''}`;
         drawAll();
         return;

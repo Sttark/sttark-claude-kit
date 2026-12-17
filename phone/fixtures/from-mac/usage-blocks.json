@@ -1,0 +1,193 @@
+{
+  "at": 1794587400,
+  "factors": [
+    {
+      "name": "Software",
+      "x": 12
+    },
+    {
+      "name": "Design",
+      "x": 5
+    },
+    {
+      "name": "Browser and admin",
+      "x": 2.5
+    },
+    {
+      "name": "Small or mixed",
+      "x": 2
+    }
+  ],
+  "from": "2026-11-07",
+  "more": {
+    "human_hours": 0,
+    "sessions": 0,
+    "share": 0
+  },
+  "period": "7d",
+  "rows": [
+    {
+      "agent_share": 53.6,
+      "agents": 23,
+      "builders": [
+        {
+          "agent_share": 2.8,
+          "agents": 1,
+          "cse": "cse_01PhoneCiWatch",
+          "human_hours": 1,
+          "last_active": 1794587095,
+          "share": 5.5,
+          "title": "Site map plan · CI watch",
+          "work": "CI watch"
+        },
+        {
+          "agent_share": 1.1,
+          "agents": 1,
+          "cse": "cse_01PhonePressColor",
+          "human_hours": 1,
+          "last_active": 1794587094,
+          "share": 2.8,
+          "title": "Press color",
+          "work": "Press color"
+        }
+      ],
+      "cse": "cse_01PhoneSiteMap",
+      "human_hours": 145.5,
+      "last_active": 1794587095,
+      "own_share": 60.8,
+      "share": 69.1,
+      "title": "Site map plan"
+    },
+    {
+      "agent_share": 5.5,
+      "agents": 0,
+      "cse": "cse_01PhoneHvac",
+      "human_hours": 26.3,
+      "last_active": 1794586800,
+      "share": 13.8,
+      "title": "HVAC updates"
+    },
+    {
+      "agent_share": 2.2,
+      "agents": 2,
+      "builders": [
+        {
+          "agent_share": 1.7,
+          "agents": 1,
+          "cse": "cse_01PhoneDiePhotos",
+          "human_hours": 1,
+          "last_active": 1794587090,
+          "share": 3.9,
+          "title": "Die cabinet list · Die photos",
+          "work": "Die photos"
+        },
+        {
+          "agent_share": 0.6,
+          "agents": 1,
+          "cse": "cse_01PhoneDieLabels",
+          "human_hours": 1,
+          "last_active": 1794587089,
+          "share": 1.7,
+          "title": "Die photos · Cabinet labels",
+          "work": "Cabinet labels"
+        },
+        {
+          "agent_share": 0,
+          "agents": 0,
+          "cse": "cse_01PhoneDieIndex",
+          "human_hours": 1,
+          "last_active": 1794587088,
+          "share": 0.2,
+          "title": "Die cabinet list · Die index",
+          "work": "Die index"
+        }
+      ],
+      "cse": "cse_01PhoneDieList",
+      "human_hours": 3,
+      "last_active": 1794587090,
+      "own_share": 0,
+      "share": 5.8,
+      "title": "Die cabinet list"
+    },
+    {
+      "agent_share": 2.2,
+      "agents": 1,
+      "builders": [
+        {
+          "agent_share": 2.2,
+          "agents": 1,
+          "cse": "cse_01PhoneNozzle",
+          "human_hours": 1,
+          "last_active": 1794587092,
+          "share": 5.5,
+          "title": "Nozzle check page",
+          "work": "Nozzle check page"
+        }
+      ],
+      "cse": "cse_01PhoneKitDesign",
+      "human_hours": 1,
+      "last_active": 1794587092,
+      "own_share": 0,
+      "share": 5.5,
+      "title": "Sttark Claude Kit"
+    },
+    {
+      "agent_share": 0,
+      "agents": 0,
+      "cse": null,
+      "human_hours": 3.5,
+      "last_active": 1794580200,
+      "share": 3.9,
+      "title": "Bin label sizes"
+    },
+    {
+      "agent_share": 0,
+      "agents": 0,
+      "builders": [
+        {
+          "agent_share": 0,
+          "agents": 0,
+          "cse": "cse_01PhoneLoopB",
+          "human_hours": 1,
+          "last_active": 1794587086,
+          "share": 0.7,
+          "title": "Loop test two",
+          "work": "Loop test two"
+        }
+      ],
+      "cse": "cse_01PhoneLoopA",
+      "human_hours": 2,
+      "last_active": 1794587087,
+      "own_share": 0.8,
+      "share": 1.5,
+      "title": "Loop test one"
+    },
+    {
+      "agent_share": 0,
+      "agents": 0,
+      "cse": null,
+      "human_hours": 0,
+      "last_active": 1794583800,
+      "share": 0.3,
+      "title": "Sttark Claude Kit checks"
+    },
+    {
+      "agent_share": 0,
+      "agents": 0,
+      "cse": null,
+      "human_hours": 0,
+      "last_active": 1794586500,
+      "share": 0.1,
+      "title": "Runs with no name in ReportBot"
+    }
+  ],
+  "to": "2026-11-13",
+  "total": {
+    "agent_share": 63.6,
+    "human_hours": 181.3,
+    "sessions": 13,
+    "tokens": 55110000,
+    "usd": 126.58
+  },
+  "v": 1
+}
