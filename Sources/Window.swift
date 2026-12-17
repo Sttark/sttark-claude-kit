@@ -204,11 +204,15 @@ final class KitModel: ObservableObject {
     @Published var backNote: (ok: Bool, words: String, at: Date, id: String, title: String)? = nil
     /// Kit on your phone, as PhoneLink last said: Settings draws the Phone box from it at once.
     @Published var phone = PhoneLink.Status()
-    /// The Usage page: the scan's last result, the period, the selected session, all or the top 15, and whether a
-    /// scan runs now.
-    @Published var usageData = SessionUsage.Data()
+    /// The Usage page: the scan's last result and which lead each builder in it is under, the period, the selected line
+    /// (a block's lead or a builder), all or the top 15, the blocks whose builders are open, and whether a scan runs now.
+    @Published var usageData = SessionUsage.Data() { didSet { usageTree = SessionUsage.tree(usageData, state: State.read()) } }
+    private(set) var usageTree = SessionUsage.Tree()
     @Published var usagePeriod: SessionUsage.Period = .week
-    @Published var usageSelected: String?
+    @Published var usageSelected: String? {
+        didSet { if let b = usageReport.blocks.first(where: { $0.builders.contains { $0.id == usageSelected } }) { usageFolds.insert(b.id) } }
+    }
+    @Published var usageFolds: Set<String> = []
     @Published var usageAll = false
     @Published var usageReading = false
     /// The ⓘ notes that are open, by key (InfoButton and InfoNote).
@@ -354,10 +358,10 @@ final class KitModel: ObservableObject {
 
     var archivedItem: Archived.Item? { archived.items.first { $0.id == archivedSelected } }
 
-    /// The Usage page's period, added up; the selected session stays when it is in the new period, else the biggest.
+    /// The Usage page's period, added up, with each builder under its lead.
     var usageReport: SessionUsage.Report {
         let s = SessionUsage.span(usagePeriod)
-        return SessionUsage.report(usageData, from: s.from, to: s.to)
+        return SessionUsage.report(usageData, from: s.from, to: s.to, tree: usageTree)
     }
 
     /// The last scan's result at once, then a scan of what the records gained (at most every 30 seconds).
@@ -373,9 +377,12 @@ final class KitModel: ObservableObject {
         }
     }
 
+    /// The selected line stays when it is in the new period, else the biggest block.
     func pickUsage() {
-        let lines = usageReport.lines
-        if usageSelected == nil || !lines.contains(where: { $0.id == usageSelected }) { usageSelected = lines.first?.id }
+        let blocks = usageReport.blocks
+        if usageSelected == nil || !blocks.contains(where: { $0.id == usageSelected || $0.builders.contains { $0.id == usageSelected } }) {
+            usageSelected = blocks.first?.id
+        }
     }
 
     func setUsagePeriod(_ p: SessionUsage.Period) {

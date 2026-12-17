@@ -206,7 +206,7 @@ enum SessionUsage {
         /// Every line with use in the period: the lead's own (when it had use), then its builders.
         var lines: [Line] { (lead.usd > 0 ? [lead] : []) + builders }
         /// The newest reply of any session in it.
-        var last: Date? { ([lead] + builders).compactMap(\.session.last).max() }
+        var last: Date? { total.session.last }
         /// "1 builder", "3 builders".
         var builderWords: String { builders.count == 1 ? "1 builder" : "\(builders.count) builders" }
     }
@@ -275,8 +275,11 @@ enum SessionUsage {
             // a lead with no use in the period has a line with none, under the name the scan or the Kit's records have
             let lead = index[h].flatMap { lines[$0] } ?? Line(s: index[h] ?? -1, session: index[h].map { d.sessions[$0] } ?? tree.leads[h]
                 ?? Session(key: h, kind: "session", cse: String(h.dropFirst(4)), title: "Session " + h.suffix(6), last: nil))
-            var total = lead
-            for b in under[h]! { total.add(b) }
+            // its line: the lead's name and link, with the newest reply of any session in it
+            let ss = [lead.session] + under[h]!.map(\.session)
+            var total = Line(s: lead.s, session: Session(key: lead.session.key, kind: lead.session.kind, cse: lead.session.cse,
+                                                         title: lead.session.title, last: ss.compactMap(\.last).max()))
+            for l in [lead] + under[h]! { total.add(l) }
             blocks.append(Block(lead: lead, builders: under[h]!, total: total))
         }
         r.blocks = blocks.sorted { bigFirst($0.total, $1.total) }

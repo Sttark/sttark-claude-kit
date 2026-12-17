@@ -7,7 +7,8 @@
 //   docs/window-search.png    the top bar's search for "report": a session in each of two groups, then Archived, with
 //                             the archived one picked and its Unarchive
 //   docs/window-search-none.png  a search that finds no session
-//   docs/window-usage.png     the window's Usage page, 7 days, the biggest session selected with its days and models
+//   docs/window-usage.png     the window's Usage page, 7 days, the sample project's lead selected, its builders open, with
+//                             the block's total, its parts, days and models
 //   docs/window-settings.png  the window's Settings page
 //   docs/settings-phone.png   the Settings page's Phone box in each of its states (Kit on your phone)
 //   docs/window-news.png      the window's What's new page
@@ -184,7 +185,9 @@ import SwiftUI
             model.page = .usage
             model.usageData = SessionUsage.read()
             model.setUsagePeriod(.week)
-            model.usageSelected = model.usageReport.lines.first?.id
+            // the sample project's block, selected, with its builders open
+            model.usageSelected = model.usageReport.blocks.first { !$0.builders.isEmpty }?.id
+            model.usageFolds = Set(model.usageSelected.map { [$0] } ?? [])
             let usage = "/tmp/kit-shot-\(getpid())-usage.png"
             Shot.capture(w, to: usage)
             try? FileManager.default.removeItem(atPath: folder + "/window-usage.png")
@@ -208,6 +211,22 @@ import SwiftUI
             uw.setFrameOrigin(NSPoint(x: ShotWindow.away, y: 0))
             Shot.capture(uw, to: "whats-new/usage-by-session" + (look ? "-dark" : "") + ".png")
             uw.close()
+            // the builders-under-lead note's picture: the lead's line with the block's total and its builders open
+            let bw = ShotWindow(contentRect: NSRect(x: ShotWindow.away, y: 0, width: 440, height: 280), styleMask: [.borderless], backing: .buffered, defer: false)
+            bw.appearance = w.appearance
+            bw.isReleasedWhenClosed = false
+            let top = r.blocks.first?.total.usd ?? 1
+            bw.contentView = NSHostingView(rootView: VStack(alignment: .leading, spacing: 0) {
+                UsageLegend().padding(.horizontal, 10).padding(.bottom, 4)
+                ForEach(Array(r.blocks.prefix(3).enumerated()), id: \.element.id) { i, b in
+                    if i > 0 { Hairline().padding(.horizontal, 10) }
+                    UsageBlockView(model: model, block: b, report: r, top: top)
+                }
+                Spacer(minLength: 0)
+            }.padding(14).frame(width: 440, height: 280, alignment: .top).background(K.card).font(K.font(13)).foregroundColor(K.ink))
+            bw.setFrameOrigin(NSPoint(x: ShotWindow.away, y: 0))
+            Shot.capture(bw, to: "whats-new/usage-builders-under-lead" + (look ? "-dark" : "") + ".png")
+            bw.close()
             // the human work note's picture: the totals with the human work line and its ⓘ note open, and the biggest rows
             model.openNotes = ["usage-human"]
             let hw = ShotWindow(contentRect: NSRect(x: ShotWindow.away, y: 0, width: 440, height: 280), styleMask: [.borderless], backing: .buffered, defer: false)
@@ -1058,6 +1077,9 @@ enum Sample {
             builders[id] = ["cse": id, "title": title, "lead": "cse_01Sample30", "lead_title": board, "start": board + " · ",
                             "work": String(title.dropFirst(board.count + 3)), "at": now - 5 * 3600, "kind": "server"]
         }
+        // a builder that is done and archived: only the Usage page shows it, since its use still counts
+        builders["cse_01Sample36"] = ["cse": "cse_01Sample36", "title": board + " · Old rack list", "lead": "cse_01Sample30", "lead_title": board,
+                                      "start": board + " · ", "work": "Old rack list", "at": now - 3 * 86400, "done_at": now - 2 * 86400, "kind": "server"]
         var state: [String: Any] = [
             "paused": false, "limit_credits_all": false, "limit_modes": modes, "limit_pauses": pauses, "sessions": sessions,
             "alerts": alerts, "builders": builders,
@@ -1123,9 +1145,16 @@ enum Sample {
             ("Dryer belt change", "session", "cse_01Sample22", 1100, 8, 0.48, 1), ("Box label sizes", "local", nil, 35, 7, 0, 0),
             ("Dock door repair", "session", "cse_01Sample3", 8, 6, 0.30, 1), ("Rewinder PM checklist", "session", "cse_01Sample2", 41, 5, 0.40, 1),
             ("Sttark Claude Kit checks", "kit", nil, 60, 1.2, 0, 0), ("Rename report columns", "session", "cse_01Sample9", 190, 1.1, 0.2, 0),
-            ("Runs in temporary folders", "temp", nil, 4000, 0.9, 0, 0)]
+            ("Runs in temporary folders", "temp", nil, 4000, 0.9, 0, 0),
+            // the sample project: its lead, its builders, and one that is done and archived, whose use still counts
+            ("Plate room board", "session", "cse_01Sample30", 2, 20, 0.6, 2), ("Plate room board · Search", "session", "cse_01Sample32", 1, 46, 0.9, 5),
+            ("Plate room board · Job card", "session", "cse_01Sample31", 7, 30, 0.85, 3),
+            ("Plate room board · Plate counts", "session", "cse_01Sample33", 1, 24, 0.8, 2),
+            ("Plate room board · Wash log", "session", "cse_01Sample34", 64, 8, 0.7, 1),
+            ("Plate room board · Rack labels", "session", "cse_01Sample35", 95, 4, 0.6, 1),
+            ("Plate room board · Old rack list", "session", "cse_01Sample36", 3000, 5, 0.5, 1)]
         // the kind of each one's work (usage-scan.py's WORK: 0 software, 1 design, 2 browser and admin, 3 small or mixed)
-        let kindOf = [0, 0, 1, 2, 2, 2, 2, 3, 0, 1, 0, 3, 1, 2, 3, 0, 3]
+        let kindOf = [0, 0, 1, 2, 2, 2, 2, 3, 0, 1, 0, 3, 1, 2, 3, 0, 3, 0, 0, 1, 0, 2, 3, 0]
         var cells: [[Any]] = [], agentRows: [[Any]] = [], work: [[Any]] = []
         for (i, x) in made.enumerated() {
             for d in 0..<30 {
