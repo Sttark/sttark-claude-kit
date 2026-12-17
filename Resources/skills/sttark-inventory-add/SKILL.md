@@ -33,13 +33,17 @@ For each item, in this order:
 1. **Already in the inventory?** `inventory_search` with the part number, then with the main words of the name. The same maker and part number, or clearly the same thing, is the same item: then you add to its count, not a new item.
 2. **The product page:** `inventory_from_link` with the item's product link (an Amazon `/dp/` link from the order page, or the maker's page). It gives a `photo_name`, the maker, the part number and a guess for the other fields. McMaster-Carr pages cannot be read: use the invoice's words, and the McMaster-Carr number as the part number with maker McMaster-Carr.
 3. **The fields:** name (short and specific, with the key size: look at how similar items are named in the search results), description (what it is, what it is for, its sizes, the other names a technician searches for; no store words), category (one that similar items use), kind (`part` is counted; `supply` is in stock or out, no count; `tool` is checked out to people), how many, maker, part number, link, and notes with where it came from ("Amazon order 112-..., Dec 9"). Reorder at stays empty unless the person says it. Never invent a maker or a part number, and never use a store code (an Amazon ASIN, a UPC) as a part number.
-4. **The home:** `inventory_search` (or `inventory_ask`) for items of the same family, for example `bearing`. Where most of them are (their `space` and `spot`) is the home to propose, with the reason in a few words ("Shop Floor 2, Rack G, Shelf 2 holds the other deep groove bearings"). Use only a space and spot that a result showed. When no family is clear, say plainly that you are not sure, and ask the person for a bin.
+4. **The home:** `inventory_search` (or `inventory_ask`) for items of the same family, for example `bearing`. Where most of them are (their `space` and `spot`) is the home to propose. Use only a space and spot that a result showed. When no family is clear, you are not sure of the home: the Home row says so (part 4).
 
 ## 4. Show it, and let the person approve it in chat or in the app
 
-For each item, show a short table of every field, then the home and why. For an item already in the inventory, show that item's name, its count now, its home, and the count after the save ("6 now; Save it makes it 26").
+The reply is only these three parts, in this order:
 
-Under the table, give each item its **Open it** link, and say in one line: "Say **Save it** here, or open a link and press Add it in the app; I see an add in the app by myself."
+1. One table for each item, with every field. The Home row holds the place, and "(not sure)" after it when you are not sure. For an item already in the inventory, the table has only its name, its count now and after the save ("6 now, 26 after"), and its home.
+2. Under each table, its **Open it** link.
+3. Once, as the last line: "Say **Save it** here, or open the link and press Add it in the app; I see an add in the app by myself."
+
+Write nothing else: no line before the table (such as "not saved yet" or "this is a new item"), no reason for the home, no list of sources, and no summary, status line or question after the last line. This holds over a general rule to end with where things stand. When you have no home to propose, the Home row says "Not sure: tell me the bin". Give a reason or a source only when the person asks.
 
 - **Open it link, new item:** `https://inventory.sttark.com/items/new?` with every field, each value URL-encoded: `name`, `description`, `category`, `kind`, `qty`, `min_qty`, `maker`, `part_number`, `link`, `notes`, `machines`, `space`, `spot`, `photo`. `space` is the space name and `spot` is the code on the label (`Shop Floor 2` and `G3`), the same as for `inventory_save`. The person checks the page and presses Add it there.
 - **Open it link, item already in the inventory:** `https://inventory.sttark.com/items/<id>`, where they add the count.
@@ -51,7 +55,7 @@ The person approves each item in one of two ways. Both must work, for each item 
 - a new item: `inventory_save` with every field, `space` + `spot`, `link` and `photo_name`.
 - more of an item that is there: `inventory_return` with its `item_id`, the count and a note such as "Amazon order 112-..., Dec 9".
 
-Then give each item's link, `https://inventory.sttark.com/items/<id>`.
+Then confirm in one line for each item, and nothing else: "Saved: [<name>](https://inventory.sttark.com/items/<id>), <count>, <place>".
 
 **B. Add it in the app.** In the same turn that gives the links, start the watch with the Monitor tool: command `python3 <this skill>/scripts/watch_adds.py --since <link time> --items '<json>'`, `timeout_ms` 1800000, description "Inventory adds in the app".
 
