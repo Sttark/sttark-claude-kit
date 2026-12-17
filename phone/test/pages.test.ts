@@ -737,14 +737,15 @@ describe('Usage by session', () => {
   const u = (over: Partial<UsageView> = {}): View => ({ page: 'usage', usage: { pick: '7d', from: null, to: null, all: false, ...over } });
   /** The By session section only. */
   const bys = (h: string) => h.slice(h.indexOf('<section class="bys'));
-  const rows = (h: string) => (bys(h).match(/<li><div class="bys-main">/g) ?? []).length;
+  /** The rows of the list: a session, or a lead with its builders. */
+  const rows = (h: string) => (bys(h).match(/<li(?: class="bys-block")?><div class="bys-main">/g) ?? []).length;
 
   it('lists the sessions under the limits, biggest share first, with the note, the totals and the legend', () => {
     const h = html(u(), kit({ usage: lists() }, one().macs));
     expect(h.indexOf('By session')).toBeGreaterThan(h.indexOf('Change it in Settings on your Mac.'));
     const b = bys(h);
     expect(b).toContain('It is not a percent of your limit: Anthropic gives only the total percent.');
-    expect(b).toContain('18 sessions · 8.1 billion tokens · agents did <b>77%</b> · worth $3,106 at API prices');
+    expect(b).toContain('21 sessions · 8.1 billion tokens · agents did <b>77%</b> · worth $3,106 at API prices');
     expect(b).toContain('<i class="own"></i>The session</span><span><i class="ag"></i>Its agents');
     expect(b).toContain('Claude Code on this Mac · Nov 7 to Nov 13');
     expect(b.indexOf('Site map plan')).toBeLessThan(b.indexOf('Sttark Claude Kit<'));
@@ -853,12 +854,97 @@ describe('Usage by session', () => {
     expect(b).not.toContain('Human work');
     expect(b).not.toContain('≈');
     expect(b).not.toContain('note-human');
-    expect(b).toContain('18 sessions · 8.1 billion tokens · agents did <b>77%</b> · worth $3,106 at API prices</p><div><ul class="bys-rows">');
+    expect(b).toContain('21 sessions · 8.1 billion tokens · agents did <b>77%</b> · worth $3,106 at API prices</p><div><ul class="bys-rows">');
     expect(b).toMatch(/<div class="sub bys-meta"><span>last active \d+:\d\d [AP]M ·<\/span> <span>75 agents<\/span><\/div>/);
     // A list whose work comes to 0 hours says nothing either.
     const none = fixture('usage.macbook-pro.json');
     none.total.human_hours = 0;
     expect(bys(html(u(), kit({ usage: { [PRO]: none } }, one().macs)))).not.toContain('Human work');
+  });
+  describe('a lead with its builders', () => {
+    const key = `u-${PRO}-session_01SampleHvacUpdates`;
+    const k = () => kit({ usage: lists() }, one().macs);
+    /** The HVAC updates row, from its <li> to the next row. */
+    const lead = (h: string) => {
+      const b = bys(h);
+      const at = b.indexOf('<li class="bys-block">');
+      return b.slice(at, b.indexOf('<li><div class="bys-main">', at));
+    };
+    const text = (h: string) => h.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
+
+    it('shows the block’s total on the lead’s line, and its builders in one line under it, closed at first', () => {
+      const l = lead(html(u(), k()));
+      expect(l).toMatch(/^<li class="bys-block"><div class="bys-main"><div class="bys-top"><span class="name">HVAC updates<\/span><b class="bys-pct">8\.5%<\/b>/);
+      expect(text(l)).toMatch(/last active \d+:\d\d [AP]M · 26 agents · ≈ 1 person for 8 days 3 builders/);
+      expect(l).toContain('aria-label="8.5% of your use: the session 1.6%, its agents 6.9%"');
+      expect(l).toContain('href="https://claude.ai/code/session_01SampleHvacUpdates"');
+      expect(l).toContain(
+        `<button type="button" class="ag-fold bys-fold" data-act="fold" data-fold="${key}" data-k="fold-${key}" aria-expanded="false" aria-controls="bys-${key}">`,
+      );
+      expect(text(l)).toContain('3 builders , HVAC updates');
+      expect(l).toContain(`<ul class="bys-bls" id="bys-${key}" aria-label="Builders of HVAC updates" hidden>`);
+      // the top line still counts sessions, the builders too
+      expect(bys(html(u(), k()))).toContain('21 sessions · 8.1 billion tokens');
+    });
+    it('opens in place: the lead’s own part first, then each builder by its work, with its share and its ↗', () => {
+      const l = lead(draw(u(), k(), { ...emptyUi(), folds: [key] }).html);
+      expect(l).toContain(`aria-expanded="true" aria-controls="bys-${key}"`);
+      expect(l).toContain(`<ul class="bys-bls" id="bys-${key}" aria-label="Builders of HVAC updates">`);
+      const lines = [...l.matchAll(/<li class="bys-bl(?: bys-self)?">(.*?)<\/li>/g)].map((m) => text(m[1]));
+      expect(lines).toEqual(['The lead itself 3.1%', 'Filter dates 2.6%', 'Fan schedule 1.7%', 'Sensor map 1.1%']);
+      expect(l).toMatch(/<li class="bys-bl bys-self">.*?<span class="open-none" aria-hidden="true"><\/span><\/li>/);
+      expect(l).toContain('href="https://claude.ai/code/session_01SampleHvacFilters" target="_blank" rel="noopener" aria-label="Open in Claude"');
+      expect(l).toContain('href="https://claude.ai/code/session_01SampleHvacSensors"');
+      // each builder's bar is on the list's scale, thin, with its agents' part
+      expect(l).toContain('<div class="bys-bar thin" style="width:9.2%" role="img" aria-label="2.6% of your use: the session 0.4%, its agents 2.2%">');
+      // a builder line opens nothing in the app, and has no green
+      expect(l).not.toContain('href="/s/');
+      expect(l).not.toMatch(/green/);
+    });
+    it('keeps the fold of each Mac’s lead apart from a row’s agents', () => {
+      const ui = { ...emptyUi(), folds: ['session_01SampleHvacUpdates'] };
+      expect(lead(draw(u(), k(), ui).html)).toContain('aria-expanded="false"');
+      expect(html({ page: 'sessions' }, one(), { ...emptyUi(), folds: [key] })).not.toContain('aria-expanded="true"');
+    });
+    it('leaves out the lead’s own line when it had no use, and names a builder with no work by its title', () => {
+      const l = fixture('usage.macbook-pro.json');
+      const r = l.rows.find((x: any) => x.builders);
+      r.own_share = 0;
+      delete r.builders[2].work;
+      const open = lead(draw(u(), kit({ usage: { [PRO]: l } }, one().macs), { ...emptyUi(), folds: [key] }).html);
+      const lines = [...open.matchAll(/<li class="bys-bl(?: bys-self)?">(.*?)<\/li>/g)].map((m) => text(m[1]));
+      expect(lines).toEqual(['Filter dates 2.6%', 'Fan schedule 1.7%', 'HVAC updates · Sensor map 1.1%']);
+    });
+    it('counts the builders that did not fit, and says their share', () => {
+      const l = fixture('usage.macbook-pro.json');
+      const r = l.rows.find((x: any) => x.builders);
+      r.builders = r.builders.slice(0, 1);
+      r.builders_more = 2;
+      const open = lead(draw(u(), kit({ usage: { [PRO]: l } }, one().macs), { ...emptyUi(), folds: [key] }).html);
+      expect(text(open)).toContain('3 builders , HVAC updates');
+      expect(open).toContain('<li class="bys-bl-more">2 more builders · 2.8% of your use</li>');
+    });
+    it('counts the sessions of a block in the rest, after the top 15', () => {
+      const l = fixture('usage.macbook-pro.json');
+      const [hvac] = l.rows.splice(2, 1);
+      l.rows.push(hvac);
+      const h = html(u(), kit({ usage: { [PRO]: l } }, one().macs));
+      expect(rows(h)).toBe(15);
+      expect(bys(h)).toContain('6 more sessions · 11.1% of your use');
+      expect(bys(html(u({ all: true }), kit({ usage: { [PRO]: l } }, one().macs)))).toContain('All 21 sessions');
+    });
+    it('draws a list from a Kit before blocks as before: each row alone, with no fold', () => {
+      const l = fixture('usage.macbook-pro.json');
+      for (const r of l.rows) {
+        delete r.own_share;
+        delete r.builders;
+      }
+      const b = bys(html(u({ all: true }), kit({ usage: { [PRO]: l } }, one().macs)));
+      expect(b).not.toContain('bys-fold');
+      expect(b).not.toContain('bys-block');
+      expect(b).toMatch(/<li><div class="bys-main"><div class="bys-top"><span class="name">HVAC updates<\/span><b class="bys-pct">8\.5%<\/b><\/div>/);
+      expect(rows(b)).toBe(18);
+    });
   });
   it('reads its choice from the address, and writes it back', () => {
     const v = usageView(new URLSearchParams('p=custom&from=2026-11-09&to=2026-11-02&all=1'));

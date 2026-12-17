@@ -323,19 +323,27 @@ export class FakeMac {
     if (period === 'today' || back === undefined) {
       rows = rows.slice(0, period === 'today' ? 6 : 10);
       const sum = rows.reduce((a, r) => a + r.share, 0);
-      for (const r of rows) {
-        const k = 100 / sum;
+      const k = 100 / sum;
+      const scale = (r) => {
         r.agent_share = Math.round(r.agent_share * k * 10) / 10;
         r.share = Math.round(r.share * k * 10) / 10;
         r.agent_share = Math.min(r.share, r.agent_share);
+      };
+      for (const r of rows) {
+        scale(r);
+        // a lead's row: its own part and its builders' on the same scale
+        if (r.own_share !== undefined) r.own_share = Math.min(r.share, Math.round(r.own_share * k * 10) / 10);
+        for (const b of r.builders ?? []) scale(b);
       }
     }
     const agents = Math.round(rows.reduce((a, r) => a + r.agent_share, 0) * 10) / 10;
-    const total = { ...this.usage.total, sessions: rows.length, agent_share: Math.min(100, agents) };
+    // a count of sessions: a lead's row holds the lead and its builders
+    const sessions = rows.reduce((a, r) => a + (r.builders ? (r.own_share > 0 ? 1 : 0) + r.builders.length + (r.builders_more ?? 0) : 1), 0);
+    const total = { ...this.usage.total, sessions, agent_share: Math.min(100, agents) };
     // The fixture's human work is for 7 days: each period gets its part of it.
     if (total.human_hours !== undefined) {
       const k = (Math.round((Date.parse(to) - Date.parse(from)) / 86400000) + 1) / 7;
-      for (const r of rows) if (r.human_hours !== undefined) r.human_hours = Math.round(r.human_hours * k * 10) / 10;
+      for (const r of [...rows, ...rows.flatMap((x) => x.builders ?? [])]) if (r.human_hours !== undefined) r.human_hours = Math.round(r.human_hours * k * 10) / 10;
       total.human_hours = Math.round(rows.reduce((a, r) => a + (r.human_hours ?? 0), 0) * 10) / 10;
     }
     return { ...this.usage, period, from, to, at: now, rows, total };

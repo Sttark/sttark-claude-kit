@@ -205,7 +205,26 @@ export type ChangeRecord = { at: number; mac: string; cse: string; act: string; 
  *  person's use on one Mac in one period, in percent, and the part its
  *  agents did. A share is never a percent of the usage limit. human_hours,
  *  the human work estimate, comes only from a Kit that knows it. */
-export type UsageRow = { title: string; cse: string | null; share: number; agent_share: number; last_active: number | null; agents: number; human_hours?: number };
+export type UsageRow = {
+  title: string;
+  cse: string | null;
+  share: number;
+  agent_share: number;
+  last_active: number | null;
+  agents: number;
+  human_hours?: number;
+  /** Only on a lead's row with builders, from a Kit whose server takes
+   *  usage_blocks: the lead's own part of share (0 when it had no use). The
+   *  row's other numbers are then the block's: the lead and its builders. */
+  own_share?: number;
+  /** Its builders, the biggest first; at most 100 in a whole list. */
+  builders?: UsageBuilder[];
+  /** How many builders did not fit in the list's 100 builder lines. */
+  builders_more?: number;
+};
+/** A builder's line under its lead on Usage: its own use, and its work, the
+ *  name of its line. */
+export type UsageBuilder = Omit<UsageRow, 'own_share' | 'builders' | 'builders_more'> & { work?: string };
 /** A kind of work and its factor: the hours a person needs for each hour
  *  Claude was at work on it. */
 export type WorkFactor = { name: string; x: number };
@@ -330,9 +349,9 @@ export type Ui = {
   usageAsked?: number | null;
   /** One session: its finished agents are open under the fold line. */
   agentsOpen: boolean;
-  /** A list: the sessions (cse) whose agents are open under their row. The
-   *  phone keeps them (FOLDS_COOKIE), so each stays open until the person
-   *  closes it. */
+  /** A list: the sessions (cse) whose agents are open under their row, and
+   *  on Usage the leads whose builders are open (usageFold). The phone keeps
+   *  them (FOLDS_COOKIE), so each stays open until the person closes it. */
   folds: string[];
 };
 
@@ -347,6 +366,9 @@ export const emptyUi = (): Ui => ({ notes: [], sending: null, result: null, conf
 export const FOLDS_COOKIE = 'kit_folds';
 export const foldsIn = (v: string | null | undefined): string[] => (v ?? '').split('~').filter((x) => /^[A-Za-z0-9_.:-]{1,80}$/.test(x)).slice(0, 40);
 export const foldsOut = (folds: string[]): string => folds.slice(-40).join('~');
+/** The fold of a lead's builders on Usage, in Ui.folds: its Mac and its
+ *  session, else its place in the list, so it never names an agents fold. */
+export const usageFold = (mac: string, r: Pick<UsageRow, 'cse'>, i: number): string => `u-${mac}-${r.cse ?? i}`;
 
 /** Menu's notices before the page checked its browser: what the server knows
  *  of this sign-in. */

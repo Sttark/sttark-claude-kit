@@ -3,7 +3,9 @@
 // agents in the background, the agents under rows (running, done, ended, and one with an id the schema does not take),
 // idle and On this Mac only sessions (which stay on the Mac), builders under their lead with an idle lead and idle
 // builders (only a count of those goes up), for a server that takes it and for one that does not, archived sessions, and
-// the Usage by session list of each period (from a made-up usage/by-session.json, as usage-scan.py writes it).
+// the Usage by session list of each period (from a made-up usage/by-session.json, as usage-scan.py writes it), alone
+// and in blocks, each lead with its builders (from made-up builder records), for a server that takes it and for one
+// that does not.
 // Marker words are planted in transcripts, prompts, replies, file and folder paths, wait targets, check scripts and
 // their output, check-prompt questions, the log and the Reach me by settings; the test fails if any shows in a payload.
 // Every payload is checked against phone/schema with the contract's own check (node phone/schema/check.mjs). The
@@ -388,6 +390,63 @@ import Foundation
         built.append(("usage.many", many))
         check("usage: at most 100 rows; the rest go as one count and share", list(many["rows"]).count == 100
               && obj(many["more"])["sessions"] as? Int == 35 && ((obj(many["more"])["share"] as? Double) ?? 0) > 0)
+
+        // ---- usage by session in blocks: each lead with its builders (a server whose welcome takes usage_blocks) ----
+        Sample.usage(kit: kit, now: fixedNow)
+        func num(_ v: Any?) -> Double { (v as? NSNumber)?.doubleValue ?? -1 }
+        let ustate = Sample.usageState(now: fixtureNow)
+        check("usage blocks: with no builders in the scan, the list in blocks is today's list",
+              Phone.json(Phone.usage(period: "7d", state: ustate, blocks: true, now: fixedNow) ?? [:]) == Phone.json(week)
+              && Phone.json(Phone.usage(period: "7d", state: [:], blocks: true, now: fixedNow) ?? [:]) == Phone.json(week))
+        Sample.usage(kit: kit, now: fixedNow, blocks: true)
+        let flat = Phone.usage(period: "7d", state: ustate, now: fixedNow) ?? [:]
+        let blocks = Phone.usage(period: "7d", state: ustate, blocks: true, now: fixedNow) ?? [:]
+        let blocks30 = Phone.usage(period: "30d", state: ustate, blocks: true, now: fixedNow) ?? [:]
+        built.append(contentsOf: [("usage.flat", flat), ("usage.blocks", blocks), ("usage.blocks30", blocks30)])
+        let frows = list(flat["rows"]), brows = list(blocks["rows"])
+        func brow(_ cse: String) -> [String: Any] { brows.first { $0["cse"] as? String == cse } ?? [:] }
+        func works(_ r: [String: Any]) -> [String] { list(r["builders"]).map { $0["work"] as? String ?? "-" } }
+        check("usage blocks: without blocks, every session is a row of its own, with no block fields",
+              frows.count == 13 && frows.allSatisfy { $0["builders"] == nil && $0["own_share"] == nil && $0["builders_more"] == nil })
+        check("usage blocks: the totals and the rest count sessions, the same as without blocks",
+              same(blocks["total"], obj(flat["total"])) && int(obj(blocks["total"])["sessions"]) == 13 && same(blocks["more"], obj(flat["more"])))
+        let uSite = brow("cse_01PhoneSiteMap"), siteFlat = frows.first { $0["cse"] as? String == "cse_01PhoneSiteMap" } ?? [:]
+        check("usage blocks: a lead's row is its block's total, with its own part, and its builders by their work, the biggest first",
+              works(uSite) == ["CI watch", "Press color"] && num(uSite["own_share"]) == num(siteFlat["share"])
+              && abs(num(uSite["share"]) - num(uSite["own_share"]) - list(uSite["builders"]).reduce(0) { $0 + num($1["share"]) }) < 0.15
+              && int(uSite["agents"]) == int(siteFlat["agents"])! + list(uSite["builders"]).reduce(0) { $0 + (int($1["agents"]) ?? 0) }
+              && num(uSite["human_hours"]) > num(siteFlat["human_hours"]) && uSite["title"] as? String == "Site map plan")
+        check("usage blocks: a builder's line has its full title, its link and its own numbers",
+              list(uSite["builders"]).first.map { $0["title"] as? String == "Site map plan · CI watch" && $0["cse"] as? String == "cse_01PhoneCiWatch"
+                  && num($0["share"]) == num(frows.first { $0["cse"] as? String == "cse_01PhoneCiWatch" }?["share"]) && int($0["agents"]) == 1 } ?? false)
+        check("usage blocks: a builder with use only before the period is not in its lead's block; in 30 days it is",
+              !works(uSite).contains("Old map export") && works(list(blocks30["rows"]).first { $0["cse"] as? String == "cse_01PhoneSiteMap" } ?? [:]).contains("Old map export"))
+        let kitLead = brow("cse_01PhoneKitDesign"), uDie = brow("cse_01PhoneDieList")
+        check("usage blocks: a lead that is not in the scan heads its block under its name, its own part 0, the total its builders'",
+              kitLead["title"] as? String == "Sttark Claude Kit" && num(kitLead["own_share"]) == 0 && works(kitLead) == ["Nozzle check page"]
+              && num(kitLead["share"]) == num(list(kitLead["builders"]).first?["share"]))
+        check("usage blocks: a lead with no use in the period heads its block; a builder of a builder and a builder that is done go under it",
+              uDie["title"] as? String == "Die cabinet list" && num(uDie["own_share"]) == 0
+              && Set(works(uDie)) == ["Die photos", "Cabinet labels", "Die index"] && int(uDie["last_active"]) == list(uDie["builders"]).compactMap { int($0["last_active"]) }.max())
+        check("usage blocks: two sessions that name each other as lead make one block, under the first",
+              works(brow("cse_01PhoneLoopA")) == ["Loop test two"] && brow("cse_01PhoneLoopB").isEmpty)
+        let uHvac = brow("cse_01PhoneHvac")
+        check("usage blocks: a session with no lead and no builders is a row as before",
+              !uHvac.isEmpty && uHvac["own_share"] == nil && uHvac["builders"] == nil && same(uHvac, frows.first { $0["cse"] as? String == "cse_01PhoneHvac" } ?? [:]))
+        let placed = brows.flatMap { r -> [String] in (r["builders"] == nil || num(r["own_share"]) > 0 ? [r["title"] as? String ?? ""] : []) + list(r["builders"]).map { $0["title"] as? String ?? "" } }
+        check("usage blocks: each session with use is in exactly one place", placed.count == 13 && Set(placed) == Set(frows.map { $0["title"] as? String ?? "" }))
+        let bshares = brows.map { num($0["share"]) }
+        check("usage blocks: the biggest total first, and the shares still add up to 100",
+              bshares == bshares.sorted(by: >) && abs(bshares.reduce(0, +) - 100) < 0.6 && brows.first?["cse"] as? String == "cse_01PhoneSiteMap")
+        Sample.usage(kit: kit, now: fixedNow, many: 130, blocks: true, builders: 130)
+        let capped = Phone.usage(period: "7d", state: Sample.usageState(now: fixtureNow, builders: 130), blocks: true, now: fixedNow) ?? [:]
+        built.append(("usage.capped", capped))
+        let crows = list(capped["rows"]), csite = crows.first { $0["cse"] as? String == "cse_01PhoneSiteMap" } ?? [:]
+        let lines = crows.reduce(0) { $0 + list($1["builders"]).count }
+        let inRows = crows.reduce(0) { $0 + ($1["builders"] == nil ? 1 : (num($1["own_share"]) > 0 ? 1 : 0) + list($1["builders"]).count + (int($1["builders_more"]) ?? 0)) }
+        check("usage blocks: at most 100 rows and 100 builder lines, the biggest blocks first; a block whose builders do not fit keeps its total and says how many",
+              crows.count == 100 && lines == Phone.builderCap && list(csite["builders"]).count == 100 && int(csite["builders_more"]) == 32
+              && inRows + (int(obj(capped["more"])["sessions"]) ?? 0) == int(obj(capped["total"])["sessions"]) && int(obj(capped["more"])["sessions"]) ?? 0 > 0)
         Sample.usage(kit: kit, now: fixedNow)
 
         // ---- alerts off: messages kept in the Kit (notify.py keep_in_kit()) go up on their session ----
@@ -512,7 +571,7 @@ import Foundation
 
         // ---- the fixtures for the server and the pages ----
         let shift = now - fixtureNow
-        let fixtures = [("snapshot.json", moved(snap, by: shift)), ("snapshot-builders.json", moved(builders, by: shift)), ("archived.json", p1), ("archived-delta.json", delta), ("usage.json", week)]
+        let fixtures = [("snapshot.json", moved(snap, by: shift)), ("snapshot-builders.json", moved(builders, by: shift)), ("archived.json", p1), ("archived-delta.json", delta), ("usage.json", week), ("usage-blocks.json", blocks)]
         let out = URL(fileURLWithPath: "phone/fixtures/from-mac")
         try? fm.createDirectory(at: out, withIntermediateDirectories: true)
         for (name, p) in fixtures {
@@ -815,7 +874,9 @@ enum Sample {
     /// usage/by-session.json as usage-scan.py writes it, for 30 days to `now`: a session with a link and its agents,
     /// one with a link and no agents, one only on this Mac, the Kit's checks and another app's unnamed runs. Its keys
     /// hold a folder's name and a session file's id, which never go up. `many` adds that many small sessions.
-    static func usage(kit: URL, now: Date, many: Int = 0) {
+    /// `blocks` adds the builders of usageState() (blockSessions), and `builders` that many more small builders of Site
+    /// map plan.
+    static func usage(kit: URL, now: Date, many: Int = 0, blocks: Bool = false, builders: Int = 0) {
         let days = (0..<30).map { SessionUsage.day(now, plus: $0 - 29) }
         var sessions: [[String: Any]] = [
             ["key": "cse:cse_01PhoneSiteMap", "kind": "session", "cse": "cse_01PhoneSiteMap", "title": "Site map plan", "last": now.timeIntervalSince1970 - 1620],
@@ -840,6 +901,22 @@ enum Sample {
                              "last": now.timeIntervalSince1970 - Double(i * 60)])
             rows.append([5 + i, 29, 0, 0.01 + Double(i) * 0.0001, 0.0, 1000, 0])
         }
+        if blocks {
+            // [cse, title, first day, last day, own, agents]: each one's use on each day from the first to the last
+            for (cse, title, from, to, own, ag) in blockSessions {
+                let s = sessions.count
+                sessions.append(["key": "cse:" + cse, "kind": "session", "cse": cse, "title": title, "last": now.timeIntervalSince1970 - Double((29 - to) * 86400 + 300 + s)])
+                for d in from...to { rows.append([s, d, 0, own, ag, 1.0e5, ag > 0 ? 2.0e5 : 0]) }
+                if ag > 0 { agents.append([s, to, 1]) }
+                work.append([s, to, 3, 1800])
+            }
+        }
+        for i in 0..<builders {
+            let s = sessions.count
+            sessions.append(["key": "cse:cse_01PhoneBuilt\(i)", "kind": "session", "cse": "cse_01PhoneBuilt\(i)", "title": "Site map plan · Part \(i)",
+                             "last": now.timeIntervalSince1970 - Double(i * 60)])
+            rows.append([s, 29, 0, 0.001 + Double(i) * 0.00001, 0.0, 1000, 0])
+        }
         let j: [String: Any] = ["v": 1, "at": now.timeIntervalSince1970, "keep_days": 45, "days": days,
                                 "models": [["id": "claude-opus-5-5", "name": "Opus 5.5", "priced": true], ["id": "claude-sonnet-5-5", "name": "Sonnet 5.5", "priced": true],
                                            ["id": "claude-haiku-5-5", "name": "Haiku 5.5", "priced": true]],
@@ -849,6 +926,52 @@ enum Sample {
                                 "work": work]
         try? FileManager.default.createDirectory(at: kit.appendingPathComponent("usage"), withIntermediateDirectories: true)
         try? JSONSerialization.data(withJSONObject: j).write(to: kit.appendingPathComponent("usage/by-session.json"))
+    }
+
+    /// The sessions that Sample.usage adds for blocks: [cse, title, first day, last day, own, agents], days 0 to 29
+    /// (29 is today). Site map plan (in the scan) has two builders in the last 7 days and one only before them; Sttark
+    /// Claude Kit (not in the scan) has one; Die cabinet list has use only 20 days ago, a builder, a builder of that
+    /// builder and a builder that is done; two sessions name each other as their lead.
+    static let blockSessions: [(String, String, Int, Int, Double, Double)] = [
+        ("cse_01PhoneCiWatch", "Site map plan · CI watch", 23, 29, 0.5, 0.5),
+        ("cse_01PhonePressColor", "Press color", 0, 29, 0.3, 0.2),
+        ("cse_01PhoneUseOld", "Site map plan · Old map export", 0, 19, 0.4, 0),
+        ("cse_01PhoneNozzle", "Nozzle check page", 23, 29, 0.6, 0.4),
+        ("cse_01PhoneDieList", "Die cabinet list", 0, 9, 0.2, 0),
+        ("cse_01PhoneDiePhotos", "Die cabinet list · Die photos", 23, 29, 0.4, 0.3),
+        ("cse_01PhoneDieLabels", "Die photos · Cabinet labels", 23, 29, 0.2, 0.1),
+        ("cse_01PhoneDieIndex", "Die cabinet list · Die index", 27, 29, 0.1, 0),
+        ("cse_01PhoneLoopA", "Loop test one", 23, 29, 0.15, 0),
+        ("cse_01PhoneLoopB", "Loop test two", 23, 29, 0.12, 0),
+    ]
+
+    /// The Kit's state for the usage blocks: the leads' names and the builders' records, as builder.py writes them (CI
+    /// watch's record is from an older Kit, with no title and no work), and `builders` more of Site map plan.
+    static func usageState(now: Int, builders: Int = 0) -> [String: Any] {
+        func rec(_ cse: String, _ lead: String, _ leadTitle: String, _ title: String?, _ work: String?, done: Bool = false) -> [String: Any] {
+            var r: [String: Any] = ["cse": cse, "lead": lead, "lead_title": leadTitle, "at": now - 7200]
+            if let title { r["title"] = title }
+            if let work { r["work"] = work }
+            if done { r["done_at"] = now - 3600 }
+            return r
+        }
+        let site = "cse_01PhoneSiteMap", die = "cse_01PhoneDieList"
+        var recs: [String: Any] = [
+            "cse_01PhoneCiWatch": rec("cse_01PhoneCiWatch", site, "Site map plan", nil, nil),
+            "cse_01PhonePressColor": rec("cse_01PhonePressColor", site, "Site map plan", "Press color", "Press color"),
+            "cse_01PhoneUseOld": rec("cse_01PhoneUseOld", site, "Site map plan", "Site map plan · Old map export", "Old map export"),
+            "cse_01PhoneNozzle": rec("cse_01PhoneNozzle", "cse_01PhoneKitDesign", "Sttark Claude Kit", "Nozzle check page", "Nozzle check page"),
+            "cse_01PhoneDiePhotos": rec("cse_01PhoneDiePhotos", die, "Die cabinet list", "Die cabinet list · Die photos", "Die photos"),
+            "cse_01PhoneDieLabels": rec("cse_01PhoneDieLabels", "cse_01PhoneDiePhotos", "Die photos", "Die photos · Cabinet labels", "Cabinet labels"),
+            "cse_01PhoneDieIndex": rec("cse_01PhoneDieIndex", die, "Die cabinet list", "Die cabinet list · Die index", "Die index", done: true),
+            "cse_01PhoneLoopA": rec("cse_01PhoneLoopA", "cse_01PhoneLoopB", "Loop test two", "Loop test one", "Loop test one"),
+            "cse_01PhoneLoopB": rec("cse_01PhoneLoopB", "cse_01PhoneLoopA", "Loop test one", "Loop test two", "Loop test two"),
+        ]
+        for i in 0..<builders {
+            recs["cse_01PhoneBuilt\(i)"] = rec("cse_01PhoneBuilt\(i)", site, "Site map plan", "Site map plan · Part \(i)", "Part \(i)")
+        }
+        return ["sessions": [site: ["title": "Site map plan"], "cse_01PhoneKitDesign": ["title": "Sttark Claude Kit"], die: ["title": "Die cabinet list"]],
+                "builders": recs]
     }
 
     static func iso(_ t: Int) -> String {
@@ -1520,11 +1643,21 @@ enum E2E {
         })
 
         // ---- the usage list: only while a phone shows the Usage tab, for the period it shows ----
-        Sample.usage(kit: kit, now: Date())   // a fresh scan result, so the Kit answers from it
+        // a fresh scan result with builders, so the Kit answers from it; a server from before usage_blocks gets each session
+        // alone, one that takes it gets the sample's leads with their builders (its records: two under Site map plan)
+        Sample.usage(kit: kit, now: Date(), blocks: true)
+        let inBlocks = PhoneLink.takes.contains("usage_blocks")
+        func shape(_ l: [String: Any]?) -> [String] {
+            (l?["rows"] as? [[String: Any]] ?? []).map { r in
+                (r["title"] as? String ?? "") + ((r["builders"] as? [[String: Any]])?.map { " > " + ($0["title"] as? String ?? "") }.joined() ?? "")
+            }
+        }
+        let wantUsage = shape(Phone.usage(period: "7d", blocks: inBlocks))
         page.send("open_usage", ["period": "7d"])
-        check("Usage opens: the server asks, the Kit sends its list for the period, the phone gets it", wait(15) {
+        check("Usage opens: the server asks, the Kit sends its list for the period, the phone gets it"
+              + (inBlocks ? ", each lead with its builders" : " (from before usage blocks)"), wait(15) {
             let l = page.payloads("usage").last { $0["mac"] as? String == mac }?["list"] as? [String: Any]
-            return l?["period"] as? String == "7d" && (l?["rows"] as? [Any])?.count == 5
+            return l?["period"] as? String == "7d" && shape(l) == wantUsage && shape(l).contains { $0.contains(" > ") } == inBlocks
         })
         page.send("open_usage", ["period": "30d"])
         check("another period: the Kit sends that period's list", wait(15) {

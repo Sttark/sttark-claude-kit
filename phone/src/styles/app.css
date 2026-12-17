@@ -1747,14 +1747,72 @@ main > div > h1.page-title,
   margin: 8px 0 0;
   padding: 0;
 }
-.bys-rows li {
+.bys-rows > li {
   display: flex;
   align-items: center;
   gap: 12px;
   padding: 8px 0;
 }
-.bys-rows li + li {
+.bys-rows > li + li {
   border-top: 1px solid var(--line);
+}
+/* A lead's row: its builders fold into one line under it, as the agents of
+   a row do on Sessions, and open one step in, behind a thin line. */
+.bys-rows > li.bys-block {
+  flex-wrap: wrap;
+  row-gap: 0;
+}
+.bys-rows .bys-fold {
+  flex: 1 0 100%;
+  margin: 0;
+}
+.bys-bls {
+  position: relative;
+  flex: 0 0 calc(100% - 6px);
+  min-width: 0;
+  margin: 0 0 4px 6px;
+  padding: 0 0 0 13px;
+  list-style: none;
+}
+.bys-bls::before {
+  position: absolute;
+  top: 4px;
+  bottom: 4px;
+  left: 0;
+  width: 1px;
+  background: var(--gray);
+  content: '';
+}
+.bys-bls > li {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 44px;
+}
+/* 8 px between the ↗ of two lines, so a thumb does not hit the wrong one */
+.bys-bls > li + li {
+  margin-top: 8px;
+}
+.bys-bls .name {
+  font-size: 15px;
+}
+.bys-bls .bys-pct {
+  font-size: 14px;
+  font-weight: 400;
+}
+.bys-self .name {
+  color: var(--steel);
+  font-weight: 400;
+}
+.bys-bls .bys-bar.thin {
+  height: 4px;
+  margin-top: 4px;
+}
+.bys-bl-more {
+  padding: 8px 0;
+  color: var(--steel);
+  font-size: 14px;
+  line-height: 20px;
 }
 .bys-main {
   flex: 1;

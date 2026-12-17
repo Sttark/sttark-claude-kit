@@ -312,7 +312,7 @@ function acceptMac(req: IncomingMessage, socket: Duplex, head: Buffer): void {
 /** What this server takes beyond the first version of the messages, in
  *  welcome (schema/messages.v1.json, takes): a server refuses a snapshot with
  *  a field it does not know, so a Kit sends these only to one that names them. */
-const TAKES = ['builders'];
+const TAKES = ['builders', 'usage_blocks'];
 
 function onAuth(m: MacSock, value: unknown): void {
   const c = checkMessage('mac_to_server', value);

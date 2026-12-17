@@ -21,7 +21,8 @@
       "phones": 1,
       "watching": false,
       "takes": [
-        "builders"
+        "builders",
+        "usage_blocks"
       ]
     }
   },
