@@ -159,6 +159,50 @@ describe('contract', () => {
     expect(ok((_, l) => delete l.builders.range)).toBe(false);
   });
 
+  it('a usage list takes each lead with its builders as one row; one from a Kit or a server before it still passes', () => {
+    const usage = (payload: any) => ({ event: 'usage', success: true, payload });
+    const ok = (l: any) => checkMessage('mac_to_server', usage(l)).ok;
+    // the Mac's own lists, alone and in blocks, and the pages' sample with a lead of 3 builders
+    const blocks = read('from-mac', 'usage-blocks.json');
+    expect(ok(read('from-mac', 'usage.json'))).toBe(true);
+    expect(ok(blocks)).toBe(true);
+    const list = read('usage.macbook-pro.json');
+    expect(ok(list)).toBe(true);
+    const lead = list.rows.find((r: any) => r.builders);
+    expect(lead).toMatchObject({ title: 'HVAC updates', own_share: 3.1 });
+    expect(lead.builders.map((b: any) => b.work)).toEqual(['Filter dates', 'Fan schedule', 'Sensor map']);
+    expect(blocks.rows.some((r: any) => r.builders && r.own_share === 0)).toBe(true);
+    // the server forwards it to the person's pages as it came
+    expect(checkMessage('server_to_phone', { event: 'usage', success: true, payload: { mac: 'mac_7Hq2Lx9Kp4', list: blocks } })).toMatchObject({ ok: true });
+    // a list with no block fields, as before
+    const old = structuredClone(list);
+    for (const r of old.rows) {
+      delete r.own_share;
+      delete r.builders;
+    }
+    expect(ok(old)).toBe(true);
+    const bad = (change: (r: any) => void) => {
+      const l = structuredClone(list);
+      change(l.rows.find((r: any) => r.builders));
+      return ok(l);
+    };
+    expect(bad(() => {})).toBe(true);
+    expect(bad((r) => (r.builders_more = 2))).toBe(true);
+    expect(bad((r) => (r.builders = []))).toBe(true);
+    expect(bad((r) => (r.builders[0].folder = 'src'))).toBe(false);
+    expect(bad((r) => (r.builders[0].work = ''))).toBe(false);
+    expect(bad((r) => (r.builders[0].share = 101))).toBe(false);
+    expect(bad((r) => delete r.builders[0].cse)).toBe(false);
+    expect(bad((r) => (r.builders[0].builders = []))).toBe(false);
+    expect(bad((r) => (r.builders = r.builders[0]))).toBe(false);
+    expect(bad((r) => (r.builders = Array(101).fill(r.builders[0])))).toBe(false);
+    expect(bad((r) => delete r.own_share)).toBe(false);
+    expect(bad((r) => delete r.builders)).toBe(false);
+    expect(bad((r) => (r.builders_more = 0))).toBe(false);
+    // every invalid usage case fails here too
+    for (const c of read('invalid', 'usage.json')) expect(ok(c.value), c.why).toBe(false);
+  });
+
   it('refuses an event of the other direction, and what is not a message', () => {
     expect(checkMessage('mac_to_server', { event: 'welcome', success: true, payload: { phones: 0, watching: false } }).ok).toBe(false);
     expect(checkMessage('phone_to_server', [1]).ok).toBe(false);

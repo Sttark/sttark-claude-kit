@@ -41,6 +41,7 @@ import {
   sessionLink,
   tzOf,
   usageBlocks,
+  usageFold,
   waitsInWords,
   type Agent,
   type EffortRange,
@@ -992,25 +993,66 @@ function rangeForm(k: Kit, u: UsageView): string {
 /** Words joined with " · ", each part kept whole when the line wraps. */
 const parts = (words: string[]) => words.map((w, i) => `<span>${esc(w)}${i < words.length - 1 ? ' ·' : ''}</span>`).join(' ');
 
-function usageRow(k: Kit, r: UsageRow, top: number, tz: string): string {
+/** A usage bar: as long as the share against the list's biggest, the
+ *  session's own part, then its agents'. */
+function usageBar(share: number, agentShare: number, top: number, cls = ''): string {
+  const own = Math.max(0, share - agentShare);
+  const ag = Math.min(share, agentShare);
+  const width = Math.max(1, Math.min(100, (share / top) * 100));
+  const label = `${pct1(share)} of your use: the session ${pct1(own)}, its agents ${pct1(ag)}`;
+  return (
+    `<div class="bys-bar${cls}" style="width:${width.toFixed(1)}%" role="img" aria-label="${esc(label)}">` +
+    (own > 0 ? `<i class="own" style="flex:${own.toFixed(2)}"></i>` : '') +
+    (ag > 0 ? `<i class="ag" style="flex:${ag.toFixed(2)}"></i>` : '') +
+    `</div>`
+  );
+}
+
+/** How many sessions a row holds: a lead's row, the lead (when it had use)
+ *  and its builders. */
+const sessionsIn = (r: UsageRow) => (r.builders ? ((r.own_share ?? 0) > 0 ? 1 : 0) + r.builders.length + (r.builders_more ?? 0) : 1);
+
+const builderWords = (n: number) => `${n} ${n === 1 ? 'builder' : 'builders'}`;
+
+/** Under a lead's row: its builders in one line, "3 builders", closed at
+ *  first, which opens them in place: the lead's own part (when it had use),
+ *  then one line per builder with its work, its share and its ↗. */
+function foldedBuilders(r: UsageRow, top: number, key: string, ui: Ui): string {
+  const all = r.builders ?? [];
+  const n = all.length + (r.builders_more ?? 0);
+  const open = ui.folds.includes(key);
+  const id = esc(`bys-${key}`);
+  const line = (name: string, share: number, agentShare: number, end: string, cls = '') =>
+    `<li class="bys-bl${cls}"><div class="bys-main"><div class="bys-top"><span class="name">${esc(name)}</span><b class="bys-pct">${pct1(share)}</b></div>` +
+    `${usageBar(share, agentShare, top, ' thin')}</div>${end}</li>`;
+  const none = '<span class="open-none" aria-hidden="true"></span>';
+  const own = r.own_share ?? 0;
+  const restShare = Math.max(0, r.share - own - all.reduce((a, b) => a + b.share, 0));
+  return (
+    `<button type="button" class="ag-fold bys-fold" data-act="fold" data-fold="${esc(key)}" data-k="${esc(`fold-${key}`)}" aria-expanded="${open}" aria-controls="${id}">` +
+    `${ic(open ? 'chevron-down' : 'chevron-right')}<span>${esc(builderWords(n))}<span class="vh">, ${esc(r.title)}</span></span></button>` +
+    `<ul class="bys-bls" id="${id}" aria-label="${esc(`Builders of ${r.title}`)}"${open ? '' : ' hidden'}>` +
+    (own > 0 ? line('The lead itself', own, Math.min(own, Math.max(0, r.agent_share - all.reduce((a, b) => a + b.agent_share, 0))), none, ' bys-self') : '') +
+    all.map((b) => line(b.work || b.title, b.share, b.agent_share, b.cse ? openLink(sessionLink(b.cse), '', false) : none)).join('') +
+    (r.builders_more ? `<li class="bys-bl-more">${esc(`${r.builders_more} more ${r.builders_more === 1 ? 'builder' : 'builders'} · ${pct1(restShare)} of your use`)}</li>` : '') +
+    `</ul>`
+  );
+}
+
+/** One row: a session, or a lead with the total of its block and its
+ *  builders folded under it. */
+function usageRow(k: Kit, r: UsageRow, top: number, tz: string, key: string, ui: Ui): string {
   const meta = [
     r.last_active ? `last active ${when(r.last_active, k.now, tz)}` : '',
     r.agents ? `${r.agents} ${r.agents === 1 ? 'agent' : 'agents'}` : '',
     r.human_hours && r.human_hours > 0 ? `≈ ${personWords(r.human_hours)}` : '',
   ].filter(Boolean);
-  const own = Math.max(0, r.share - r.agent_share);
-  const ag = Math.min(r.share, r.agent_share);
-  const width = Math.max(1, Math.min(100, (r.share / top) * 100));
-  const label = `${pct1(r.share)} of your use: the session ${pct1(own)}, its agents ${pct1(ag)}`;
-  const bar =
-    `<div class="bys-bar" style="width:${width.toFixed(1)}%" role="img" aria-label="${esc(label)}">` +
-    (own > 0 ? `<i class="own" style="flex:${own.toFixed(2)}"></i>` : '') +
-    (ag > 0 ? `<i class="ag" style="flex:${ag.toFixed(2)}"></i>` : '') +
-    `</div>`;
   return (
-    `<li><div class="bys-main"><div class="bys-top"><span class="name">${esc(r.title)}</span><b class="bys-pct">${pct1(r.share)}</b></div>` +
+    `<li${r.builders ? ' class="bys-block"' : ''}><div class="bys-main"><div class="bys-top"><span class="name">${esc(r.title)}</span><b class="bys-pct">${pct1(r.share)}</b></div>` +
     (meta.length ? `<div class="sub bys-meta">${parts(meta)}</div>` : '') +
-    `${bar}</div>${r.cse ? openLink(sessionLink(r.cse), '', false) : '<span class="open-none" aria-hidden="true"></span>'}</li>`
+    `${usageBar(r.share, r.agent_share, top)}</div>${r.cse ? openLink(sessionLink(r.cse), '', false) : '<span class="open-none" aria-hidden="true"></span>'}` +
+    (r.builders ? foldedBuilders(r, top, key, ui) : '') +
+    `</li>`
   );
 }
 
@@ -1052,9 +1094,9 @@ function macUsage(k: Kit, ui: Ui, u: UsageView, mac: MacInfo, list: UsageList | 
   html += humanLine(ui, mac, list, live);
   const top = list.rows[0].share || 1;
   const shown = u.all ? list.rows : list.rows.slice(0, USAGE_SHOWN);
-  html += `<div${live ? '' : ' class="stale"'}><ul class="bys-rows">${shown.map((r) => usageRow(k, r, top, tz)).join('')}</ul></div>`;
+  html += `<div${live ? '' : ' class="stale"'}><ul class="bys-rows">${shown.map((r, i) => usageRow(k, r, top, tz, usageFold(mac.id, r, i), ui)).join('')}</ul></div>`;
   const rest = list.rows.slice(shown.length);
-  const restN = rest.length + list.more.sessions;
+  const restN = rest.reduce((a, r) => a + sessionsIn(r), 0) + list.more.sessions;
   const restShare = rest.reduce((a, r) => a + r.share, 0) + list.more.share;
   if (restN > 0) {
     html +=
@@ -1062,7 +1104,7 @@ function macUsage(k: Kit, ui: Ui, u: UsageView, mac: MacInfo, list: UsageList | 
       (rest.length ? `<button type="button" class="btn ghost" data-act="usage-all" data-k="usage-all">Show all</button>` : '') +
       `</div>`;
   } else if (u.all && list.rows.length > USAGE_SHOWN) {
-    html += `<div class="bys-more"><span>All ${list.rows.length} sessions</span><button type="button" class="btn ghost" data-act="usage-all" data-k="usage-all">Show the top ${USAGE_SHOWN}</button></div>`;
+    html += `<div class="bys-more"><span>All ${list.rows.reduce((a, r) => a + sessionsIn(r), 0)} sessions</span><button type="button" class="btn ghost" data-act="usage-all" data-k="usage-all">Show the top ${USAGE_SHOWN}</button></div>`;
   }
   return html;
 }

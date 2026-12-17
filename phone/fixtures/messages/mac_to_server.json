@@ -474,7 +474,7 @@
       "to": "2026-11-13",
       "at": 1794587400,
       "total": {
-        "sessions": 18,
+        "sessions": 21,
         "tokens": 8100000000,
         "agent_share": 77.3,
         "usd": 3106.2,
@@ -506,7 +506,40 @@
           "agent_share": 6.9,
           "last_active": 1794586800,
           "agents": 26,
-          "human_hours": 64.0
+          "human_hours": 64.0,
+          "own_share": 3.1,
+          "builders": [
+            {
+              "title": "HVAC updates · Filter dates",
+              "work": "Filter dates",
+              "cse": "session_01SampleHvacFilters",
+              "share": 2.6,
+              "agent_share": 2.2,
+              "last_active": 1794586800,
+              "agents": 9,
+              "human_hours": 22.0
+            },
+            {
+              "title": "HVAC updates · Fan schedule",
+              "work": "Fan schedule",
+              "cse": "session_01SampleHvacFans",
+              "share": 1.7,
+              "agent_share": 1.6,
+              "last_active": 1794414600,
+              "agents": 5,
+              "human_hours": 13.0
+            },
+            {
+              "title": "HVAC updates · Sensor map",
+              "work": "Sensor map",
+              "cse": "session_01SampleHvacSensors",
+              "share": 1.1,
+              "agent_share": 0.9,
+              "last_active": 1794241800,
+              "agents": 4,
+              "human_hours": 9.0
+            }
+          ]
         }
       ],
       "more": {

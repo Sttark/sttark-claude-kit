@@ -392,32 +392,70 @@ enum Phone {
     /// person's use on this Mac in it, the biggest first, at most 100, and the rest together, with the human work each
     /// equals and the factors of each kind of work. Names, Remote Control ids and numbers only: the scan's names never
     /// hold a path, a prompt or a reply. Nil for a period the contract does not have.
-    static func usage(period key: String, data: SessionUsage.Data = SessionUsage.read(), now: Date = Date()) -> [String: Any]? {
+    ///
+    /// `blocks` (a server whose welcome takes usage_blocks): each row is a block, a lead with its builders
+    /// (SessionUsage.tree from `state`, else the Kit's state now), the biggest total first. A block's row has the
+    /// block's total and the lead's name and link, `own_share` (the lead's own part) and `builders`, at most
+    /// `builderCap` builder lines in the whole list, the biggest blocks first; `builders_more` counts the builders of a
+    /// block that did not fit. A session with no lead and no builders has a row as before. `total.sessions` and
+    /// `more.sessions` still count sessions.
+    static func usage(period key: String, data: SessionUsage.Data = SessionUsage.read(), state: [String: Any]? = nil,
+                      blocks: Bool = false, now: Date = Date()) -> [String: Any]? {
         guard let p = SessionUsage.Period(key: key) else { return nil }
         let span = SessionUsage.span(p, now: now)
-        let r = SessionUsage.report(data, from: span.from, to: span.to)
+        let tree = blocks ? SessionUsage.tree(data, state: state ?? State.read()) : SessionUsage.Tree()
+        let r = SessionUsage.report(data, from: span.from, to: span.to, tree: tree)
         func pct(_ x: Double) -> Double { min(100, max(0, (r.share(x) * 1000).rounded() / 10)) }
         func hours(_ h: Double) -> Double { min(1e7, max(0, (h * 10).rounded() / 10)) }
-        let rows: [[String: Any]] = r.lines.prefix(100).map { l in
-            let share = pct(l.usd)
+        func row(_ l: SessionUsage.Line, use: SessionUsage.Line, last: Date?) -> [String: Any] {
+            let share = pct(use.usd)
             return ["title": cut(l.session.title).nilIfEmpty ?? "Unnamed session",
                     "cse": l.session.kind == "session" ? id(l.session.cse).map { $0 as Any } ?? NSNull() : NSNull(),
-                    "share": share, "agent_share": min(share, pct(l.agents)),
-                    "last_active": time(l.session.last), "agents": clamp(l.started, 0, 1_000_000),
-                    "human_hours": hours(l.human)]
+                    "share": share, "agent_share": min(share, pct(use.agents)),
+                    "last_active": time(last), "agents": clamp(use.started, 0, 1_000_000),
+                    "human_hours": hours(use.human)]
         }
-        let rest = r.lines.dropFirst(100)
+        var rows: [[String: Any]] = [], more: (sessions: Int, usd: Double, human: Double) = (0, 0, 0)
+        if blocks {
+            var room = builderCap
+            for (i, b) in r.blocks.enumerated() {
+                guard i < 100 else {
+                    more.sessions += b.lines.count
+                    more.usd += b.total.usd
+                    more.human += b.total.human
+                    continue
+                }
+                var x = row(b.lead, use: b.total, last: b.last)
+                if !b.builders.isEmpty {
+                    x["own_share"] = min(x["share"] as? Double ?? 0, pct(b.lead.usd))
+                    let shown = b.builders.prefix(room)
+                    room -= shown.count
+                    x["builders"] = shown.map { l -> [String: Any] in
+                        var y = row(l, use: l, last: l.session.last)
+                        if let w = cut(l.work).nilIfEmpty { y["work"] = w }
+                        return y
+                    }
+                    if shown.count < b.builders.count { x["builders_more"] = clamp(b.builders.count - shown.count, 1, 1_000_000) }
+                }
+                rows.append(x)
+            }
+        } else {
+            rows = r.lines.prefix(100).map { row($0, use: $0, last: $0.session.last) }
+            for l in r.lines.dropFirst(100) { more.sessions += 1; more.usd += l.usd; more.human += l.human }
+        }
         return [
             "v": 1, "period": p.key, "from": span.from, "to": span.to, "at": Int(now.timeIntervalSince1970.rounded()),
             "total": ["sessions": clamp(r.lines.count, 0, 1_000_000), "tokens": min(1e15, r.tokens.rounded()),
                       "agent_share": pct(r.agents), "usd": min(1e9, (r.usd * 100).rounded() / 100),
                       "human_hours": hours(r.human)] as [String: Any],
             "rows": rows,
-            "more": ["sessions": rest.count, "share": pct(rest.reduce(0) { $0 + $1.usd }),
-                     "human_hours": hours(rest.reduce(0) { $0 + $1.human })] as [String: Any],
+            "more": ["sessions": clamp(more.sessions, 0, 1_000_000), "share": pct(more.usd), "human_hours": hours(more.human)] as [String: Any],
             "factors": data.kinds.prefix(8).map { ["name": String($0.name.prefix(40)), "x": min(100, max(0, $0.x))] as [String: Any] },
         ]
     }
+
+    /// The most builder lines a usage list holds, in all of its blocks together (usage.v1.json).
+    static let builderCap = 100
 
     // MARK: when to send
 

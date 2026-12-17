@@ -655,7 +655,7 @@ enum PhoneLink {
                 return
             }
             SessionUsage.refresh(olderThan: 60) {
-                guard socket === s, s.welcomed, let payload = Phone.usage(period: key) else { return }
+                guard socket === s, s.welcomed, let payload = Phone.usage(period: key, blocks: takes.contains("usage_blocks")) else { return }
                 s.send("usage", payload)
             }
         case "action":

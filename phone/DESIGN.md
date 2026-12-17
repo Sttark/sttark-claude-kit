@@ -390,6 +390,16 @@ The Mac window's Usage page and the phone's Usage tab show how much of the perso
 
 **Human work.** A Kit that knows it also sends an estimate of what the same work takes people. The scanner counts the hours Claude was at work in each session (its agents too: model replies and tool runs; waits do not count: for the person, at the usage limit, for checks and timers), then counts each hour as the hours a person needs for that kind of work. The factor for each kind (software, design, browser and admin, small or mixed) lives only in the scanner and goes up in the list, so the note on the page never has a fixed number. All of these are optional, so a list from an older Kit, or one the server kept from before, still passes and shows as before: `total.human_hours`, each row's `human_hours`, `more.human_hours` (hours, to 0.1), and `factors` (at most 8: each kind's `name` and `x`, the hours a person needs for each hour Claude was at work on it). The page shows, under the totals, "Human work ≈ 1 person for 4.7 months · ≈ 20 people full time over these 7 days" with an ⓘ that opens the note in place, and ends each row's line with "· ≈ 1 person for 2.5 days". The Mac window says the same words by the same rule: `src/view/human.ts` here, with the same examples in the tests on both sides.
 
+**Leads and their builders.** A server that takes `usage_blocks` (`welcome`, `takes`) gets the list in blocks, as the Sessions tab shows them: each lead with its builders is one row, and a session with no lead and no builders is a row as before. The Mac works out the blocks from the Kit's `builders` records (`SessionUsage.tree()`): each builder goes under the highest lead above it, so a builder of a builder goes under the top lead too. A builder that is done or archived still goes under its lead, because use is history. Records that make a loop put all of the loop under one of it, so each session is in one place only. A lead with no use in the period, or one that is not in the scan, still heads its block. The rows are in the order of the block's total, biggest first, at most 100. A lead's row has the block's total in `share`, `agent_share`, `agents`, `human_hours` and `last_active` (its newest reply), with the lead's name and link, and two more fields:
+
+| Field | What it is |
+|---|---|
+| `own_share` | The lead's own part of `share`; 0 when the lead had no use in the period |
+| `builders` | Its builders with use in the period, the biggest first, each with its full `title`, its `work` (its name under its lead, without its lead's name), `cse`, `share`, `agent_share`, `last_active`, `agents` and `human_hours` |
+| `builders_more` | How many of its builders did not fit: a list holds at most 100 builder lines in all, the biggest blocks first. Their share is in `share` only |
+
+`total.sessions` and `more.sessions` still count sessions, so the top line says the same as before ("21 sessions · ..."). A server from before this does not name `usage_blocks`, and gets each session as a row of its own, as before. The page draws a lead's row as a session's row, with the block's numbers, then one line under it, "3 builders", closed at first, that opens them in place, as the agents of a row do on Sessions. Open, it shows the lead's own part first, "The lead itself" with its share (only when the lead had use: a line of 0% tells nothing), then each builder by its work, with its share, a thin bar on the same scale and its ↗. The phone keeps each open fold (`u-<mac>-<cse>` in the folds cookie), as it keeps the agents' folds. A list with no block fields draws as before.
+
 **Never leaves the Mac.** Paths and folder names of sessions, prompts, replies, record lines, model names and the tokens of each session.
 
 **The flow.** The Usage tab sends `open_usage {period}` when it opens, shows again, changes its period, and every minute. The server answers with each Mac's kept list for that period (`usage {mac, list}`), and sends `want_usage {period}` to each live Mac (at most once for a period in 10 seconds). The Mac answers with `usage`; the server keeps it and sends it to the person's pages that show that period. A Mac that connects while a page shows Usage is asked at once. A Mac that is away shows its last list for the period, "As of" its time, in gray. A Kit from before this list never answers; the page says so after 15 seconds.
@@ -416,13 +426,13 @@ Every message is `{event, success, payload}`. Linking comes before `/mac`, over 
 |---|---|---|---|
 | `/mac` | server | `challenge` | `nonce` |
 | `/mac` | Mac | `auth` | `mac`, `sig`, `kit` |
-| `/mac` | server | `welcome` | `phones` (how many can get a push), `watching`, `takes` (what this server takes beyond the first version of the messages, today `builders`: `rows[].under`, `rows[].idle_builders` and the rows of idle leads) |
+| `/mac` | server | `welcome` | `phones` (how many can get a push), `watching`, `takes` (what this server takes beyond the first version of the messages, today `builders`: `rows[].under`, `rows[].idle_builders` and the rows of idle leads; and `usage_blocks`: a `usage` whose rows are blocks, with `rows[].own_share`, `rows[].builders` and `rows[].builders_more`, section 14) |
 | `/mac` | Mac | `snapshot` | as in section 3 |
 | `/mac` | server | `want_archived` | `have` (the rev the server holds, or null) |
 | `/mac` | Mac | `archived` | `rev`, `items` (section 13) |
 | `/mac` | Mac | `archived_delta` | `base`, `rev`, `add`, `remove` |
 | `/mac` | server | `want_usage` | `period` (`today`, `7d`, `30d`, or `first..last`) |
-| `/mac` | Mac | `usage` | `v`, `period`, `from`, `to`, `at`, `total`, `rows`, `more`, and from a Kit with the human work estimate `factors` and the `human_hours` fields (section 14) |
+| `/mac` | Mac | `usage` | `v`, `period`, `from`, `to`, `at`, `total`, `rows`, `more`, from a Kit with the human work estimate `factors` and the `human_hours` fields, and to a server that takes `usage_blocks` each lead's `own_share`, `builders` and `builders_more` (section 14) |
 | `/mac` | server | `watching` | `on` |
 | `/mac` | server | `phones` | `phones` (how many can get a push, when it changes after `welcome`) |
 | `/mac` | server | `action` | `id`, `act`, `args`, `by` (email, name) |
