@@ -15,9 +15,8 @@
 <text x="118" y="136" font-family='Helvetica Neue, Arial, sans-serif' font-size="11" font-weight="400" fill="#e6e8ea" text-anchor="start">608-2RS</text>
 <text x="32" y="153" font-family='Helvetica Neue, Arial, sans-serif' font-size="11" font-weight="600" fill="#9aa3ad" text-anchor="start">Notes</text>
 <text x="118" y="153" font-family='Helvetica Neue, Arial, sans-serif' font-size="11" font-weight="400" fill="#e6e8ea" text-anchor="start">Amazon order 112-0000000-0000000</text>
-<rect x="32" y="164" width="376" height="36" rx="4" fill="#16191c" stroke="#2b2f34"/>
-<text x="42" y="179" font-family='Helvetica Neue, Arial, sans-serif' font-size="11" font-weight="600" fill="#e6e8ea" text-anchor="start">Home: Shop Floor 2, Rack G, Shelf 2</text>
-<text x="42" y="194" font-family='Helvetica Neue, Arial, sans-serif' font-size="11" font-weight="400" fill="#9aa3ad" text-anchor="start">The other deep groove bearings are there.</text>
+<rect x="32" y="164" width="376" height="24" rx="4" fill="#16191c" stroke="#2b2f34"/>
+<text x="42" y="180" font-family='Helvetica Neue, Arial, sans-serif' font-size="11" font-weight="600" fill="#e6e8ea" text-anchor="start">Home: Shop Floor 2, Rack G, Shelf 2</text>
 <text x="32" y="240" font-family='Helvetica Neue, Arial, sans-serif' font-size="12" font-weight="600" fill="#e6e8ea">Claude: Save it, or Open it?</text>
 <text x="408" y="240" font-family='Helvetica Neue, Arial, sans-serif' font-size="11" font-weight="400" fill="#9aa3ad" text-anchor="end">or press Add it on the link</text>
 </svg>

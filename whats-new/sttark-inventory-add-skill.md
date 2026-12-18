@@ -10,4 +10,4 @@ Tell a session what you bought, and it fills in each inventory item and a shelf 
 - To start, tell any session: "Add the 608-2RS bearings I bought off Amazon to inventory".
 - Say "Save it", or press Add it on its link: the session sees the add in the app.
 
-![A request to add bearings bought on Amazon, the filled-in fields, the suggested shelf and why, and the question Save it or Open it.](sttark-inventory-add-skill.svg)
+![A request to add bearings bought on Amazon, the filled-in fields, the home, and the question Save it or Open it.](sttark-inventory-add-skill.svg)
