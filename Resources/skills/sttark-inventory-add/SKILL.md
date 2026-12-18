@@ -39,7 +39,7 @@ For each item, in this order:
 
 The reply is only these three parts, in this order:
 
-1. One table for each item, with every field. The Home row holds the place, and "(not sure)" after it when you are not sure. For an item already in the inventory, the table has only its name, its count now and after the save ("6 now, 26 after"), and its home.
+1. One table for each item, with every field that has a value. Leave out empty fields, in the table and in the link. The Home row holds the place, and "(not sure)" after it when you are not sure. For an item already in the inventory, the table has only its name, its count now and after the save ("6 now, 26 after"), and its home.
 2. Under each table, its **Open it** link.
 3. Once, as the last line: "Say **Save it** here, or open the link and press Add it in the app; I see an add in the app by myself."
 
