@@ -616,11 +616,22 @@ case $cmd in
     [[ -n ${2:-} ]] || { echo "usage: claude-window go <url>" >&2; exit 2; }
     url=$(/usr/bin/python3 -c 'import json,sys; print(json.dumps(sys.argv[1]))' "$2")
     old=$(js 'location.href') || exit 1
-    # No "Leave site?" dialog for the page it leaves: a page in which somebody really clicked or typed (only such a
-    # page can ask) is emptied first, as before a close. Not when only the part after # changes: that leaves no page.
-    js "(function (u) { try { var t = new URL(u, location.href); if (navigator.userActivation && navigator.userActivation.hasBeenActive && !(t.hash && t.href.split('#')[0] === location.href.split('#')[0])) { document.open(); document.close() } } catch (e) {} location.href = u })($url); 'ok'" >/dev/null || exit 1
-    # wait for the new page to replace the old one, then for it to finish loading
-    for i in {1..40}; do [[ $(js 'location.href' 2>/dev/null) != "$old" ]] && break; sleep 0.25; done
+    # wait for the new page to replace the old one, then for it to finish loading. A new tab goes from about:blank
+    # to Chrome's new-tab page by itself, and that load can drop the navigation sent to it. So a move only counts
+    # when it reaches a page that is not blank, a blank tab is sent again (3 tries), and a tab that stays blank is
+    # an error, never a blank page read as the asked one.
+    blank='^(about:blank|chrome://(newtab|new-tab-page))'
+    moved=""
+    for try in 1 2 3; do
+      # No "Leave site?" dialog for the page it leaves: a page in which somebody really clicked or typed (only such
+      # a page can ask) is emptied first, as before a close. Not when only the part after # changes: that leaves no
+      # page.
+      js "(function (u) { try { var t = new URL(u, location.href); if (navigator.userActivation && navigator.userActivation.hasBeenActive && !(t.hash && t.href.split('#')[0] === location.href.split('#')[0])) { document.open(); document.close() } } catch (e) {} location.href = u })($url); 'ok'" >/dev/null || exit 1
+      [[ $2 =~ $blank ]] && { moved=1; sleep 0.5; break; }   # asked for a blank page: no move to look for
+      for i in {1..40}; do now=$(js 'location.href' 2>/dev/null); [[ -n $now && $now != "$old" && ! $now =~ $blank ]] && { moved=1; break; }; sleep 0.25; done
+      [[ -n $moved || ! $old =~ $blank ]] && break
+    done
+    [[ -n $moved || ! $old =~ $blank ]] || { echo "claude-window: the tab did not open $2" >&2; exit 1; }
     wait_loaded
     js 'document.title + "\n" + location.href' ;;
   url)  js 'document.title + "\n" + location.href' ;;

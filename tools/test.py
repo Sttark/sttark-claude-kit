@@ -45,6 +45,7 @@ TESTS = {
     'builder-test.py': Test(60),
     'checkin-test.py': Test(26),
     'checkin-timer-test.py': Test(33),
+    'claude-window-go-test.py': Test(11),
     'defaults-test.swift': Test(15),
     'desktop-default-test.py': Test(4),
     'effort-range-test.py': Test(38),
