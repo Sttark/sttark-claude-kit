@@ -33,7 +33,7 @@ a session's long work goes.
 Logged with lines starting "wait". STTARK_KIT_DIR and STTARK_KIT_LOG point it at a test folder and log;
 STTARK_WAIT_DRY=1 checks and decides but brings nothing back and sends nothing.
 """
-import datetime as dt, fcntl, importlib.util, json, os, re, subprocess, sys, time, uuid
+import datetime as dt, fcntl, importlib.util, json, mmap, os, re, subprocess, sys, time, uuid
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 import kit_env  # no API key or auth token reaches a claude call (kit_env.py)
 
@@ -1220,15 +1220,26 @@ def at_limit(w):
 def started_turn(w):
     """Whether the prompt that brought the session back is in its conversation: Claude Code writes it when the turn
     begins. A copy that sat at a question (the first-run theme picker, a trust question) or was ended never writes it.
-    The wait's id is in the prompt (prompt_for()). None when the conversation can't be read."""
-    try:
-        with open(w['transcript'], 'rb') as f:
-            f.seek(0, 2)
-            f.seek(max(0, f.tell() - 1500000))
-            text = f.read().decode('utf-8', 'replace')
-    except (OSError, KeyError):
-        return None
-    return any('A wait you handed to the Kit has ended' in l and '(id %s)' % w['id'] in l for l in text.splitlines())
+    The wait's id is in the prompt (prompt_for()). None when the conversation can't be read. It looks in the file that a
+    Kit copy writes (copy_file()) as well as the one the hooks gave, and in the whole file: a busy turn can write many
+    MB before this check."""
+    read, tag = False, b'(id %s)' % w['id'].encode()
+    for path in {w.get('transcript') or '', load('effort-hook').copy_file(w.get('transcript') or '')}:
+        try:
+            with open(path, 'rb') as f:
+                read = True
+                if not os.fstat(f.fileno()).st_size:  # mmap takes no empty file
+                    continue
+                with mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as m:
+                    at = m.rfind(tag)
+                    while at >= 0:
+                        start = m.rfind(b'\n', 0, at) + 1
+                        if m.find(b'A wait you handed to the Kit has ended', start, at) >= 0:
+                            return True
+                        at = m.rfind(tag, 0, start)
+        except OSError:
+            continue
+    return False if read else None
 
 
 def live(waits, state=None):
