@@ -31,7 +31,10 @@
 # The check runs in the Playwright image of the app's Playwright version,
 # from its package-lock.json (mcr.microsoft.com/playwright:v<version>-noble),
 # where Chromium and its system libraries already are. Nothing installs
-# them with apt.
+# them with apt. With browser-on-runner, a shard runs on the runner itself
+# (a fixed version, which has Chromium's system libraries) and downloads
+# only Chromium, in that same version, which saves the pull of the image
+# (30 to 90 seconds) in each shard. The image stays the default.
 #
 # In the app's repo, .github/workflows/page-check.yml:
 #
@@ -51,6 +54,7 @@
 #       # with:
 #       #   directory: web          # the app's folder, when it is not the repo root
 #       #   prepare: npm run build  # anything the servers need first
+#       #   browser-on-runner: true # Chromium on the runner, without the image
 #       # An app that cannot carry the licensed Founders Grotesk files (its
 #       # repo is public) copies them in prepare from STTARK_FONTS_DIR, which
 #       # this workflow fetches from sttark-docs (phone/ here: npm run fonts).
@@ -89,6 +93,10 @@ on:
         description: The most jobs the browser check is split into, side by side; a check of every page uses this many
         type: number
         default: 8
+      browser-on-runner:
+        description: The shards run on the runner (ubuntu-24.04) with a downloaded Chromium, and not in the Playwright image
+        type: boolean
+        default: false
     secrets:
       STTARK_DOCS_DEPLOY_KEY:
         required: true
@@ -286,7 +294,8 @@ jobs:
           overwrite: true
 
   # One shard of the pages, in the image of the app's Playwright: Chromium
-  # and its system libraries are in it, so this job installs neither. It
+  # and its system libraries are in it, so this job installs neither (with
+  # browser-on-runner the image is empty, and the job is on the runner). It
   # has git, ssh, curl and Node, but no gh, which the check uses
   # (last-run.mjs): the runner's own gh goes in, read-only. Its name has no
   # expression, as a skipped job's name is not filled in: GitHub adds the
@@ -299,10 +308,10 @@ jobs:
       fail-fast: false
       matrix:
         shard: ${{ fromJSON(needs.gate.outputs.shards) }}
-    runs-on: ubuntu-latest
+    runs-on: ${{ inputs.browser-on-runner && 'ubuntu-24.04' || 'ubuntu-latest' }}
     timeout-minutes: 30
     container:
-      image: mcr.microsoft.com/playwright:v${{ needs.gate.outputs.playwright }}-noble
+      image: ${{ !inputs.browser-on-runner && format('mcr.microsoft.com/playwright:v{0}-noble', needs.gate.outputs.playwright) || '' }}
       volumes:
         - /usr/bin/gh:/usr/local/bin/gh:ro
     defaults:
@@ -330,7 +339,8 @@ jobs:
       #   - the github.workspace and runner.temp expressions give the
       #     runner's paths, not the container's, so the paths below come
       #     from the container's own variables.
-      - name: Git, gh, localhost and the paths in the container
+      - name: Git, gh and localhost in the container
+        if: ${{ !inputs.browser-on-runner }}
         working-directory: .
         run: |
           git config --system --add safe.directory "$GITHUB_WORKSPACE"
@@ -338,6 +348,9 @@ jobs:
           hosts=$(sed -E '/^::1[[:space:]]/ s/[[:space:]]localhost([[:space:]]|$)/\1/' /etc/hosts)
           printf '%s\n' "$hosts" > /etc/hosts
           getent ahosts localhost | head -n 1
+      - name: The paths
+        working-directory: .
+        run: |
           docs="$(dirname "$GITHUB_WORKSPACE")/sttark-docs"
           {
             echo "DOCS=$docs"
@@ -365,6 +378,18 @@ jobs:
       - name: Prepare
         if: inputs.prepare != ''
         run: ${{ inputs.prepare }}
+      # The download, and only the download, gets one more try. Never
+      # --with-deps, which installs system libraries with apt.
+      - name: Download Chromium
+        if: inputs.browser-on-runner
+        env:
+          PLAYWRIGHT: ${{ needs.gate.outputs.playwright }}
+        run: |
+          get() { npx --no-install playwright install --only-shell chromium; }
+          get || { echo "::warning::The download of Chromium for Playwright $PLAYWRIGHT failed. One more try."; sleep 5; get; } || {
+            echo "::error::Chromium for Playwright $PLAYWRIGHT did not download in two tries, so this shard checked no page. The check did not fail: run this job again."
+            exit 1
+          }
 
       - name: Page check, the pages this pull request changes
         if: github.event_name == 'pull_request' && needs.gate.outputs.full == 'false'

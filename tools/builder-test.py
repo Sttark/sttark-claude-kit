@@ -10,8 +10,8 @@ open pull requests for claude-builder --status and the lead's prompt hook, which
 stand-in API. The real server, the real API, gh, the Keychain and the person's own processes and screens are never
 used. No model is called. Prints each case and the status texts; exits 1 if any fails.
 Run: /usr/bin/python3 tools/builder-test.py"""
-import contextlib, http.server, importlib.util, io, json, os, re, signal, subprocess, sys, tempfile, threading, time, \
-    types, uuid
+import contextlib, http.server, importlib.util, io, json, os, re, resource, signal, subprocess, sys, tempfile, threading, \
+    time, types, uuid
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 HOOKS = os.path.normpath(os.path.join(HERE, '../Resources/hooks'))
@@ -252,6 +252,9 @@ try:
                               '"<message>".') and first.rstrip().endswith('Done when the page shows it.'), first)
     check('it prints the id, the title and the link', f'session: {link}' in out and title in out
           and 'https://claude.ai/code/session_' + link[4:] in out, out)
+    more = 'Can another part start now? Start a builder for each part that waits for nothing and shares no files with ' \
+           'a part that runs.'
+    check('its last line, in the lead\'s own session: can another part start now?', out.splitlines()[-1:] == [more], out)
     check('it waits for the server\'s Claude Code for it (--sdk-url .../sessions/<cse>)', b.child(link) != [], link)
     s = state()
     check('no Kit copy: no kit- screen started and no keep.alone entry', not started
@@ -274,6 +277,7 @@ try:
     qlink = next((k for k, x in TITLES.items() if x == 'Quote page fix'), '')
     qfirst = posts('/v1/code/sessions/%s/events' % qlink)[-1]['body']['events'][0]['payload']['message']['content'] \
         if qlink else ''
+    check('a start for another lead (--lead) does not end with that line', code == 0 and 'another part' not in out, out)
     check('--title and --lead go in', code == 0 and f'"Supplier quote" ({TWIN})' in qfirst, (code, err, qfirst[:200]))
     check('--model is not used, and says so; it is not in the spec', 'model is not used' in err and 'sonnet' not in qfirst
           and posts('/v1/sessions')[-1]['body'] == {'title': 'Quote page fix', 'events': [], 'environment_id': ENV,
@@ -339,6 +343,7 @@ try:
           and posts('/v1/sessions')[-1]['body']['title'] == 'other-repo · new build'
           and 'You have no lead session' in posts('/events')[-1]['body']['events'][0]['payload']['message']['content'],
           (code, err))
+    check('... and no line about another part', 'another part' not in out, out)
 
     # refusals, before any request
     n = len(REQS)
@@ -645,12 +650,14 @@ try:
     check('... and a lead gets its own builders only', f'({qlink})' in got and link not in got, got)
     os.remove(b.STATUS_FILE)
     eh.copy_work = real_work
-    t0 = time.time()
+    # its own work, in processor time: the clock also counts what else this computer does. Claude Code stops it at 10 s
+    used = lambda: sum(resource.getrusage(resource.RUSAGE_CHILDREN)[:2])
+    t0 = used()
     r = subprocess.run([os.path.join(HOOKS, 'builder.py'), '--prompt-hook'], input=json.dumps(lead_data),
-                       capture_output=True, text=True, timeout=20)
-    took = time.time() - t0
+                       capture_output=True, text=True, timeout=10)
+    took = used() - t0
     hs = json.loads(r.stdout or '{}').get('hookSpecificOutput') or {}
-    check('builder.py --prompt-hook as Claude Code runs it: the status as additionalContext, in under 2 s',
+    check('builder.py --prompt-hook as Claude Code runs it: the status as additionalContext, with under 2 s of work',
           r.returncode == 0 and hs.get('hookEventName') == 'UserPromptSubmit'
           and f'Builder "{title}"' in hs.get('additionalContext', '') and took < 2, (took, r.stdout[:300], r.stderr))
     r = subprocess.run([os.path.join(HOOKS, 'builder.py'), '--prompt-hook'], capture_output=True, text=True,
@@ -1201,6 +1208,63 @@ try:
     check('... the Kit never archives it again, and its status does not say it looks done', b.idle_done() == []
           and len(posts('/archive')) == n and r1 not in ARCHIVED and not any('Looks done' in x for x in lines_of(r1)),
           lines_of(r1))
+
+    # --- the line in a lead's status when only one builder runs for 45 min or more, once for each builder ------------
+    only = '- Only this builder runs. Can another part start now, or does a part wait for you?'
+    tgt_data = {'hook_event_name': 'UserPromptSubmit', 'session_id': TGT_SID, 'prompt': 'What is the status?',
+                'transcript_path': sessions[TGT]['transcript']}
+    lead_env = {k: os.environ[k] for k in ('CLAUDE_CODE_SESSION_ID', 'CLAUDE_CODE_BRIDGE_SESSION_ID')}
+    os.environ.update(CLAUDE_CODE_SESSION_ID=TGT_SID, CLAUDE_CODE_BRIDGE_SESSION_ID='session_' + TGT[4:])
+    o1, o1title, o1pid = started_builder('Check the die line on each proof.', 'Die line proofs')
+
+    def asks(secs=46 * 60, **rec):
+        """The lead's next prompt, its statuses read again, with builder o1 started `secs` ago: whether it has the line."""
+        with eh.state() as st:
+            st['builders'][o1].update(rec, at=time.time() - secs)
+        if os.path.exists(b.STATUS_FILE):
+            os.remove(b.STATUS_FILE)
+        text = b.prompt_hook(tgt_data)
+        assert f'({o1})' in text, text
+        return only in text.splitlines()
+
+    in_turn(o1pid, time.time() - 300, o1)
+    check('a lead\'s only builder, at work, started 44 min ago: no line yet', not asks(44 * 60))
+    o2, o2title, o2pid = started_builder('Print the die line report.', 'Die line report')
+    in_turn(o2pid, time.time() - 300, o2)
+    check('two open builders, both started 46 min ago: no line', not asks())
+    with eh.state() as st:
+        st['builders'][o2]['done_at'] = time.time()
+    sid_ = str(uuid.uuid4())
+    cc_record(o1pid, 'idle', time.time() - 600, sid_)
+    transcript(sid_, [])
+    WORK.pop(o1, None)
+    EVENTS[o1] = [ev(time.time() - 600, {'type': 'result', 'subtype': 'success'}), said(time.time() - 610, 'Live.')]
+    check('the only builder is idle: no line', not asks())
+    cc_record(o1pid, 'idle', time.time() - 2400, sid_)
+    EVENTS[o1] = [ev(time.time() - 2400, {'type': 'result', 'subtype': 'success'}), said(time.time() - 2410, 'Live.')]
+    check('the only builder looks done: no line', not asks() and any('Looks done' in x for x in lines_of(o1)),
+          lines_of(o1))
+    EVENTS[o1] = []
+    claude_record(o1pid, 'busy', 'a tool permission')
+    check('the only builder waits on the person: no line', not asks())
+    in_turn(o1pid, time.time() - 300, o1)
+    check('its lead ended it, and its turn still runs (done_pending): no line',
+          not asks(done_pending={'at': time.time(), 'by': 'lead'}))
+    with eh.state() as st:
+        st['builders'][o1].pop('done_pending')
+    check('a lead\'s only builder, at work, started 46 min ago: the line', asks())
+    check('... logged', f'builder status {o1} "{o1title}" its lead {TGT} was told: only this builder runs' in log_text(),
+          log_text()[-300:])
+    check('... once: not at the next prompt, also when its status is read again',
+          only not in b.prompt_hook(tgt_data) and not asks() and not asks(3 * 3600))
+    o3, o3title, o3pid = started_builder('Show the die line on the job page.', 'Die line page')
+    with eh.state() as st:
+        st['builders'][o1]['done_at'] = time.time()
+    o1, o1title, o1pid = o3, o3title, o3pid
+    in_turn(o1pid, time.time() - 300, o1, ['Draw the die line'])
+    cc_record(o1pid, 'idle', time.time() - 60, json.load(open(os.path.join(CDIR, 'sessions', f'{o1pid}.json')))['sessionId'])
+    check('the next builder gets it too, once; an agent at work after its turn counts as work', asks() and not asks())
+    os.environ.update(lead_env)
     eh.copy_work = real_work
 
     # the commands' names

@@ -115,6 +115,7 @@ eh.api = lambda *a, **k: (_ for _ in ()).throw(AssertionError('the test called t
 eh.chat_events = lambda sid, pages=5: []
 eh.send = lambda sid, level: (200, 'ok', 'rid')
 eh.archived = lambda chats: None
+eh.app_process = lambda: None  # no Claude app runs: keep() reads what archived a session only when one does (quit-archive-test.py)
 eh.stood_down = lambda name: False
 eh.quit_screen = lambda name: None
 eh.start_alone = lambda transcript, model='': starts.append(transcript)

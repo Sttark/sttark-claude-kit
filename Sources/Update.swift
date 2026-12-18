@@ -5,6 +5,7 @@ import UserNotifications
 /// Looks for a newer version on GitHub every hour and installs it by itself, in place, with no click.
 /// It waits while the menu or a dialog is open, never takes the screen, and says nothing when it works.
 /// Only a failed install shows a notice; clicking it, or Update to … in the menu, tries again.
+/// `claude-kit-update` (Resources/hooks/kit-update.py) asks it to look now: see "Asked by claude-kit-update" below.
 /// The state and the hooks live outside the app, so they stay as they are.
 final class Updater: NSObject, UNUserNotificationCenterDelegate {
     static let repo = "Sttark/sttark-claude-kit"
@@ -17,6 +18,8 @@ final class Updater: NSObject, UNUserNotificationCenterDelegate {
     static var retryFailed: TimeInterval = 6 * 3600
 
     struct Release { let build: Int; let version: String; let url: URL }
+    /// What a look at GitHub gave: a newer version, none, or no answer about a release.
+    enum Found { case newer, none, unread }
     private(set) var available: Release?
     private(set) var installing = false
     private(set) var lastCheck = Date.distantPast
@@ -34,29 +37,35 @@ final class Updater: NSObject, UNUserNotificationCenterDelegate {
         UNUserNotificationCenter.current().delegate = self
         DispatchQueue.main.asyncAfter(deadline: .now() + Self.firstCheck) { self.check(force: true) }
         Timer.scheduledTimer(withTimeInterval: 3600, repeats: true) { [weak self] _ in self?.check(force: true) }
+        readRequests()
+        // in the common modes, so a request also gets its answer while the menu or a dialog is open
+        RunLoop.main.add(Timer(timeInterval: Self.readEvery, repeats: true) { [weak self] _ in self?.readRequests() }, forMode: .common)
     }
 
     /// Also called when the menu opens; at most once an hour unless asked.
     /// With `done` (Check for updates in the menu) the caller decides what to do; without it a new version installs by itself.
-    func check(force: Bool = false, done: ((String) -> Void)? = nil) {
+    func check(force: Bool = false, done: ((Found, String) -> Void)? = nil) {
         guard force || Date().timeIntervalSince(lastCheck) > 3600 else { return }
         lastCheck = Date()
         var req = URLRequest(url: Self.feed)
         req.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
         req.timeoutInterval = 20
+        req.cachePolicy = .reloadIgnoringLocalCacheData   // GitHub lets a copy be used for 60 s; a forced look wants the newest
         URLSession.shared.dataTask(with: req) { data, _, _ in
             let j = data.flatMap { try? JSONSerialization.jsonObject(with: $0) } as? [String: Any]
-            let tag = (j?["tag_name"] as? String ?? "").trimmingCharacters(in: CharacterSet(charactersIn: "v"))
-            let build = Int(tag.split(separator: ".").last ?? "") ?? 0
+            let tag = (j?["tag_name"] as? String)?.trimmingCharacters(in: CharacterSet(charactersIn: "v"))
+            let build = Int(tag?.split(separator: ".").last ?? "") ?? 0
             let link = (j?["assets"] as? [[String: Any]] ?? []).first { $0["name"] as? String == Self.asset }?["browser_download_url"] as? String
             DispatchQueue.main.async {
-                guard j != nil else { done?("Couldn't reach GitHub. Try again later."); return }
+                guard let j else { done?(.unread, "Couldn't reach GitHub. Try again later."); return }
+                // no release in the answer, such as "API rate limit exceeded": that is not "the latest version"
+                guard let tag else { done?(.unread, "GitHub gave no release: \(j["message"] as? String ?? "no reason given")"); return }
                 if build > Self.build, let link, let url = URL(string: link) {
                     self.available = Release(build: build, version: tag, url: url)
-                    if let done { done("Version \(tag) is ready.") } else { self.installByItself() }
+                    if let done { done(.newer, "Version \(tag) is ready.") } else { self.installByItself() }
                 } else {
                     self.available = nil
-                    done?("You have the latest version (\(Self.version)).")
+                    done?(.none, "You have the latest version (\(Self.version)).")
                 }
                 self.changed()
             }
@@ -64,13 +73,15 @@ final class Updater: NSObject, UNUserNotificationCenterDelegate {
     }
 
     /// Installs the new version unless the person is in the menu or a dialog (then again in a minute),
-    /// or this same version already failed to install by itself in the last few hours.
-    func installByItself() {
+    /// or this same version already failed to install by itself in the last few hours. `now`: claude-kit-update asked, so a
+    /// version that failed is tried again at once, as with Check for updates.
+    func installByItself(now: Bool = false) {
         guard let r = available, !installing else { return }
         let d = UserDefaults.standard
-        if d.integer(forKey: "autoFailedBuild") == r.build,
+        if !now, d.integer(forKey: "autoFailedBuild") == r.build,
            Date().timeIntervalSince1970 - d.double(forKey: "autoFailedAt") < Self.retryFailed { return }
         if busy() {
+            if now { waits = true; answer("busy", "The person uses the Kit's menu or window.", new: r) }
             guard !retryPending else { return }
             retryPending = true
             DispatchQueue.main.asyncAfter(deadline: .now() + Self.retryBusy) {
@@ -80,6 +91,63 @@ final class Updater: NSObject, UNUserNotificationCenterDelegate {
             return
         }
         install(byItself: true)
+    }
+
+    // MARK: Asked by claude-kit-update
+
+    /// Each request is a file that the command leaves, <id>.json, `{"want": <build>}` or `{}`. The app writes its answer to
+    /// <id>.answer, `{state, version, new?, app, words}`: `looking`, `busy` and `installing` on the way, then one of `last`,
+    /// and takes the request away with that one. The file stays through the restart, so the new copy gives the last answer.
+    static let requests = supportDir.appendingPathComponent("update-requests")
+    static var readEvery: TimeInterval = 2
+    private static let last: Set<String> = ["running", "none", "unread", "failed"]
+    private var asked: Set<String> = []
+    /// A request waits for the person to leave the menu, the dialog or the window.
+    private var waits = false
+
+    private static func file(_ id: String, _ kind: String) -> URL { requests.appendingPathComponent("\(id).\(kind)") }
+    private static func read(_ id: String, _ kind: String) -> [String: Any] {
+        (try? Data(contentsOf: file(id, kind))).flatMap { try? JSONSerialization.jsonObject(with: $0) } as? [String: Any] ?? [:]
+    }
+
+    /// As the app starts, then every 2 seconds: a new request gets a look at GitHub at once.
+    private func readRequests() {
+        let files = (try? FileManager.default.contentsOfDirectory(atPath: Self.requests.path)) ?? []
+        let here = Set(files.filter { $0.hasSuffix(".json") }.map { String($0.dropLast(5)) })
+        var fresh = here.subtracting(asked)
+        asked = here
+        if here.isEmpty { waits = false; return }
+        for id in fresh {
+            // the version it wants, or the one that the copy before this one installed for it, runs now
+            let new = (Self.read(id, "answer")["new"] as? String)?.split(separator: ".").last.flatMap { Int($0) }
+            guard let b = new ?? Self.read(id, "json")["want"] as? Int, b <= Self.build else { continue }
+            answer("running", "Version \(Self.version) runs.", to: [id])
+            fresh.remove(id)
+        }
+        if !fresh.isEmpty {
+            if installing { answer("installing", "", new: available, to: fresh); return }
+            answer("looking", "", to: fresh)
+            check(force: true) { found, words in
+                switch found {
+                case .newer: self.installByItself(now: true)
+                case .none: self.answer("none", words)
+                case .unread: self.answer("unread", words)
+                }
+            }
+        } else if waits, !busy() {
+            waits = false
+            installByItself(now: true)
+        }
+    }
+
+    private func answer(_ state: String, _ words: String, new: Release? = nil, to ids: Set<String>? = nil) {
+        // a request that is gone (the command gave up) gets no answer
+        for id in ids ?? asked where FileManager.default.fileExists(atPath: Self.file(id, "json").path) {
+            var a = ["state": state, "version": Self.version, "app": Bundle.main.bundlePath, "words": words]
+            if let new { a["new"] = new.version }
+            try? JSONSerialization.data(withJSONObject: a).write(to: Self.file(id, "answer"), options: .atomic)
+            if Self.last.contains(state) { try? FileManager.default.removeItem(at: Self.file(id, "json")) }
+        }
     }
 
     /// Only when an update failed to install by itself, once per version: click it to try again.
@@ -131,12 +199,13 @@ final class Updater: NSObject, UNUserNotificationCenterDelegate {
         guard let r = available, !installing else { return }
         installing = true
         changed()
-        note("update: downloading \(r.version)\(byItself ? " by itself" : "")")
+        note("update: downloading \(r.version)\(byItself ? " by itself" : "")\(asked.isEmpty ? "" : ", asked by claude-kit-update")")
+        answer("installing", "", new: r)
         URLSession.shared.downloadTask(with: r.url) { zip, _, error in
             let result: String? = {
                 guard let zip else { return "The download failed: \(error?.localizedDescription ?? "no file")" }
                 let fm = FileManager.default
-                let tmp = fm.temporaryDirectory.appendingPathComponent("SttarkClaudeKit-update-\(r.build)")
+                let tmp = fm.temporaryDirectory.appendingPathComponent("\(Bundle.main.bundleIdentifier ?? "SttarkClaudeKit")-update-\(r.build)")
                 try? fm.removeItem(at: tmp)
                 try? fm.createDirectory(at: tmp, withIntermediateDirectories: true)
                 guard Self.run("/usr/bin/ditto", ["-x", "-k", zip.path, tmp.path]).0 == 0 else { return "Couldn't unpack the download." }
@@ -157,6 +226,7 @@ final class Updater: NSObject, UNUserNotificationCenterDelegate {
                     note("update failed: \(result)")
                     self.installing = false
                     self.changed()
+                    self.answer("failed", result, new: r)
                     if byItself {
                         UserDefaults.standard.set(r.build, forKey: "autoFailedBuild")
                         UserDefaults.standard.set(Date().timeIntervalSince1970, forKey: "autoFailedAt")

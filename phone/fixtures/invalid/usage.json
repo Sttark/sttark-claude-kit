@@ -733,5 +733,427 @@
         }
       ]
     }
+  },
+  {
+    "why": "a field a builder's line does not have: a folder, which never leaves the Mac",
+    "value": {
+      "v": 1,
+      "period": "7d",
+      "from": "2026-11-07",
+      "to": "2026-11-13",
+      "at": 1794587400,
+      "total": {
+        "sessions": 21,
+        "tokens": 8100000000,
+        "agent_share": 77.3,
+        "usd": 3106.2
+      },
+      "rows": [
+        {
+          "title": "Site map plan",
+          "cse": "session_01SampleSiteMap",
+          "share": 28.3,
+          "agent_share": 23.2,
+          "last_active": 1794585780,
+          "agents": 75
+        },
+        {
+          "title": "Sttark Claude Kit",
+          "cse": "session_01SampleKitDesign",
+          "share": 27.2,
+          "agent_share": 25.8,
+          "last_active": 1794587220,
+          "agents": 51
+        },
+        {
+          "title": "HVAC updates",
+          "cse": "session_01SampleHvacUpdates",
+          "share": 8.5,
+          "agent_share": 6.9,
+          "last_active": 1794586800,
+          "agents": 26,
+          "own_share": 3.1,
+          "builders": [
+            {
+              "title": "HVAC updates · Filter dates",
+              "work": "Filter dates",
+              "cse": "session_01SampleHvacFilters",
+              "share": 2.6,
+              "agent_share": 2.2,
+              "last_active": 1794586800,
+              "agents": 9,
+              "folder": "src"
+            },
+            {
+              "title": "HVAC updates · Fan schedule",
+              "work": "Fan schedule",
+              "cse": "session_01SampleHvacFans",
+              "share": 1.7,
+              "agent_share": 1.6,
+              "last_active": 1794414600,
+              "agents": 5
+            },
+            {
+              "title": "HVAC updates · Sensor map",
+              "work": "Sensor map",
+              "cse": "session_01SampleHvacSensors",
+              "share": 1.1,
+              "agent_share": 0.9,
+              "last_active": 1794241800,
+              "agents": 4
+            }
+          ]
+        },
+        {
+          "title": "Press color",
+          "cse": "session_01SamplePressColor",
+          "share": 7.4,
+          "agent_share": 6.7,
+          "last_active": 1794586560,
+          "agents": 25
+        }
+      ],
+      "more": {
+        "sessions": 14,
+        "share": 36.0
+      }
+    }
+  },
+  {
+    "why": "builders with no own_share: a lead's row has both",
+    "value": {
+      "v": 1,
+      "period": "7d",
+      "from": "2026-11-07",
+      "to": "2026-11-13",
+      "at": 1794587400,
+      "total": {
+        "sessions": 21,
+        "tokens": 8100000000,
+        "agent_share": 77.3,
+        "usd": 3106.2
+      },
+      "rows": [
+        {
+          "title": "Site map plan",
+          "cse": "session_01SampleSiteMap",
+          "share": 28.3,
+          "agent_share": 23.2,
+          "last_active": 1794585780,
+          "agents": 75
+        },
+        {
+          "title": "Sttark Claude Kit",
+          "cse": "session_01SampleKitDesign",
+          "share": 27.2,
+          "agent_share": 25.8,
+          "last_active": 1794587220,
+          "agents": 51
+        },
+        {
+          "title": "HVAC updates",
+          "cse": "session_01SampleHvacUpdates",
+          "share": 8.5,
+          "agent_share": 6.9,
+          "last_active": 1794586800,
+          "agents": 26,
+          "builders": [
+            {
+              "title": "HVAC updates · Filter dates",
+              "work": "Filter dates",
+              "cse": "session_01SampleHvacFilters",
+              "share": 2.6,
+              "agent_share": 2.2,
+              "last_active": 1794586800,
+              "agents": 9
+            },
+            {
+              "title": "HVAC updates · Fan schedule",
+              "work": "Fan schedule",
+              "cse": "session_01SampleHvacFans",
+              "share": 1.7,
+              "agent_share": 1.6,
+              "last_active": 1794414600,
+              "agents": 5
+            },
+            {
+              "title": "HVAC updates · Sensor map",
+              "work": "Sensor map",
+              "cse": "session_01SampleHvacSensors",
+              "share": 1.1,
+              "agent_share": 0.9,
+              "last_active": 1794241800,
+              "agents": 4
+            }
+          ]
+        },
+        {
+          "title": "Press color",
+          "cse": "session_01SamplePressColor",
+          "share": 7.4,
+          "agent_share": 6.7,
+          "last_active": 1794586560,
+          "agents": 25
+        }
+      ],
+      "more": {
+        "sessions": 14,
+        "share": 36.0
+      }
+    }
+  },
+  {
+    "why": "own_share on a row with no builders",
+    "value": {
+      "v": 1,
+      "period": "7d",
+      "from": "2026-11-07",
+      "to": "2026-11-13",
+      "at": 1794587400,
+      "total": {
+        "sessions": 21,
+        "tokens": 8100000000,
+        "agent_share": 77.3,
+        "usd": 3106.2
+      },
+      "rows": [
+        {
+          "title": "Site map plan",
+          "cse": "session_01SampleSiteMap",
+          "share": 28.3,
+          "agent_share": 23.2,
+          "last_active": 1794585780,
+          "agents": 75,
+          "own_share": 5.1
+        },
+        {
+          "title": "Sttark Claude Kit",
+          "cse": "session_01SampleKitDesign",
+          "share": 27.2,
+          "agent_share": 25.8,
+          "last_active": 1794587220,
+          "agents": 51
+        },
+        {
+          "title": "HVAC updates",
+          "cse": "session_01SampleHvacUpdates",
+          "share": 8.5,
+          "agent_share": 6.9,
+          "last_active": 1794586800,
+          "agents": 26,
+          "own_share": 3.1,
+          "builders": [
+            {
+              "title": "HVAC updates · Filter dates",
+              "work": "Filter dates",
+              "cse": "session_01SampleHvacFilters",
+              "share": 2.6,
+              "agent_share": 2.2,
+              "last_active": 1794586800,
+              "agents": 9
+            },
+            {
+              "title": "HVAC updates · Fan schedule",
+              "work": "Fan schedule",
+              "cse": "session_01SampleHvacFans",
+              "share": 1.7,
+              "agent_share": 1.6,
+              "last_active": 1794414600,
+              "agents": 5
+            },
+            {
+              "title": "HVAC updates · Sensor map",
+              "work": "Sensor map",
+              "cse": "session_01SampleHvacSensors",
+              "share": 1.1,
+              "agent_share": 0.9,
+              "last_active": 1794241800,
+              "agents": 4
+            }
+          ]
+        },
+        {
+          "title": "Press color",
+          "cse": "session_01SamplePressColor",
+          "share": 7.4,
+          "agent_share": 6.7,
+          "last_active": 1794586560,
+          "agents": 25
+        }
+      ],
+      "more": {
+        "sessions": 14,
+        "share": 36.0
+      }
+    }
+  },
+  {
+    "why": "a builder's work that is empty",
+    "value": {
+      "v": 1,
+      "period": "7d",
+      "from": "2026-11-07",
+      "to": "2026-11-13",
+      "at": 1794587400,
+      "total": {
+        "sessions": 21,
+        "tokens": 8100000000,
+        "agent_share": 77.3,
+        "usd": 3106.2
+      },
+      "rows": [
+        {
+          "title": "Site map plan",
+          "cse": "session_01SampleSiteMap",
+          "share": 28.3,
+          "agent_share": 23.2,
+          "last_active": 1794585780,
+          "agents": 75
+        },
+        {
+          "title": "Sttark Claude Kit",
+          "cse": "session_01SampleKitDesign",
+          "share": 27.2,
+          "agent_share": 25.8,
+          "last_active": 1794587220,
+          "agents": 51
+        },
+        {
+          "title": "HVAC updates",
+          "cse": "session_01SampleHvacUpdates",
+          "share": 8.5,
+          "agent_share": 6.9,
+          "last_active": 1794586800,
+          "agents": 26,
+          "own_share": 3.1,
+          "builders": [
+            {
+              "title": "HVAC updates · Filter dates",
+              "work": "Filter dates",
+              "cse": "session_01SampleHvacFilters",
+              "share": 2.6,
+              "agent_share": 2.2,
+              "last_active": 1794586800,
+              "agents": 9
+            },
+            {
+              "title": "HVAC updates · Fan schedule",
+              "work": "",
+              "cse": "session_01SampleHvacFans",
+              "share": 1.7,
+              "agent_share": 1.6,
+              "last_active": 1794414600,
+              "agents": 5
+            },
+            {
+              "title": "HVAC updates · Sensor map",
+              "work": "Sensor map",
+              "cse": "session_01SampleHvacSensors",
+              "share": 1.1,
+              "agent_share": 0.9,
+              "last_active": 1794241800,
+              "agents": 4
+            }
+          ]
+        },
+        {
+          "title": "Press color",
+          "cse": "session_01SamplePressColor",
+          "share": 7.4,
+          "agent_share": 6.7,
+          "last_active": 1794586560,
+          "agents": 25
+        }
+      ],
+      "more": {
+        "sessions": 14,
+        "share": 36.0
+      }
+    }
+  },
+  {
+    "why": "builders_more of 0: it is absent when every builder fits",
+    "value": {
+      "v": 1,
+      "period": "7d",
+      "from": "2026-11-07",
+      "to": "2026-11-13",
+      "at": 1794587400,
+      "total": {
+        "sessions": 21,
+        "tokens": 8100000000,
+        "agent_share": 77.3,
+        "usd": 3106.2
+      },
+      "rows": [
+        {
+          "title": "Site map plan",
+          "cse": "session_01SampleSiteMap",
+          "share": 28.3,
+          "agent_share": 23.2,
+          "last_active": 1794585780,
+          "agents": 75
+        },
+        {
+          "title": "Sttark Claude Kit",
+          "cse": "session_01SampleKitDesign",
+          "share": 27.2,
+          "agent_share": 25.8,
+          "last_active": 1794587220,
+          "agents": 51
+        },
+        {
+          "title": "HVAC updates",
+          "cse": "session_01SampleHvacUpdates",
+          "share": 8.5,
+          "agent_share": 6.9,
+          "last_active": 1794586800,
+          "agents": 26,
+          "own_share": 3.1,
+          "builders": [
+            {
+              "title": "HVAC updates · Filter dates",
+              "work": "Filter dates",
+              "cse": "session_01SampleHvacFilters",
+              "share": 2.6,
+              "agent_share": 2.2,
+              "last_active": 1794586800,
+              "agents": 9
+            },
+            {
+              "title": "HVAC updates · Fan schedule",
+              "work": "Fan schedule",
+              "cse": "session_01SampleHvacFans",
+              "share": 1.7,
+              "agent_share": 1.6,
+              "last_active": 1794414600,
+              "agents": 5
+            },
+            {
+              "title": "HVAC updates · Sensor map",
+              "work": "Sensor map",
+              "cse": "session_01SampleHvacSensors",
+              "share": 1.1,
+              "agent_share": 0.9,
+              "last_active": 1794241800,
+              "agents": 4
+            }
+          ],
+          "builders_more": 0
+        },
+        {
+          "title": "Press color",
+          "cse": "session_01SamplePressColor",
+          "share": 7.4,
+          "agent_share": 6.7,
+          "last_active": 1794586560,
+          "agents": 25
+        }
+      ],
+      "more": {
+        "sessions": 14,
+        "share": 36.0
+      }
+    }
   }
 ]

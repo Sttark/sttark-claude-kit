@@ -1,0 +1,102 @@
+{
+ "note": "The same cases for both lookups of a builder and its lead: tools/lead-settings-test.py runs limit-hook.py and effort-hook.py on them, tools/lead-settings-test.swift runs Sources/Lead.swift. want, for each session: limit [mode, percentage, the lead it comes from], range [lowest, highest, the session that has it], builders [how many have its limit setting, how many have its range].",
+ "cases": [
+  {"name": "a builder has its lead's setting and range",
+   "state": {"limit_credits_all": true, "effort_range": {"min": "low", "max": "high"}, "builders": {"cse_01BuilderA": {"cse": "cse_01BuilderA", "lead": "cse_01Lead", "at": 100, "kind": "server"}}, "limit_modes": {"cse_01Lead": {"mode": "hold", "at": 100, "set_at": 1, "cse": "cse_01Lead"}}, "sessions": {"cse_01Lead": {"title": "Press 2 job board", "effort_range": {"min": "medium", "max": "xhigh"}}, "cse_01BuilderA": {}}},
+   "want": {
+     "cse_01BuilderA": {"limit": ["hold", 100, "cse_01Lead"], "range": ["medium", "xhigh", "cse_01Lead"], "builders": [0, 0]},
+     "cse_01Lead": {"limit": ["hold", 100, ""], "range": ["medium", "xhigh", "cse_01Lead"], "builders": [1, 1]},
+     "cse_01Other": {"limit": ["follow", null, ""], "range": ["low", "high", ""], "builders": [0, 0]}}},
+  {"name": "a setting of its own comes first, and its lead does not count it",
+   "state": {"builders": {"cse_01BuilderA": {"cse": "cse_01BuilderA", "lead": "cse_01Lead", "at": 100, "kind": "server"}, "cse_01BuilderB": {"cse": "cse_01BuilderB", "lead": "cse_01Lead", "at": 100, "kind": "server"}}, "limit_modes": {"cse_01Lead": {"mode": "hold", "at": 100, "set_at": 1, "cse": "cse_01Lead"}, "cse_01BuilderA": {"mode": "credits", "set_at": 1, "cse": "cse_01BuilderA"}}, "sessions": {"cse_01Lead": {"effort_range": {"min": "medium", "max": "xhigh"}}, "cse_01BuilderA": {"effort_range": {"min": "max", "max": "max"}}}},
+   "want": {
+     "cse_01BuilderA": {"limit": ["credits", null, ""], "range": ["max", "max", "cse_01BuilderA"], "builders": [0, 0]},
+     "cse_01BuilderB": {"limit": ["hold", 100, "cse_01Lead"], "range": ["medium", "xhigh", "cse_01Lead"], "builders": [0, 0]},
+     "cse_01Lead": {"limit": ["hold", 100, ""], "range": ["medium", "xhigh", "cse_01Lead"], "builders": [1, 1]}}},
+  {"name": "the two settings are separate",
+   "state": {"effort_range": {"min": "low", "max": "medium"}, "builders": {"cse_01BuilderA": {"cse": "cse_01BuilderA", "lead": "cse_01Lead", "at": 100, "kind": "server"}, "cse_01BuilderB": {"cse": "cse_01BuilderB", "lead": "cse_01Lead", "at": 100, "kind": "server"}}, "limit_modes": {"cse_01BuilderA": {"mode": "hold", "at": 70, "set_at": 1, "cse": "cse_01BuilderA"}, "cse_01Lead": {"mode": "credits", "set_at": 1, "cse": "cse_01Lead"}}, "sessions": {"cse_01Lead": {}, "cse_01BuilderB": {"effort_range": {"min": "high", "max": "max"}}}},
+   "want": {
+     "cse_01BuilderA": {"limit": ["hold", 70, ""], "range": ["low", "medium", ""], "builders": [0, 0]},
+     "cse_01BuilderB": {"limit": ["credits", null, "cse_01Lead"], "range": ["high", "max", "cse_01BuilderB"], "builders": [0, 0]},
+     "cse_01Lead": {"limit": ["credits", null, ""], "range": ["low", "medium", ""], "builders": [1, 1]}}},
+  {"name": "no lead above has one: Settings",
+   "state": {"limit_credits_all": true, "effort_range": {"min": "medium", "max": "medium"}, "builders": {"cse_01BuilderA": {"cse": "cse_01BuilderA", "lead": "cse_01Lead", "at": 100, "kind": "server"}}, "sessions": {"cse_01Lead": {}, "cse_01BuilderA": {}}},
+   "want": {
+     "cse_01BuilderA": {"limit": ["follow", null, ""], "range": ["medium", "medium", ""], "builders": [0, 0]},
+     "cse_01Lead": {"limit": ["follow", null, ""], "range": ["medium", "medium", ""], "builders": [1, 1]}}},
+  {"name": "a builder with no lead in its record: Settings",
+   "state": {"builders": {"cse_01BuilderA": {"cse": "cse_01BuilderA", "lead": "", "at": 100, "kind": "server"}, "cse_01BuilderB": {"cse": "cse_01BuilderB", "at": 5}}, "limit_modes": {"cse_01Lead": {"mode": "hold", "at": 90, "set_at": 1, "cse": "cse_01Lead"}}, "sessions": {"cse_01Lead": {"effort_range": {"min": "max", "max": "max"}}}},
+   "want": {
+     "cse_01BuilderA": {"limit": ["follow", null, ""], "range": ["low", "max", ""], "builders": [0, 0]},
+     "cse_01BuilderB": {"limit": ["follow", null, ""], "range": ["low", "max", ""], "builders": [0, 0]},
+     "cse_01Lead": {"limit": ["hold", 90, ""], "range": ["max", "max", "cse_01Lead"], "builders": [0, 0]}}},
+  {"name": "a lead that is a builder too: the setting comes from its own lead",
+   "state": {"builders": {"cse_01BuilderA": {"cse": "cse_01BuilderA", "lead": "cse_01Lead", "at": 100, "kind": "server"}, "cse_01Lead": {"cse": "cse_01Lead", "lead": "cse_01UpperLead", "at": 100, "kind": "server"}}, "limit_modes": {"cse_01UpperLead": {"mode": "hold", "at": 80, "set_at": 1, "cse": "cse_01UpperLead"}}, "sessions": {"cse_01UpperLead": {"effort_range": {"min": "high", "max": "xhigh"}}}},
+   "want": {
+     "cse_01BuilderA": {"limit": ["hold", 80, "cse_01UpperLead"], "range": ["high", "xhigh", "cse_01UpperLead"], "builders": [0, 0]},
+     "cse_01Lead": {"limit": ["hold", 80, "cse_01UpperLead"], "range": ["high", "xhigh", "cse_01UpperLead"], "builders": [1, 1]},
+     "cse_01UpperLead": {"limit": ["hold", 80, ""], "range": ["high", "xhigh", "cse_01UpperLead"], "builders": [2, 2]}}},
+  {"name": "a lead that is a builder with a setting of its own: the nearest one counts",
+   "state": {"builders": {"cse_01BuilderA": {"cse": "cse_01BuilderA", "lead": "cse_01Lead", "at": 100, "kind": "server"}, "cse_01Lead": {"cse": "cse_01Lead", "lead": "cse_01UpperLead", "at": 100, "kind": "server"}}, "limit_modes": {"cse_01UpperLead": {"mode": "hold", "at": 80, "set_at": 1, "cse": "cse_01UpperLead"}, "cse_01Lead": {"mode": "credits", "set_at": 1, "cse": "cse_01Lead"}}, "sessions": {"cse_01UpperLead": {"effort_range": {"min": "high", "max": "xhigh"}}}},
+   "want": {
+     "cse_01BuilderA": {"limit": ["credits", null, "cse_01Lead"], "range": ["high", "xhigh", "cse_01UpperLead"], "builders": [0, 0]},
+     "cse_01Lead": {"limit": ["credits", null, ""], "range": ["high", "xhigh", "cse_01UpperLead"], "builders": [1, 1]},
+     "cse_01UpperLead": {"limit": ["hold", 80, ""], "range": ["high", "xhigh", "cse_01UpperLead"], "builders": [0, 2]}}},
+  {"name": "a loop of two ends at Settings",
+   "state": {"builders": {"cse_01BuilderA": {"cse": "cse_01BuilderA", "lead": "cse_01Lead", "at": 100, "kind": "server"}, "cse_01Lead": {"cse": "cse_01Lead", "lead": "cse_01BuilderA", "at": 100, "kind": "server"}}, "effort_range": {"min": "low", "max": "low"}},
+   "want": {
+     "cse_01BuilderA": {"limit": ["follow", null, ""], "range": ["low", "low", ""], "builders": [1, 1]},
+     "cse_01Lead": {"limit": ["follow", null, ""], "range": ["low", "low", ""], "builders": [1, 1]}}},
+  {"name": "a loop of two with one setting",
+   "state": {"builders": {"cse_01BuilderA": {"cse": "cse_01BuilderA", "lead": "cse_01Lead", "at": 100, "kind": "server"}, "cse_01Lead": {"cse": "cse_01Lead", "lead": "cse_01BuilderA", "at": 100, "kind": "server"}}, "limit_modes": {"cse_01Lead": {"mode": "hold", "at": 60, "set_at": 1, "cse": "cse_01Lead"}}},
+   "want": {
+     "cse_01BuilderA": {"limit": ["hold", 60, "cse_01Lead"], "range": ["low", "max", ""], "builders": [0, 1]},
+     "cse_01Lead": {"limit": ["hold", 60, ""], "range": ["low", "max", ""], "builders": [1, 1]}}},
+  {"name": "a builder that leads itself: Settings",
+   "state": {"builders": {"cse_01BuilderA": {"cse": "cse_01BuilderA", "lead": "cse_01BuilderA", "at": 100, "kind": "server"}}},
+   "want": {
+     "cse_01BuilderA": {"limit": ["follow", null, ""], "range": ["low", "max", ""], "builders": [0, 0]}}},
+  {"name": "a builder that is done, or archived, has its lead's setting still, and is not counted",
+   "state": {"builders": {"cse_01BuilderA": {"cse": "cse_01BuilderA", "lead": "cse_01Lead", "at": 100, "kind": "server", "done_at": 200}, "cse_01BuilderB": {"cse": "cse_01BuilderB", "lead": "cse_01Lead", "at": 100, "kind": "server"}}, "limit_modes": {"cse_01Lead": {"mode": "hold", "at": 100, "set_at": 1, "cse": "cse_01Lead"}}, "sessions": {"cse_01BuilderB": {"app": {"archived": true}}, "cse_01Lead": {"effort_range": {"min": "low", "max": "low"}}}},
+   "want": {
+     "cse_01BuilderA": {"limit": ["hold", 100, "cse_01Lead"], "range": ["low", "low", "cse_01Lead"], "builders": [0, 0]},
+     "cse_01BuilderB": {"limit": ["hold", 100, "cse_01Lead"], "range": ["low", "low", "cse_01Lead"], "builders": [0, 0]},
+     "cse_01Lead": {"limit": ["hold", 100, ""], "range": ["low", "low", "cse_01Lead"], "builders": [0, 0]}}},
+  {"name": "a lead's setting kept under its conversation's id",
+   "state": {"builders": {"cse_01BuilderA": {"cse": "cse_01BuilderA", "lead": "cse_01Lead", "at": 100, "kind": "server"}}, "limit_modes": {"11111111-1111-4111-8111-111111111111": {"mode": "hold", "at": 50, "set_at": 1, "sid": "11111111-1111-4111-8111-111111111111"}}, "sessions": {"cse_01Lead": {"transcript": "/tmp/projects/press/11111111-1111-4111-8111-111111111111.jsonl"}}},
+   "want": {
+     "cse_01BuilderA": {"limit": ["hold", 50, "cse_01Lead"], "range": ["low", "max", ""], "builders": [0, 0]},
+     "cse_01Lead": {"limit": ["hold", 50, ""], "range": ["low", "max", ""], "builders": [1, 1]}}},
+  {"name": "a builder from an older Kit, kept under its conversation's id",
+   "state": {"builders": {"22222222-2222-4222-8222-222222222222": {"cse": "cse_01BuilderA", "lead": "cse_01Lead", "at": 100, "kind": "server"}}, "limit_modes": {"cse_01Lead": {"mode": "credits", "set_at": 1, "cse": "cse_01Lead"}}},
+   "want": {
+     "cse_01BuilderA": {"limit": ["credits", null, "cse_01Lead"], "range": ["low", "max", ""], "builders": [0, 0]},
+     "cse_01Lead": {"limit": ["credits", null, ""], "range": ["low", "max", ""], "builders": [1, 1]}}},
+  {"name": "bad values count as no setting, at each step",
+   "state": {"builders": {"cse_01BuilderA": {"cse": "cse_01BuilderA", "lead": "cse_01Lead", "at": 100, "kind": "server"}, "cse_01Lead": {"cse": "cse_01Lead", "lead": "cse_01UpperLead", "at": 100, "kind": "server"}}, "effort_range": "low", "limit_modes": {"cse_01BuilderA": {"mode": "sometimes", "cse": "cse_01BuilderA", "set_at": 9}, "cse_01Lead": "hold", "cse_01UpperLead": {"mode": "hold", "at": "75", "set_at": 1, "cse": "cse_01UpperLead"}}, "sessions": {"cse_01BuilderA": {"effort_range": {"min": "max", "max": "low"}}, "cse_01Lead": {"effort_range": {"min": "high"}}, "cse_01UpperLead": {"effort_range": {"min": "medium", "max": "max"}}}},
+   "want": {
+     "cse_01BuilderA": {"limit": ["hold", 75, "cse_01UpperLead"], "range": ["medium", "max", "cse_01UpperLead"], "builders": [0, 0]},
+     "cse_01Lead": {"limit": ["hold", 75, "cse_01UpperLead"], "range": ["medium", "max", "cse_01UpperLead"], "builders": [1, 1]},
+     "cse_01UpperLead": {"limit": ["hold", 75, ""], "range": ["medium", "max", "cse_01UpperLead"], "builders": [2, 2]}}},
+  {"name": "a percentage out of range",
+   "state": {"builders": {"cse_01BuilderA": {"cse": "cse_01BuilderA", "lead": "cse_01Lead", "at": 100, "kind": "server"}, "cse_01BuilderB": {"cse": "cse_01BuilderB", "lead": "cse_01UpperLead", "at": 100, "kind": "server"}}, "limit_modes": {"cse_01Lead": {"mode": "hold", "at": 250, "set_at": 1, "cse": "cse_01Lead"}, "cse_01UpperLead": {"mode": "hold", "at": 0, "set_at": 1, "cse": "cse_01UpperLead"}}},
+   "want": {
+     "cse_01BuilderA": {"limit": ["hold", 100, "cse_01Lead"], "range": ["low", "max", ""], "builders": [0, 0]},
+     "cse_01BuilderB": {"limit": ["hold", 80, "cse_01UpperLead"], "range": ["low", "max", ""], "builders": [0, 0]}}},
+  {"name": "the newest of two settings of one lead",
+   "state": {"builders": {"cse_01BuilderA": {"cse": "cse_01BuilderA", "lead": "cse_01Lead", "at": 100, "kind": "server"}}, "sessions": {"cse_01Lead": {"transcript": "/tmp/projects/press/11111111-1111-4111-8111-111111111111.jsonl"}}, "limit_modes": {"11111111-1111-4111-8111-111111111111": {"mode": "credits", "sid": "11111111-1111-4111-8111-111111111111", "set_at": 5}, "cse_01Lead": {"mode": "hold", "at": 90, "cse": "cse_01Lead", "set_at": 9}}},
+   "want": {
+     "cse_01BuilderA": {"limit": ["hold", 90, "cse_01Lead"], "range": ["low", "max", ""], "builders": [0, 0]},
+     "cse_01Lead": {"limit": ["hold", 90, ""], "range": ["low", "max", ""], "builders": [1, 1]}}},
+  {"name": "Manual on the lead, and its level, are not passed on",
+   "state": {"effort_range": {"min": "low", "max": "high"}, "builders": {"cse_01BuilderA": {"cse": "cse_01BuilderA", "lead": "cse_01Lead", "at": 100, "kind": "server"}}, "sessions": {"cse_01Lead": {"manual": true, "level": "max"}}},
+   "want": {
+     "cse_01BuilderA": {"limit": ["follow", null, ""], "range": ["low", "high", ""], "builders": [0, 0]},
+     "cse_01Lead": {"limit": ["follow", null, ""], "range": ["low", "high", ""], "builders": [1, 1]}}},
+  {"name": "no builders at all",
+   "state": {"limit_modes": {"cse_01Other": {"mode": "hold", "at": 80, "set_at": 1, "cse": "cse_01Other"}}, "sessions": {"cse_01Other": {"effort_range": {"min": "low", "max": "medium"}}}},
+   "want": {
+     "cse_01Other": {"limit": ["hold", 80, ""], "range": ["low", "medium", "cse_01Other"], "builders": [0, 0]},
+     "cse_01Lead": {"limit": ["follow", null, ""], "range": ["low", "max", ""], "builders": [0, 0]}}}
+ ]
+}

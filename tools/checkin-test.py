@@ -160,7 +160,9 @@ PROJ = os.path.join(d, 'projects')
 
 
 def agent(tp, aid, desc, task, born, changed, lines=(), finished=False, shape='background'):
-    sub = os.path.join(tp[:-len('.jsonl')], 'subagents')
+    folder = os.path.dirname(tp)
+    server = os.path.basename(folder) == 'remote-control'
+    sub = os.path.join(os.path.dirname(folder) if server else tp[:-len('.jsonl')], 'subagents')
     path = os.path.join(sub, 'agent-%s.jsonl' % aid)
     write(path, [{'type': 'user', 'timestamp': iso(born), 'isSidechain': True, 'parentUuid': None, 'agentId': aid,
                   'message': {'role': 'user', 'content': task}}] + list(lines), 'w')
@@ -170,6 +172,10 @@ def agent(tp, aid, desc, task, born, changed, lines=(), finished=False, shape='b
         meta['finished'] = True
     json.dump(meta, open(path[:-len('.jsonl')] + '.meta.json', 'w'))
     times(path, born, changed)
+    if server:  # Claude Code also keeps a copy of the agent's record, with no meta.json, beside this session's record
+        copy = os.path.join(tp[:-len('.jsonl')], 'subagents', os.path.basename(path))
+        os.makedirs(os.path.dirname(copy), exist_ok=True)
+        os.path.exists(copy) or os.symlink(path, copy)
     return path
 
 
@@ -179,13 +185,14 @@ def finish(path):
     json.dump(m, open(path[:-len('.jsonl')] + '.meta.json', 'w'))
 
 
-def session(name):
-    tp = os.path.join(PROJ, '%s.jsonl' % name)
+def session(name, server=False):
+    """A session's record. `server`: one that this Mac's server runs, whose hooks name its record in remote-control/."""
+    tp = os.path.join(PROJ, *([name, 'remote-control'] if server else []), '%s.jsonl' % name)
     write(tp, [{'type': 'user', 'timestamp': iso(S - 3600), 'message': {'role': 'user', 'content': 'Start ' + name}}], 'w')
     return tp
 
 
-A, B, Q, F, E, H, R = (session(x) for x in ('docs', 'quick', 'quiet', 'front', 'turn', 'held', 'archived'))
+A, B, Q, F, E, H, R = (session(x, server=x == 'docs') for x in ('docs', 'quick', 'quiet', 'front', 'turn', 'held', 'archived'))
 CSE = {A: 'cse_01DocsSite000001', B: 'cse_01QuickFix000002', Q: 'cse_01QuietOne000003', F: 'cse_01Foreground0004',
        E: 'cse_01LongTurn000005', H: 'cse_01HeldOne0000006', R: 'cse_01Archived000007'}
 NAMES = {A: 'Docs site', B: 'Quick fix', Q: 'Quiet one', F: 'Foreground', E: 'Long turn', H: 'Held one', R: 'Old work'}

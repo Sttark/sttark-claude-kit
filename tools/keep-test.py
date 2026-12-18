@@ -6,7 +6,8 @@ that run `sleep`. No model is called, no session is changed and no real screen i
 if any fails.
 Also that the Kit never makes Claude Code archive a chat: quit_screen() and halt_copies() end a stand-in `claude`
 (a small program built here, that writes a file when its terminal closes or it gets a hang-up, SIGTERM or SIGINT,
-as Claude Code archives then) with SIGKILL, so it writes nothing; and keep() leaves a chat archived when it was
+as Claude Code archives then) with SIGKILL, so it writes nothing, also when time passes between the kills, as on a busy
+Mac (then it also sees no tool of its own end, and no process stays behind); and keep() leaves a chat archived when it was
 archived while halted.
 Also that keep() stops a copy only when the chat is archived for sure (the list of sessions and a read of the chat
 itself both say so, on a complete read of the list): a chat that the list does not show keeps its copy and the prompt
@@ -50,6 +51,7 @@ eh.chat_events = lambda sid, pages=5: []
 eh.send = lambda sid, level: (sent.append(sid) or (200, 'ok', 'rid'))
 eh.move = lambda c, seq, why='': (moved.append(c['id']) or None)
 eh.archived = lambda chats: None
+eh.app_process = lambda: None  # no Claude app runs: keep() reads what archived a session only when one does (quit-archive-test.py)
 
 
 def state(keep):
@@ -135,6 +137,84 @@ else:
     time.sleep(0.7)
     check('quit_screen() ends both copies', not up(m1) and not up(m2) and eh.screen_ids(name) == [])
     check('quit_screen() makes neither archive (SIGKILL; also under a shell)', not os.path.exists(m1) and not os.path.exists(m2))
+
+    # A busy Mac: time passes between two of the kills. No hang-up may reach Claude Code from its shell or login, it may
+    # not see a tool end, and nothing may stay behind. This stand-in has two tools: one ends at SIGTERM and writes a
+    # file, one ignores SIGTERM and a hang-up. It writes a file itself when a tool ends (SIGCHLD).
+    with open(src, 'w') as f:
+        f.write('#include <signal.h>\n#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n#include <unistd.h>\n'
+                'static char base[900];\n'
+                'static void note(const char *what) { char p[999]; snprintf(p, sizeof p, "%s-%s", base, what);'
+                ' FILE *f = fopen(p, "w"); if (f) fclose(f); }\n'
+                'static void bye(int s) { note("archived"); _exit(0); }\n'
+                'static void child(int s) { note("saw-a-tool-end"); }\n'
+                'static void clean(int s) { note("tool-ended-cleanly"); _exit(0); }\n'
+                'int main(int c, char **v) { strncpy(base, v[1], sizeof base - 1);\n'
+                '  if (c > 2) { signal(SIGHUP, SIG_IGN); signal(SIGTERM, strcmp(v[2], "stays") ? clean : SIG_IGN); while (1) pause(); }\n'
+                '  signal(SIGHUP, bye); signal(SIGTERM, bye); signal(SIGINT, bye); signal(SIGCHLD, child);\n'
+                '  char *tools[] = {"ends", "stays"};\n'
+                '  for (int i = 0; i < 2; i++) if (!fork()) { execl(TOOL, "tool", base, tools[i], (char *)0); _exit(1); }\n'
+                '  while (1) pause(); }\n')
+    tool = os.path.join(T, 'bin', 'tool')
+    busy = os.path.join(T, 'busy', 'claude')
+    os.makedirs(os.path.dirname(busy))
+    for out in (tool, busy):
+        subprocess.run(['/usr/bin/cc', '-w', f'-DTOOL="{tool}"', '-o', out, src], check=True)
+    kill = os.kill
+
+    def slow(pid, sig):
+        kill(pid, sig)
+        time.sleep(0.3)
+
+    def wrote(mark):
+        return sorted(f[len(os.path.basename(mark)) + 1:] for f in os.listdir(T) if f.startswith(os.path.basename(mark) + '-'))
+
+    def runs(mark):
+        return [c for _, _, c in eh.ps_rows() if mark in c]
+
+    def until(cond, secs=15):
+        end = time.time() + secs
+        while not cond() and time.time() < end:
+            time.sleep(0.05)
+        return cond()
+
+    def quit_slowly():
+        eh.os.kill = slow
+        try:
+            eh.quit_screen(name)
+        finally:
+            eh.os.kill = kill
+
+    def left(mark):
+        """What still runs, ended here so that a failed check leaves nothing on this Mac."""
+        out = [(p, c) for p, _, c in eh.ps_rows() if mark in c]
+        for p, _ in out:
+            kill(p, 9)
+        return [c for _, c in out]
+
+    for what, cmd in (('Claude Code in place of the shell, as the Kit starts it', 'cd / && exec {0} {1}'),
+                      ('Claude Code under a shell', '{0} {1}; true')):
+        mark = os.path.join(T, 'busy-' + ('exec' if 'exec' in cmd else 'shell'))
+        subprocess.run(['/usr/bin/screen', '-dmS', name, '/bin/zsh', '-c', cmd.format(busy, mark)])
+        started = until(lambda: len([c for c in runs(mark) if c.startswith('tool ')]) == 2)
+        time.sleep(0.3)  # the tools set what they do at a signal
+        quit_slowly()
+        until(lambda: not runs(mark))
+        check(f'time passes between the kills, {what}: no hang-up reaches it, it sees no tool end, and a tool ends cleanly',
+              started and wrote(mark) == ['tool-ended-cleanly'], (started, wrote(mark)))
+        stays = left(mark)
+        check('... and no process and no screen stays behind, also a tool that ignores SIGTERM', stays == []
+              and eh.screen_ids(name) == [], (stays, eh.screen_ids(name)))
+
+    # the screen's shell has not started Claude Code yet: it does not go on to it while its screen ends
+    mark, nap = os.path.join(T, 'not-yet'), f'3{os.getpid():06d}'
+    subprocess.run(['/usr/bin/screen', '-dmS', name, '/bin/zsh', '-c', f'/bin/sleep {nap}; exec {busy} {mark}'])
+    started = until(lambda: any(c == f'/bin/sleep {nap}' for _, _, c in eh.ps_rows()))
+    quit_slowly()
+    time.sleep(0.5)
+    stays = left(mark) + left(f'/bin/sleep {nap}')
+    check('a screen that has not started Claude Code yet: it never starts, and nothing stays behind', started
+          and wrote(mark) == [] and stays == [] and eh.screen_ids(name) == [], (started, wrote(mark), stays, eh.screen_ids(name)))
 
     # the Mac shuts down: halt_copies() ends every copy first, and marks the ones keep() runs
     # A chat's copy runs in screen kit-<first 8 of its conversation id>; real ids are hex, so kit-t... is only ours.

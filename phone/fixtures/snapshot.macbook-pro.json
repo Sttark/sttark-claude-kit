@@ -94,6 +94,527 @@
       ]
     },
     {
+      "id": "session_01SamplePlateBoard",
+      "cse": "session_01SamplePlateBoard",
+      "sid": null,
+      "group": "working",
+      "title": "Plate room board",
+      "sub": "3 agents: check the rack list",
+      "sub_strong": "High",
+      "sub_warn": null,
+      "late": false,
+      "time_at": 1794585840,
+      "url": "https://claude.ai/code/session_01SamplePlateBoard",
+      "session": {
+        "level": "high",
+        "manual": false,
+        "reason": "Reviews what its builders did",
+        "needs_you": false,
+        "why": null,
+        "waiting_since": null,
+        "turn_at": 1794585840,
+        "effort_range": null
+      },
+      "background": {
+        "agents": 3,
+        "bash": 0,
+        "what": "Check the rack list",
+        "since": 1794585840
+      },
+      "waits": [],
+      "hold": null,
+      "limit_mode": {
+        "mode": "follow",
+        "at": null
+      },
+      "builders": {
+        "limit": 5,
+        "range": 5
+      },
+      "idle_builders": 2,
+      "alerts": false,
+      "folder": "plate-board",
+      "agents": [
+        {
+          "id": "toolu_01SampleBoardR1",
+          "type": "general-purpose",
+          "task": "Check the rack list",
+          "level": "high",
+          "state": "running",
+          "started": 1794585840,
+          "done": null
+        },
+        {
+          "id": "toolu_01SampleBoardR2",
+          "type": "Explore",
+          "task": "Find the old plate list",
+          "level": "low",
+          "state": "running",
+          "started": 1794586020,
+          "done": null
+        },
+        {
+          "id": "toolu_01SampleBoardR3",
+          "type": "general-purpose",
+          "task": "Check the print view",
+          "level": "high",
+          "state": "running",
+          "started": 1794586200,
+          "done": null
+        },
+        {
+          "id": "toolu_01SampleBoardF1",
+          "type": "Explore",
+          "task": "Read the plate log",
+          "level": "low",
+          "state": "done",
+          "started": 1794583860,
+          "done": 1794584400
+        },
+        {
+          "id": "toolu_01SampleBoardF2",
+          "type": "general-purpose",
+          "task": "Compare the two rack maps",
+          "level": "high",
+          "state": "done",
+          "started": 1794583440,
+          "done": 1794583980
+        },
+        {
+          "id": "toolu_01SampleBoardF3",
+          "type": "Explore",
+          "task": "Check the job numbers",
+          "level": "medium",
+          "state": "done",
+          "started": 1794583020,
+          "done": 1794583560
+        },
+        {
+          "id": "toolu_01SampleBoardF4",
+          "type": "Explore",
+          "task": "Find the old count sheets",
+          "level": "low",
+          "state": "done",
+          "started": 1794582600,
+          "done": 1794583140
+        },
+        {
+          "id": "toolu_01SampleBoardF5",
+          "type": "general-purpose",
+          "task": "Draw the board on a tablet",
+          "level": "high",
+          "state": "done",
+          "started": 1794582180,
+          "done": 1794582720
+        },
+        {
+          "id": "toolu_01SampleBoardF6",
+          "type": "Explore",
+          "task": "Check the plate sizes",
+          "level": "medium",
+          "state": "done",
+          "started": 1794581760,
+          "done": 1794582300
+        },
+        {
+          "id": "toolu_01SampleBoardF7",
+          "type": "Explore",
+          "task": "Read the wash log",
+          "level": "low",
+          "state": "done",
+          "started": 1794581340,
+          "done": 1794581880
+        },
+        {
+          "id": "toolu_01SampleBoardF8",
+          "type": "general-purpose",
+          "task": "Test the board in dark mode",
+          "level": "medium",
+          "state": "done",
+          "started": 1794580920,
+          "done": 1794581460
+        },
+        {
+          "id": "toolu_01SampleBoardF9",
+          "type": "Fork",
+          "task": "Name each rack",
+          "level": "medium",
+          "state": "done",
+          "started": 1794580500,
+          "done": 1794581040
+        },
+        {
+          "id": "toolu_01SampleBoardF10",
+          "type": "Explore",
+          "task": "Check the plate room scanner",
+          "level": "low",
+          "state": "done",
+          "started": 1794580080,
+          "done": 1794580620
+        },
+        {
+          "id": "toolu_01SampleBoardF11",
+          "type": "Explore",
+          "task": "Compare the press names",
+          "level": "low",
+          "state": "done",
+          "started": 1794579660,
+          "done": 1794580200
+        },
+        {
+          "id": "toolu_01SampleBoardF12",
+          "type": "general-purpose",
+          "task": "Test the board on a phone",
+          "level": "high",
+          "state": "done",
+          "started": 1794579240,
+          "done": 1794579780
+        },
+        {
+          "id": "toolu_01SampleBoardF13",
+          "type": "Explore",
+          "task": "Read the proof sheets",
+          "level": "medium",
+          "state": "done",
+          "started": 1794578820,
+          "done": 1794579360
+        },
+        {
+          "id": "toolu_01SampleBoardF14",
+          "type": "Explore",
+          "task": "Check the first racks",
+          "level": "low",
+          "state": "done",
+          "started": 1794578400,
+          "done": 1794578940
+        }
+      ]
+    },
+    {
+      "id": "session_01SamplePlateJobCard",
+      "cse": "session_01SamplePlateJobCard",
+      "sid": null,
+      "group": "needs_you",
+      "title": "Plate room board · Job card",
+      "sub": "Needs you: which plate number goes on the card",
+      "sub_strong": null,
+      "sub_warn": null,
+      "late": false,
+      "time_at": 1794586980,
+      "url": "https://claude.ai/code/session_01SamplePlateJobCard",
+      "session": {
+        "level": "high",
+        "manual": false,
+        "reason": "Code changes across a few files",
+        "needs_you": true,
+        "why": "which plate number goes on the card",
+        "waiting_since": 1794586980,
+        "turn_at": null,
+        "effort_range": null
+      },
+      "background": null,
+      "waits": [],
+      "hold": null,
+      "limit_mode": {
+        "mode": "follow",
+        "at": null
+      },
+      "lead": {
+        "limit_mode": {
+          "mode": "follow",
+          "at": null
+        },
+        "effort_range": null
+      },
+      "under": {
+        "cse": "session_01SamplePlateBoard",
+        "work": "Job card"
+      },
+      "alerts": false,
+      "folder": "plate-board"
+    },
+    {
+      "id": "session_01SamplePlateSearch",
+      "cse": "session_01SamplePlateSearch",
+      "sid": null,
+      "group": "working",
+      "title": "Plate room board · Search",
+      "sub": "Auto: Claude sets the effort",
+      "sub_strong": "High",
+      "sub_warn": null,
+      "late": false,
+      "time_at": 1794584940,
+      "url": "https://claude.ai/code/session_01SamplePlateSearch",
+      "session": {
+        "level": "high",
+        "manual": false,
+        "reason": "Code changes across a few files",
+        "needs_you": false,
+        "why": null,
+        "waiting_since": null,
+        "turn_at": 1794584940,
+        "effort_range": null
+      },
+      "background": null,
+      "waits": [],
+      "hold": null,
+      "limit_mode": {
+        "mode": "follow",
+        "at": null
+      },
+      "checkin": {
+        "note": "A plate shows when you type its job number. Next it adds the rack to each result.",
+        "at": 1794586800
+      },
+      "lead": {
+        "limit_mode": {
+          "mode": "follow",
+          "at": null
+        },
+        "effort_range": null
+      },
+      "under": {
+        "cse": "session_01SamplePlateBoard",
+        "work": "Search"
+      },
+      "alerts": true,
+      "folder": "plate-board",
+      "agents": [
+        {
+          "id": "toolu_01SampleSearchR1",
+          "type": "general-purpose",
+          "task": "Search by job number",
+          "level": "high",
+          "state": "running",
+          "started": 1794586260,
+          "done": null
+        },
+        {
+          "id": "toolu_01SampleSearchR2",
+          "type": "Explore",
+          "task": "Find the rack names",
+          "level": "low",
+          "state": "running",
+          "started": 1794586440,
+          "done": null
+        },
+        {
+          "id": "toolu_01SampleSearchR3",
+          "type": "general-purpose",
+          "task": "Search on a phone",
+          "level": "high",
+          "state": "running",
+          "started": 1794586620,
+          "done": null
+        },
+        {
+          "id": "toolu_01SampleSearchF1",
+          "type": "general-purpose",
+          "task": "Search check 1",
+          "level": "high",
+          "state": "done",
+          "started": 1794584280,
+          "done": 1794584820
+        },
+        {
+          "id": "toolu_01SampleSearchF2",
+          "type": "Explore",
+          "task": "Search check 2",
+          "level": "low",
+          "state": "done",
+          "started": 1794583860,
+          "done": 1794584400
+        }
+      ]
+    },
+    {
+      "id": "session_01SamplePlateCounts",
+      "cse": "session_01SamplePlateCounts",
+      "sid": null,
+      "group": "working",
+      "title": "Plate room board · Plate counts",
+      "sub": "Auto: Claude sets the effort",
+      "sub_strong": "Medium",
+      "sub_warn": null,
+      "late": false,
+      "time_at": 1794586320,
+      "url": "https://claude.ai/code/session_01SamplePlateCounts",
+      "session": {
+        "level": "medium",
+        "manual": false,
+        "reason": "Counts from six racks",
+        "needs_you": false,
+        "why": null,
+        "waiting_since": null,
+        "turn_at": 1794586320,
+        "effort_range": null
+      },
+      "background": null,
+      "waits": [],
+      "hold": null,
+      "limit_mode": {
+        "mode": "follow",
+        "at": null
+      },
+      "checkin": {
+        "note": "Racks 1 to 6 show their counts. Next it compares them with the count sheets.",
+        "at": 1794587220
+      },
+      "lead": {
+        "limit_mode": {
+          "mode": "follow",
+          "at": null
+        },
+        "effort_range": null
+      },
+      "under": {
+        "cse": "session_01SamplePlateBoard",
+        "work": "Plate counts"
+      },
+      "alerts": false,
+      "folder": "plate-board",
+      "agents": [
+        {
+          "id": "toolu_01SampleCountsR1",
+          "type": "Explore",
+          "task": "Count racks 7 to 9",
+          "level": "medium",
+          "state": "running",
+          "started": 1794586740,
+          "done": null
+        },
+        {
+          "id": "toolu_01SampleCountsR2",
+          "type": "Explore",
+          "task": "Read the count sheets",
+          "level": "low",
+          "state": "running",
+          "started": 1794586920,
+          "done": null
+        }
+      ]
+    },
+    {
+      "id": "session_01SampleDieList",
+      "cse": "session_01SampleDieList",
+      "sid": null,
+      "group": "idle",
+      "title": "Die cabinet list",
+      "sub": "",
+      "sub_strong": null,
+      "sub_warn": null,
+      "late": false,
+      "time_at": 1794580200,
+      "url": "https://claude.ai/code/session_01SampleDieList",
+      "session": null,
+      "background": null,
+      "waits": [],
+      "hold": null,
+      "limit_mode": {
+        "mode": "follow",
+        "at": null
+      },
+      "idle_builders": 1
+    },
+    {
+      "id": "session_01SampleDiePhotos",
+      "cse": "session_01SampleDiePhotos",
+      "sid": null,
+      "group": "working",
+      "title": "Die cabinet list · Die photos",
+      "sub": "Auto: Claude sets the effort",
+      "sub_strong": "Medium",
+      "sub_warn": null,
+      "late": false,
+      "time_at": 1794586680,
+      "url": "https://claude.ai/code/session_01SampleDiePhotos",
+      "session": {
+        "level": "medium",
+        "manual": false,
+        "reason": "Many small edits",
+        "needs_you": false,
+        "why": null,
+        "waiting_since": null,
+        "turn_at": 1794586680,
+        "effort_range": null
+      },
+      "background": null,
+      "waits": [],
+      "hold": null,
+      "limit_mode": {
+        "mode": "follow",
+        "at": null
+      },
+      "lead": {
+        "limit_mode": {
+          "mode": "follow",
+          "at": null
+        },
+        "effort_range": null
+      },
+      "under": {
+        "cse": "session_01SampleDieList",
+        "work": "Die photos"
+      },
+      "alerts": false,
+      "folder": "die-list"
+    },
+    {
+      "id": "session_01SampleDieLabels",
+      "cse": "session_01SampleDieLabels",
+      "sid": null,
+      "group": "waiting",
+      "title": "Die cabinet list · Cabinet labels",
+      "sub": "Reply about the label stock",
+      "sub_strong": null,
+      "sub_warn": null,
+      "late": false,
+      "time_at": 1794846600,
+      "url": "https://claude.ai/code/session_01SampleDieLabels",
+      "session": {
+        "level": "medium",
+        "manual": false,
+        "reason": "One email to a supplier",
+        "needs_you": false,
+        "why": null,
+        "waiting_since": null,
+        "turn_at": null,
+        "effort_range": null
+      },
+      "background": null,
+      "waits": [
+        {
+          "id": "w_sampledie1",
+          "kind": "email-reply",
+          "what": "Reply about the label stock",
+          "from": "labels.example",
+          "why": "The cabinets get their labels that week.",
+          "by": 1794846600,
+          "checks": "Your email, every 30 min, 7 AM to 9 PM",
+          "failing": false,
+          "failing_since": null
+        }
+      ],
+      "hold": null,
+      "limit_mode": {
+        "mode": "follow",
+        "at": null
+      },
+      "lead": {
+        "limit_mode": {
+          "mode": "follow",
+          "at": null
+        },
+        "effort_range": null
+      },
+      "under": {
+        "cse": "session_01SampleDieList",
+        "work": "Cabinet labels"
+      },
+      "alerts": false,
+      "folder": "die-list"
+    },
+    {
       "id": "session_01SamplePressColor",
       "cse": "session_01SamplePressColor",
       "sid": null,
@@ -160,8 +681,12 @@
       "waits": [],
       "hold": null,
       "limit_mode": {
-        "mode": "follow",
-        "at": null
+        "mode": "hold",
+        "at": 100
+      },
+      "builders": {
+        "limit": 1,
+        "range": 1
       },
       "alerts": false,
       "agents": [
@@ -229,6 +754,48 @@
           "done": null
         }
       ]
+    },
+    {
+      "id": "session_01SampleHvacFilters",
+      "cse": "session_01SampleHvacFilters",
+      "sid": null,
+      "group": "working",
+      "title": "HVAC updates · Filter dates",
+      "sub": "Auto: Claude sets the effort",
+      "sub_strong": "Medium",
+      "sub_warn": null,
+      "late": false,
+      "time_at": 1794586920,
+      "url": "https://claude.ai/code/session_01SampleHvacFilters",
+      "session": {
+        "level": "medium",
+        "manual": false,
+        "reason": "Adds a date to each filter on the page",
+        "needs_you": false,
+        "why": null,
+        "waiting_since": null,
+        "turn_at": 1794586920,
+        "effort_range": null
+      },
+      "background": null,
+      "waits": [],
+      "hold": null,
+      "limit_mode": {
+        "mode": "follow",
+        "at": null
+      },
+      "lead": {
+        "limit_mode": {
+          "mode": "hold",
+          "at": 100
+        },
+        "effort_range": null
+      },
+      "alerts": false,
+      "under": {
+        "cse": "session_01SampleHvacUpdates",
+        "work": "Filter dates"
+      }
     },
     {
       "id": "session_01SampleKitDesign",
@@ -500,7 +1067,30 @@
         "effort_range": null
       },
       "background": null,
-      "waits": [],
+      "waits": [
+        {
+          "id": "w_sampleinv1",
+          "kind": "email-reply",
+          "what": "Reply about the photo backdrop",
+          "from": "camera.example",
+          "why": "The next count starts then.",
+          "by": 1794933000,
+          "checks": "Your email, every 30 min, 7 AM to 9 PM",
+          "failing": false,
+          "failing_since": null
+        },
+        {
+          "id": "w_sampleinv2",
+          "kind": "at",
+          "what": "The bin labels are in",
+          "from": null,
+          "why": null,
+          "by": 1795019400,
+          "checks": "The clock",
+          "failing": false,
+          "failing_since": null
+        }
+      ],
       "hold": {
         "hold": true,
         "at": 60,

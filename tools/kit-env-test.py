@@ -174,6 +174,8 @@ real_run, calls = ef.subprocess.run, []
 
 
 def fake_screen(argv, **kw):
+    if argv[0] != '/usr/bin/screen':
+        return real_run(argv, **kw)
     calls.append(argv)
     shell = argv[argv.index('/bin/zsh'):]
     return real_run(shell, **dict(kw, env=dict(kw['env'], PATH='/usr/bin:/bin:/usr/sbin:/sbin')))

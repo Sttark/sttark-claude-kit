@@ -1,8 +1,11 @@
 // Tests what the Kit sends to the phone (Sources/Phone.swift) on a temporary STTARK_KIT_DIR and log, never the real
 // ones. The sample state has every group the phone shows, waits of each kind, three holds (one with an agent), two
 // agents in the background, the agents under rows (running, done, ended, and one with an id the schema does not take),
-// idle and On this Mac only sessions (which stay on the Mac), archived sessions, and
-// the Usage by session list of each period (from a made-up usage/by-session.json, as usage-scan.py writes it).
+// idle and On this Mac only sessions (which stay on the Mac), builders under their lead with an idle lead and idle
+// builders (only a count of those goes up), for a server that takes it and for one that does not, archived sessions, and
+// the Usage by session list of each period (from a made-up usage/by-session.json, as usage-scan.py writes it), alone
+// and in blocks, each lead with its builders (from made-up builder records), for a server that takes it and for one
+// that does not.
 // Marker words are planted in transcripts, prompts, replies, file and folder paths, wait targets, check scripts and
 // their output, check-prompt questions, the log and the Reach me by settings; the test fails if any shows in a payload.
 // Every payload is checked against phone/schema with the contract's own check (node phone/schema/check.mjs). The
@@ -208,6 +211,17 @@ import Foundation
               NSDictionary(dictionary: obj(obj(rangeRows.first { $0["cse"] as? String == "cse_01PhoneKitDesign" }?["session"])["effort_range"]))
                 .isEqual(to: ["min": "high", "max": "max"])
               && obj(rangeRows.first { $0["cse"] as? String == "cse_01PhoneNozzle" }?["session"])["effort_range"] is NSNull)
+        // ---- a builder and its lead ----
+        func same(_ a: Any?, _ b: [String: Any]) -> Bool { NSDictionary(dictionary: obj(a)).isEqual(to: b) }
+        check("a builder's row has what Same as its lead gives it, each setting by itself, and never who the lead is",
+              same(row("cse_01PhoneCiWatch")["lead"], ["limit_mode": ["mode": "hold", "at": 80], "effort_range": NSNull()])
+              && same(row("cse_01PhoneNozzle")["lead"], ["limit_mode": ["mode": "follow", "at": NSNull()], "effort_range": ["min": "high", "max": "max"]]))
+        check("a builder with its own setting has both: its own, and its lead's",
+              same(row("cse_01PhonePressColor")["limit_mode"], ["mode": "credits", "at": NSNull()])
+              && same(row("cse_01PhonePressColor")["lead"], ["limit_mode": ["mode": "hold", "at": 80], "effort_range": NSNull()]))
+        check("a lead's row has how many builders each setting also applies to; one with its own does not count",
+              same(row("cse_01PhoneSiteMap")["builders"], ["limit": 1, "range": 2]) && same(row("cse_01PhoneKitDesign")["builders"], ["limit": 1, "range": 1]))
+        check("no other row has a lead or builders", list(snap["rows"]).filter { $0["lead"] != nil }.count == 3 && list(snap["rows"]).filter { $0["builders"] != nil }.count == 2)
         check("this Mac", obj(snap["mac"])["name"] as? String == "MacBook Pro" && obj(snap["mac"])["kit"] as? String == "1.150"
               && obj(snap["mac"])["tz"] as? String == "America/New_York" && obj(snap["mac"])["account"] as? String == Phone.account("name@sttark.com"))
         check("at: the time it was built", int(snap["at"]) == now)
@@ -376,6 +390,63 @@ import Foundation
         built.append(("usage.many", many))
         check("usage: at most 100 rows; the rest go as one count and share", list(many["rows"]).count == 100
               && obj(many["more"])["sessions"] as? Int == 35 && ((obj(many["more"])["share"] as? Double) ?? 0) > 0)
+
+        // ---- usage by session in blocks: each lead with its builders (a server whose welcome takes usage_blocks) ----
+        Sample.usage(kit: kit, now: fixedNow)
+        func num(_ v: Any?) -> Double { (v as? NSNumber)?.doubleValue ?? -1 }
+        let ustate = Sample.usageState(now: fixtureNow)
+        check("usage blocks: with no builders in the scan, the list in blocks is today's list",
+              Phone.json(Phone.usage(period: "7d", state: ustate, blocks: true, now: fixedNow) ?? [:]) == Phone.json(week)
+              && Phone.json(Phone.usage(period: "7d", state: [:], blocks: true, now: fixedNow) ?? [:]) == Phone.json(week))
+        Sample.usage(kit: kit, now: fixedNow, blocks: true)
+        let flat = Phone.usage(period: "7d", state: ustate, now: fixedNow) ?? [:]
+        let blocks = Phone.usage(period: "7d", state: ustate, blocks: true, now: fixedNow) ?? [:]
+        let blocks30 = Phone.usage(period: "30d", state: ustate, blocks: true, now: fixedNow) ?? [:]
+        built.append(contentsOf: [("usage.flat", flat), ("usage.blocks", blocks), ("usage.blocks30", blocks30)])
+        let frows = list(flat["rows"]), brows = list(blocks["rows"])
+        func brow(_ cse: String) -> [String: Any] { brows.first { $0["cse"] as? String == cse } ?? [:] }
+        func works(_ r: [String: Any]) -> [String] { list(r["builders"]).map { $0["work"] as? String ?? "-" } }
+        check("usage blocks: without blocks, every session is a row of its own, with no block fields",
+              frows.count == 13 && frows.allSatisfy { $0["builders"] == nil && $0["own_share"] == nil && $0["builders_more"] == nil })
+        check("usage blocks: the totals and the rest count sessions, the same as without blocks",
+              same(blocks["total"], obj(flat["total"])) && int(obj(blocks["total"])["sessions"]) == 13 && same(blocks["more"], obj(flat["more"])))
+        let uSite = brow("cse_01PhoneSiteMap"), siteFlat = frows.first { $0["cse"] as? String == "cse_01PhoneSiteMap" } ?? [:]
+        check("usage blocks: a lead's row is its block's total, with its own part, and its builders by their work, the biggest first",
+              works(uSite) == ["CI watch", "Press color"] && num(uSite["own_share"]) == num(siteFlat["share"])
+              && abs(num(uSite["share"]) - num(uSite["own_share"]) - list(uSite["builders"]).reduce(0) { $0 + num($1["share"]) }) < 0.15
+              && int(uSite["agents"]) == int(siteFlat["agents"])! + list(uSite["builders"]).reduce(0) { $0 + (int($1["agents"]) ?? 0) }
+              && num(uSite["human_hours"]) > num(siteFlat["human_hours"]) && uSite["title"] as? String == "Site map plan")
+        check("usage blocks: a builder's line has its full title, its link and its own numbers",
+              list(uSite["builders"]).first.map { $0["title"] as? String == "Site map plan · CI watch" && $0["cse"] as? String == "cse_01PhoneCiWatch"
+                  && num($0["share"]) == num(frows.first { $0["cse"] as? String == "cse_01PhoneCiWatch" }?["share"]) && int($0["agents"]) == 1 } ?? false)
+        check("usage blocks: a builder with use only before the period is not in its lead's block; in 30 days it is",
+              !works(uSite).contains("Old map export") && works(list(blocks30["rows"]).first { $0["cse"] as? String == "cse_01PhoneSiteMap" } ?? [:]).contains("Old map export"))
+        let kitLead = brow("cse_01PhoneKitDesign"), uDie = brow("cse_01PhoneDieList")
+        check("usage blocks: a lead that is not in the scan heads its block under its name, its own part 0, the total its builders'",
+              kitLead["title"] as? String == "Sttark Claude Kit" && num(kitLead["own_share"]) == 0 && works(kitLead) == ["Nozzle check page"]
+              && num(kitLead["share"]) == num(list(kitLead["builders"]).first?["share"]))
+        check("usage blocks: a lead with no use in the period heads its block; a builder of a builder and a builder that is done go under it",
+              uDie["title"] as? String == "Die cabinet list" && num(uDie["own_share"]) == 0
+              && Set(works(uDie)) == ["Die photos", "Cabinet labels", "Die index"] && int(uDie["last_active"]) == list(uDie["builders"]).compactMap { int($0["last_active"]) }.max())
+        check("usage blocks: two sessions that name each other as lead make one block, under the first",
+              works(brow("cse_01PhoneLoopA")) == ["Loop test two"] && brow("cse_01PhoneLoopB").isEmpty)
+        let uHvac = brow("cse_01PhoneHvac")
+        check("usage blocks: a session with no lead and no builders is a row as before",
+              !uHvac.isEmpty && uHvac["own_share"] == nil && uHvac["builders"] == nil && same(uHvac, frows.first { $0["cse"] as? String == "cse_01PhoneHvac" } ?? [:]))
+        let placed = brows.flatMap { r -> [String] in (r["builders"] == nil || num(r["own_share"]) > 0 ? [r["title"] as? String ?? ""] : []) + list(r["builders"]).map { $0["title"] as? String ?? "" } }
+        check("usage blocks: each session with use is in exactly one place", placed.count == 13 && Set(placed) == Set(frows.map { $0["title"] as? String ?? "" }))
+        let bshares = brows.map { num($0["share"]) }
+        check("usage blocks: the biggest total first, and the shares still add up to 100",
+              bshares == bshares.sorted(by: >) && abs(bshares.reduce(0, +) - 100) < 0.6 && brows.first?["cse"] as? String == "cse_01PhoneSiteMap")
+        Sample.usage(kit: kit, now: fixedNow, many: 130, blocks: true, builders: 130)
+        let capped = Phone.usage(period: "7d", state: Sample.usageState(now: fixtureNow, builders: 130), blocks: true, now: fixedNow) ?? [:]
+        built.append(("usage.capped", capped))
+        let crows = list(capped["rows"]), csite = crows.first { $0["cse"] as? String == "cse_01PhoneSiteMap" } ?? [:]
+        let lines = crows.reduce(0) { $0 + list($1["builders"]).count }
+        let inRows = crows.reduce(0) { $0 + ($1["builders"] == nil ? 1 : (num($1["own_share"]) > 0 ? 1 : 0) + list($1["builders"]).count + (int($1["builders_more"]) ?? 0)) }
+        check("usage blocks: at most 100 rows and 100 builder lines, the biggest blocks first; a block whose builders do not fit keeps its total and says how many",
+              crows.count == 100 && lines == Phone.builderCap && list(csite["builders"]).count == 100 && int(csite["builders_more"]) == 32
+              && inRows + (int(obj(capped["more"])["sessions"]) ?? 0) == int(obj(capped["total"])["sessions"]) && int(obj(capped["more"])["sessions"]) ?? 0 > 0)
         Sample.usage(kit: kit, now: fixedNow)
 
         // ---- alerts off: messages kept in the Kit (notify.py keep_in_kit()) go up on their session ----
@@ -426,6 +497,60 @@ import Foundation
         try? fm.removeItem(at: kit.appendingPathComponent("kept.json"))
         Sample.hookWrite(state, kit: kit)
 
+        // ---- builders under their lead, for a server that takes it (welcome, takes) ----
+        let leadState = Sample.leads(state, now: now)
+        Sample.hookWrite(leadState, kit: kit)
+        try? JSONSerialization.data(withJSONObject: ["items": [
+            keptItem("a00000000006", "cse_01PhoneDieIndex", "Die cabinet list · Die index", ago: 900, "The index is done", "Each die has its drawer number."),
+        ]]).write(to: kit.appendingPathComponent("kept.json"))
+        let at = Date(timeIntervalSince1970: Double(now))
+        let oldWay = Phone.snapshot(now: at, mac: mac), newWay = Phone.snapshot(now: at, mac: mac, builders: true)
+        let newRows = list(newWay["rows"]), oldRows = list(oldWay["rows"])
+        func up(_ cse: String) -> [String: Any] { newRows.first { $0["cse"] as? String == cse } ?? [:] }
+        func under(_ cse: String) -> String { let u = obj(up(cse)["under"]); return (u["cse"] as? String ?? "-") + " " + (u["work"] as? String ?? "-") }
+        check("each builder says the lead that it shows under and its work, also one with a hold's lead",
+              under("cse_01PhoneCiWatch") == "cse_01PhoneSiteMap CI watch" && under("cse_01PhonePressColor") == "cse_01PhoneSiteMap Press color"
+              && under("cse_01PhoneNozzle") == "cse_01PhoneKitDesign Nozzle check page" && under("cse_01PhoneDiePhotos") == "cse_01PhoneDieList Die photos")
+        check("a builder of a builder says the top lead that goes up", under("cse_01PhoneDieLabels") == "cse_01PhoneDieList Cabinet labels")
+        let die = up("cse_01PhoneDieList")
+        check("the idle lead of an active project goes up, last, with its name, link and time and its true usage setting",
+              newRows.last?["cse"] as? String == "cse_01PhoneDieList" && die["group"] as? String == "idle" && die["title"] as? String == "Die cabinet list"
+              && die["url"] as? String == "https://claude.ai/code/session_01PhoneDieList" && int(die["time_at"]) == now - 7000
+              && same(die["limit_mode"], ["mode": "hold", "at": 70]))
+        check("... and nothing more: each other field is null or empty, or not there",
+              die["sub"] as? String == "" && list(die["waits"]).isEmpty && die["late"] as? Bool == false
+              && ["sid", "sub_strong", "sub_warn", "session", "background", "hold"].allSatisfy { isNull(die[$0]) }
+              && Set(die.keys) == ["id", "cse", "sid", "group", "title", "sub", "sub_strong", "sub_warn", "late", "time_at", "url", "session",
+                                   "background", "hold", "waits", "limit_mode", "idle_builders"])
+        check("idle builders are a count on their lead, less one that goes up for its message, which shows under its lead too",
+              int(die["idle_builders"]) == 2 && int(up("cse_01PhoneSiteMap")["idle_builders"]) == 1 && up("cse_01PhoneKitDesign")["idle_builders"] == nil
+              && under("cse_01PhoneDieIndex") == "cse_01PhoneDieList Die index" && up("cse_01PhoneDieIndex")["group"] as? String == "idle")
+        check("a builder whose lead is not in the snapshot stays as it is, with its whole title",
+              up("cse_01PhoneLoose")["under"] == nil && up("cse_01PhoneLoose")["title"] as? String == "Roll rack map · Scale test")
+        check("no other idle session goes up: not an idle lead with idle builders only, nor an idle builder",
+              Set(newRows.filter { $0["group"] as? String == "idle" }.compactMap { $0["cse"] as? String }) == ["cse_01PhoneDieList", "cse_01PhoneDieIndex"])
+        let sentCse = Set(newRows.compactMap { $0["cse"] as? String })
+        check("every lead that a row names is in the snapshot, and no row goes up twice",
+              newRows.compactMap { obj($0["under"])["cse"] as? String }.allSatisfy(sentCse.contains) && sentCse.count == newRows.count)
+        // a server from before it: the same payload as before, so with each of the new things taken out the two are equal
+        let stripped = newRows.filter { $0["cse"] as? String != "cse_01PhoneDieList" }
+            .map { r -> [String: Any] in var x = r; x["under"] = nil; x["idle_builders"] = nil; return x }
+        var asOld = newWay
+        asOld["rows"] = stripped
+        check("with no takes in welcome: today's payload, with none of it", Phone.json(asOld) == Phone.json(oldWay)
+              && oldRows.allSatisfy { $0["under"] == nil && $0["idle_builders"] == nil })
+        // more sessions than a snapshot has rows for: an idle lead goes last, so it can fall out, and then no builder names it
+        Sample.hookWrite(Sample.many(leadState, now: now, 230), kit: kit)
+        let full = list(Phone.snapshot(now: at, mac: mac, builders: true)["rows"])
+        let fullCse = Set(full.compactMap { $0["cse"] as? String })
+        check("at most 200 rows, and a builder whose lead fell out names none", full.count == 200 && !fullCse.contains("cse_01PhoneDieList")
+              && full.contains { $0["cse"] as? String == "cse_01PhoneDiePhotos" } && full.compactMap { obj($0["under"])["cse"] as? String }.allSatisfy(fullCse.contains))
+        built.append(("snapshot.builders", newWay))
+        built.append(("snapshot.builders-old-server", oldWay))
+        let builders = newWay
+        try? fm.removeItem(at: kit.appendingPathComponent("kept.json"))
+        Sample.hookWrite(state, kit: kit)
+
         // ---- the empty state ----
         for f in ["state.json", "usage.json", "archived.json", "local-sessions.json"] { try? fm.removeItem(at: kit.appendingPathComponent(f)) }
         Sample.hookWrite(["reach": ["ways": [String](), "email": "empty@sttark.com"]], kit: kit)
@@ -446,7 +571,7 @@ import Foundation
 
         // ---- the fixtures for the server and the pages ----
         let shift = now - fixtureNow
-        let fixtures = [("snapshot.json", moved(snap, by: shift)), ("archived.json", p1), ("archived-delta.json", delta), ("usage.json", week)]
+        let fixtures = [("snapshot.json", moved(snap, by: shift)), ("snapshot-builders.json", moved(builders, by: shift)), ("archived.json", p1), ("archived-delta.json", delta), ("usage.json", week), ("usage-blocks.json", blocks)]
         let out = URL(fileURLWithPath: "phone/fixtures/from-mac")
         try? fm.createDirectory(at: out, withIntermediateDirectories: true)
         for (name, p) in fixtures {
@@ -749,7 +874,9 @@ enum Sample {
     /// usage/by-session.json as usage-scan.py writes it, for 30 days to `now`: a session with a link and its agents,
     /// one with a link and no agents, one only on this Mac, the Kit's checks and another app's unnamed runs. Its keys
     /// hold a folder's name and a session file's id, which never go up. `many` adds that many small sessions.
-    static func usage(kit: URL, now: Date, many: Int = 0) {
+    /// `blocks` adds the builders of usageState() (blockSessions), and `builders` that many more small builders of Site
+    /// map plan.
+    static func usage(kit: URL, now: Date, many: Int = 0, blocks: Bool = false, builders: Int = 0) {
         let days = (0..<30).map { SessionUsage.day(now, plus: $0 - 29) }
         var sessions: [[String: Any]] = [
             ["key": "cse:cse_01PhoneSiteMap", "kind": "session", "cse": "cse_01PhoneSiteMap", "title": "Site map plan", "last": now.timeIntervalSince1970 - 1620],
@@ -774,6 +901,22 @@ enum Sample {
                              "last": now.timeIntervalSince1970 - Double(i * 60)])
             rows.append([5 + i, 29, 0, 0.01 + Double(i) * 0.0001, 0.0, 1000, 0])
         }
+        if blocks {
+            // [cse, title, first day, last day, own, agents]: each one's use on each day from the first to the last
+            for (cse, title, from, to, own, ag) in blockSessions {
+                let s = sessions.count
+                sessions.append(["key": "cse:" + cse, "kind": "session", "cse": cse, "title": title, "last": now.timeIntervalSince1970 - Double((29 - to) * 86400 + 300 + s)])
+                for d in from...to { rows.append([s, d, 0, own, ag, 1.0e5, ag > 0 ? 2.0e5 : 0]) }
+                if ag > 0 { agents.append([s, to, 1]) }
+                work.append([s, to, 3, 1800])
+            }
+        }
+        for i in 0..<builders {
+            let s = sessions.count
+            sessions.append(["key": "cse:cse_01PhoneBuilt\(i)", "kind": "session", "cse": "cse_01PhoneBuilt\(i)", "title": "Site map plan · Part \(i)",
+                             "last": now.timeIntervalSince1970 - Double(i * 60)])
+            rows.append([s, 29, 0, 0.001 + Double(i) * 0.00001, 0.0, 1000, 0])
+        }
         let j: [String: Any] = ["v": 1, "at": now.timeIntervalSince1970, "keep_days": 45, "days": days,
                                 "models": [["id": "claude-opus-5-5", "name": "Opus 5.5", "priced": true], ["id": "claude-sonnet-5-5", "name": "Sonnet 5.5", "priced": true],
                                            ["id": "claude-haiku-5-5", "name": "Haiku 5.5", "priced": true]],
@@ -783,6 +926,52 @@ enum Sample {
                                 "work": work]
         try? FileManager.default.createDirectory(at: kit.appendingPathComponent("usage"), withIntermediateDirectories: true)
         try? JSONSerialization.data(withJSONObject: j).write(to: kit.appendingPathComponent("usage/by-session.json"))
+    }
+
+    /// The sessions that Sample.usage adds for blocks: [cse, title, first day, last day, own, agents], days 0 to 29
+    /// (29 is today). Site map plan (in the scan) has two builders in the last 7 days and one only before them; Sttark
+    /// Claude Kit (not in the scan) has one; Die cabinet list has use only 20 days ago, a builder, a builder of that
+    /// builder and a builder that is done; two sessions name each other as their lead.
+    static let blockSessions: [(String, String, Int, Int, Double, Double)] = [
+        ("cse_01PhoneCiWatch", "Site map plan · CI watch", 23, 29, 0.5, 0.5),
+        ("cse_01PhonePressColor", "Press color", 0, 29, 0.3, 0.2),
+        ("cse_01PhoneUseOld", "Site map plan · Old map export", 0, 19, 0.4, 0),
+        ("cse_01PhoneNozzle", "Nozzle check page", 23, 29, 0.6, 0.4),
+        ("cse_01PhoneDieList", "Die cabinet list", 0, 9, 0.2, 0),
+        ("cse_01PhoneDiePhotos", "Die cabinet list · Die photos", 23, 29, 0.4, 0.3),
+        ("cse_01PhoneDieLabels", "Die photos · Cabinet labels", 23, 29, 0.2, 0.1),
+        ("cse_01PhoneDieIndex", "Die cabinet list · Die index", 27, 29, 0.1, 0),
+        ("cse_01PhoneLoopA", "Loop test one", 23, 29, 0.15, 0),
+        ("cse_01PhoneLoopB", "Loop test two", 23, 29, 0.12, 0),
+    ]
+
+    /// The Kit's state for the usage blocks: the leads' names and the builders' records, as builder.py writes them (CI
+    /// watch's record is from an older Kit, with no title and no work), and `builders` more of Site map plan.
+    static func usageState(now: Int, builders: Int = 0) -> [String: Any] {
+        func rec(_ cse: String, _ lead: String, _ leadTitle: String, _ title: String?, _ work: String?, done: Bool = false) -> [String: Any] {
+            var r: [String: Any] = ["cse": cse, "lead": lead, "lead_title": leadTitle, "at": now - 7200]
+            if let title { r["title"] = title }
+            if let work { r["work"] = work }
+            if done { r["done_at"] = now - 3600 }
+            return r
+        }
+        let site = "cse_01PhoneSiteMap", die = "cse_01PhoneDieList"
+        var recs: [String: Any] = [
+            "cse_01PhoneCiWatch": rec("cse_01PhoneCiWatch", site, "Site map plan", nil, nil),
+            "cse_01PhonePressColor": rec("cse_01PhonePressColor", site, "Site map plan", "Press color", "Press color"),
+            "cse_01PhoneUseOld": rec("cse_01PhoneUseOld", site, "Site map plan", "Site map plan · Old map export", "Old map export"),
+            "cse_01PhoneNozzle": rec("cse_01PhoneNozzle", "cse_01PhoneKitDesign", "Sttark Claude Kit", "Nozzle check page", "Nozzle check page"),
+            "cse_01PhoneDiePhotos": rec("cse_01PhoneDiePhotos", die, "Die cabinet list", "Die cabinet list · Die photos", "Die photos"),
+            "cse_01PhoneDieLabels": rec("cse_01PhoneDieLabels", "cse_01PhoneDiePhotos", "Die photos", "Die photos · Cabinet labels", "Cabinet labels"),
+            "cse_01PhoneDieIndex": rec("cse_01PhoneDieIndex", die, "Die cabinet list", "Die cabinet list · Die index", "Die index", done: true),
+            "cse_01PhoneLoopA": rec("cse_01PhoneLoopA", "cse_01PhoneLoopB", "Loop test two", "Loop test one", "Loop test one"),
+            "cse_01PhoneLoopB": rec("cse_01PhoneLoopB", "cse_01PhoneLoopA", "Loop test one", "Loop test two", "Loop test two"),
+        ]
+        for i in 0..<builders {
+            recs["cse_01PhoneBuilt\(i)"] = rec("cse_01PhoneBuilt\(i)", site, "Site map plan", "Site map plan · Part \(i)", "Part \(i)")
+        }
+        return ["sessions": [site: ["title": "Site map plan"], "cse_01PhoneKitDesign": ["title": "Sttark Claude Kit"], die: ["title": "Die cabinet list"]],
+                "builders": recs]
     }
 
     static func iso(_ t: Int) -> String {
@@ -966,6 +1155,11 @@ enum Sample {
         let state: [String: Any] = [
             "paused": false, "limit_credits_all": false, "effort_range": ["min": "medium", "max": "xhigh"], "sessions": sessions, "app_list": appList, "limit_pauses": pauses, "limit_modes": modes,
             "waits": waits,
+            // Site map plan (it holds at 80%) leads the long CI session and Press color, which has its own setting; Sttark
+            // Claude Kit (its own levels) leads the Nozzle check page
+            "builders": ["cse_01PhoneCiWatch": ["cse": "cse_01PhoneCiWatch", "lead": "cse_01PhoneSiteMap", "lead_title": "Site map plan", "at": now - 900],
+                         "cse_01PhonePressColor": ["cse": "cse_01PhonePressColor", "lead": "cse_01PhoneSiteMap", "lead_title": "Site map plan", "at": now - 1800],
+                         "cse_01PhoneNozzle": ["cse": "cse_01PhoneNozzle", "lead": "cse_01PhoneKitDesign", "lead_title": "Sttark Claude Kit", "at": now - 3000]],
             // each session's alerts start off: the person turned on the three the reminder and message tests use, and
             // turned one off by hand; every other session has no choice, so its alerts are off
             "alerts": ["cse_01PhoneOrderLogin": ["on": true, "at": now - 3600, "by": "window", "title": "Order page login"],
@@ -1009,6 +1203,64 @@ enum Sample {
         try? #"{"subject": "REPLYMARK", "body": "NOTEMARK", "phone": "REACHMARK", "ways": ["text"]}"#.write(to: queue.appendingPathComponent("x.json.hold"), atomically: true, encoding: .utf8)
         archived(dir: dir, kit: kit, version: 1)
         return state
+    }
+
+    /// The sample with more builders: the idle lead Die cabinet list with one builder at work, that one's own builder which
+    /// waits, two idle ones and one idle one with a message (the test puts it in kept.json); one idle builder of Site map
+    /// plan; a builder whose lead is gone; and a lead whose builders are all idle. Each idle one that must stay has a marker.
+    static func leads(_ state: [String: Any], now: Int) -> [String: Any] {
+        var s = state
+        var sessions = s["sessions"] as? [String: Any] ?? [:], builders = s["builders"] as? [String: Any] ?? [:]
+        var waits = s["waits"] as? [String: Any] ?? [:], modes = s["limit_modes"] as? [String: Any] ?? [:]
+        var app = s["app_list"] as? [String: Any] ?? [:]
+        var listed = app["sessions"] as? [[String: Any]] ?? []
+        func add(_ cse: String, _ title: String, ago: Int, working: Bool = false, lead: String? = nil, _ leadTitle: String = "", _ work: String = "") {
+            sessions[cse] = ["title": title, "level": "medium", "reason": "", "manual": false, "at": now - ago, "turn_at": now - ago,
+                             "app": ["url": "https://claude.ai/code/session_" + cse.dropFirst(4), "working": working, "archived": false,
+                                     "checked": now - 2, "unread": false, "seen": true]] as [String: Any]
+            listed.append(["id": cse, "title": title, "bucket": working ? "working" : "idle", "last": iso(now - ago), "unread": false, "level": ""])
+            if let lead { builders[cse] = ["cse": cse, "lead": lead, "lead_title": leadTitle, "title": title, "work": work, "at": now - ago - 60] as [String: Any] }
+        }
+        let list = "cse_01PhoneDieList", name = "Die cabinet list"
+        add(list, name, ago: 7000)
+        add("cse_01PhoneDiePhotos", name + " · Die photos", ago: 700, working: true, lead: list, name, "Die photos")
+        add("cse_01PhoneDieLabels", "Die photos · Cabinet labels", ago: 800, lead: "cse_01PhoneDiePhotos", "Die photos", "Cabinet labels")
+        add("cse_01PhoneDieIndex", name + " · Die index", ago: 900, lead: list, name, "Die index")
+        add("cse_01PhoneDieIdle1", name + " · IDLEMARK wash log", ago: 5000, lead: list, name, "IDLEMARK wash log")
+        add("cse_01PhoneDieIdle2", name + " · IDLEMARK old drawers", ago: 5200, lead: list, name, "IDLEMARK old drawers")
+        add("cse_01PhoneSiteIdle", "Site map plan · IDLEMARK dock doors", ago: 4000, lead: "cse_01PhoneSiteMap", "Site map plan", "IDLEMARK dock doors")
+        add("cse_01PhoneLoose", "Roll rack map · Scale test", ago: 500, working: true, lead: "cse_01PhoneGone", "IDLEMARK gone", "Scale test")
+        add("cse_01PhoneQuiet", "IDLEMARK quiet lead", ago: 9000)
+        add("cse_01PhoneQuietB", "IDLEMARK quiet lead · IDLEMARK part", ago: 9100, lead: "cse_01PhoneQuiet", "IDLEMARK quiet lead", "IDLEMARK part")
+        // the sample's own builders, as builder.py writes them: the long title's builder has a short work
+        for (cse, title, work) in [("cse_01PhoneCiWatch", sessions["cse_01PhoneCiWatch"].flatMap { ($0 as? [String: Any])?["title"] as? String } ?? "", "CI watch"),
+                                   ("cse_01PhonePressColor", "Press color", "Press color"), ("cse_01PhoneNozzle", "Nozzle check page", "Nozzle check page")] {
+            builders[cse] = (builders[cse] as? [String: Any] ?? [:]).merging(["title": title, "work": work]) { $1 }
+        }
+        waits["f2a3b4"] = ["id": "f2a3b4", "kind": "email-reply", "why": "They answer within a day", "set_at": now - 800, "by": now + 86400,
+                           "cse": "cse_01PhoneDieLabels", "sid": "", "title": "Die photos · Cabinet labels", "target": "18cTARGETMARK05",
+                           "session_url": "https://claude.ai/code/session_01PhoneDieLabels", "what": "Reply about the label stock"] as [String: Any]
+        modes[list] = ["mode": "hold", "at": 70, "cse": list, "title": name, "by": "menu", "set_at": now - 7200] as [String: Any]
+        app["sessions"] = listed
+        s["sessions"] = sessions; s["builders"] = builders; s["waits"] = waits; s["limit_modes"] = modes; s["app_list"] = app
+        return s
+    }
+
+    /// The same with `n` more sessions at work than a snapshot has rows for.
+    static func many(_ state: [String: Any], now: Int, _ n: Int) -> [String: Any] {
+        var s = state
+        var sessions = s["sessions"] as? [String: Any] ?? [:], app = s["app_list"] as? [String: Any] ?? [:]
+        var listed = app["sessions"] as? [[String: Any]] ?? []
+        for i in 0..<n {
+            let cse = "cse_01PhoneMany\(i)"
+            sessions[cse] = ["title": "Plate \(i)", "level": "low", "reason": "", "manual": false, "at": now - 10, "turn_at": now - 10,
+                             "app": ["url": "https://claude.ai/code/session_01PhoneMany\(i)", "working": true, "archived": false, "checked": now - 2,
+                                     "unread": false, "seen": true] as [String: Any]] as [String: Any]
+            listed.append(["id": cse, "title": "Plate \(i)", "bucket": "working", "last": iso(now - 10), "unread": false, "level": ""])
+        }
+        app["sessions"] = listed
+        s["sessions"] = sessions; s["app_list"] = app
+        return s
     }
 
     /// archived.json as effort-hook.py writes it: full paths that stay on the Mac, the window's `doing`, and a stale rev.
@@ -1058,10 +1310,10 @@ enum E2E {
 
     static func check(_ n: String, _ ok: Bool) { PhoneTest.check(n, ok) }
 
-    /// Spins the run loop until `cond` holds, at most `secs` seconds.
+    /// Spins the run loop until `cond` holds. `secs` is about how long that takes: a busy computer gets 30 at least.
     @discardableResult
     static func wait(_ secs: Double, _ cond: () -> Bool) -> Bool {
-        let end = Date().addingTimeInterval(secs)
+        let end = Date().addingTimeInterval(max(secs, 30))
         while !cond() && Date() < end { RunLoop.main.run(until: Date().addingTimeInterval(0.05)) }
         return cond()
     }
@@ -1341,12 +1593,17 @@ enum E2E {
         check("the poll saw linked: the account in Settings and in phone.json, the key in its own file (only this user reads it), never in phone.json",
               PhoneLink.status.email == person && saved.email == person && saved.kind == "file" && mode == 0o600
               && !phoneJSON.contains("PRIVATE") && !phoneJSON.contains((try? String(contentsOf: keyFile, encoding: .utf8))?.split(separator: "\n").dropFirst().first.map(String.init) ?? "-"))
-        check("challenge and auth: the server checked the signature and said welcome", PhoneLink.status.connected && serverSaid("connected, Kit") == 1)
+        check("challenge and auth: the server checked the signature and said welcome", PhoneLink.status.connected && wait(5) { serverSaid("connected, Kit") == 1 })
         let page = Page()
         wait(10) { page.lastSnapshot(mac) != nil }
-        let want = (Phone.snapshot()["rows"] as? [[String: Any]] ?? []).compactMap { $0["cse"] as? String }
-        let got = (page.lastSnapshot(mac)?["rows"] as? [[String: Any]] ?? []).compactMap { $0["cse"] as? String }
-        check("the snapshot reached a phone page: the four groups' \(got.count) rows, as the Mac builds them", !got.isEmpty && got == want)
+        // a server from before takes (STTARK_PHONE_SERVER) says none, and gets today's payload; one that says it gets the builders' leads
+        let takes = PhoneLink.takes.contains("builders")
+        let want = Phone.snapshot(builders: takes)["rows"] as? [[String: Any]] ?? []
+        let got = page.lastSnapshot(mac)?["rows"] as? [[String: Any]] ?? []
+        func leads(_ rows: [[String: Any]]) -> [String] { rows.map { ($0["cse"] as? String ?? "") + " " + (($0["under"] as? [String: Any])?["cse"] as? String ?? "") } }
+        check("the snapshot reached a phone page: \(got.count) rows, as the Mac builds them for this server"
+              + (takes ? ", builders with their lead" : " (from before builders under their lead)"),
+              !got.isEmpty && leads(got) == leads(want) && leads(got).contains { !$0.hasSuffix(" ") } == takes)
         check("Settings says when it last sent", PhoneLink.status.lastSent != nil && PhoneLink.status.words.contains("Last sent"))
         wait(5) { page.macState(mac) == "live" }
         check("the phone sees this Mac live", page.macState(mac) == "live")
@@ -1386,11 +1643,21 @@ enum E2E {
         })
 
         // ---- the usage list: only while a phone shows the Usage tab, for the period it shows ----
-        Sample.usage(kit: kit, now: Date())   // a fresh scan result, so the Kit answers from it
+        // a fresh scan result with builders, so the Kit answers from it; a server from before usage_blocks gets each session
+        // alone, one that takes it gets the sample's leads with their builders (its records: two under Site map plan)
+        Sample.usage(kit: kit, now: Date(), blocks: true)
+        let inBlocks = PhoneLink.takes.contains("usage_blocks")
+        func shape(_ l: [String: Any]?) -> [String] {
+            (l?["rows"] as? [[String: Any]] ?? []).map { r in
+                (r["title"] as? String ?? "") + ((r["builders"] as? [[String: Any]])?.map { " > " + ($0["title"] as? String ?? "") }.joined() ?? "")
+            }
+        }
+        let wantUsage = shape(Phone.usage(period: "7d", blocks: inBlocks))
         page.send("open_usage", ["period": "7d"])
-        check("Usage opens: the server asks, the Kit sends its list for the period, the phone gets it", wait(15) {
+        check("Usage opens: the server asks, the Kit sends its list for the period, the phone gets it"
+              + (inBlocks ? ", each lead with its builders" : " (from before usage blocks)"), wait(15) {
             let l = page.payloads("usage").last { $0["mac"] as? String == mac }?["list"] as? [String: Any]
-            return l?["period"] as? String == "7d" && (l?["rows"] as? [Any])?.count == 5
+            return l?["period"] as? String == "7d" && shape(l) == wantUsage && shape(l).contains { $0.contains(" > ") } == inBlocks
         })
         page.send("open_usage", ["period": "30d"])
         check("another period: the Kit sends that period's list", wait(15) {
@@ -1402,6 +1669,7 @@ enum E2E {
         let actions: [(String, String, [String: Any], String)] = [
             ("set an effort level", "set_level", ["cse": "cse_01PhoneKitDesign", "level": "high"], "ok"),
             ("Auto on", "set_auto", ["cse": "cse_01PhonePressColor", "on": true], "ok"),
+            ("At the usage limit on a lead: credits, for its builder too", "set_limit", ["cse": "cse_01PhoneKitDesign", "sid": NSNull(), "mode": "credits", "at": NSNull()], "ok"),
             ("At the usage limit: hold at 70%", "set_limit", ["cse": "cse_01PhoneNozzle", "sid": NSNull(), "mode": "hold", "at": 70], "ok"),
             ("Alerts off", "set_alerts", ["cse": "cse_01PhoneNozzle", "alerts": false], "ok"),
             ("Levels Claude can pick: its own", "set_range", ["cse": "cse_01PhoneNozzle", "range": ["min": "low", "max": "high"]], "ok"),
@@ -1444,6 +1712,14 @@ enum E2E {
               })
         check("levels from the phone: the record's words", page.payloads("record").contains {
             $0["act"] as? String == "set_range" && $0["words"] as? String == "Set Levels Claude can pick to Low to High from the phone." })
+        check("credits on a lead from the phone: the answer and the record say its builder too, and its builder's row has it", page.payloads("action_result").contains {
+            $0["words"] as? String == "It and its builder always use usage credits at the limit now." }
+              && page.payloads("record").contains { $0["words"] as? String == "Set At the usage limit to Always use credits from the phone, also for its builder." }
+              && wait(10) {
+                  let rows = page.lastSnapshot(mac)?["rows"] as? [[String: Any]] ?? []
+                  let l = rows.first { $0["cse"] as? String == "cse_01PhoneNozzle" }?["lead"] as? [String: Any]
+                  return (l?["limit_mode"] as? [String: Any])?["mode"] as? String == "credits"
+              })
         check("after the actions the Kit is still connected", PhoneLink.status.connected)
 
         // ---- Needs you reminders: where they go, end to end ----
@@ -1498,15 +1774,16 @@ enum E2E {
         // ---- the server moves to a new address (as building.sttark.com/kit to kit.sttark.com): the same server,
         // database and key, so the Mac keeps its link and connects there with no new link ----
         let linkedBefore = PhoneLink.readSaved()
-        let pagesBefore = opened.count, connectsBefore = serverSaid("connected, Kit")
         let moved = "http://localhost:\(port)"
         stop()
+        let pagesBefore = opened.count, connectsBefore = serverSaid("connected, Kit")   // the server ended, so its log is whole
         wait(5) { !PhoneLink.status.connected }
         setenv("STTARK_PHONE_URL", moved, 1)
         guard start(at: moved) else { check("the server starts at its new address", false); return }
         PhoneLink.networkChanged(up: true)
         check("a new address: the Mac connects there with the same Mac id and key, no new link and no link page",
-              wait(20) { PhoneLink.status.connected } && PhoneLink.readSaved() == linkedBefore && fm.fileExists(atPath: keyFile.path)
+              wait(20) { PhoneLink.status.connected && serverSaid("connected, Kit") > connectsBefore }
+              && PhoneLink.readSaved() == linkedBefore && fm.fileExists(atPath: keyFile.path)
               && opened.count == pagesBefore && serverSaid("connected, Kit") == connectsBefore + 1)
         check("the Kit says the new address: in Settings and in the log", PhoneLink.status.words.hasPrefix("Your sessions show at localhost:\(port),")
               && ((try? String(contentsOf: logURL, encoding: .utf8)) ?? "").contains("connected to localhost:\(port)"))
@@ -1611,7 +1888,8 @@ enum E2E {
         check("never both: no Mac notice, and the log says it went to the phone", notices == 0 && log().contains("phone  reminder to your phone: Order page login"))
         UserDefaults.standard.removeObject(forKey: "waitingTold")
         Waiting.notifyDue()
-        spin(1.5)
+        wait(5) { serverSaid("it went already") >= 1 }
+        spin(0.5)
         check("the same reminder again (a reconnect, a second Mac): the server sends no second push", pushes().count == 1 && notices == 0
               && serverSaid("it went already") >= 1)
 
@@ -1620,7 +1898,8 @@ enum E2E {
         wait(5) { PhoneLink.watching }
         due(700)
         Waiting.notifyDue()
-        spin(1.5)
+        wait(5) { serverSaid("a page of theirs shows") >= 1 }
+        spin(0.5)
         check("a phone page shows: no push, and no Mac notice (the page shows the session)", pushes().count == 1 && notices == 0
               && serverSaid("a page of theirs shows") >= 1)
         page.send("visible", ["visible": false])

@@ -70,6 +70,7 @@ import Foundation
         let state: [String: Any] = ["sessions": sessions, "waits": waits, "limit_pauses": pauses]
 
         let wantWaits = ["w2", "w1", "w3", "w4", "w5", "w8", "w7", "w6"]
+        let wantList = ["w2", "w1", "w3", "w9", "w4", "w5", "w8", "w7", "w6"]   // claude-wait --list has w9 too, by its deadline
         let wantRows = ["cse_B2", "cse_A1", "cse_C3", "cse_D4", "cse_E5", "cse_G7", "cse_F6"]
         let wantIdle = ["cse_H8"]
         let wantHolds = ["sid-one", "sid-zero", "sid-two"]
@@ -112,7 +113,7 @@ import Foundation
             let text = String(data: out.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
             seenList.insert(text.split(separator: "\n").compactMap { $0.split(separator: " ").first.map(String.init) })
         }
-        check(seenList == [wantWaits + ["w9"]], "claude-wait --list: one order, as the window's: \(seenList.map { $0.joined(separator: " ") })")
+        check(seenList == [wantList], "claude-wait --list: one order, as the window's: \(seenList.map { $0.joined(separator: " ") })")
 
         print(failed == 0 ? "All passed." : "\(failed) failed.")
         exit(failed == 0 ? 0 : 1)

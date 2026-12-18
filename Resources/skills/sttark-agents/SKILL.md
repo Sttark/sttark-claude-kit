@@ -26,7 +26,7 @@ description: Sttark rules for agents (subagents started with the Agent tool). Lo
 ## Worktrees and merges
 
 - Give each agent that changes files its own worktree and a name that matches its part.
-- The agent commits in its worktree and does not merge. You merge, one at a time.
+- The agent commits in its worktree and does not merge. You merge each part when it is ready, one at a time, and do not wait for the other agents.
 
 ## A change of spec
 

@@ -12,7 +12,7 @@
 // It knows nothing of how the socket is served: only the messages.
 import { draw, drawList, type View } from '../view/render.ts';
 import {
-  NO_SERVER_WORDS, emptyUi, findArchived, findRow, needsCount, noticesOf, periodOf, rangeWith, settingsRange, usageQuery,
+  FOLDS_COOKIE, NO_SERVER_WORDS, emptyUi, findArchived, findRow, foldsOut, followedRange, needsCount, noticesOf, periodOf, rangeWith, usageFold, usageQuery,
   type Kit, type Level, type MacInfo, type Notices, type Reason, type Result, type Ui, type UsagePick, type UsageView,
 } from '../view/model.ts';
 import { dayKey } from '../view/time.ts';
@@ -347,9 +347,10 @@ function run(kit: Kit, view: View, ui: Ui, root: HTMLElement) {
         act('limit', 'limit', 'set_limit', { cse: row.cse, sid: row.sid, mode, at: mode === 'hold' ? Number(at) : null });
         return;
       }
-      // Levels Claude can pick: its own starts from the range in Settings.
+      // Levels Claude can pick: its own starts from the range it has now,
+      // its lead's or the one in Settings.
       case 'range-sel':
-        act('range', 'range', 'set_range', { cse: row.cse, range: sel.value === 'own' ? settingsRange(snap) : null });
+        act('range', 'range', 'set_range', { cse: row.cse, range: sel.value === 'own' ? followedRange(snap, row) : null });
         return;
       // From or To: an end picked past the other end moves the other end with it.
       case 'range-min':
@@ -427,6 +428,22 @@ function run(kit: Kit, view: View, ui: Ui, root: HTMLElement) {
         ui.agentsOpen = !ui.agentsOpen;
         drawAll();
         return;
+      case 'fold': {
+        // a row's agents, or a lead's builders on Usage, open or close in place, and stay so on this phone; a fold
+        // of the same kind whose session is gone leaves the cookie
+        const key = el.dataset.fold ?? el.dataset.cse!;
+        const usage = el.dataset.fold !== undefined;
+        const here = new Set(
+          usage
+            ? Object.entries(kit.usage ?? {}).flatMap(([mac, l]) => l.rows.map((r, i) => usageFold(mac, r, i)))
+            : Object.values(kit.snaps).flatMap((s) => s.rows.map((r) => r.cse)),
+        );
+        const mine = (x: string) => x.startsWith('u-') === usage;
+        ui.folds = ui.folds.includes(key) ? ui.folds.filter((x) => x !== key) : [...ui.folds.filter((x) => !mine(x) || here.has(x)), key];
+        document.cookie = `${FOLDS_COOKIE}=${foldsOut(ui.folds)}; path=${base}/; max-age=31536000; samesite=lax${location.protocol === 'https:' ? '; secure' : ''}`;
+        drawAll();
+        return;
+      }
       case 'stop':
         if (row) act(`stop:${el.dataset.wait}`, 'waits', 'stop_waits', { waits: [el.dataset.wait] });
         return;

@@ -1,9 +1,9 @@
 import Foundation
 
 /// Memory guard (Resources/hooks/skill-trigger-hook.py, with the Sttark working rules): before a session or an agent
-/// starts another agent or a heavy or background job, the hook reads this Mac's memory pressure and swap, and stops the
-/// start when the Mac is near its limit, so many jobs at once do not fill the swap and restart the Mac. Its log lines
-/// start with "memory". The person picks one of three modes in Settings, for this Mac and their macOS user:
+/// starts another agent, a builder or a heavy or background job, the hook reads this Mac's memory pressure and swap, and
+/// stops the start when the Mac is near its limit, so many jobs at once do not fill the swap and restart the Mac. Its
+/// log lines start with "memory". The person picks one of three modes in Settings, for this Mac and their macOS user:
 /// - on (the default): stops a start at warning pressure with little free memory or much swap, and at critical pressure.
 /// - critical: stops a start only at critical pressure, the level before macOS restarts the Mac.
 /// - off: stops nothing ("memoryGuard" in KitDefaults' turned-off record, as before the modes).

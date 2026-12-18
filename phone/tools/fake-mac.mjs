@@ -323,19 +323,27 @@ export class FakeMac {
     if (period === 'today' || back === undefined) {
       rows = rows.slice(0, period === 'today' ? 6 : 10);
       const sum = rows.reduce((a, r) => a + r.share, 0);
-      for (const r of rows) {
-        const k = 100 / sum;
+      const k = 100 / sum;
+      const scale = (r) => {
         r.agent_share = Math.round(r.agent_share * k * 10) / 10;
         r.share = Math.round(r.share * k * 10) / 10;
         r.agent_share = Math.min(r.share, r.agent_share);
+      };
+      for (const r of rows) {
+        scale(r);
+        // a lead's row: its own part and its builders' on the same scale
+        if (r.own_share !== undefined) r.own_share = Math.min(r.share, Math.round(r.own_share * k * 10) / 10);
+        for (const b of r.builders ?? []) scale(b);
       }
     }
     const agents = Math.round(rows.reduce((a, r) => a + r.agent_share, 0) * 10) / 10;
-    const total = { ...this.usage.total, sessions: rows.length, agent_share: Math.min(100, agents) };
+    // a count of sessions: a lead's row holds the lead and its builders
+    const sessions = rows.reduce((a, r) => a + (r.builders ? (r.own_share > 0 ? 1 : 0) + r.builders.length + (r.builders_more ?? 0) : 1), 0);
+    const total = { ...this.usage.total, sessions, agent_share: Math.min(100, agents) };
     // The fixture's human work is for 7 days: each period gets its part of it.
     if (total.human_hours !== undefined) {
       const k = (Math.round((Date.parse(to) - Date.parse(from)) / 86400000) + 1) / 7;
-      for (const r of rows) if (r.human_hours !== undefined) r.human_hours = Math.round(r.human_hours * k * 10) / 10;
+      for (const r of [...rows, ...rows.flatMap((x) => x.builders ?? [])]) if (r.human_hours !== undefined) r.human_hours = Math.round(r.human_hours * k * 10) / 10;
       total.human_hours = Math.round(rows.reduce((a, r) => a + (r.human_hours ?? 0), 0) * 10) / 10;
     }
     return { ...this.usage, period, from, to, at: now, rows, total };
@@ -351,6 +359,8 @@ export class FakeMac {
   decide(act, args) {
     const rows = this.snap.rows;
     const byCse = (cse) => rows.find((r) => r.cse === cse);
+    const buildersOf = (lead) => rows.filter((r) => r.lead && r.under?.cse === lead.cse);
+    const its = (n) => (n === 1 ? 'its builder' : `its ${n} builders`);
     const byWaits = (ids) => rows.filter((r) => r.waits.some((w) => ids.includes(w.id)));
     const now = Math.floor(Date.now() / 1000);
     const out = (reason, words, before = null, after = null, change = null) => ({ reason, words, before, after, change });
@@ -367,7 +377,8 @@ export class FakeMac {
         const words = act === 'bring_back' ? 'It is back in your list.' : `${ids.length === 1 ? 'Stopped waiting.' : `Stopped ${ids.length} waits.`} The session stays where it is.`;
         return out('ok', words, before, after, () => {
           row.waits = left;
-          if (act === 'bring_back' || !left.length) {
+          // a session that needs the person, works or holds stays as it is: it only also waited
+          if (row.group === 'waiting' && (act === 'bring_back' || !left.length)) {
             Object.assign(row, { group: 'working', time_at: now, late: false });
             if (row.session) row.session.turn_at = now;
             if (act === 'stop_waits') this.snap.rows = rows.filter((r) => r !== row);
@@ -397,13 +408,15 @@ export class FakeMac {
         if (!row?.session) return out('gone', W.sessionGone);
         const at = (l) => Object.keys(LEVEL).indexOf(l);
         if (args.range && at(args.range.min) > at(args.range.max)) return out('bad', W.bad);
-        const set = this.snap.flags.effort_range ?? { min: 'low', max: 'max' };
+        const set = row.lead?.effort_range ?? this.snap.flags.effort_range ?? { min: 'low', max: 'max' };
         const span = (r) => (r.min === r.max ? LEVEL[r.min] : `${LEVEL[r.min]} to ${LEVEL[r.max]}`);
+        const n = row.builders?.range ?? 0;
         const words = args.range
-          ? `Claude picks only ${span(args.range)} for this session and its agents now.`
-          : `It uses the levels in Settings now: ${set.min === set.max ? `${LEVEL[set.min]} only` : span(set)}.`;
+          ? `Claude picks only ${span(args.range)} for this session${n ? `, ${its(n)}` : ''} and ${n ? 'their' : 'its'} agents now.`
+          : `${n ? `It and ${its(n)} use` : 'It uses'} the levels ${row.lead ? 'of its lead' : 'in Settings'} now: ${set.min === set.max ? `${LEVEL[set.min]} only` : span(set)}.`;
         return out('ok', words, { effort_range: row.session.effort_range ?? null }, { effort_range: args.range }, () => {
           row.session.effort_range = args.range;
+          for (const b of buildersOf(row)) b.lead.effort_range = args.range;
         });
       }
       case 'set_limit': {
@@ -411,9 +424,18 @@ export class FakeMac {
         if (!row) return out('gone', W.sessionGone);
         if (args.mode === 'hold' && !args.at) return out('bad', W.bad);
         const mode = { mode: args.mode, at: args.mode === 'hold' ? args.at : null };
-        const words = { follow: 'It uses the usage limit setting in Settings now.', credits: 'It always uses usage credits at the limit now.', hold: `It never uses usage credits now. It holds at ${args.at}%.` }[args.mode];
+        const n = row.builders?.limit ?? 0;
+        const it = n ? `It and ${its(n)}` : 'It';
+        const lead = row.lead?.limit_mode;
+        const leads = lead?.mode === 'credits' ? 'always use credits' : lead?.mode === 'hold' ? `hold at ${lead.at}%` : this.snap.flags.credits_all ? 'use credits at the limit' : 'hold at the limit';
+        const words = {
+          follow: `${it} ${n ? 'use' : 'uses'} the usage limit setting ${lead ? `of its lead now: ${leads}` : 'in Settings now'}.`,
+          credits: `${it} always ${n ? 'use' : 'uses'} usage credits at the limit now.`,
+          hold: n ? `${it} never use usage credits now. They hold at ${args.at}%.` : `It never uses usage credits now. It holds at ${args.at}%.`,
+        }[args.mode];
         return out('ok', words, { limit_mode: row.limit_mode }, { limit_mode: mode }, () => {
           row.limit_mode = mode;
+          for (const b of buildersOf(row)) b.lead.limit_mode = mode;
         });
       }
       case 'set_alerts': {

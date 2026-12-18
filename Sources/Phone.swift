@@ -4,16 +4,18 @@ import SystemConfiguration
 
 /// Kit on your phone, the Mac side (phone/DESIGN.md, sections 3, 13 and 14): what the Kit sends to the phone server (PhoneLink.address), and
 /// when. Each payload is what phone/schema says, field for field: the snapshot holds the rows of the four groups the
-/// phone shows (Needs you, Claude working, Waiting on someone else, Held at usage limit), the usage and the version of
-/// the archived list; the archived list itself goes up only when the server asks for it, and so does the Usage by
-/// session list of a period (names, ids and numbers only).
+/// phone shows (Needs you, Claude working, Waiting on someone else, Held at usage limit), the idle sessions with a message
+/// of the last day, the idle leads of sessions in those groups (their name, link and time, so that their builders show
+/// under them), the usage and the version of the archived list. The archived list itself goes up only when the server
+/// asks for it, and so does the Usage by session list of a period (names, ids and numbers only).
 ///
 /// No payload holds a prompt, a reply, a transcript line, a file's contents, a path, a wait's target, a check script
 /// or its output, a check-prompt's question or a Reach me by address. The rows come from `Inbox.snapshot()`, the
 /// window's own rows, and every field is picked by name; tools/phone-test.swift plants each of those things in sample
 /// state and fails if one shows. PhoneLink.swift links the Mac, keeps the socket and sends what this builds.
 enum Phone {
-    /// The groups the phone shows, in its order, with the schema's name for each. Idle and On this Mac only stay here.
+    /// The groups the phone shows, in its order, with the schema's name for each. Idle sessions (with two exceptions:
+    /// `snapshot`) and On this Mac only stay here.
     static let groups: [(Inbox.Group, String)] = [(.needs, "needs_you"), (.working, "working"), (.waits, "waiting"), (.held, "held")]
     static let levels: Set<String> = ["low", "medium", "high", "xhigh", "max"]
     static let waitKinds: Set<String> = ["pr", "email-reply", "at", "check-script", "check-prompt"]
@@ -52,19 +54,22 @@ enum Phone {
 
     // MARK: the snapshot
 
-    /// The `snapshot` payload (phone/schema/snapshot.v1.json), from the Kit's state now. `now` is its `at`.
-    static func snapshot(now: Date = Date(), mac: Mac = .current) -> [String: Any] {
+    /// The `snapshot` payload (phone/schema/snapshot.v1.json), from the Kit's state now. `now` is its `at`. `builders`:
+    /// the server takes which lead a builder shows under (`welcome`, `takes`: `underLeads`); one from before that refuses
+    /// a snapshot with a field it does not know, so it gets none of it.
+    static func snapshot(now: Date = Date(), mac: Mac = .current, builders: Bool = false) -> [String: Any] {
         let state = State.read()
         let snap = Inbox.snapshot()
-        var rows: [[String: Any]] = []
+        var rows: [Sent] = []
         for (g, name) in groups {
-            for r in snap.rows(g) { if let x = row(r, group: name, state: state) { rows.append(x) } }
+            for r in snap.rows(g) { if let x = row(r, group: name, state: state) { rows.append((r, x)) } }
         }
         // an idle session goes up only with a message kept in the Kit in the last day (Kept): its message is why the
         // person looks, with alerts off
         for r in snap.rows(.idle) where r.kept.contains(where: { -$0.at.timeIntervalSinceNow < Kept.recent }) {
-            if var x = row(r, group: "idle", state: state) { x["time_at"] = time(r.kept.first?.at); rows.append(x) }
+            if var x = row(r, group: "idle", state: state) { x["time_at"] = time(r.kept.first?.at); rows.append((r, x)) }
         }
+        if builders { rows = underLeads(rows, in: snap, state: state) }
         let usage = Usage.read()
         let list = archived(state)
         let kit = cut(mac.kit, 20), zone = cut(mac.tz, 64)
@@ -86,10 +91,48 @@ enum Phone {
                 },
                 "reached": Limit.reached.map { ["name": cut(limitName($0.name), 60), "until": time($0.until)] as [String: Any] } ?? NSNull(),
             ] as [String: Any],
-            "rows": Array(rows.prefix(200)),
+            "rows": rows.prefix(maxRows).map(\.json),
             "archived_rev": list?.rev ?? NSNull(),
             "archived_count": list?.items.count ?? 0,
         ]
+    }
+
+    /// A row of the window with what goes up of it.
+    typealias Sent = (row: Inbox.Row, json: [String: Any])
+    /// The most rows that a snapshot has (the schema).
+    static let maxRows = 200
+
+    /// The rows with each builder under its lead, as the window's blocks have them (`Inbox.blocks`). An idle lead of a
+    /// session that needs the person, works, holds or waits goes up too (`leadRow`), since its builders show under it.
+    /// Each builder's row names the top lead that goes up (`under`), and that lead's row says how many of its builders
+    /// are idle and did not go up (`idle_builders`): never their names. A builder with no lead that goes up stays as it is.
+    static func underLeads(_ sent: [Sent], in snap: Inbox.Snapshot, state: [String: Any]) -> [Sent] {
+        var up = sent
+        let blocks = Inbox.blocks(snap.rows.filter { $0.group != .local && id($0.id, max: 128) != nil && id($0.target?.cse) != nil })
+        let there = Set(up.map(\.row.id))
+        for b in blocks where b.group != .idle && b.lead.group == .idle && !there.contains(b.lead.id) {
+            if let x = leadRow(b.lead, state: state) { up.append((b.lead, x)) }
+        }
+        up = Array(up.prefix(maxRows))
+        let at = Dictionary(up.enumerated().map { ($1.row.id, $0) }, uniquingKeysWith: { a, _ in a })
+        for b in Inbox.blocks(up.map(\.row)) {
+            guard let lead = id(b.lead.target?.cse) else { continue }
+            for r in b.builders { if let i = at[r.id] { up[i].json["under"] = ["cse": lead, "work": cut(r.work).nilIfEmpty ?? cut(r.title).nilIfEmpty ?? "Builder"] } }
+        }
+        for b in blocks {
+            let idle = b.idle.filter { at[$0.id] == nil }.count
+            if idle > 0, let i = at[b.lead.id] { up[i].json["idle_builders"] = min(idle, 1000) }
+        }
+        return up
+    }
+
+    /// The row of an idle lead that goes up only for its builders: its name, its link and when it was last active. Each
+    /// other field that the schema needs is null or empty, or says what is true (`limit_mode`).
+    static func leadRow(_ r: Inbox.Row, state: [String: Any]) -> [String: Any]? {
+        guard let rid = id(r.id, max: 128), let t = r.target, let cse = id(t.cse) else { return nil }
+        return ["id": rid, "cse": cse, "sid": NSNull(), "group": "idle", "title": cut(r.title), "sub": "", "sub_strong": NSNull(),
+                "sub_warn": NSNull(), "late": false, "time_at": time(r.timeAt), "url": link(r.url, cse: cse), "session": NSNull(),
+                "background": NSNull(), "hold": NSNull(), "waits": [Any](), "limit_mode": limitMode(Limit.mode(t, in: state))]
     }
 
     /// Auto effort off, Use credits at the usage limit, Levels Claude can pick, and Reach me by's alerts off, which goes
@@ -156,7 +199,7 @@ enum Phone {
                 "why": label(s.why),
                 "waiting_since": time(s.waitingSince),
                 "turn_at": r.group == .working && r.background == nil ? time(r.timeAt) : NSNull(),
-                // its own Levels Claude can pick, or null for Same as Settings (flags.effort_range); a Kit from before
+                // its own Levels Claude can pick, or null for Same as Settings (or its lead: `lead` below); a Kit from before
                 // it sends no key, and the phone then shows no control for it
                 "effort_range": s.ownRange.map { ["min": $0.min, "max": $0.max] as Any } ?? NSNull(),
             ] as [String: Any]
@@ -183,19 +226,32 @@ enum Phone {
         let folder = folderName(r.folder)
         if !folder.isEmpty { x["folder"] = folder }
         if r.archived { x["archived"] = true }   // optional: an archived session that waits; its page offers Unarchive
-        switch r.target.map({ Limit.mode($0, in: state) }) ?? .follow {
-        case .follow: x["limit_mode"] = ["mode": "follow", "at": NSNull()]
-        case .credits: x["limit_mode"] = ["mode": "credits", "at": NSNull()]
-        case .hold(let n): x["limit_mode"] = ["mode": "hold", "at": clamp(n, 1, 100)] as [String: Any]
+        x["limit_mode"] = limitMode(r.target.map { Limit.mode($0, in: state) } ?? .follow)
+        // optional: what a builder has from its lead when it has no setting of its own, and how many builders a lead's
+        // settings also apply to. Which lead it is goes up as `under` (underLeads); a Kit from before it sends neither
+        if let l = r.lead {
+            x["lead"] = ["limit_mode": limitMode(l.limit), "effort_range": l.range.map { ["min": $0.min, "max": $0.max] as Any } ?? NSNull()] as [String: Any]
+        }
+        if r.followers != Lead.Followers() {
+            x["builders"] = ["limit": clamp(r.followers.limit, 0, 1000), "range": clamp(r.followers.range, 0, 1000)]
         }
         return x
     }
 
-    /// A row's agents as the phone gets them, in the window's order (`Agents.listed`, every one): running first, the
+    /// An At the usage limit setting as the phone gets it.
+    static func limitMode(_ m: Limit.Mode) -> [String: Any] {
+        switch m {
+        case .follow: return ["mode": "follow", "at": NSNull()]
+        case .credits: return ["mode": "credits", "at": NSNull()]
+        case .hold(let n): return ["mode": "hold", "at": clamp(n, 1, 100)]
+        }
+    }
+
+    /// A row's agents as the phone gets them, in the window's order (`Agents.sorted`, every one): running first, the
     /// longest running first, then finished, the newest first. At most 30. An agent whose id or start time the schema
     /// does not take is left out, never the snapshot.
     static func agents(_ items: [Agents.Item]) -> [[String: Any]] {
-        Agents.listed(items, open: true).rows.compactMap { a -> [String: Any]? in
+        Agents.sorted(items).compactMap { a -> [String: Any]? in
             guard let aid = id(a.id, max: 64, chars: agentIdChars), let started = time(a.started) as? Int else { return nil }
             return ["id": aid, "type": cut(a.typeName, 60).nilIfEmpty ?? "Agent", "task": cut(a.desc),
                     "level": levels.contains(a.level) ? a.level : NSNull(),
@@ -336,32 +392,70 @@ enum Phone {
     /// person's use on this Mac in it, the biggest first, at most 100, and the rest together, with the human work each
     /// equals and the factors of each kind of work. Names, Remote Control ids and numbers only: the scan's names never
     /// hold a path, a prompt or a reply. Nil for a period the contract does not have.
-    static func usage(period key: String, data: SessionUsage.Data = SessionUsage.read(), now: Date = Date()) -> [String: Any]? {
+    ///
+    /// `blocks` (a server whose welcome takes usage_blocks): each row is a block, a lead with its builders
+    /// (SessionUsage.tree from `state`, else the Kit's state now), the biggest total first. A block's row has the
+    /// block's total and the lead's name and link, `own_share` (the lead's own part) and `builders`, at most
+    /// `builderCap` builder lines in the whole list, the biggest blocks first; `builders_more` counts the builders of a
+    /// block that did not fit. A session with no lead and no builders has a row as before. `total.sessions` and
+    /// `more.sessions` still count sessions.
+    static func usage(period key: String, data: SessionUsage.Data = SessionUsage.read(), state: [String: Any]? = nil,
+                      blocks: Bool = false, now: Date = Date()) -> [String: Any]? {
         guard let p = SessionUsage.Period(key: key) else { return nil }
         let span = SessionUsage.span(p, now: now)
-        let r = SessionUsage.report(data, from: span.from, to: span.to)
+        let tree = blocks ? SessionUsage.tree(data, state: state ?? State.read()) : SessionUsage.Tree()
+        let r = SessionUsage.report(data, from: span.from, to: span.to, tree: tree)
         func pct(_ x: Double) -> Double { min(100, max(0, (r.share(x) * 1000).rounded() / 10)) }
         func hours(_ h: Double) -> Double { min(1e7, max(0, (h * 10).rounded() / 10)) }
-        let rows: [[String: Any]] = r.lines.prefix(100).map { l in
-            let share = pct(l.usd)
+        func row(_ l: SessionUsage.Line, use: SessionUsage.Line, last: Date?) -> [String: Any] {
+            let share = pct(use.usd)
             return ["title": cut(l.session.title).nilIfEmpty ?? "Unnamed session",
                     "cse": l.session.kind == "session" ? id(l.session.cse).map { $0 as Any } ?? NSNull() : NSNull(),
-                    "share": share, "agent_share": min(share, pct(l.agents)),
-                    "last_active": time(l.session.last), "agents": clamp(l.started, 0, 1_000_000),
-                    "human_hours": hours(l.human)]
+                    "share": share, "agent_share": min(share, pct(use.agents)),
+                    "last_active": time(last), "agents": clamp(use.started, 0, 1_000_000),
+                    "human_hours": hours(use.human)]
         }
-        let rest = r.lines.dropFirst(100)
+        var rows: [[String: Any]] = [], more: (sessions: Int, usd: Double, human: Double) = (0, 0, 0)
+        if blocks {
+            var room = builderCap
+            for (i, b) in r.blocks.enumerated() {
+                guard i < 100 else {
+                    more.sessions += b.lines.count
+                    more.usd += b.total.usd
+                    more.human += b.total.human
+                    continue
+                }
+                var x = row(b.lead, use: b.total, last: b.last)
+                if !b.builders.isEmpty {
+                    x["own_share"] = min(x["share"] as? Double ?? 0, pct(b.lead.usd))
+                    let shown = b.builders.prefix(room)
+                    room -= shown.count
+                    x["builders"] = shown.map { l -> [String: Any] in
+                        var y = row(l, use: l, last: l.session.last)
+                        if let w = cut(l.work).nilIfEmpty { y["work"] = w }
+                        return y
+                    }
+                    if shown.count < b.builders.count { x["builders_more"] = clamp(b.builders.count - shown.count, 1, 1_000_000) }
+                }
+                rows.append(x)
+            }
+        } else {
+            rows = r.lines.prefix(100).map { row($0, use: $0, last: $0.session.last) }
+            for l in r.lines.dropFirst(100) { more.sessions += 1; more.usd += l.usd; more.human += l.human }
+        }
         return [
             "v": 1, "period": p.key, "from": span.from, "to": span.to, "at": Int(now.timeIntervalSince1970.rounded()),
             "total": ["sessions": clamp(r.lines.count, 0, 1_000_000), "tokens": min(1e15, r.tokens.rounded()),
                       "agent_share": pct(r.agents), "usd": min(1e9, (r.usd * 100).rounded() / 100),
                       "human_hours": hours(r.human)] as [String: Any],
             "rows": rows,
-            "more": ["sessions": rest.count, "share": pct(rest.reduce(0) { $0 + $1.usd }),
-                     "human_hours": hours(rest.reduce(0) { $0 + $1.human })] as [String: Any],
+            "more": ["sessions": clamp(more.sessions, 0, 1_000_000), "share": pct(more.usd), "human_hours": hours(more.human)] as [String: Any],
             "factors": data.kinds.prefix(8).map { ["name": String($0.name.prefix(40)), "x": min(100, max(0, $0.x))] as [String: Any] },
         ]
     }
+
+    /// The most builder lines a usage list holds, in all of its blocks together (usage.v1.json).
+    static let builderCap = 100
 
     // MARK: when to send
 
@@ -417,7 +511,7 @@ enum Phone {
 
     /// Builds the snapshot on each change of the Kit's state (Sync posts kitStateChanged 0.2 seconds after any write in
     /// the Kit's folder) and `every` seconds after the last build, and hands it to `send` when the pacer lets it go.
-    /// PhoneLink sends it on the socket. Main thread only.
+    /// PhoneLink sends it on the socket, and says what the server takes. Main thread only.
     final class Feed {
         private(set) var pacer: Pacer
         private let build: () -> [String: Any]
@@ -426,7 +520,7 @@ enum Phone {
         private var timer: DispatchWorkItem?
         private var observer: NSObjectProtocol?
 
-        init(pacer: Pacer = Pacer(), build: @escaping () -> [String: Any] = { Phone.snapshot() },
+        init(pacer: Pacer = Pacer(), build: @escaping () -> [String: Any],
              send: @escaping ([String: Any]) -> Void) {
             self.pacer = pacer
             self.build = build

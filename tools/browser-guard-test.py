@@ -8,7 +8,7 @@ itself; and the step when an agent stops, with a stand-in for claude-window. Not
 no model is called.
 Prints each case; exits 1 if any fails.
 Run: /usr/bin/python3 tools/browser-guard-test.py"""
-import json, os, shutil, subprocess, sys, tempfile, time
+import json, os, resource, shutil, subprocess, sys, tempfile, time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 HOOK = os.path.normpath(os.path.join(HERE, '../Resources/hooks/browser-guard.py'))
@@ -137,7 +137,10 @@ logtext = open(LOG).read()
 check('deny is logged with the browser tag and the agent', 'browser deny   5d1e0c7a/a91f3c02 mcp__claude-in-chrome__tabs_context_mcp' in logtext, logtext[-400:])
 
 # --- the fast path: a Bash command with nothing to look at answers quickly ---
-_, _, secs = run(tool('Bash', {'command': 'ls -la'}))
+work = lambda: sum(resource.getrusage(resource.RUSAGE_CHILDREN)[:2])  # the hook's processor time: a busy Mac changes the clock
+before = work()
+run(tool('Bash', {'command': 'ls -la'}))
+secs = work() - before
 check(f'fast path ({secs * 1000:.0f} ms)', secs < 1.0)
 
 # --- switch off: everything goes through ---
