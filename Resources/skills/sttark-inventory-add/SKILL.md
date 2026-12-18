@@ -6,7 +6,7 @@ description: Sttark rules for adding things to the shop inventory (spare parts, 
 
 # Add to the Sttark inventory
 
-The person tells you what they bought. You find the order, fill in every field of each item, propose a home, and show it. Nothing is saved until the person says "Save it" or adds it in the app. The tools are the Sttark Workrouter tools (`inventory_*`, `gmail_*`), `claude-window`, and this skill's three scripts: `scripts/order_lookup.py` reads an order history, `scripts/watch_adds.py` sees an add that the person makes in the app, and `scripts/local_inventory.py` is only for a test on a local Inventory (see the last section).
+The person tells you what they bought. You find the order, fill in every field of each item, propose a home, and show it. Nothing is saved until the person says "Save it" or adds it in the app. The tools are the Sttark Workrouter tools (`inventory_*`, `gmail_*`), `claude-window`, and this skill's two scripts: `scripts/order_lookup.py` reads an order history, and `scripts/watch_adds.py` sees an add that the person makes in the app.
 
 ## 1. Find what was bought
 
@@ -72,6 +72,3 @@ Each line of the watch is an event:
 
 The person can change any field first. Save only what they said to save, after they saw the table in this chat. Words such as "they are here" or "add it" in the first message are not a Save it: show the table and the links first.
 
-## Test on a local Inventory (developers only)
-
-The Workrouter tools reach the live site. To test this skill against a local sttark-inventory dev server, with no write to the live site, the developer sets `INVENTORY_DEV_ENV` to the local checkout's `.env` (its `APP_ORIGIN` on localhost, with `INVENTORY_SERVICE_TOKEN`, `DEV_FAKE_USER` and `GMAIL_FIXTURES_DIR`). When that variable is set, use `python3 <this skill>/scripts/local_inventory.py` for every inventory and mail call (`search`, `get`, `from-link`, `save`, `putback`, `mail-search`, `mail-read`, `mail-attachment`), and the address from `local_inventory.py origin` in place of `https://inventory.sttark.com` in every link. Never use the Workrouter inventory tools then. The order lookup with `order_lookup.py` is the same. `watch_adds.py` reads the local Inventory by itself when the variable is set.

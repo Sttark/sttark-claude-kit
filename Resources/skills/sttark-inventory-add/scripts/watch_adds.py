@@ -22,8 +22,7 @@ Run it with the Monitor tool right after you give the links. Each line it prints
 the person added in the app is never saved again.
 
 Only the changes of the person who is signed in count. It reads inventory.sttark.com with the person's sign-in,
-through the Chrome tab that `claude-window` gives it (its own tab, not the session's). When INVENTORY_DEV_ENV is set,
-it reads the local test Inventory of local_inventory.py instead.
+through the Chrome tab that `claude-window` gives it (its own tab, not the session's).
 """
 import argparse
 import json
@@ -36,29 +35,10 @@ import urllib.parse
 from datetime import datetime, timezone
 
 LIVE = 'https://inventory.sttark.com'
-HERE = os.path.dirname(os.path.abspath(__file__))
 
 
 def iso(t):
     return t.astimezone(timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
-
-
-class Local:
-    """The local test Inventory, with the service token of local_inventory.py."""
-
-    def __init__(self):
-        sys.dont_write_bytecode = True  # no __pycache__ in the skill folder
-        sys.path.insert(0, HERE)
-        import local_inventory  # noqa: E402
-        self.li = local_inventory
-        self.origin, e = local_inventory.env()
-        self.me = e['DEV_FAKE_USER']
-
-    def get(self, path):
-        return self.li.call('GET', path)
-
-    def close(self):
-        pass
 
 
 class Live:
@@ -152,7 +132,7 @@ def main():
         print(s, flush=True)
 
     try:
-        inv = Local() if os.environ.get('INVENTORY_DEV_ENV') else Live()
+        inv = Live()
     except Exception as e:  # noqa: BLE001
         say('ERROR %s' % e)
         sys.exit(1)
