@@ -210,7 +210,8 @@ check('on: the reply and the table first, then all the questions at once with As
 check('on: each question stands alone, 2 or 3 options with the pick first and "(Recommended)", then "Not now"; up to 4 '
       'in one call and a dependent question in a later call', all(t in w.MC_ON for t in (
           'Each question stands alone', 'as they often see only the card', '2 or 3 real options',
-          'your pick first with "(Recommended)"', 'last "Not now" (description: "Keep it open and ask later")',
+          'your pick first with "(Recommended)"',
+          'last "Not now", always with the description "Keep it open and ask later" and no other meaning',
           'up to 4 in one call', 'depend on an earlier answer goes in a later call')))
 check('on: a question put off stays as its row marked "not now", and comes back on a card only when the person asks '
       'or the work is blocked, and then says so', all(t in w.MC_ON for t in (
@@ -220,6 +221,9 @@ check('on: a question put off stays as its row marked "not now", and comes back 
 check('on: not for a go on clear work, a fact you can find or open design; exactly one open question goes in the '
       'table only', all(t in w.MC_ON for t in ('Not for a go on clear work that can be undone', 'a fact you can find',
                                               'ask that in prose', 'Exactly one open question: in the table only, no card')))
+check('on: questions that someone else asks the person (a reply drafted for them) go on cards before the draft',
+      'Questions that someone else asks the person, such as in a reply you draft for them, are the person\'s decisions '
+      'too: ask them on cards before you write the draft, not after.' in w.MC_ON)
 check('on: while "not now" questions are open and no card shows, the turn ends with the q line after the table',
       'While such questions are open and no card shows in this turn, end the turn with one line after the table: '
       '"Type `q` to answer the N open questions."' in w.MC_ON and w.Q_LINE.search('Type `q` to answer the 2 open questions.'))
@@ -227,7 +231,7 @@ check('the q ask: each "not now" question again on a card, one at a time, still 
       all(t in w.Q_ASK for t in ('each open question marked "not now" again on a card with AskUserQuestion, one at a time',
                                  'still "Not now" last', 'When none is open, say so in one line')))
 check('the multiple choice text is short, as every prompt carries it (%d, q %d)' % (len(w.MC_ON), len(w.Q_ASK)),
-      len(w.MC_ON) <= 1150 and len(w.Q_ASK) <= 300)
+      len(w.MC_ON) <= 1400 and len(w.Q_ASK) <= 300)
 check('no em-dash or person\'s name in the multiple choice text',
       not any('\u2014' in t or PEOPLE.search(t) for t in (w.MC_ON, w.MC_NOTE, w.MC_NOTE_Q, w.Q_ASK)))
 lastn = str(len(pieces))
