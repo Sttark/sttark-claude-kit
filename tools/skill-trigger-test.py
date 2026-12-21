@@ -121,6 +121,10 @@ CASES = [
     ('a Chat message', {'tool_name': 'mcp__abc__gchat_send_message', 'tool_input': {}}, ['sttark-waits']),
     ('a Gmail draft', {'tool_name': 'mcp__abc__create_draft', 'tool_input': {}}, ['sttark-waits']),
     ('an Asana comment', {'tool_name': 'mcp__abc__asana_add_comment', 'tool_input': {}}, ['sttark-waits']),
+    ('an inventory save', {'tool_name': 'mcp__abc__inventory_save', 'tool_input': {}}, ['sttark-inventory-add']),
+    ('an inventory read of a product link', {'tool_name': 'mcp__abc__inventory_from_link', 'tool_input': {}},
+     ['sttark-inventory-add']),
+    ('an inventory photo', {'tool_name': 'mcp__abc__inventory_photo', 'tool_input': {}}, ['sttark-inventory-add']),
     ('a background git push loads both', bash('git push', ti={'run_in_background': True}),
      ['sttark-repo-work', 'sttark-heavy-jobs']),
 ]
@@ -134,6 +138,10 @@ for what, data, want in CASES:
 reset()
 both = run(bash('git push', ti={'run_in_background': True})).get('permissionDecisionReason', '')
 check('two skills in one deny stay under 7,500 characters (%d)' % len(both), 0 < len(both) <= h.MAX_CONTEXT)
+reset()
+inv = run({'tool_name': 'mcp__abc__inventory_save', 'tool_input': {}}).get('permissionDecisionReason', '')
+check('the inventory add skill fits in one deny (%d)' % len(inv),
+      0 < len(inv) <= h.MAX_CONTEXT and '# Add to the shop inventory' in inv)
 check('the text is the skill without its front matter and the Kit\'s mark',
       'name: sttark-repo-work' not in both and 'sttark-claude-kit-skill' not in both and '# Repo work' in both)
 reset()
@@ -211,6 +219,10 @@ NOT = [
     ('a heredoc body with make &', bash("cat > notes.txt <<'EOF'\nmake all &\nEOF\nwc -l notes.txt")),
     ('python -m pytest', bash('python3 -m pytest tests')),
     ('a session message (not outside)', {'tool_name': 'mcp__ccd_session_mgmt__send_message', 'tool_input': {}}),
+    ('an inventory save in a session tool (not outside)', {'tool_name': 'mcp__ccd_session_mgmt__inventory_save',
+                                                            'tool_input': {}}),
+    ('an inventory take (people also take tools)', {'tool_name': 'mcp__abc__inventory_take', 'tool_input': {}}),
+    ('an inventory return (people also return tools)', {'tool_name': 'mcp__abc__inventory_return', 'tool_input': {}}),
     ('a Read', {'tool_name': 'Read', 'tool_input': {'file_path': '/x'}}),
     ('a Read inside a git work tree', {'tool_name': 'Read', 'tool_input': {'file_path': os.path.join(REPO_DIR, 'a.js')}}),
     ('an Edit outside a git work tree', edit('Edit', os.path.join(PLAIN, 'list.md'))),
@@ -406,8 +418,10 @@ check('install-hooks.py uses the hook\'s own matcher', inst.TRIGGER_MATCHER == h
 m = re.compile('^(%s)$' % h.TRIGGER_MATCHER)
 check('the matcher takes each trigger tool and no other tool',
       all(m.match(t) for t in ('Bash', 'Agent', 'Task', 'Edit', 'Write', 'NotebookEdit', 'mcp__abc__gchat_send_message',
-                               'mcp__abc__create_draft'))
-      and not any(m.match(t) for t in ('Read', 'Grep', 'WebFetch', 'mcp__abc__gmail_search')))
+                               'mcp__abc__create_draft', 'mcp__abc__inventory_save', 'mcp__abc__inventory_from_link',
+                               'mcp__abc__inventory_photo'))
+      and not any(m.match(t) for t in ('Read', 'Grep', 'WebFetch', 'mcp__abc__gmail_search', 'mcp__abc__inventory_take',
+                                       'mcp__abc__inventory_return', 'mcp__abc__inventory_search')))
 
 
 def install(*args):

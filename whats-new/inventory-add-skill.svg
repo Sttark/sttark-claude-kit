@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="880" height="560" viewBox="0 0 440 280">
+<rect width="440" height="280" fill="#f8f5f2"/>
+<rect x="16" y="16" width="408" height="248" rx="6" fill="#ffffff" stroke="#e6e1da"/>
+<text x="32" y="40" font-family='Helvetica Neue, Arial, sans-serif' font-size="12" fill="#000000">Working on 6204-2RS from Bearing Supply order 58113.</text>
+<text x="32" y="57" font-family='Helvetica Neue, Arial, sans-serif' font-size="12" fill="#5b6570">Not in the inventory yet. Recommended location: Shop, Rack B, Bin 4.</text>
+<rect x="32" y="72" width="376" height="20" fill="#f8f5f2"/>
+<text x="40" y="86" font-family='Helvetica Neue, Arial, sans-serif' font-size="11" font-weight="600" fill="#000000">Name</text>
+<text x="150" y="86" font-family='Helvetica Neue, Arial, sans-serif' font-size="11" fill="#000000">Deep groove ball bearing, 6204-2RS, 20 mm bore</text>
+<text x="40" y="106" font-family='Helvetica Neue, Arial, sans-serif' font-size="11" font-weight="600" fill="#000000">Category / kind</text>
+<text x="150" y="106" font-family='Helvetica Neue, Arial, sans-serif' font-size="11" fill="#000000">Bearings / part</text>
+<rect x="32" y="112" width="376" height="20" fill="#f8f5f2"/>
+<text x="40" y="126" font-family='Helvetica Neue, Arial, sans-serif' font-size="11" font-weight="600" fill="#000000">Qty</text>
+<text x="150" y="126" font-family='Helvetica Neue, Arial, sans-serif' font-size="11" fill="#000000">20</text>
+<text x="40" y="146" font-family='Helvetica Neue, Arial, sans-serif' font-size="11" font-weight="600" fill="#000000">Maker / part no.</text>
+<text x="150" y="146" font-family='Helvetica Neue, Arial, sans-serif' font-size="11" fill="#7a5c00">Not known</text>
+<rect x="32" y="152" width="376" height="20" fill="#f8f5f2"/>
+<text x="40" y="166" font-family='Helvetica Neue, Arial, sans-serif' font-size="11" font-weight="600" fill="#000000">Notes</text>
+<text x="150" y="166" font-family='Helvetica Neue, Arial, sans-serif' font-size="11" fill="#000000">Order 58113, delivered 2026-05-04.</text>
+<text x="40" y="186" font-family='Helvetica Neue, Arial, sans-serif' font-size="11" font-weight="600" fill="#000000">Photo</text>
+<text x="150" y="186" font-family='Helvetica Neue, Arial, sans-serif' font-size="11" fill="#1d5fa8">view</text>
+<text x="32" y="212" font-family='Helvetica Neue, Arial, sans-serif' font-size="12" font-weight="600" fill="#1d5fa8" text-decoration="underline">Open the filled-in Add page</text>
+<text x="32" y="236" font-family='Helvetica Neue, Arial, sans-serif' font-size="12" font-weight="600" fill="#000000">Questions</text>
+<text x="32" y="253" font-family='Helvetica Neue, Arial, sans-serif' font-size="12" fill="#5b6570">1. Who makes it: SKF, NSK or another maker?</text>
+</svg>

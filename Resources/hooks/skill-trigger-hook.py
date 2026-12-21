@@ -22,6 +22,8 @@ and its own agent_id, and an agent has its own context, so it gets its own copy.
 - Bash that runs claude-wait, or a tool that sends or drafts a message (a mail, a draft, a Chat message, an Asana
   comment): sttark-waits. A turn that ends with an open message and no wait is the working rules' reply wait check
   (working-rules-hook.py --check), not this hook.
+- A tool that adds to the shop inventory (inventory_save, inventory_from_link, inventory_photo; not inventory_return or
+  inventory_take, which also return or take tools): sttark-inventory-add.
 SessionStart (matcher compact): a compact drops the skills from the context, so the session's record is cleared and
 each skill goes in again at its next trigger.
 
@@ -56,9 +58,11 @@ MAX_CONTEXT = 7500   # characters of skill text in one answer (Claude Code cuts 
 
 TRIGGER_MATCHER = ('Bash|Agent|Task|Edit|Write|NotebookEdit'
                    '|mcp__.*__(gmail_create_draft|create_draft|send_message|reply|forward'
-                   '|gchat_send_message|asana_add_comment)')
+                   '|gchat_send_message|asana_add_comment)'
+                   '|mcp__.*__(inventory_save|inventory_from_link|inventory_photo)')
 MESSAGE_TOOL = re.compile(r'^mcp__(?!ccd_).*__(gmail_create_draft|create_draft|send_message|reply|forward'
                           r'|gchat_send_message|asana_add_comment)$')
+INVENTORY_TOOL = re.compile(r'^mcp__(?!ccd_).*__(inventory_save|inventory_from_link|inventory_photo)$')
 REPO = re.compile(r'\bgit(\s+-[cC]\s+\S+|\s+--[a-z-]+(=\S+)?)*\s+(commit|push)\b|\bgh\s+pr\s+(create|merge)\b')
 BRANCH = re.compile(r'\bgit(\s+-[cC]\s+\S+|\s+--[a-z-]+(=\S+)?)*\s+(worktree\s+add|checkout(\s+-\S+)*?\s+-[bB]'
                     r'|switch(\s+-\S+)*?\s+(-[cC]|--create|--force-create))(?=\s|$)')
@@ -197,6 +201,8 @@ def triggers(data):
         return [('sttark-agents', tool), ('sttark-lead-and-builder', tool)], DENY
     if MESSAGE_TOOL.match(tool):
         return [('sttark-waits', tool.split('__')[-1])], ''
+    if INVENTORY_TOOL.match(tool):
+        return [('sttark-inventory-add', tool.split('__')[-1])], ''
     if tool in FILE_TOOLS:
         path = (data.get('tool_input') or {}).get(FILE_TOOLS[tool])
         if in_git_tree(path, data.get('cwd') or ''):

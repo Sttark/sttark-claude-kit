@@ -125,7 +125,8 @@ def is_working(cmd):
 TRIGGER = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'skill-trigger-hook.py')
 TRIGGER_MATCHER = ('Bash|Agent|Task|Edit|Write|NotebookEdit'
                    '|mcp__.*__(gmail_create_draft|create_draft|send_message|reply|forward'
-                   '|gchat_send_message|asana_add_comment)')  # skill-trigger-hook.py's TRIGGER_MATCHER
+                   '|gchat_send_message|asana_add_comment)'
+                   '|mcp__.*__(inventory_save|inventory_from_link|inventory_photo)')  # skill-trigger-hook.py's TRIGGER_MATCHER
 
 
 def is_trigger(cmd):
