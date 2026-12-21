@@ -105,6 +105,25 @@ enum WorkingRules {
     }
 }
 
+/// "Multiple choice questions": a part of the Sttark working rules. On, a session that has more than one question for
+/// the person asks them all at once on multiple choice cards at the end of its turn, each with "Not now"; off, the
+/// questions stay in the 🔴 rows of its status table. On unless the person turned it off: the switch leaves an
+/// off marker in the Kit's folder, which working-rules-hook.py reads at each prompt, so a running session follows it
+/// from its next prompt.
+enum MultipleChoice {
+    static var marker: URL { supportDir.appendingPathComponent("multiple-choice.off") }
+    static var on: Bool { !FileManager.default.fileExists(atPath: marker.path) }
+
+    static func set(_ on: Bool) {
+        if on { try? FileManager.default.removeItem(at: marker) }
+        else {
+            try? FileManager.default.createDirectory(at: supportDir, withIntermediateDirectories: true)
+            FileManager.default.createFile(atPath: marker.path, contents: nil)
+        }
+        note("multiple choice questions \(on ? "on" : "off") by you")
+    }
+}
+
 /// "Sync Claude profile instructions": copies the instructions from the Claude app's Profile settings into
 /// ~/.claude/CLAUDE.md every 15 minutes, and puts them in front of every prompt with a hook.
 /// The sync needs two Python add-ons (curl_cffi to get past Cloudflare, cryptography to read the Claude

@@ -2495,6 +2495,10 @@ struct SettingsPage: View {
             toggle("Sttark working rules", "Rules in front of every prompt; a Simplified Technical English check on every reply.",
                    f.workingRules, help: "Also puts the Sttark skills in ~/.claude/skills: rules for agents, repo work, waits, heavy jobs, purchases, message drafts, docs.sttark.com pages, drawings and CAD, UI reviews and supplier work, which Claude loads when that work starts. Off takes them out.") { c?.toggleWorkingRules() }
             Hairline()
+            toggle("Multiple choice questions", "When Claude has more than one question for you, it asks them on cards at the end of its turn.",
+                   f.multipleChoice, enabled: f.workingRules,
+                   help: "Part of the Sttark working rules, in the sessions you talk to. Each question has 2 or 3 choices, Claude's pick first, then Not now and Other for your own words. A question you put off stays in the status table, marked not now, and the turn ends with a line that says to type q to answer it on a card. Off: the questions stay in the status table.") { c?.toggleMultipleChoice() }
+            Hairline()
             SettingRow(title: "Memory guard", desc: memoryGuardWords(f.memoryGuard)) {
                 Picker("Memory guard", selection: Binding(get: { f.memoryGuard },
                                                           set: { c?.setMemoryGuard($0); model.changed() })) {
