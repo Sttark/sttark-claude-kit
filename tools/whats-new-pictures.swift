@@ -16,6 +16,7 @@
 //   whats-new/archived-stays-archived.png a still: an answer comes for three sessions; the one archived with no wait stays archived
 //   whats-new/check-ins-in-every-session.png a still: a session sets its check-in timer, the timer's prompt, the one-line answer
 //   whats-new/secret-scan.png         a still: a clean push goes out, a push with a GitHub token is stopped, and the allow marker
+//   whats-new/multiple-choice-questions.png a still: two status rows that say on the card, and the card with its options and Not now
 // Each also as <slug>-dark.gif, in the dark tokens, which the app shows in dark mode.
 // Run from the repo root:
 //   swiftc -o /tmp/pictures tools/whats-new-pictures.swift && /tmp/pictures [slug ...]   (slugs draw only those)
@@ -68,6 +69,14 @@ func text(_ s: String, _ x: CGFloat, _ y: CGFloat, size: CGFloat = 14, bold: Boo
 
 func width(_ s: String, size: CGFloat, bold: Bool = false) -> CGFloat {
     NSAttributedString(string: s, attributes: [.font: font(size, bold)]).size().width
+}
+
+/// How tall `text` draws a string wrapped at a width, so a card can be measured to fit its words.
+func tall(_ s: String, _ size: CGFloat, bold: Bool = false, width w: CGFloat) -> CGFloat {
+    let para = NSMutableParagraphStyle()
+    para.lineSpacing = 2
+    return ceil(NSAttributedString(string: s, attributes: [.font: font(size, bold), .paragraphStyle: para])
+        .boundingRect(with: NSSize(width: w, height: 400), options: [.usesLineFragmentOrigin]).height)
 }
 
 func card(_ r: NSRect, fill: NSColor? = nil, border: NSColor? = nil, radius: CGFloat = 6, lineWidth: CGFloat = 1) {
@@ -504,13 +513,7 @@ func checkinsPicture() -> NSBitmapImageRep {
 /// A still: the first prompt of a new session, and the one question Claude asks first because an open session already
 /// does that work: the session's name and age, and the two answers with the words the question gives them.
 func sameWorkPicture() -> NSBitmapImageRep {
-    func tall(_ s: String, _ size: CGFloat, bold: Bool = false, width w: CGFloat) -> CGFloat {
-        let para = NSMutableParagraphStyle()
-        para.lineSpacing = 2
-        return ceil(NSAttributedString(string: s, attributes: [.font: font(size, bold), .paragraphStyle: para])
-            .boundingRect(with: NSSize(width: w, height: 400), options: [.usesLineFragmentOrigin]).height)
-    }
-    return frame(280) {
+    frame(280) {
         // the person's first prompt in the new session
         let p = "Add a due date filter to the Press 2 job board"
         let pw = width(p, size: 14) + 28
@@ -548,18 +551,67 @@ func sameWorkPicture() -> NSBitmapImageRep {
     }
 }
 
+// MARK: multiple choice questions
+
+/// A still: the end of a session's reply, its status table with two decisions marked "on the card", and under it the
+/// multiple choice card (AskUserQuestion) for the first one: Claude's pick first and marked (Recommended), then Other.
+func multipleChoicePicture() -> NSBitmapImageRep {
+    frame(280) {
+        // the status table: one row for each ask, each 🔴 row points to the card
+        let tx: CGFloat = 16, tw = W - 32, rowH: CGFloat = 21, top: CGFloat = 8
+        let cols: [CGFloat] = [tx + 10, tx + 34, tx + 222]
+        let rows = [("#", "Ask", "Status"),
+                    ("1", "Press for the 5,000 roll job", "\u{1F534} Needs you: on the card"),
+                    ("2", "Ink supplier quote", "\u{1F534} Needs you: on the card")]
+        card(NSRect(x: tx, y: top, width: tw, height: rowH * CGFloat(rows.count)), radius: 6)
+        for (i, r) in rows.enumerated() {
+            let y = top + CGFloat(i) * rowH
+            if i > 0 { C.line.setFill(); NSRect(x: tx + 1, y: y, width: tw - 2, height: 1).fill() }
+            let head = i == 0
+            text(r.0, cols[0], y + 3, size: 12.5, bold: head, color: head ? C.steel : C.ink)
+            text(r.1, cols[1], y + 3, size: 12.5, bold: head, color: head ? C.steel : C.ink)
+            text(r.2, cols[2], y + 3, size: 12.5, bold: head, color: head ? C.steel : C.ink)
+        }
+        // the card, the last step of the turn: the header chip, the question, its options
+        let q = "Which press runs the 5,000 roll job?"
+        let options = [("Press 2 (Recommended)", "Free from 2 pm. It ran this label last time."),
+                       ("Press 4", "The job ships one day late."),
+                       ("Not now", "Keep it open and ask later"),
+                       ("Other", "Type your own answer.")]
+        let cx: CGFloat = 16, cw = W - 32, ctop = top + rowH * CGFloat(rows.count) + 10, inner = cw - 24
+        // the options with short words: they sit beside the label, on one line
+        let oneLine: Set<String> = ["Press 4", "Not now", "Other"]
+        let heights = options.map { oneLine.contains($0.0) ? 28 : 22 + tall($0.1, 12, width: inner - 40) + 4 }
+        let ch = 10 + 22 + 8 + heights.reduce(0, +) + CGFloat(options.count - 1) * 4 + 10
+        card(NSRect(x: cx, y: ctop, width: cw, height: ch), radius: 8)
+        let tag = "Press"   // the question's header: a label, so no status dot
+        let tr = NSRect(x: cx + 12, y: ctop + 10, width: width(tag, size: 12.5, bold: true) + 20, height: 22)
+        card(tr, fill: C.infoSoft, border: C.infoBorder, radius: 11)
+        text(tag, tr.minX + 10, tr.minY + 3, size: 12.5, bold: true, color: C.infoText)
+        text(q, tr.maxX + 10, tr.minY + 2, size: 13.5, bold: true)
+        var y = ctop + 40
+        for (i, ((label, words), h)) in zip(options, heights).enumerated() {
+            let r = NSRect(x: cx + 12, y: y, width: inner, height: h)
+            card(r, border: i == 0 ? C.infoBorder : nil, radius: 6)
+            C.gray.setStroke()
+            let ring = NSBezierPath(ovalIn: NSRect(x: r.minX + 11, y: r.minY + 7, width: 13, height: 13))
+            ring.lineWidth = 1.5
+            ring.stroke()
+            text(label, r.minX + 32, r.minY + 4, size: 13, bold: true)
+            if oneLine.contains(label) { text(words, r.minX + 40 + width(label, size: 13, bold: true), r.minY + 5, size: 12, color: C.steel) }
+            else { text(words, r.minX + 32, r.minY + 22, size: 12, color: C.steel, width: inner - 40) }
+            y += h + 4
+        }
+        assert(ctop + ch <= 276, "the card must fit the picture")
+    }
+}
+
 // MARK: check-ins in the session's chat
 
 /// A still: a session's chat in the Claude app. The session started an agent and said so; 15 minutes later the Kit's
 /// check-in comes in as a prompt, on the person's side of the chat, and the session answers it in one line.
 func chatCheckinPicture() -> NSBitmapImageRep {
-    func tall(_ s: String, _ size: CGFloat, bold: Bool = false, width w: CGFloat) -> CGFloat {
-        let para = NSMutableParagraphStyle()
-        para.lineSpacing = 2
-        return ceil(NSAttributedString(string: s, attributes: [.font: font(size, bold), .paragraphStyle: para])
-            .boundingRect(with: NSSize(width: w, height: 400), options: [.usesLineFragmentOrigin]).height)
-    }
-    return frame(280) {
+    frame(280) {
         text("Bottle labels", 16, 12, size: 13, bold: true, color: C.steel)
         C.line.setFill(); NSRect(x: 16, y: 36, width: W - 32, height: 1).fill()
         // the session's turn that started the agent
@@ -611,13 +663,7 @@ func archivedWatchPicture() -> NSBitmapImageRep {
 /// in steel); 15 minutes later the timer's prompt comes in on the person's side of the chat, word for word as
 /// checkin-timer.py's PROMPT, and the session answers it in one line.
 func chatTimerPicture() -> NSBitmapImageRep {
-    func tall(_ s: String, _ size: CGFloat, bold: Bool = false, width w: CGFloat) -> CGFloat {
-        let para = NSMutableParagraphStyle()
-        para.lineSpacing = 2
-        return ceil(NSAttributedString(string: s, attributes: [.font: font(size, bold), .paragraphStyle: para])
-            .boundingRect(with: NSSize(width: w, height: 400), options: [.usesLineFragmentOrigin]).height)
-    }
-    return frame(280) {
+    frame(280) {
         text("Bottle labels", 16, 12, size: 13, bold: true, color: C.steel)
         C.line.setFill(); NSRect(x: 16, y: 36, width: W - 32, height: 1).fill()
         // the session's turn: the agent, then the timer it set when the Kit asked
@@ -703,4 +749,5 @@ for dark in [false, true] {
     if wanted("archived-stays-archived") { png(archivedWatchPicture(), to: "whats-new/archived-stays-archived" + (dark ? "-dark.png" : ".png")) }
     if wanted("check-ins-in-every-session") { png(chatTimerPicture(), to: "whats-new/check-ins-in-every-session" + (dark ? "-dark.png" : ".png")) }
     if wanted("secret-scan") { png(secretScanPicture(), to: "whats-new/secret-scan" + (dark ? "-dark.png" : ".png")) }
+    if wanted("multiple-choice-questions") { png(multipleChoicePicture(), to: "whats-new/multiple-choice-questions" + (dark ? "-dark.png" : ".png")) }
 }
