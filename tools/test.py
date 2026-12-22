@@ -47,6 +47,7 @@ TESTS = {
     'checkin-timer-test.py': Test(33),
     'claude-window-front-test.py': Test(200),
     'claude-window-go-test.py': Test(11),
+    'claude-window-person-test.py': Test(190),
     'defaults-test.swift': Test(15),
     'desktop-default-test.py': Test(4),
     'effort-range-test.py': Test(38),
@@ -107,12 +108,8 @@ BY_HAND = {
 
 # ---------- which tests ----------
 
-TESTS = {n: t for n, t in TESTS.items() if 'claude-window-go' in n}  # PROBE
-TESTS['claude-window-probe-test.py'] = Test(100)  # PROBE
-
 def forgotten():
     """What is wrong with the two lists: a test file in neither, and a name with no file."""
-    return []  # PROBE
     out = []
     for n in sorted(os.listdir(os.path.join(ROOT, 'tools'))):
         if n == 'test.py' or not re.search(r'(^|[-_])tests?([-_.]|$)', n) or n in TESTS or n in BY_HAND:
