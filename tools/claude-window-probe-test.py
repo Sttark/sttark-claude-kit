@@ -463,9 +463,11 @@ try:
     with Watch() as w:
         out = cw('js', '1 + 1', own=True)
     main_chrome()
+    until(chromes)
     s = still()
     check('Chrome did not run: it is started, the window is made, and nothing of Chrome shows', s.get('windows') == before.get('windows') == ['TextEdit', 'Finder'] and s.get('app') == 'TextEdit'
           and out.endswith('2') and 'started it hidden' in log()[n:] and 'hidden again' in log()[n:], (before, s, out, log()[n:], w.fronts))
+    print('      in front of the person for %.2f s (watched); %s' % (sum(x for num, x in w.fronts if num not in before['numbers']), log()[n:].strip()), flush=True)
     check('and it had restored its window', len(chromes()) == 2 and len(kits()) == 1, chromes())
 finally:
     sh('killall', 'Google Chrome')
