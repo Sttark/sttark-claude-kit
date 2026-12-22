@@ -58,11 +58,13 @@ PRICES = {
     'claude-mythos-5-1': (10.00, 50.00, 12.50, 20.00, 0.25),
     'claude-fable-5':    (10.00, 50.00, 12.50, 20.00, 1.00),
     'claude-mythos-5':   (10.00, 50.00, 12.50, 20.00, 1.00),
+    'claude-opus-5-6':   (4.00, 20.00, 5.00, 8.00, 0.20),
     'claude-opus-5-5':   (4.00, 20.00, 5.00, 8.00, 0.20),
     'claude-opus-5':     (5.00, 25.00, 6.25, 10.00, 0.50),
     'claude-opus-4-8':   (5.00, 25.00, 6.25, 10.00, 0.50),
     'claude-opus-4-7':   (5.00, 25.00, 6.25, 10.00, 0.50),
     'claude-opus-4-6':   (5.00, 25.00, 6.25, 10.00, 0.50),
+    'claude-sonnet-5-6': (2.00, 10.00, 2.50, 4.00, 0.10),
     'claude-sonnet-5-5': (2.00, 10.00, 2.50, 4.00, 0.10),
     'claude-sonnet-5':   (2.00, 10.00, 2.50, 4.00, 0.20),
     'claude-sonnet-4-6': (3.00, 15.00, 3.75, 6.00, 0.30),
@@ -73,8 +75,8 @@ PRICES = {
 LONG = {'claude-haiku-5-5': (100000, (0.50, 2.50, 0.625, 1.00, 0.05))}
 FAST = 2.0              # fast mode costs twice the standard price
 WEB_SEARCH = 0.01       # dollars for each web search
-FAMILY = [('fable', 'claude-fable-5-2'), ('mythos', 'claude-mythos-5-2'), ('opus', 'claude-opus-5-5'),
-          ('sonnet', 'claude-sonnet-5-5'), ('haiku', 'claude-haiku-5-5')]
+FAMILY = [('fable', 'claude-fable-5-2'), ('mythos', 'claude-mythos-5-2'), ('opus', 'claude-opus-5-6'),
+          ('sonnet', 'claude-sonnet-5-6'), ('haiku', 'claude-haiku-5-5')]
 
 # Kinds of work, and their factors: the hours of a person's work that one hour of Claude at work equals. The one place
 # they are set; the Usage page and the phone take them from by-session.json. Where the numbers come from, and how
@@ -120,7 +122,7 @@ def price_of(model):
     for word, stand_in in FAMILY:
         if word in model:
             return PRICES[stand_in], False
-    return PRICES['claude-opus-5-5'], False
+    return PRICES[FAMILY[2][1]], False
 
 
 def model_name(model):

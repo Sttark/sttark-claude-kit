@@ -51,6 +51,9 @@ delivers a message that another session or the sessions API sends to a session i
 holding it. It sets the key only when it is missing and the Kit did not set it before (a key the person takes out
 stays out), and records it in kit-settings.json; --cross-session off takes it out only when the Kit set it and it
 still says accept. A "hold" the person set is never changed.
+--model <id>|off sets or takes out "model", the model of new Claude Code sessions (session-model.py decides which and
+calls set_model(); the "Model for new sessions" setting). It records the value in kit-settings.json, so a value that the
+Kit did not write is the person's own and stays, and --remove takes out only the Kit's.
 On install it also puts the tools a session could archive a session with in permissions.deny (set_no_archive):
 only the person archives a session, by hand in the Claude app.
 --status prints which are on. Other settings and hooks are left as they are, and a backup is saved
@@ -521,6 +524,90 @@ def set_no_archive(s, on):
         json.dump(rec, f)
 
 
+def kit_record():
+    """kit-settings.json: the values that the Kit set in Claude Code's settings."""
+    try:
+        with open(os.path.join(KIT_DIR, 'kit-settings.json')) as f:
+            rec = json.load(f)
+        return rec if isinstance(rec, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def keep_record(rec):
+    os.makedirs(KIT_DIR, exist_ok=True)
+    path = os.path.join(KIT_DIR, 'kit-settings.json')
+    with open(path + '.tmp', 'w') as f:
+        json.dump(rec, f)
+    os.replace(path + '.tmp', path)
+
+
+def read_model(raw, rec):
+    """(settings, value, whose) of the settings file's text `raw`. whose: 'kit' (the value the Kit wrote), 'person'
+    (another value), 'none' (no value, and the Kit set none), 'gone' (the Kit's value was taken out) or 'damaged' (not
+    a JSON object, so nobody writes to it)."""
+    try:
+        s = json.loads(raw) if raw is not None else {}
+    except ValueError:
+        s = None
+    if not isinstance(s, dict):
+        return None, None, 'damaged'
+    kits = [rec[k] for k in ('model', 'model_was') if rec.get(k)]
+    if 'model' in s:
+        return s, s['model'], 'kit' if s['model'] in kits else 'person'
+    return s, None, 'gone' if kits else 'none'
+
+
+def raw_settings():
+    try:
+        with open(SETTINGS, 'rb') as f:
+            return f.read()
+    except FileNotFoundError:
+        return None
+
+
+def model_now():
+    """(value, whose) of "model" in Claude Code's settings now (read_model())."""
+    return read_model(raw_settings(), kit_record())[1:]
+
+
+def set_model(value, force=False):
+    """Writes `value` as "model" in Claude Code's settings, or takes the Kit's value out (None). A value that the Kit
+    did not write stays, and a key that the person took out stays out, unless `force` (the person picked a model in the
+    Kit's window; None never takes out the person's value). Every other key stays, in its order. When Claude Code
+    writes the file at the same time, it reads it again. Returns 'set', 'removed', 'unchanged', 'person', 'gone',
+    'damaged' or 'busy'."""
+    for _ in range(5):
+        raw, rec = raw_settings(), kit_record()
+        s, now, whose = read_model(raw, rec)
+        if whose == 'damaged' or (whose in ('person', 'gone') and not (force and value)):
+            if whose == 'gone' and not value:
+                keep_record({k: v for k, v in rec.items() if k not in ('model', 'model_was')})
+            return whose
+        if not value and whose == 'none':
+            return 'unchanged'
+        done = {k: v for k, v in rec.items() if k not in ('model', 'model_was')}
+        if value:
+            done['model'] = value
+        if now == value:
+            keep_record(done)
+            return 'unchanged'
+        if value:
+            s['model'] = value
+        else:
+            s.pop('model')
+        if raw_settings() != raw:
+            continue
+        # both values are the Kit's until the write is done, so a stop between the two writes leaves no value that
+        # looks like the person's
+        if value:
+            keep_record(dict(done, **({'model_was': now} if whose == 'kit' else {})))
+        put(s)
+        keep_record(done)
+        return 'set' if value else 'removed'
+    return 'busy'
+
+
 def ours(cmd):
     return cmd.rstrip('"').endswith('effort-hook.py')
 
@@ -601,6 +688,12 @@ def main():
                           'no_archive': all(t in ((s.get('permissions') or {}).get('deny') or []) for t in NO_ARCHIVE)}))
         return
     remove = '--remove' in sys.argv
+    if '--model' in sys.argv:
+        value = sys.argv[sys.argv.index('--model') + 1]
+        print(set_model(None if value == 'off' else value))
+        return
+    if remove and set_model(None) == 'removed':
+        s = load()
     before = json.dumps(s, sort_keys=True)
     if '--bypass-defaults' in sys.argv:
         on = sys.argv[sys.argv.index('--bypass-defaults') + 1] == 'on'
@@ -730,15 +823,23 @@ def save(s, before, what, extra=''):
     if json.dumps(s, sort_keys=True) == before:
         print(extra or 'unchanged')
         return
+    put(s)
+    print(what + ('; ' + extra if extra else ''))
+
+
+def put(s):
+    """Writes the settings in one step, after a backup: a whole new file with the old one's permissions, moved into its
+    place. A settings.json that is a link stays a link."""
     os.makedirs(os.path.dirname(SETTINGS), exist_ok=True)
-    if os.path.exists(SETTINGS):
-        shutil.copy2(SETTINGS, SETTINGS + time.strftime('.bak-effort-%Y%m%d-%H%M%S'))
-    tmp = SETTINGS + '.tmp'
+    path = os.path.realpath(SETTINGS)
+    tmp = path + '.tmp'
     with open(tmp, 'w') as f:
         json.dump(s, f, indent=2)
         f.write('\n')
-    os.replace(tmp, SETTINGS)
-    print(what + ('; ' + extra if extra else ''))
+    if os.path.exists(path):
+        shutil.copy2(path, SETTINGS + time.strftime('.bak-effort-%Y%m%d-%H%M%S'))
+        shutil.copymode(path, tmp)
+    os.replace(tmp, path)
 
 
 if __name__ == '__main__':

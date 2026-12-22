@@ -59,7 +59,7 @@ Logged with lines starting "builder". STTARK_KIT_DIR, STTARK_KIT_LOG and STTARK_
 STTARK_SESSIONS_API at a stand-in for the sessions API (set-session-effort.py), STTARK_GH at a stand-in for gh, and
 STTARK_BUILDER_WAIT sets the seconds it waits for the builder's Claude Code. tools/builder-test.py uses them.
 """
-import fcntl, glob, importlib.util, json, os, re, shlex, subprocess, sys, time
+import fcntl, functools, glob, importlib.util, json, os, re, shlex, subprocess, sys, time
 from concurrent.futures import ThreadPoolExecutor
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 import kit_env  # no API key or auth token reaches a claude call (kit_env.py)
@@ -106,7 +106,7 @@ AUTO_EVERY = 600  # seconds between the minute check's full reads of one builder
 DELIVERED = re.compile(r'releas|deliver|accept|allow|resum|sent', re.I)  # a hold's end state that let the message in
 GH = os.environ.get('STTARK_GH') or 'gh'  # tests: a stand-in for gh
 
-BUILDER_USAGE = """usage: claude-builder <folder> <spec-file-or-text> [--work W] [--title T] [--lead <session>]
+BUILDER_USAGE = """usage: claude-builder <folder> <spec-file-or-text> [--work W] [--title T] [--lead <session>] [--model M]
        claude-builder --list [<folder>]
        claude-builder --done <builder> [--force]
        claude-builder --status [<builder>]
@@ -121,16 +121,19 @@ runs.
                        "Name sessions automatically" names the work from the spec and keeps "<lead title> · "
   --title T            the session's whole title, in place of the one above
   --lead <session>     the lead; this session when left out (same forms as claude-send)
+  --model M            the builder's model: opus, sonnet or another line for its newest one, a name ("Opus 5.5") or
+                       an id. When left out, the builder starts on this Mac's model for new sessions: Settings >
+                       Model for new sessions in the Kit, the newest Opus unless the person changed it
 Start one builder for each part that can run alone, all in the same turn. Parts that change the same files share
 one. Another builder in the same repository is no reason to wait.
---list prints the builders the Kit started that are not archived, with the work and the lead of each, only
+--list prints the builders the Kit started that are not archived, with the work, the lead and the model of each, only
 those of the folder's repository when a folder is given, so a lead knows of the other work in it.
 --done archives a builder the Kit started, when its work is done. <builder> takes the forms of claude-send.
 Run it in the same turn as the builder's last report: when only its turn still runs, the Kit archives it when
 that turn ends (new work before then, or a message to it, cancels that). It refuses while the builder has
 other work (agents or background commands, a prompt the Kit typed in and not yet answered, an open
 claude-wait, a question to the person); --force skips that check and archives it now.
---status prints the builder's real state, from its conversation and the Kit: in a turn or idle and since
+--status prints the builder's real state, from its conversation and the Kit: its model, in a turn or idle and since
 when, its agents, background commands and Monitors, the last 3 things it said, its last report to its lead,
 the messages that wait and why, and its open pull requests. Without <builder>: each builder of this session.
 Use it for status, never the Kit's log or a queue."""
@@ -546,6 +549,19 @@ def child(cse, rows=None):
     return sorted(p for p, kind in e.copies(cse, '', rows).items() if kind == 'server')
 
 
+@functools.lru_cache(None)
+def session_model():
+    return load('session-model')
+
+
+def model_of(b, tp):
+    """The name of the model that a builder runs on ("Opus 5.5"): that of its newest answer in its record, else the one
+    it was started with (--model), else ''."""
+    found = re.findall(rb'"model": ?"(claude-[^"]+)"', e.tail_bytes(tp, 1024 * 1024)) if tp else []
+    mid = found[-1].decode('utf-8', 'replace') if found else b.get('model') or ''
+    return session_model().label(mid) if mid else ''
+
+
 def record_of(t):
     """(key, record) of the builder that session `t` (session()) is, or ('', {}) when the Kit did not start it. A
     builder on the server is kept under its cse id; one from before, a Kit copy, under its conversation's id."""
@@ -602,9 +618,10 @@ def list_main(args):
         work = b.get('work') or ''  # --work, or the name hook's name for it
         lead = b.get('lead') or ''
         lt = (sessions.get(lead) or {}).get('title') or b.get('lead_title') or ''
-        print('%s  %s  %s  %s\n    work %s, lead %s, folder %s, started %s' % (
+        model = model_of(b, transcript_of(b, sessions.get(b['cse']) or {}, []))
+        print('%s  %s  %s  %s\n    work %s, lead %s, folder %s, model %s, started %s' % (
             b['cse'], b['title'], on, url_of(b['cse']), '"%s"' % work if work else 'not named yet',
-            ('"%s" (%s)' % (lt, lead) if lt else lead) or 'none', b.get('folder') or '',
+            ('"%s" (%s)' % (lt, lead) if lt else lead) or 'none', b.get('folder') or '', model or 'not known yet',
             time.strftime('%a %-d %b %-I:%M %p', time.localtime(b.get('at', 0)))))
     return 0
 
@@ -1085,7 +1102,7 @@ def status(key, b, full=True, timeout=STATUS_TIME, prs=False, lead_tp='', now=No
     """The builder's real state: {'lines': its status, the first line names it; 'prs': its open pull requests, or None
     when gh failed; 'waits': [(since, words)] of its messages that wait; 'idle': since when it is idle (idle_since(),
     0 when it is not or its events could not be read); 'works': it is at work (at_work()); 'left': what keeps it from
-    done (left_in()); 'lead_sent': when its lead last sent it a message (lead_sent())}. The lines: the messages that
+    done (left_in()); 'lead_sent': when its lead last sent it a message (lead_sent())}. The first line names its model too (model_of()). The other lines: the messages that
     waited longer than WAIT_LONG first, with the reason; in a turn or idle, and since when, and the agents, background
     commands and Monitors at work; the last 3 things it said, with times; its last report to its lead; the other
     messages that wait; its open pull requests; and, when it is idle LOOKS_DONE or more with nothing left, that it looks
@@ -1098,14 +1115,16 @@ def status(key, b, full=True, timeout=STATUS_TIME, prs=False, lead_tp='', now=No
     cse = b.get('cse') or ''
     x = (s.get('sessions') or {}).get(cse) or {}
     title = x.get('title') or b.get('title') or ''
-    lines = ['Builder "%s" (%s), in %s:' % (title, cse, os.path.basename((b.get('repo') or b.get('folder') or '').rstrip('/')))]
+    rows = e.ps_rows()
+    tp = transcript_of(b, x, [] if b.get('done_at') else sorted(e.copies(cse, '' if on_server(b) else key, rows)))
+    model = model_of(b, tp)
+    lines = ['Builder "%s" (%s), in %s%s:' % (title, cse, os.path.basename((b.get('repo') or b.get('folder') or '').rstrip('/')),
+                                              ', on ' + model if model else '')]
     if b.get('done_at'):
         kit = b.get('kit_done') or {}
         return {'lines': lines + ['- Done: %s at %s%s.' % ('the Kit archived it' if kit else 'its lead archived it',
                                                             when(b['done_at'], now), ': ' + kit['why'] if kit else '')],
                 'prs': [], 'waits': [], 'idle': 0, 'works': False, 'left': [], 'lead_sent': 0}
-    rows = e.ps_rows()
-    tp = transcript_of(b, x, sorted(e.copies(cse, '' if on_server(b) else key, rows)))
     lead = {'cse': b.get('lead') or '', 'title': b.get('lead_title') or ''} if b.get('lead') else None
     pool = ThreadPoolExecutor(3)
     asked = pool.submit(api().events, cse, STATUS_EVENTS, timeout) if cse else None
@@ -1474,9 +1493,10 @@ def abandon(cse, title, why):
     log(f'nostart {cse} "{title}" {why}; ' + ('archived it' if archived else f'could not archive it: {err}'))
 
 
-def start(folder, spec, title='', lead='.', work=''):
-    """Start the builder on this Mac's server. Returns (cse, title). Raises Bad with why it did not start. Its title
-    is `title`, else "<start><work>" (default_title()) made unique among the lead's open builders."""
+def start(folder, spec, title='', lead='.', work='', model=''):
+    """Start the builder on this Mac's server, on `model` (an id), else on this Mac's model for new sessions. Returns
+    (cse, title). Raises Bad with why it did not start. Its title is `title`, else "<start><work>" (default_title())
+    made unique among the lead's open builders."""
     folder = os.path.realpath(os.path.expanduser(folder))
     if not os.path.isdir(folder):
         raise Bad('no folder %s' % folder)
@@ -1499,7 +1519,7 @@ def start(folder, spec, title='', lead='.', work=''):
         raise Bad('the server starts each session in %s, and %s is not in it, so the builder could not stay there'
                   % (base, folder))
     try:
-        code, cse, d = api().create(env, title)
+        code, cse, d = api().create(env, title, model)
     except Exception as x:
         raise Bad('Claude could not be reached: %s' % one_line(repr(x), 160))
     if not cse:
@@ -1510,7 +1530,7 @@ def start(folder, spec, title='', lead='.', work=''):
     rec = {'cse': cse, 'title': title, 'folder': folder, 'repo': repo_of(folder) or folder, 'lead': boss.get('cse') or '',
            'lead_title': boss.get('title') or '', 'at': time.time(), 'kind': 'server', 'env': env,
            'start': start_, 'work': (title[len(start_):] if start_ else work) if work else '',
-           'auto': bool(start_ and not work)}  # auto: the name hook names its work (name-hook.py)
+           'model': model, 'auto': bool(start_ and not work)}  # auto: the name hook names its work (name-hook.py)
     with e.state() as s:
         s.setdefault('builders', {})[cse] = rec
     prompt = where_line(folder, base) + '\n' + first_prompt(boss, spec)
@@ -1566,6 +1586,14 @@ def follows(cse):
         limit, 'its lead' if by else 'Settings', lo, hi, 'its lead' if where else 'Settings')
 
 
+def model_line(model):
+    """One line on the model a builder starts on: the one given with --model, else this Mac's model for new sessions."""
+    if model:
+        return 'Model: %s (--model).' % session_model().label(model)
+    now = session_model().status()['now']
+    return 'Model: %s, this Mac\'s model for new sessions.' % (now or "Claude Code's own default")
+
+
 def by_lead(cse):
     """Whether this session is the lead of builder `cse`: False outside a session, and when --lead named another."""
     try:
@@ -1577,7 +1605,7 @@ def by_lead(cse):
 
 def builder_main(args):
     if not args or args[0] in ('-h', '--help', 'help'):
-        print(BUILDER_USAGE)
+        print(BUILDER_USAGE + '\n' + model_line(''))
         return 0 if args else 2
     if args[0] == '--list':
         return list_main(args[1:])
@@ -1590,17 +1618,22 @@ def builder_main(args):
         title = opt(args, '--title') or ''
         work = opt(args, '--work') or ''
         lead = opt(args, '--lead') or '.'
-        if opt(args, '--model'):  # the server starts the builder on its own model: the sessions API takes none for it
-            print('claude-builder: --model is not used: the builder runs on the model of the server.', file=sys.stderr)
+        named = opt(args, '--model') or ''
+        model = session_model().resolve(named) if named else ''
+        if named and not model:
+            print('claude-builder: "%s" is not a model on Anthropic\'s list. Use a line (opus, sonnet), a name or an id.'
+                  % named, file=sys.stderr)
+            return 2
         if len(args) < 2:
             print(BUILDER_USAGE, file=sys.stderr)
             return 2
-        cse, title = start(args[0], text_arg(' '.join(args[1:])), title, lead, work)
+        cse, title = start(args[0], text_arg(' '.join(args[1:])), title, lead, work, model)
     except Bad as x:
         print('claude-builder: %s. Do the work in this session.' % x, file=sys.stderr)
         return 1
     print('Builder started: %s\n  session: %s\n  link: %s' % (title, cse, url_of(cse)))
     print(follows(cse))
+    print(model_line(model))
     if by_lead(cse):
         print(MORE_PARTS)
     return 0

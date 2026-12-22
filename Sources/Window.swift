@@ -2472,6 +2472,8 @@ struct SettingsPage: View {
             toggle("New sessions start on this Mac's server", "New Code sessions in the Claude app start on Remote Control, so your phone and the Kit see them.",
                    f.desktopDefault) { c?.toggleDesktopDefault() }
             Hairline()
+            sessionModel
+            Hairline()
             toggle("Bypass permissions for server sessions", "Lets sessions on this Mac's server run without asking. The Claude app doesn't offer it.",
                    f.bypass) { c?.toggleBypass() }
             Hairline()
@@ -2514,6 +2516,33 @@ struct SettingsPage: View {
                    f.profileSettingUp ? "Setting up…" : f.profile ? (f.profileLast.map { "Last sync: " + $0 } ?? "On") : "Copies your Claude profile instructions into Claude Code.",
                    f.profile, enabled: !f.profileSettingUp) { c?.toggleProfile() }
         }
+    }
+
+    /// Model for new sessions. The menu is on a line of its own under the words, as Levels Claude can pick: the line
+    /// that says why a newer model is not used needs the width.
+    var sessionModel: some View {
+        let s = f.sessionModel
+        func name(_ id: String) -> String { id == SessionModel.newest ? "the newest Opus" : s.models.first { $0.id == id }?.label ?? id }
+        return VStack(alignment: .leading, spacing: 2) {
+            Text("Model for new sessions").font(K.font(13))
+            Text(s.line).font(K.font(12)).foregroundColor(s.warn ? K.warnText : K.steel).fixedSize(horizontal: false, vertical: true)
+            Picker("Model for new sessions", selection: Binding(get: { s.pick }, set: { id in
+                SessionModel.pick(id, name: name(id)) { model.changed() }
+                model.changed()
+            })) {
+                Text("Newest Opus (recommended)").tag(SessionModel.newest)
+                Divider()
+                ForEach(s.models, id: \.id) { Text($0.label).tag($0.id) }
+                Divider()
+                Text("Leave it to Claude Code").tag(SessionModel.leave)
+                if s.pick == SessionModel.own { Text("Your own: \(s.own)").tag(SessionModel.own) }
+            }
+            .labelsHidden().pickerStyle(.menu).fixedSize().controlSize(K.control).disabled(SessionModel.trying != nil)
+            .padding(.top, 5)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, K.z(12)).padding(.vertical, K.z(9))
+        .help("For a session that starts with no model of its own: on this Mac's server, as a builder, or in a terminal. A model picked in the Claude app or with /model stays, and so does the model of a session that runs. The Kit moves to a new Opus by itself after it checked that it does not cost more and that Claude Code on this Mac can run it.")
     }
 
     @ViewBuilder var chrome: some View {

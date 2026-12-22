@@ -426,29 +426,36 @@ def ranged(level, answer, st=None, sid=None):
     return to, f'{to} - {why + " " if why else ""}[{level}->{to} ({whose} {lo}-{hi})]'
 
 
+MODEL_ID = re.compile(r'^claude-([a-z]+)-(\d+)(?:-(\d{1,2}))?(?:-\d{8})?$')
+
+
 def list_models():
-    """The two newest Haiku and two newest Sonnet models the API offers, newest first.
-    New ones show up here without an update. Saved to the state for the app's menu."""
+    """The models the API offers, newest first, saved to the state: the two newest Haiku and two newest Sonnet for
+    "Model that picks the level" (`models`), and every model by its plain name for "Model for new sessions"
+    (`model_list`, session-model.py). New ones show up here without an update."""
     import urllib.request
     h = sse().headers()
     h['anthropic-beta'] = 'oauth-2025-04-20'
-    r = urllib.request.Request('https://api.anthropic.com/v1/models?limit=100', headers=h)
-    ids = [m['id'] for m in json.load(urllib.request.urlopen(r, timeout=15))['data']]
-    found = {}
-    for i in ids:
-        m = re.match(r'^claude-(haiku|sonnet)-(\d+)(?:-(\d{1,2}))?(?:-\d{8})?$', i)
+    r = urllib.request.Request(sse().BASE + '/v1/models?limit=100', headers=h)
+    found, every = {}, []
+    for x in json.load(urllib.request.urlopen(r, timeout=15))['data']:
+        m = MODEL_ID.match(x['id'])
         if not m:
             continue
-        short = 'claude-%s-%s%s' % (m.group(1), m.group(2), '-' + m.group(3) if m.group(3) else '')
-        found[short] = (m.group(1), float(m.group(2) + '.' + (m.group(3) or '0')))
+        line, version = m.group(1), [int(m.group(2)), int(m.group(3) or 0)]
+        label = '%s %s' % (line.capitalize(), '.'.join(v for v in m.groups()[1:] if v))
+        every.append({'id': x['id'], 'line': line, 'version': version, 'created': x.get('created_at') or '', 'label': label})
+        if line in ('haiku', 'sonnet'):
+            short = 'claude-%s-%s%s' % (line, m.group(2), '-' + m.group(3) if m.group(3) else '')
+            found[short] = (line, version, label)
+    every.sort(key=lambda x: (x['created'][:10], x['version']), reverse=True)
     out = []
     for fam in ('haiku', 'sonnet'):
-        mine = sorted((v[1], k) for k, v in found.items() if v[0] == fam)[::-1][:2]
-        for num, k in mine:
-            label = '%s %s' % (fam.capitalize(), ('%g' % num))
-            out.append({'id': k, 'label': label})
+        mine = sorted((v[1], k, v[2]) for k, v in found.items() if v[0] == fam)[::-1][:2]
+        out += [{'id': k, 'label': label} for _, k, label in mine]
     with state() as s:
         s['models'] = out
+        s['model_list'] = every
         s['models_at'] = time.time()
     print(json.dumps(out))
 

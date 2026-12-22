@@ -255,7 +255,7 @@ NEXT, seen = 'cse_01NextBuilder', []
 class Api:   # the sessions API, with nothing sent
     code = 200
 
-    def create(self, env, title):
+    def create(self, env, title, model=''):
         return 200, NEXT, {}
 
     def say(self, cse, text):

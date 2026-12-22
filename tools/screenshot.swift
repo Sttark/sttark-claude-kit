@@ -253,18 +253,24 @@ import SwiftUI
             Shot.crop(folder + "/window-settings.png", NSRect(x: 245, y: 64, width: 440, height: 262),
                       to: "whats-new/effort-range" + (look ? "-dark" : "") + ".png")
             // the messages-from-other-sessions note's picture: the Sessions box's Bypass switch and the switch below it
-            Shot.crop(folder + "/window-settings.png", NSRect(x: 700, y: 212, width: 440, height: 130),
+            Shot.crop(folder + "/window-settings.png", NSRect(x: 700, y: 297, width: 440, height: 130),
                       to: "whats-new/messages-from-other-sessions" + (look ? "-dark" : "") + ".png")
+            // the newest-opus note's picture: Model for new sessions, under the switch for where they start
+            Shot.crop(folder + "/window-settings.png", NSRect(x: 700, y: 148, width: 440, height: 148),
+                      to: "whats-new/newest-opus" + (look ? "-dark" : "") + ".png")
             // the memory-guard-critical note's picture: Sttark working rules, and the Memory guard menu set to Critical only
             var critical = facts
             critical.memoryGuard = .critical
             model.fixedFacts = critical
             model.reloadFacts()
             ShotWindow.key = true
+            let usual = w.frame   // taller: the row is under the window's end
+            w.setFrame(NSRect(origin: usual.origin, size: NSSize(width: usual.width, height: usual.height + 100)), display: true)
             Shot.redraw(w)
             Shot.capture(w, to: NSTemporaryDirectory() + "kit-shot-memory-guard.png")
+            w.setFrame(usual, display: true)
             ShotWindow.key = false
-            Shot.crop(NSTemporaryDirectory() + "kit-shot-memory-guard.png", NSRect(x: 712, y: 596, width: 440, height: 130),
+            Shot.crop(NSTemporaryDirectory() + "kit-shot-memory-guard.png", NSRect(x: 712, y: 681, width: 440, height: 130),
                       to: "whats-new/memory-guard-critical" + (look ? "-dark" : "") + ".png")
             model.fixedFacts = facts
             model.reloadFacts()
@@ -826,6 +832,8 @@ enum Sample {
         f.whatsNewUnseen = 3
         f.models = [("claude-sonnet-5-5", "Sonnet 5.5"), ("claude-haiku-5-5", "Haiku 5.5")]
         f.model = "claude-sonnet-5-5"
+        f.sessionModel = SessionModel.Status(line: "New sessions start on Opus 5.6. A session that runs keeps its model.",
+                                             models: [("claude-opus-5-6", "Opus 5.6"), ("claude-sonnet-5-6", "Sonnet 5.6"), ("claude-haiku-5-5", "Haiku 5.5")])
         (f.effortMin, f.effortMax) = ("medium", "xhigh")   // Levels Claude can pick, narrowed as the sample state has it
         f.loginEnds = Date().addingTimeInterval(20 * 86400)
         f.lastCheck = Date().addingTimeInterval(-6 * 60)

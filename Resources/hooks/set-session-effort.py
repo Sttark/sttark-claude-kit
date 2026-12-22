@@ -92,11 +92,13 @@ def call(method, url, body=None, timeout=20):
         return code, {'text': raw[:300]}
 
 
-def create(env, title):
+def create(env, title, model=''):
     """A new session on the Remote Control server of environment `env` (an env_ id), with `title`:
-    (status, its cse_ id or '', the answer). The server starts its Claude Code at the first message (say())."""
+    (status, its cse_ id or '', the answer). The server starts its Claude Code at the first message (say()), on `model`
+    when it is given, as the Claude app sends the model picked there; else on the model of Claude Code's settings."""
     code, d = call('POST', BASE + '/v1/sessions', {'title': title, 'events': [], 'environment_id': env,
-                                                   'session_context': {'sources': []}, 'tags': []})
+                                                   'session_context': dict({'sources': []}, **({'model': model} if model else {})),
+                                                   'tags': []})
     sid = d.get('id') or '' if 200 <= code < 300 else ''
     return code, ('cse_' + sid.split('_', 1)[1] if sid.startswith('session_') else sid), d
 
