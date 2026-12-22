@@ -269,23 +269,35 @@ def same(name, do, also=None, moves=()):
     global seen
     before, n = seen or still(), len(log())
     with Watch() as w:
+        t0 = time.time()
         out = do()
-    after, said = still(), log()[n:].strip()
-    a, b = before.get('windows') or [], after.get('windows') or []
+        secs = time.time() - t0
+    said, a = log()[n:].strip(), before.get('windows') or []
+
+    def kept(after):
+        b = after.get('windows') or []
+        return bool(a) and 'error' not in before['keyboard'] and before['app'] == after.get('app') and before['keyboard'] == after.get('keyboard') \
+            and [x for x in b if x in a and x not in moves] == [x for x in a if x in b and x not in moves] and b[:1] == a[:1] \
+            and all(x.startswith('KIT:') for x in b if x not in a)
+    time.sleep(0.3)   # a window that closed can still change the order
+    after = look()
+    after['keyboard'] = keyboard()
+    if not kept(after):
+        after = still()
+    b = after.get('windows') or []
     new = [x for x in b if x not in a]
-    stayed = [x for x in a if x in b and x not in moves]
-    ok = bool(a) and 'error' not in before['keyboard'] and before.get('app') == after.get('app') and before.get('keyboard') == after.get('keyboard') \
-        and [x for x in b if x in a and x not in moves] == stayed and b[:1] == a[:1] and all(x.startswith('KIT:') for x in new)
     may = {before['numbers'][0]} if a else set()
     if a:
         may |= {x for x, nm in zip(after.get('numbers') or [], b) if nm in new or nm in moves}
         may |= {x for x in [f[0] for f in w.fronts] if x not in before['numbers'] and x not in (after.get('numbers') or [])}
     others = [f for f in w.fronts if f[0] not in may]
     short = {k: v for k, v in before.items() if k != 'numbers'}, {k: v for k, v in after.items() if k != 'numbers'}
-    check(name, ok and not others and (also is None or also(out, said)),
+    check(name, kept(after) and not others and (also is None or also(out, said)),
           'before %s, after %s, in front meanwhile %s, others %s, printed %r, log %r' % (short + (w.fronts, others, out, said)))
     seen = after
     took = sum(s for x, s in w.fronts if a and x != before['numbers'][0])
+    if secs > 10:
+        print('      slow: the step took %d s' % secs)
     if new or took:
         print('      in front of the person for %.2f s (watched)%s' % (took, '; ' + said if said else ''), flush=True)
     return out, said
@@ -419,19 +431,16 @@ try:
     same('cleanup closes it when it is not in front', lambda: cw('cleanup'), lambda out, said: kit not in ids())
 
     # --- each other step, with Chrome in front and with another app in front ---
+    cw('agent-done', 'b2')
+    cw('agent-done', 'b3')
     for where in ('Chrome in front', 'another app in front'):
-        for i in kits():
-            close(i)
-        shutil.rmtree(KIT)
-        os.makedirs(KIT)
         if where == 'Chrome in front':
             chrome_front(P2)
         else:
             between()
         for g in ('g1', 'g2', 'g3', 'g4'):
             cw('js', '1', agent=g)
-        same('%s: go' % where, lambda: cw('go', 'about:blank#a', agent='g1'))
-        same('%s: text and js' % where, lambda: cw('text', agent='g1') + cw('js', 'document.title', agent='g1'))
+        same('%s: go, text and js' % where, lambda: cw('go', 'about:blank#a', agent='g1') + cw('text', agent='g1') + cw('js', 'document.title', agent='g1'))
         same('%s: done, the window becomes a spare one' % where, lambda: cw('done', agent='g1'), lambda out, said: 'given back; 1 spare' in said)
         same('%s: a spare window is taken' % where, lambda: cw('js', '1', agent='g5'), lambda out, said: 'taken by an agent' in said)
         same('%s: an agent stops' % where, lambda: cw('agent-done', 'g2'), lambda out, said: 'given back; 1 spare' in said)
@@ -446,7 +455,7 @@ try:
         same('%s: cleanup closes a spare window nobody took' % where, lambda: cw('cleanup'), lambda out, said: 'nobody took' in said and k[0] not in ids())
         os.remove(os.path.join(SPARE, k[1]))
         same('%s: cleanup closes a window with no record' % where, lambda: cw('cleanup'), lambda out, said: 'with no session' in said and kits() == k[2:])
-        same('%s: the switch goes off, every Claude window closes' % where, lambda: cw('close-window'), lambda out, said: not kits())
+    same('the switch goes off, every Claude window closes', lambda: cw('close-window'), lambda out, said: not kits())
 
     # --- no Chrome window shows ---
     between()

@@ -277,7 +277,7 @@ function run(argv) {
   set(prop('GNam', win(wid)), str(NAME))
   var tab = String((get(prop('ID  ', every('CrTb', win(wid)))) || [''])[0])
   place(wid, ours)
-  while (Date.now() - t0 < 1500) {
+  do {   // one look at least, also when Chrome took longer than that to answer
     var active = false, front = null
     try { active = get(prop('pisf', null)) === true } catch (e) {}
     try { front = first() } catch (e) {}
@@ -289,7 +289,7 @@ function run(argv) {
     if (n) down()
     if (c || n) last = Date.now() - t0
     delay(0.05)
-  }
+  } while (Date.now() - t0 < 1500)
   return ['opened', wid, tab, (last / 1000).toFixed(2), napp, nwin, seen.join(','), was, nup, nhid].join(' ') + (why ? ' ' + why : '')
 }
 JXA
