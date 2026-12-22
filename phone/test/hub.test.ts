@@ -66,7 +66,8 @@ describe('a Mac signs in', () => {
   it('challenge, auth with the saved key, welcome; DER or raw signatures', async () => {
     const k = linkedMac(ADA);
     const c = await mac(k);
-    expect(c.welcome).toEqual({ phones: 0, watching: false });
+    // takes: what a Kit from before builders under their lead ignores, and a new one waits for
+    expect(c.welcome).toEqual({ phones: 0, watching: false, takes: ['builders', 'usage_blocks'] });
     const c2 = await mac(linkedMac(ADA, 'Mac mini'), { raw: true });
     expect(c2.welcome.phones).toBe(0);
     expect(getMac(k.mac)!.lastSeen).toBeGreaterThan(0);
@@ -289,6 +290,25 @@ describe('actions', () => {
     }
     await sleep(50);
     expect(c.inbox.filter((m: any) => m.event === 'action')).toEqual([]);
+  });
+
+  it("the record of a builder says its lead, and the record of a lead says its builders", async () => {
+    const k = linkedMac(ADA);
+    const c = await mac(k);
+    c.send(snap());
+    const p = await phoneOf(ADA);
+    await p.next('snapshot');
+    const words = async (act: string, args: object) => {
+      p.send(action('act-11', k.mac, act, args));
+      const { payload } = await c.next('action');
+      c.send({ event: 'result', success: true, payload: { id: payload.id, reason: 'ok', words: 'Done.', before: null, after: null } });
+      return (await p.next('record')).payload.words;
+    };
+    const lead = { cse: 'session_01SampleHvacUpdates' }, builder = { cse: 'session_01SampleHvacFilters' };
+    expect(await words('set_limit', { ...lead, sid: null, mode: 'credits', at: null })).toBe('Set At the usage limit to Always use credits from the phone, also for its builder.');
+    expect(await words('set_range', { ...lead, range: { min: 'low', max: 'high' } })).toBe('Set Levels Claude can pick to Low to High from the phone, also for its builder.');
+    expect(await words('set_limit', { ...builder, sid: null, mode: 'follow', at: null })).toBe('Set At the usage limit to Same as its lead from the phone.');
+    expect(await words('set_range', { ...builder, range: null })).toBe('Set Levels Claude can pick to Same as its lead from the phone.');
   });
 
   it("one person acting on another's Mac is denied, and that Mac never hears of it", async () => {

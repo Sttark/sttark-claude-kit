@@ -126,7 +126,8 @@ server = HTTPServer(('127.0.0.1', 0), Google)
 threading.Thread(target=server.serve_forever, daemon=True).start()
 KEYS = os.path.join(d, 'keys.json')
 os.environ.update(STTARK_KIT_DIR=os.path.join(d, 'kit'), STTARK_KIT_LOG=os.path.join(d, 'log'), STTARK_MAIL_KEYS=KEYS,
-                  STTARK_MAIL_GOOGLE='http://127.0.0.1:%d' % server.server_address[1], STTARK_WAIT_DRY='1')
+                  STTARK_MAIL_GOOGLE='http://127.0.0.1:%d' % server.server_address[1], STTARK_WAIT_DRY='1',
+                  CLAUDE_CODE_BRIDGE_SESSION_ID='session_01MAILTEST')  # a made-up session: with none, claude-wait looks for a real one
 os.makedirs(os.environ['STTARK_KIT_DIR'])
 json.dump({}, open(os.path.join(os.environ['STTARK_KIT_DIR'], 'state.json'), 'w'))
 MAIL = os.path.join(HOOKS, 'mail.py')

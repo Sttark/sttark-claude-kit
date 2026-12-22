@@ -2,7 +2,7 @@ import Foundation
 
 /// The window's one search, in its top bar on every page: every session the Sessions page lists, in its groups, and the
 /// archived sessions this Mac can bring back, as the last group. Each word typed must be in what the Kit knows of a
-/// session, with case and accents ignored: its name, the words on its row, its folder, what each of its waits is for,
+/// session, with case and accents ignored: its name, its lead's name (a builder), the words on its row, its folder, what each of its waits is for,
 /// why then and from whom, its latest progress check-in and the messages kept in the Kit for it; for an archived session,
 /// its name, its folder and what it was doing. The Kit keeps no prompt of a session for this, so prompts are not
 /// searched. Kit on your phone searches the same way over what the phone gets (phone/src/view/model.ts, searchText).
@@ -26,7 +26,7 @@ enum Search {
 
     /// What a session on the Sessions page is found by, folded.
     static func text(_ r: Inbox.Row) -> String {
-        var parts = [r.title, r.sub, r.subStrong, r.folderShort]
+        var parts = [r.title, r.sub, r.subStrong, r.folderShort] + r.leads.map(\.title)
         if let s = r.session { parts += [s.reason, s.why] }
         for w in r.waits { parts += [w.what, w.why, w.from, home(w.folder)] }
         if let n = r.checkin { parts.append(n.text) }
@@ -42,14 +42,15 @@ enum Search {
     /// Every word is in the text.
     static func matches(_ text: String, _ words: [String]) -> Bool { words.allSatisfy { text.contains($0) } }
 
-    /// What a search found: the sessions in the Sessions page's groups, in its order, then the archived ones, newest
-    /// first.
+    /// What a search found: the sessions in the Sessions page's groups and blocks, in its order, then the archived ones,
+    /// newest first. The blocks have only the sessions that match: a builder whose lead does not match is one of its own.
     struct Found {
-        var groups: [(group: Inbox.Group, rows: [Inbox.Row])] = []
+        var groups: [(group: Inbox.Group, blocks: [Inbox.Block])] = []
         var archived: [Archived.Item] = []
-        var count: Int { groups.reduce(0) { $0 + $1.rows.count } + archived.count }
-        var isEmpty: Bool { count == 0 }
-        var rows: [Inbox.Row] { groups.flatMap(\.rows) }
+        /// Every session that matches.
+        var count: Int { rows.count + archived.count }
+        var isEmpty: Bool { groups.isEmpty && archived.isEmpty }
+        var rows: [Inbox.Row] { groups.flatMap { $0.blocks.flatMap(\.rows) } }
     }
 
     /// The text of every session, made once for each read of the state (KitModel keeps it until the next one), so a
@@ -67,10 +68,10 @@ enum Search {
         func find(_ words: [String]) -> Found {
             var f = Found()
             guard !words.isEmpty else { return f }
-            let hit = rows.filter { matches($0.text, words) }.map(\.row)
+            let blocks = Inbox.blocks(rows.filter { matches($0.text, words) }.map(\.row))
             for g in Inbox.Group.allCases {
-                let r = hit.filter { $0.group == g }
-                if !r.isEmpty { f.groups.append((g, r)) }
+                let b = blocks.filter { $0.group == g }
+                if !b.isEmpty { f.groups.append((g, b)) }
             }
             f.archived = archived.filter { matches($0.text, words) }.map(\.item)
             return f

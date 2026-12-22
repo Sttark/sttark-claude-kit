@@ -141,8 +141,9 @@ state(lambda s: s.update(sessions={CSE: {'title': TITLE, 'transcript': TP, 'titl
 chats[:] = [{'id': CSE, 'title': TITLE, 'status': 'active', 'environment_id': ENV, 'environment_kind': 'bridge'}]
 
 
-def kit_pid():
-    for _ in range(40):
+def kit_pid(secs=30):
+    """The Kit's copy; 0 when none comes in `secs` (a check that none runs gives a short time)."""
+    for _ in range(secs * 10):
         pids = [p for p, kind in eh.copies(CSE, CID).items() if kind == 'kit']
         if pids:
             return pids[0]
@@ -237,7 +238,7 @@ try:
     time.sleep(0.5)
     out = log_lines()[n + 1:]
     check('30 seconds after the server\'s copy started, the handover ends the copy, also while its turn runs, and says it waited',
-          not kit_pid() and not eh.screen_ids(NAME) and CSE not in state()['keep']['alone'] and any(
+          not kit_pid(2) and not eh.screen_ids(NAME) and CSE not in state()['keep']['alone'] and any(
               l.startswith('handover %s "%s" the server runs it now; quit its own copy (%s) after it waited 3' % (CSE, TITLE, NAME))
               for l in out), out)
     lost = [l for l in out if l.startswith('prompt lost')]
@@ -254,7 +255,7 @@ try:
     w1 = log_lines()[n:]
     check('a session in a turn: the prompt waits, with one `prompt waits` line', len(w1) == 1 and w1[0].startswith(
         'prompt waits  %s "%s" the prompt the Kit typed in at ' % (CSE, TITLE)) and w1[0].endswith('goes again when its turn ends')
-        and not kit_pid(), w1)
+        and not kit_pid(2), w1)
     STATUS.update(worker_status='idle', status_bucket='idle')
     server_line[:] = []
     wm.redeliver()
@@ -295,7 +296,7 @@ try:
     eh.keep()
     lost = [l for l in log_lines()[n:] if l.startswith('prompt lost')]
     check('the third copy that received it ends before it answered: lost, and the Kit tells the person',
-          not kit_pid() and len(lost) == 1 and 'the Kit tells you, with its text' in lost[0], log_lines()[n:])
+          not kit_pid(2) and len(lost) == 1 and 'the Kit tells you, with its text' in lost[0], log_lines()[n:])
     server_line[:] = []
     wm.redeliver()
     failed = [l for l in log_lines()[n:] if l.startswith('prompt failed')]
@@ -306,7 +307,7 @@ try:
               "the Kit kept a message with its text in the Kit app (this session's alerts are off)" in failed[0], failed)
     check("the person's message names the session and holds the prompt's text, and nothing is typed in",
           kept.get('subject') == 'A prompt did not go in: %s' % TITLE and 'Show the press 2 totals by shift.' in kept.get('body', '')
-          and kept.get('cse') == CSE and kept.get('from') == 'kit' and not typed() and not kit_pid(), kept)
+          and kept.get('cse') == CSE and kept.get('from') == 'kit' and not typed() and not kit_pid(2), kept)
 
     # --- archived while its copy runs the prompt: the Kit tells the person, and types nothing in ---------------------
     # Archived for sure only: the list of sessions and a read of the session itself (STATUS) both say so. Not in the
@@ -334,7 +335,7 @@ try:
     wm.redeliver()
     out = log_lines()[n:]
     check('archived: its copy ends, and the prompt is not typed in again: the person gets its text',
-          not kit_pid() and any(l.startswith('prompt lost') and 'the session was archived; the Kit tells you, with its text' in l for l in out)
+          not kit_pid(2) and any(l.startswith('prompt lost') and 'the session was archived; the Kit tells you, with its text' in l for l in out)
           and any(l.startswith('prompt failed') and 'did not go in: the session was archived before it answered it' in l for l in out)
           and not any(l.startswith('prompt again') for l in out) and not typed(), out)
     STATUS.update(status='active')
@@ -402,6 +403,32 @@ try:
     eh.confirm_typed(CSE2, 'Label preview', TP2)
     check('when the long turn ends, the prompt counts as answered, and goes', not (state().get('typed') or {}).get(CSE2)
           and any(l.startswith('prompt in     %s "Label preview" answered' % CSE2) for l in log_lines()[n:]), log_lines()[n:])
+
+    # --- a prompt with invisible characters, which Claude Code takes out ------------------------------------------------
+    CSE3, TP3 = 'cse_01TESThandoverInvisible', os.path.join(CLAUDE, 'projects', '-sample-orders', 'invisible.jsonl')
+    t0 = time.time()
+    rec = {'id': 'inv1', 'needle': 'Mail from the film supplier:\u200b the price\ufeff is ready', 'at': t0 - 5}
+    add(TP3, entry(t0, 'user', 'Mail from the film supplier: the price is ready'))
+    check('a prompt is found when its record lacks its invisible characters', eh.typed_state(TP3, rec)[0] == 'waiting')
+    add(TP3, answer(t0 + 1, 'Read it.'))
+    check('and it counts as answered when its turn ends', eh.typed_state(TP3, rec)[0] == 'answered')
+
+    # --- the check after a wait brought a session back: which file, and how far back --------------------------------------
+    cid = '3f0c8a52-1111-4222-8333-444455556666'
+    conv = os.path.join(CLAUDE, 'projects', '-sample-orders', cid)
+    server = os.path.join(conv, 'remote-control', cid + '.jsonl')
+    w = {'id': 'ab12cd', 'transcript': server}
+    check('no conversation to read: it does not say that the turn did not start', wm.started_turn(w) is None)
+    os.makedirs(os.path.dirname(server))
+    add(server, entry(t0 - 100, 'user', 'Build the label preview'))
+    add(conv + '.jsonl', entry(t0 - 100, 'user', 'Build the label preview'))
+    check('a prompt that is in neither file did not start a turn', wm.started_turn(w) is False)
+    add(conv + '.jsonl', entry(t0, 'user', '[Sttark Claude Kit] A wait you handed to the Kit has ended. The quote came. The wait: the quote (id ab12cd).'))
+    check("a prompt in the file that the Kit's copy writes counts, when the hooks gave the server's file", wm.started_turn(w) is True)
+    add(conv + '.jsonl', *[entry(t0 + 1 + i, 'user', [{'tool_use_id': 'toolu_c%d' % i, 'type': 'tool_result', 'content': big}],
+                                 toolUseResult={'stdout': ''}) for i in range(10)])
+    check('5 MB later it still counts', wm.started_turn(w) is True)
+    check('another wait does not', wm.started_turn(dict(w, id='ffffff')) is False)
 
     # --- the words in the log carry no em-dash or double hyphen -------------------------------------------------------
     words = [l for l in log_lines() if l.startswith(('prompt', 'handover'))]

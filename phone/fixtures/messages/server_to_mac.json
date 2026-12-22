@@ -15,6 +15,18 @@
     }
   },
   {
+    "event": "welcome",
+    "success": true,
+    "payload": {
+      "phones": 1,
+      "watching": false,
+      "takes": [
+        "builders",
+        "usage_blocks"
+      ]
+    }
+  },
+  {
     "event": "watching",
     "success": true,
     "payload": {

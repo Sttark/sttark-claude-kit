@@ -10,8 +10,8 @@ open pull requests for claude-builder --status and the lead's prompt hook, which
 stand-in API. The real server, the real API, gh, the Keychain and the person's own processes and screens are never
 used. No model is called. Prints each case and the status texts; exits 1 if any fails.
 Run: /usr/bin/python3 tools/builder-test.py"""
-import contextlib, http.server, importlib.util, io, json, os, re, signal, subprocess, sys, tempfile, threading, time, \
-    types, uuid
+import contextlib, http.server, importlib.util, io, json, os, re, resource, signal, subprocess, sys, tempfile, threading, \
+    time, types, uuid
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 HOOKS = os.path.normpath(os.path.join(HERE, '../Resources/hooks'))
@@ -669,12 +669,14 @@ try:
     check('... and a lead gets its own builders only', f'({qlink})' in got and link not in got, got)
     os.remove(b.STATUS_FILE)
     eh.copy_work = real_work
-    t0 = time.time()
+    # its own work, in processor time: the clock also counts what else this computer does. Claude Code stops it at 10 s
+    used = lambda: sum(resource.getrusage(resource.RUSAGE_CHILDREN)[:2])
+    t0 = used()
     r = subprocess.run([os.path.join(HOOKS, 'builder.py'), '--prompt-hook'], input=json.dumps(lead_data),
-                       capture_output=True, text=True, timeout=20)
-    took = time.time() - t0
+                       capture_output=True, text=True, timeout=10)
+    took = used() - t0
     hs = json.loads(r.stdout or '{}').get('hookSpecificOutput') or {}
-    check('builder.py --prompt-hook as Claude Code runs it: the status as additionalContext, in under 2 s',
+    check('builder.py --prompt-hook as Claude Code runs it: the status as additionalContext, with under 2 s of work',
           r.returncode == 0 and hs.get('hookEventName') == 'UserPromptSubmit'
           and f'Builder "{title}"' in hs.get('additionalContext', '') and took < 2, (took, r.stdout[:300], r.stderr))
     r = subprocess.run([os.path.join(HOOKS, 'builder.py'), '--prompt-hook'], capture_output=True, text=True,

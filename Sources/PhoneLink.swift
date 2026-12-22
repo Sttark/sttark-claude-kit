@@ -13,7 +13,8 @@ import Security
 /// - **On, not linked:** nothing goes up. One Mac notice, once; Link this Mac… in Settings. Only a click opens the
 ///   browser.
 /// - **Linked:** the socket. On connect the server sends a challenge, the Kit signs it, and after `welcome` it sends
-///   the whole snapshot, then each change (Phone.Feed). A ping every 25 seconds. After a drop it connects again at
+///   the whole snapshot, then each change (Phone.Feed). `welcome` says in `takes` which newer parts the server takes,
+///   and the Kit sends those only then. A ping every 25 seconds. After a drop it connects again at
 ///   once on wake or a network change, else after 1, 2, 4 … 60 seconds. `bye` before sleep, quit or an update.
 ///   4401 (removed on the phone) drops the key; 4403 (not on the roster) says why and tries again each hour.
 /// - **Needs you reminders** (section 5): `welcome` and then each `phones` say how many of the person's phones can get a
@@ -559,6 +560,8 @@ enum PhoneLink {
     private static var held: Phone.ArchivedList?
     /// A phone page of the person is visible: the Kit reads the Claude app's session list every 10 seconds.
     private(set) static var watching = false
+    /// What the server takes beyond the first version of the messages (`welcome`, `takes`); empty for one from before it.
+    private(set) static var takes: Set<String> = []
     private(set) static var lastSent: Date?
     /// Why the Kit sends bye when it quits: "update" while it restarts for an update.
     private static var byeWhy = "quit"
@@ -631,8 +634,10 @@ enum PhoneLink {
             }
             setWatching(p["watching"] as? Bool ?? false)
             setPhones(p["phones"])
+            takes = Set(p["takes"] as? [String] ?? [])
             feed?.stop()
-            let f = Phone.Feed(send: { send($0) })
+            let takes = takes
+            let f = Phone.Feed(build: { Phone.snapshot(builders: takes.contains("builders")) }, send: { send($0) })
             feed = f
             f.start()
             publish()
@@ -650,7 +655,7 @@ enum PhoneLink {
                 return
             }
             SessionUsage.refresh(olderThan: 60) {
-                guard socket === s, s.welcomed, let payload = Phone.usage(period: key) else { return }
+                guard socket === s, s.welcomed, let payload = Phone.usage(period: key, blocks: takes.contains("usage_blocks")) else { return }
                 s.send("usage", payload)
             }
         case "action":
@@ -976,7 +981,7 @@ enum PhoneLink {
     /// STTARK_PHONE_DRY: the feed builds and logs each snapshot it would send.
     private static func startDry() {
         logLine("phone", "dry: builds and logs each snapshot, connects to nothing")
-        let f = Phone.Feed(send: { send($0) })
+        let f = Phone.Feed(build: { Phone.snapshot(builders: true) }, send: { send($0) })
         feed = f
         f.start()
         publish()

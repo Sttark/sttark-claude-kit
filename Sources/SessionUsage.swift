@@ -165,11 +165,14 @@ enum SessionUsage {
 
     // MARK: adding up a period
 
-    /// One session's use in a period.
+    /// One session's use in a period, or a block's (Block.total).
     struct Line: Identifiable {
+        /// Its index in Data.sessions; -1 for a lead that is not in the scan.
         let s: Int
         let session: Session
         var id: String { session.key }
+        /// A builder's work, without its lead's name (Lead.work); "" for every other session.
+        var work = ""
         var own = 0.0, agents = 0.0, tokens = 0.0
         var started = 0
         var byDay: [String: (own: Double, agents: Double)] = [:]
@@ -178,12 +181,42 @@ enum SessionUsage {
         var active = 0.0, human = 0.0
         var humanByKind: [Int: Double] = [:]
         var usd: Double { own + agents }
+        /// The name of its line under its lead: its work, else its title.
+        var name: String { work.isEmpty ? session.title : work }
+
+        /// Adds another line's use to this one.
+        mutating func add(_ o: Line) {
+            own += o.own; agents += o.agents; tokens += o.tokens; started += o.started
+            active += o.active; human += o.human
+            for (d, v) in o.byDay { let x = byDay[d] ?? (0, 0); byDay[d] = (x.own + v.own, x.agents + v.agents) }
+            for (m, v) in o.byModel { let x = byModel[m] ?? (0, 0); byModel[m] = (x.usd + v.usd, x.tokens + v.tokens) }
+            for (k, h) in o.humanByKind { humanByKind[k, default: 0] += h }
+        }
+    }
+
+    /// One line of the list: a lead with its builders, or a session with no lead and no builders.
+    struct Block: Identifiable {
+        /// The lead's own use (none when it had no use in the period), or the session alone.
+        let lead: Line
+        /// Its builders with use in the period, a builder of a builder too, the biggest first.
+        let builders: [Line]
+        /// The lead and all its builders together: what the block's line and the lead's panel show.
+        let total: Line
+        var id: String { lead.id }
+        /// Every line with use in the period: the lead's own (when it had use), then its builders.
+        var lines: [Line] { (lead.usd > 0 ? [lead] : []) + builders }
+        /// The newest reply of any session in it.
+        var last: Date? { total.session.last }
+        /// "1 builder", "3 builders".
+        var builderWords: String { builders.count == 1 ? "1 builder" : "\(builders.count) builders" }
     }
 
     struct Report {
         var from = "", to = ""
-        /// The biggest first.
+        /// Each session with use in the period, alone, the biggest first. The top line counts these.
         var lines: [Line] = []
+        /// The list: each lead with its builders as one block, the biggest total first.
+        var blocks: [Block] = []
         var usd = 0.0, agents = 0.0, tokens = 0.0
         /// Hours Claude was at work in the period, and the human hours they equal.
         var active = 0.0, human = 0.0
@@ -193,7 +226,8 @@ enum SessionUsage {
         func share(_ x: Double) -> Double { usd > 0 ? x / usd : 0 }
     }
 
-    static func report(_ d: Data, from: String, to: String) -> Report {
+    /// `tree`: where each session shows (tree()); with none, each session is a block of its own.
+    static func report(_ d: Data, from: String, to: String, tree: Tree = Tree()) -> Report {
         var r = Report(from: from, to: to)
         let inside = Set(d.days.indices.filter { d.days[$0] >= from && d.days[$0] <= to })
         var lines: [Int: Line] = [:]
@@ -219,11 +253,77 @@ enum SessionUsage {
             lines[w.s]?.human += h
             lines[w.s]?.humanByKind[w.k, default: 0] += h
         }
-        r.lines = lines.values.filter { $0.usd > 0 }.sorted { ($0.usd, $1.session.title, $1.session.key) > ($1.usd, $0.session.title, $0.session.key) }
+        let bigFirst = { (a: Line, b: Line) in (a.usd, b.session.title, b.session.key) > (b.usd, a.session.title, a.session.key) }
+        r.lines = lines.values.filter { $0.usd > 0 }.sorted(by: bigFirst)
         r.usd = r.lines.reduce(0) { $0 + $1.usd }
         r.agents = r.lines.reduce(0) { $0 + $1.agents }
         r.tokens = r.lines.reduce(0) { $0 + $1.tokens }
+
+        // the blocks: each builder under the head of its block, each other session alone
+        let index = Dictionary(d.sessions.enumerated().map { ($1.key, $0) }, uniquingKeysWith: { a, _ in a })
+        var under: [String: [Line]] = [:], heads: [String] = []
+        for var l in r.lines {
+            if let h = tree.head[l.s] {
+                l.work = tree.work[l.s] ?? ""
+                if under[h] == nil { heads.append(h) }
+                under[h, default: []].append(l)
+            }
+        }
+        var blocks: [Block] = []
+        for l in r.lines where tree.head[l.s] == nil && under[l.id] == nil { blocks.append(Block(lead: l, builders: [], total: l)) }
+        for h in heads {
+            // a lead with no use in the period has a line with none, under the name the scan or the Kit's records have
+            let lead = index[h].flatMap { lines[$0] } ?? Line(s: index[h] ?? -1, session: index[h].map { d.sessions[$0] } ?? tree.leads[h]
+                ?? Session(key: h, kind: "session", cse: String(h.dropFirst(4)), title: "Session " + h.suffix(6), last: nil))
+            // its line: the lead's name and link, with the newest reply of any session in it
+            let ss = [lead.session] + under[h]!.map(\.session)
+            var total = Line(s: lead.s, session: Session(key: lead.session.key, kind: lead.session.kind, cse: lead.session.cse,
+                                                         title: lead.session.title, last: ss.compactMap(\.last).max()))
+            for l in [lead] + under[h]! { total.add(l) }
+            blocks.append(Block(lead: lead, builders: under[h]!, total: total))
+        }
+        r.blocks = blocks.sorted { bigFirst($0.total, $1.total) }
         return r
+    }
+
+    // MARK: leads and their builders
+
+    /// Where each session of the scan shows on the Usage page, from the Kit's `builders` records: a builder under the
+    /// highest lead above it (Lead.above, as the Sessions list's blocks), also when that lead had no use in the period or
+    /// is not in the scan at all. Done and archived builders count too: use is history. Records that lead in a loop all
+    /// go under one of the loop, the same one each time.
+    struct Tree {
+        /// By a builder's index in Data.sessions: the key of the lead its block is under ("cse:<id>").
+        var head: [Int: String] = [:]
+        /// By a builder's index: its work, without its lead's name.
+        var work: [Int: String] = [:]
+        /// The leads that are not in the scan, by key, with the name the Kit has for them.
+        var leads: [String: Session] = [:]
+    }
+
+    static func tree(_ d: Data, state: [String: Any]) -> Tree {
+        var t = Tree()
+        guard !Limit.dicts(state["builders"]).isEmpty else { return t }
+        let keys = Set(d.sessions.map(\.key))
+        for (i, s) in d.sessions.enumerated() {
+            let sid = s.key.hasPrefix("sid:") ? String(s.key.dropFirst(4)) : "", cse = s.cse ?? ""
+            guard !(sid.isEmpty && cse.isEmpty) else { continue }
+            let path = [cse.isEmpty ? sid : cse] + Lead.above(sid: sid, cse: cse, in: state)
+            guard path.count > 1 else { continue }
+            // above() ends where a lead is in the way up already: a loop, whose first in sort order heads them all
+            var head = path[path.count - 1]
+            if let next = Lead.above(cse: head, in: state).first, let k = path.firstIndex(of: next) { head = path[k...].min()! }
+            guard head != path[0] else { continue }
+            let key = "cse:" + head
+            let target = Limit.Target(sid: sid, cse: cse, title: s.title)
+            t.head[i] = key
+            t.work[i] = Lead.work(target, in: state)
+            if !keys.contains(key), t.leads[key] == nil {
+                let name = Lead.leads(target, in: state).first { $0.id == head }?.title ?? ""
+                t.leads[key] = Session(key: key, kind: "session", cse: head, title: name.isEmpty ? "Session " + head.suffix(6) : name, last: nil)
+            }
+        }
+        return t
     }
 
     // MARK: reading the records again

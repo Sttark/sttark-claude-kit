@@ -266,9 +266,9 @@ del os.environ['STTARK_WAIT_LEVEL']
 # agent it starts, and is not cut to the range in Settings
 OWN = {'min': 'high', 'max': 'max'}
 state(rng=MID, effort_range=OWN)
-check('own range beats Settings', eh.range_of(None, SID) == ('high', 'max', True) and eh.level_range(None, SID) == ('high', 'max'),
+check('own range beats Settings', eh.range_of(None, SID) == ('high', 'max', 'session range') and eh.level_range(None, SID) == ('high', 'max'),
       eh.range_of(None, SID))
-check('own range: another session still has the Settings range', eh.range_of(None, 'cse_01OTHER') == ('medium', 'xhigh', False))
+check('own range: another session still has the Settings range', eh.range_of(None, 'cse_01OTHER') == ('medium', 'xhigh', 'range'))
 check('own range: no session given, the Settings range', eh.level_range() == ('medium', 'xhigh'))
 check('own range: the model is told the session\'s levels', 'only these levels: high, xhigh, max.' in eh.ranged_rules(eh.RULES, None, SID))
 prompt('low', 'low - Simple lookup.')
@@ -313,7 +313,7 @@ del os.environ['STTARK_WAIT_LEVEL']
 
 # Same as Settings: no key in the record falls back to the range in Settings
 state(rng=MID)
-check('follow: the Settings range', eh.range_of(None, SID) == ('medium', 'xhigh', False))
+check('follow: the Settings range', eh.range_of(None, SID) == ('medium', 'xhigh', 'range'))
 prompt('low', 'low - Simple lookup.')
 check('follow: prompt low -> medium, range in Settings', sent == [(SID, 'medium')] and '[low->medium (range medium-xhigh)]' in last_log(), last_log())
 state(effort_range=OWN)

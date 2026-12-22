@@ -5,6 +5,7 @@
 // Every word from a Mac goes through esc(). Layout, words and behavior
 // follow the clickable prototype the owner approved (see phone/README.md).
 import { ic, type IconName } from '../lib/icons.ts';
+import { agentsNow, blocksOf, countIn, idleWords, nameOnly, repliedOf, says, stateCounts, timeOf, type Block } from './blocks.ts';
 import {
   FALLBACK_WORDS,
   GROUPS,
@@ -12,17 +13,22 @@ import {
   REACH_WAYS,
   STATE_WORD,
   agentCounts,
+  agentFold,
   agentRuns,
   agentsListed,
-  agentsOnRow,
   alertsOn,
+  alsoBuilders,
   archivedOf,
   awayMacs,
   findArchived,
   findRow,
+  finishedCount,
+  followedRange,
   isLive,
+  leadsIn,
   levelLabel,
   limitChoices,
+  limitNote,
   limitValue,
   liveMacs,
   liveRows,
@@ -33,12 +39,13 @@ import {
   rowsOf,
   searchAll,
   sessionLink,
-  settingsRange,
   tzOf,
   usageBlocks,
+  usageFold,
   waitsInWords,
   type Agent,
   type EffortRange,
+  type Group,
   type Kit,
   type MacInfo,
   type Notices,
@@ -46,6 +53,7 @@ import {
   type PlacedArchived,
   type Result,
   type Row,
+  type Snapshot,
   type Ui,
   type UsageList,
   type UsagePick,
@@ -141,22 +149,14 @@ const chip = (cls: string, words: string) => `<span class="chip${cls ? ' ' + cls
 
 // ---------- rows and groups ----------
 
-function rowTime(row: Row, now: number, tz: string): string {
-  if (row.time_at == null) return '';
-  if (row.group === 'needs_you' || row.group === 'working') return span(now - row.time_at);
-  return when(row.time_at, now, tz);
-}
-
-/** When the person replied themselves where a row's item is about, or
- *  null: an idle row's newest kept message (it is handled), or the newest
- *  reply in a wait's thread (the wait still waits for the other person). */
-export function repliedOf(row: Row): number | null {
-  if (row.group === 'idle') return row.messages?.[0]?.replied ?? null;
-  if (row.group === 'waiting') {
-    const at = row.waits.reduce((a, w) => Math.max(a, w.replied ?? 0), 0);
-    return at || null;
-  }
-  return null;
+/** A row's time in a block of the group `g`: the time only, while that
+ *  group's heading says what it is; else with its word, "idle 2 hr" for an
+ *  idle lead under Claude working. On a phone the word of a row of two lines
+ *  is over its time, which leaves the width to the name. */
+function rowTime(row: Row, g: Group, now: number, tz: string, late: boolean): string {
+  const t = timeOf(row, now, tz);
+  const word = t.word && (row.group !== g || nameOnly(row)) ? `<span class="t-word">${t.word} </span>` : '';
+  return `<span class="time${late ? ' late' : ''}">${word}${esc(t.time)}</span>`;
 }
 
 function rowSub(k: Kit, p: Placed, now: number): string {
@@ -167,7 +167,8 @@ function rowSub(k: Kit, p: Placed, now: number): string {
   // first, so the line's end never cuts it: the person answered it, so it no longer reads as open
   const rep = repliedOf(row);
   if (rep) out += `<span class="rep">You replied ${esc(whenFull(rep, now, snap.mac.tz))}</span> · `;
-  return out + esc(row.sub);
+  // an idle lead has no words of its own, so nothing follows its Mac's name
+  return row.sub ? out + esc(row.sub) : out.replace(/ · $/, '');
 }
 
 /** The latest progress check-in of a working row, or null: the Kit writes
@@ -178,6 +179,9 @@ const checkinAge = (at: number, now: number) => (now - at < 60 ? 'Check-in just 
 /** After the name of a session whose alerts are off: a bell with a line
  *  through it, with its words for screen readers. */
 const ALERTS_OFF = `<span class="alerts-off">${ic('bell-off')}<span class="vh">Alerts off</span></span>`;
+/** On a builder's line: a bell while its alerts are on. Every session starts
+ *  with them off, so a mark for off on each line would hide the others. */
+const ALERTS_ON = `<span class="alerts-on">${ic('bell')}<span class="vh">Alerts on</span></span>`;
 
 // ---------- agents ----------
 // A session's agents, as the Mac window lists them under its row: one step
@@ -214,15 +218,19 @@ function agentLine(a: Agent, now: number): string {
   );
 }
 
-/** Under a row on Sessions: only what runs now (its page lists the finished
- *  ones), at most AGENTS_ON_ROW lines and how many more. */
-function rowAgents(row: Row, now: number): string {
-  const { shown, more } = agentsOnRow(row.agents);
-  if (!shown.length) return '';
+/** Under a row on a list: its agents in one line, "3 agents running · 23
+ *  finished", closed at first, which opens them in place. Its button is
+ *  beside the row's link, never in it. */
+function foldedAgents({ row, mac }: Placed, now: number, ui: Ui): string {
+  const all = row.agents ?? [];
+  if (!all.length) return '';
+  const open = ui.folds.includes(row.cse);
+  // two Macs can each have the session, so its id alone names no list
+  const id = esc(`ag-${mac.id}-${row.id}`);
   return (
-    `<ul class="ag-lines" aria-label="Agents running">${shown.map((a) => agentLine(a, now)).join('')}` +
-    (more ? `<li class="agl more">${more} more running</li>` : '') +
-    `</ul>`
+    `<button type="button" class="ag-fold" data-act="fold" data-cse="${esc(row.cse)}" data-k="${esc(`fold-${row.cse}`)}" aria-expanded="${open}" aria-controls="${id}">` +
+    `${ic(open ? 'chevron-down' : 'chevron-right')}<span>${esc(agentFold(all))}<span class="vh">, ${esc(row.title)}</span></span></button>` +
+    `<ul class="ag-lines" id="${id}" aria-label="Agents"${open ? '' : ' hidden'}>${all.map((a) => agentLine(a, now)).join('')}</ul>`
   );
 }
 
@@ -237,7 +245,7 @@ function agentsHtml(row: Row, now: number, ui: Ui): string {
   const lines = (list: Agent[], attrs = '') => `<ul class="ag-list"${attrs}>${list.map((a) => agentLine(a, now)).join('')}</ul>`;
   let body = l.running.length ? lines(l.running) : '';
   if (l.fold !== null) {
-    body += `<button type="button" class="ag-fold" data-act="agents" data-k="agents" aria-expanded="${open}" aria-controls="ag-fin">${ic(open ? 'chevron-down' : 'chevron-right')}${l.fold} finished agents</button>`;
+    body += `<button type="button" class="ag-fold" data-act="agents" data-k="agents" aria-expanded="${open}" aria-controls="ag-fin">${ic(open ? 'chevron-down' : 'chevron-right')}${finishedCount(all)} finished agents</button>`;
   }
   if (l.finished.length) body += lines(l.finished, l.fold === null ? '' : ` id="ag-fin"${open ? '' : ' hidden'}`);
   return (
@@ -246,37 +254,85 @@ function agentsHtml(row: Row, now: number, ui: Ui): string {
   );
 }
 
-function sessionRow(k: Kit, p: Placed, from: string, stale: boolean): string {
+// ---------- builders ----------
+
+/** A session's state as a mark: its group's icon, with its words for screen
+ *  readers, so color is never alone. */
+const stateMark = (g: Group) => {
+  const x = GROUPS.find((y) => y.key === g)!;
+  return `<span class="st-mark ${g}">${ic(x.icon)}<span class="vh">${esc(x.label)}:</span></span>`;
+};
+
+/** A builder under its lead, on one line: its state's mark, its work, why it
+ *  needs the person or the start of its latest check-in, its agents that run
+ *  now and its time, and a bell only while its alerts are on. `g`: the group
+ *  its block shows in. On a phone the state is the mark alone. */
+function builderLine(k: Kit, p: Placed, g: Group, from: string, now: number, stale: boolean): string {
   const { row, snap } = p;
+  const tz = snap.mac.tz;
+  const t = timeOf(row, now, tz);
+  const word = row.group !== g ? t.word : '';
+  const w = says(row, now, tz);
+  // with no words, its state in one, where its time does not say it
+  const none = row.group === 'working' ? 'Working' : '';
+  const long = w.long || (word ? '' : none);
+  const short = w.short || none;
+  const agents = agentsNow(row);
+  return (
+    `<li><a class="bl" href="${esc(sessionHref(k, row.cse, from))}" data-k="${esc(`row-${row.cse}`)}">${stateMark(row.group)}<span class="bl-work">${esc(row.under?.work ?? row.title)}</span>` +
+    `<span class="bl-says${row.group === 'needs_you' || row.sub_warn ? ' warn' : ''}"><span class="long">${esc(long)}</span><span class="short">${esc(short)}</span></span>` +
+    (agents ? `<span class="bl-n">${agents}<span class="vh"> running</span></span>` : '') +
+    `<span class="time${row.late && !stale ? ' late' : ''}">${word ? `<span class="long">${word} </span>` : ''}${esc(t.time)}</span>` +
+    `${alertsOn(row) ? ALERTS_ON : ''}</a></li>`
+  );
+}
+
+// ---------- the list ----------
+
+/** One block: the lead's row (or a session that is alone), its agents folded
+ *  into one line, then its builders one step in, behind a thin line, and how
+ *  many more are idle: only their count goes up, so those are plain words. */
+function blockHtml(k: Kit, b: Block, from: string, ui: Ui, stale: boolean): string {
+  const { row, snap } = b.lead;
   const now = stale ? snap.at : k.now;
   const lvl = row.group === 'working' && row.session?.level ? `<span class="lvl${row.session.manual ? ' manual' : ''}">${esc(levelLabel(row.session.level))}</span>` : '';
   const off = alertsOn(row) ? '' : ALERTS_OFF;
   const ck = checkinOf(row);
+  const sub = rowSub(k, b.lead, now);
+  const idle = idleWords(row.idle_builders);
+  // a builder on a row of its own: its work is the end of its title, so the title has two lines
+  const whole = row.lead || row.under ? ' whole' : '';
   return (
-    // a Mac's last list, in gray (among what a search found, the row alone)
-    `<li${stale ? ' class="stale"' : ''}><a class="row" href="${esc(sessionHref(k, row.cse, from))}"><div class="row-main"><div class="name-line"><span class="name">${esc(row.title)}</span>${lvl}${off}</div>` +
-    `<div class="sub">${rowSub(k, p, now)}</div>` +
-    `</div><span class="time${row.late && !stale ? ' late' : ''}">${esc(rowTime(row, now, snap.mac.tz))}</span>` +
+    // a Mac's last list, in gray (among what a search found, the block alone)
+    `<li${stale ? ' class="stale"' : ''}><a class="row" href="${esc(sessionHref(k, row.cse, from))}" data-k="${esc(`row-${row.cse}`)}"><div class="row-main"><div class="name-line"><span class="name${whole}">${esc(row.title)}</span>${lvl}${off}</div>` +
+    (sub ? `<div class="sub">${sub}</div>` : '') +
+    `</div>${rowTime(row, b.group, now, snap.mac.tz, row.late && !stale)}` +
     // under the name and the time, the row's whole width, so more of the note shows
     (ck ? `<div class="ck">${ic('message-square-text')}<span class="ck-text"><span class="ck-age">${esc(checkinAge(ck.at, now))}:</span> ${esc(ck.note)}</span></div>` : '') +
-    // what runs now under it, one step in, as in the Mac window
-    rowAgents(row, now) +
-    `</a>` +
-    `${openLink(row.url, '', false)}</li>`
+    `</a>${openLink(row.url, '', false)}` +
+    foldedAgents(b.lead, now, ui) +
+    (b.builders.length || idle
+      ? `<ul class="bls" aria-label="${esc(`Builders of ${row.title}`)}">${b.builders.map((p) => builderLine(k, p, b.group, from, now, stale)).join('')}${idle ? `<li class="bl-idle">${idle}</li>` : ''}</ul>`
+      : '') +
+    `</li>`
   );
 }
 
-/** The groups, each with its count. `stale`: every row is a Mac's last list
- *  (an away Mac's page); `mixed`: the search, where only an away Mac's rows
- *  are, each in gray as of its Mac's last list. */
-function groupsHtml(k: Kit, list: Placed[], from: string, stale: boolean | 'mixed' = false): string {
+/** The groups, each with its count, and the blocks in each. `stale`: every
+ *  row is a Mac's last list (an away Mac's page); `mixed`: the search, where
+ *  only an away Mac's rows are, each in gray as of its Mac's last list. */
+function groupsHtml(k: Kit, list: Placed[], from: string, ui: Ui, stale: boolean | 'mixed' = false): string {
   const old = (p: Placed) => (stale === 'mixed' ? !isLive(p.mac) : stale);
+  const blocks = blocksOf(list);
   return GROUPS.map((g) => {
-    const rows = list.filter((p) => p.row.group === g.key);
-    if (!rows.length) return '';
+    const here = blocks.filter((b) => b.group === g.key);
+    if (!here.length) return '';
+    // a search can find an idle lead alone, which has no message
+    const some = g.key === 'idle' && here.some((b) => nameOnly(b.lead.row));
+    const label = some ? 'Idle' : g.label;
     return (
-      `<section class="grp" aria-label="${esc(g.label)}"><h2 class="grp-h ${g.key}">${ic(g.icon)}${esc(g.label)} <span class="n">${rows.length}</span><span class="col">${stale === true ? '' : esc(g.col)}</span></h2>` +
-      `<ul class="rows">${rows.map((p) => sessionRow(k, p, from, old(p))).join('')}</ul></section>`
+      `<section class="grp" aria-label="${esc(label)}"><h2 class="grp-h ${g.key}">${ic(some ? 'moon' : g.icon)}${esc(label)} <span class="n">${countIn(g.key, blocks)}</span><span class="col">${stale === true || some ? '' : esc(g.col)}</span></h2>` +
+      `<ul class="rows">${here.map((b) => blockHtml(k, b, from, ui, old(b.lead))).join('')}</ul></section>`
     );
   }).join('');
 }
@@ -350,7 +406,7 @@ function searchList(k: Kit, ui: Ui): string {
   if (!f.rows.length && !f.archived.length) {
     return note + emptyHtml('search', `No session matches “${q}”`, 'Search looks at each session’s name, folder, waits, agents, last check-in and messages, archived sessions too.');
   }
-  let html = note + groupsHtml(k, f.rows, 'search', 'mixed');
+  let html = note + groupsHtml(k, f.rows, 'search', ui, 'mixed');
   if (f.archived.length) {
     html +=
       `<section class="grp" aria-label="Archived"><h2 class="grp-h">${ic('archive')}Archived <span class="n">${f.archived.length}</span><span class="col">Archived</span></h2>` +
@@ -366,7 +422,7 @@ function sessionsList(k: Kit, ui: Ui): string {
   let html = '';
   if (!shown.length && !k.macs.some(isLive)) html += emptyHtml('moon', 'No Mac is live now', 'The last list of each Mac is under Macs away. Actions work when a Mac is back.');
   else if (!shown.length) html += emptyHtml('inbox', 'Nothing needs you', 'No session works, waits or holds now.');
-  html += groupsHtml(k, shown, 'sessions');
+  html += groupsHtml(k, shown, 'sessions', ui);
   const away = awayMacs(k);
   if (away.length) {
     html +=
@@ -492,6 +548,65 @@ function messagesHtml(k: Kit, row: Row, tz: string): string {
   );
 }
 
+/** What a session waits for, each wait with its Stop. A session that needs
+ *  the person, works or holds can also wait on someone else: then its state
+ *  is first on the page, and this says "also". */
+function waitsHtml(k: Kit, p: Placed, ui: Ui, ro: boolean, now: number): string {
+  const { row, snap } = p;
+  const also = row.group !== 'waiting';
+  const many = row.waits.length > 1;
+  const tells = snap.flags.alerts_off
+    ? 'Then its message stays in the Kit on this session, since alerts are off in Reach me by on your Mac.'
+    : !alertsOn(row)
+      ? 'Then its message stays in the Kit on this session, since its alerts are off.'
+      : `Then ${also ? 'the session' : 'it'} tells you the way you set in Reach me by on your Mac.`;
+  return (
+    `<section class="sec" aria-labelledby="waits-h"><div class="sub-h"><h2 class="l" id="waits-h">${also ? 'Also waits on someone else' : `Waits on ${esc(waitsInWords(row.waits))}`}</h2>${infoBtn(ui, 'waits', 'About these waits')}</div>` +
+    noteHtml(
+      ui,
+      'waits',
+      `${also ? 'The Kit tells the session when any one wait ends' : 'It comes back when any one wait ends'}: when the thing occurs, or at its deadline. ${tells}${many ? ' Its other waits stay open.' : ''}`,
+    ) +
+    resultAt(ui, row.cse, 'waits') +
+    row.waits.map((w) => waitCard(k, w, ro, ui, snap.mac.tz, now)).join('') +
+    (ro
+      ? ''
+      : `<div class="btn-row">${row.archived ? actBtn(ui, 'unarchive', 'Unarchive', 'data-act="unarchive"') : ''}` +
+        `${actBtn(ui, 'stopall', 'Stop watching', 'data-act="stopall"')}</div>`) +
+    `</section>`
+  );
+}
+
+/** On a lead's page: its builders, the most urgent first, each with its
+ *  state, its time, what it says and its agents that run; a tap opens the
+ *  builder's page. Then how many more are idle, in words: only their count
+ *  goes up. */
+function buildersHtml(k: Kit, p: Placed, list: Placed[], from: string, now: number, stale: boolean): string {
+  const { row, snap } = p;
+  const builders = blocksOf(list).find((b) => b.lead.row === row)?.builders ?? [];
+  const idle = idleWords(row.idle_builders);
+  if (!builders.length && !idle) return '';
+  const tz = snap.mac.tz;
+  const line = ({ row: b }: Placed) => {
+    const t = timeOf(b, now, tz);
+    const w = says(b, now, tz);
+    const agents = agentsNow(b);
+    return (
+      `<li><a class="bl-card" href="${esc(sessionHref(k, b.cse, from))}" data-k="${esc(`row-${b.cse}`)}">${stateMark(b.group)}<span class="bl-work">${esc(b.under?.work ?? b.title)}</span>` +
+      `<span class="time${b.late && !stale ? ' late' : ''}">${esc([t.word, t.time].filter(Boolean).join(' '))}</span>` +
+      (w.long ? `<span class="bl-says${b.group === 'needs_you' || b.sub_warn ? ' warn' : ''}">${esc(w.long)}</span>` : '') +
+      (agents ? `<span class="bl-n">${agents} running</span>` : '') +
+      `</a></li>`
+    );
+  };
+  return (
+    `<section class="sec" aria-labelledby="bl-h"><div class="sub-h"><h2 class="l" id="bl-h">Builders</h2><span class="ag-n">${esc(stateCounts(builders, row.idle_builders))}</span></div>` +
+    (builders.length ? `<ul class="card bl-list">${builders.map(line).join('')}</ul>` : '') +
+    (idle ? `<p class="why">${idle}. The Kit on your Mac lists ${row.idle_builders === 1 ? 'it' : 'them'}.</p>` : '') +
+    `</section>`
+  );
+}
+
 function pageSession(k: Kit, cse: string, from: string, ui: Ui): Drawn {
   const p = findRow(k, cse);
   if (!p) {
@@ -521,11 +636,16 @@ function pageSession(k: Kit, cse: string, from: string, ui: Ui): Drawn {
   // its Mac (with several), and the folder it works in, which the search finds it by
   const where = [multi(k) ? `On ${esc(mac.name)}` : '', row.folder ? `Folder <span class="folder">${esc(row.folder)}</span>` : ''].filter(Boolean);
   if (where.length) html += `<p class="page-sub">${where.join(' · ')}</p>`;
+  const list = rowsOf(k, [mac]);
+  const lead = leadsIn(list)(p);
+  if (lead) html += `<p class="builder-of">Builder of <a href="${esc(sessionHref(k, lead.row.cse, from))}">${esc(lead.row.title)}</a></p>`;
   if (ro) html += `<div class="card away-head">${ic('moon')}<span><b>${esc(awayHead(mac))}</b> Actions work when this Mac is back.</span></div>`;
+  // An idle lead that is here for its builders: the Mac sent no more of it, so the page has no control and no setting.
+  const bare = nameOnly(row);
   const effortHere = !ro && !!row.session;
   // A Kit from before Levels Claude can pick sends no key and cannot set it.
   const rangeHere = !ro && !!row.session && 'effort_range' in row.session;
-  const waitsHere = row.group === 'waiting' && row.waits.length > 0;
+  const waitsHere = row.waits.length > 0;
   const r = ui.result && ui.result.scope === cse ? ui.result : null;
   // An answer shows where it was asked, or at the top when that part is gone.
   if (
@@ -534,7 +654,7 @@ function pageSession(k: Kit, cse: string, from: string, ui: Ui): Drawn {
       (r.sec === 'waits' && !waitsHere) ||
       (r.sec === 'effort' && !effortHere) ||
       (r.sec === 'range' && !rangeHere) ||
-      ((r.sec === 'limit' || r.sec === 'alerts') && ro))
+      ((r.sec === 'limit' || r.sec === 'alerts') && (ro || bare)))
   )
     html += resultHtml(r);
   html += openLink(row.url, 'btn full', true);
@@ -560,29 +680,6 @@ function pageSession(k: Kit, cse: string, from: string, ui: Ui): Drawn {
         `<div class="card ck-card"><p>${esc(ck.note)}</p><p class="ck-when">${esc(`${now - ck.at < 60 ? 'Just now' : `${span(now - ck.at)} ago`}, at ${clock(ck.at, tz)}`)}</p></div>` +
         `<p class="why">A new one every 15 min while the work runs.</p></section>`;
     }
-  } else if (waitsHere) {
-    const many = row.waits.length > 1;
-    html +=
-      `<section class="sec" aria-labelledby="waits-h"><div class="sub-h"><h2 class="l" id="waits-h">Waits on ${esc(waitsInWords(row.waits))}</h2>${infoBtn(ui, 'waits', 'About these waits')}</div>` +
-      noteHtml(
-        ui,
-        'waits',
-        `It comes back when any one wait ends: when the thing occurs, or at its deadline. ${
-          snap.flags.alerts_off
-            ? 'Then its message stays in the Kit on this session, since alerts are off in Reach me by on your Mac.'
-            : !alertsOn(row)
-              ? 'Then its message stays in the Kit on this session, since its alerts are off.'
-              : 'Then it tells you the way you set in Reach me by on your Mac.'
-        }${many ? ' Its other waits stay open.' : ''}`,
-      ) +
-      resultAt(ui, cse, 'waits') +
-      row.waits.map((w) => waitCard(k, w, ro, ui, tz, now)).join('');
-    if (!ro) {
-      html +=
-        `<div class="btn-row">${row.archived ? actBtn(ui, 'unarchive', 'Unarchive', 'data-act="unarchive"') : ''}` +
-        `${actBtn(ui, 'stopall', 'Stop watching', 'data-act="stopall"')}</div>`;
-    }
-    html += `</section>`;
   } else if (row.group === 'held' && row.hold) {
     const h = row.hold;
     html +=
@@ -591,7 +688,13 @@ function pageSession(k: Kit, cse: string, from: string, ui: Ui): Drawn {
       (h.until ? `<div class="f"><span>Goes on</span><span>${esc(`${when(h.until, now, tz)} · ${until(h.until, now)}`)}</span></div>` : '') +
       (h.agents ? `<div class="f"><span>Agents</span><span>${h.agents} ${h.agents === 1 ? 'agent holds' : 'agents hold'} too</span></div>` : '') +
       `</div><p class="why">It uses no credits while it holds. To let it go on now, set At the usage limit to Always use credits.</p></div>`;
+  } else if (bare && row.time_at) {
+    html += `<div class="sec"><div class="card facts"><div class="f"><span>Last active</span><span>${esc(`${span(now - row.time_at)} ago, at ${whenFull(row.time_at, now, tz)}`)}</span></div></div></div>`;
   }
+  if (waitsHere) html += waitsHtml(k, p, ui, ro, now);
+
+  // A lead's builders, each with its state.
+  html += buildersHtml(k, p, list, from, now, ro);
 
   // Its agents: what each one does and how long it runs or since it finished.
   html += agentsHtml(row, now, ui);
@@ -626,14 +729,18 @@ function pageSession(k: Kit, cse: string, from: string, ui: Ui): Drawn {
     }
   }
 
-  // Levels Claude can pick: the range in Settings, or its own. A lasting
+  // Levels Claude can pick: the range in Settings (on a builder, its lead's), or its own. A lasting
   // setting, like At the usage limit, so a session that waits gets it too.
-  if (row.session && 'effort_range' in row.session) html += rangeHtml(ui, cse, row.session.effort_range ?? null, settingsRange(snap), ro);
+  if (row.session && 'effort_range' in row.session) html += rangeHtml(ui, row, snap, ro);
+
+  if (bare) {
+    html += `<p class="why sec">While it is idle, its settings show only in the Kit on your Mac.</p>` + changesHtml(k, cse);
+    return { title: row.title, tab: back.tab, status: 200, html };
+  }
 
   // At the usage limit.
   const choices = limitChoices(row, snap.flags.credits_all);
   const value = limitValue(row);
-  const settings = snap.flags.credits_all ? 'Settings on your Mac: use credits at the limit.' : 'Settings on your Mac: hold at the limit, and go on by itself when it resets.';
   if (ro) {
     html += `<section class="sec" aria-labelledby="lim-h"><h2 class="sub-h" id="lim-h">At the usage limit</h2><div class="card readout"><span>${esc(choices.find((c) => c.value === value)?.label ?? '')}</span></div></section>`;
   } else {
@@ -644,7 +751,7 @@ function pageSession(k: Kit, cse: string, from: string, ui: Ui): Drawn {
       (sending ? `<option>Sending...</option>` : choices.map((c) => `<option value="${c.value}"${c.value === value ? ' selected' : ''}>${esc(c.label)}</option>`).join('')) +
       `</select>${ic('chevron-down')}</div>` +
       resultAt(ui, cse, 'limit') +
-      `<p class="why">${esc(settings)}</p></section>`;
+      `<p class="why">${esc(limitNote(row, snap.flags.credits_all))}</p></section>`;
   }
 
   // Alerts: whether this session may reach the person the Reach me by ways.
@@ -678,11 +785,15 @@ const rangeWords = (r: EffortRange) => (r.min === r.max ? `${levelLabel(r.min)} 
 /** "from High to Max", or "only High" for a range of one level. */
 const pickWords = (r: EffortRange) => (r.min === r.max ? `only ${levelLabel(r.min)}` : `from ${levelLabel(r.min)} to ${levelLabel(r.max)}`);
 
-/** Levels Claude can pick for one session: Same as Settings or Its own
- *  levels, and with its own, From and To under it. As the Mac window has it
- *  under Effort. */
-function rangeHtml(ui: Ui, cse: string, own: EffortRange | null, set: EffortRange, ro: boolean): string {
-  const same = `Same as Settings (${rangeWords(set)})`;
+/** Levels Claude can pick for one session: Same as Settings (on a builder,
+ *  Same as its lead) or Its own levels, and with its own, From and To under
+ *  it. As the Mac window has it under Effort. */
+function rangeHtml(ui: Ui, row: Row, snap: Snapshot, ro: boolean): string {
+  const cse = row.cse;
+  const own = row.session?.effort_range ?? null;
+  const set = followedRange(snap, row);
+  const who = row.lead ? 'its lead' : 'Settings';
+  const same = `Same as ${who} (${rangeWords(set)})`;
   if (ro) {
     return `<section class="sec" aria-labelledby="rng-h"><h2 class="sub-h" id="rng-h">Levels Claude can pick</h2><div class="card readout"><span>${esc(own ? `Its own levels: ${rangeWords(own)}` : same)}</span></div></section>`;
   }
@@ -709,9 +820,10 @@ function rangeHtml(ui: Ui, cse: string, own: EffortRange | null, set: EffortRang
     (own ? `<div class="range-ends">${end('min', 'From', own.min)}${end('max', 'To', own.max)}</div>` : '') +
     resultAt(ui, cse, 'range') +
     `<p class="why">${esc(
-      own
-        ? `Only this session: Auto effort and its agents pick ${pickWords(own)}, whatever Settings says. A level you pick yourself can be any level.`
-        : `Settings: Auto effort and its agents pick ${pickWords(set)}. A level you pick yourself can be any level.`,
+      (own
+        ? `${row.builders?.range ? 'Its own' : 'Only this session'}: Auto effort and its agents pick ${pickWords(own)}, whatever ${who} says.`
+        : `${row.lead?.effort_range ? 'From its lead' : 'Settings'}: Auto effort and its agents pick ${pickWords(set)}.`) +
+        ` A level you pick yourself can be any level. ${alsoBuilders(row.builders?.range)}`.trimEnd(),
     )}</p></section>`
   );
 }
@@ -881,25 +993,66 @@ function rangeForm(k: Kit, u: UsageView): string {
 /** Words joined with " · ", each part kept whole when the line wraps. */
 const parts = (words: string[]) => words.map((w, i) => `<span>${esc(w)}${i < words.length - 1 ? ' ·' : ''}</span>`).join(' ');
 
-function usageRow(k: Kit, r: UsageRow, top: number, tz: string): string {
+/** A usage bar: as long as the share against the list's biggest, the
+ *  session's own part, then its agents'. */
+function usageBar(share: number, agentShare: number, top: number, cls = ''): string {
+  const own = Math.max(0, share - agentShare);
+  const ag = Math.min(share, agentShare);
+  const width = Math.max(1, Math.min(100, (share / top) * 100));
+  const label = `${pct1(share)} of your use: the session ${pct1(own)}, its agents ${pct1(ag)}`;
+  return (
+    `<div class="bys-bar${cls}" style="width:${width.toFixed(1)}%" role="img" aria-label="${esc(label)}">` +
+    (own > 0 ? `<i class="own" style="flex:${own.toFixed(2)}"></i>` : '') +
+    (ag > 0 ? `<i class="ag" style="flex:${ag.toFixed(2)}"></i>` : '') +
+    `</div>`
+  );
+}
+
+/** How many sessions a row holds: a lead's row, the lead (when it had use)
+ *  and its builders. */
+const sessionsIn = (r: UsageRow) => (r.builders ? ((r.own_share ?? 0) > 0 ? 1 : 0) + r.builders.length + (r.builders_more ?? 0) : 1);
+
+const builderWords = (n: number) => `${n} ${n === 1 ? 'builder' : 'builders'}`;
+
+/** Under a lead's row: its builders in one line, "3 builders", closed at
+ *  first, which opens them in place: the lead's own part (when it had use),
+ *  then one line per builder with its work, its share and its ↗. */
+function foldedBuilders(r: UsageRow, top: number, key: string, ui: Ui): string {
+  const all = r.builders ?? [];
+  const n = all.length + (r.builders_more ?? 0);
+  const open = ui.folds.includes(key);
+  const id = esc(`bys-${key}`);
+  const line = (name: string, share: number, agentShare: number, end: string, cls = '') =>
+    `<li class="bys-bl${cls}"><div class="bys-main"><div class="bys-top"><span class="name">${esc(name)}</span><b class="bys-pct">${pct1(share)}</b></div>` +
+    `${usageBar(share, agentShare, top, ' thin')}</div>${end}</li>`;
+  const none = '<span class="open-none" aria-hidden="true"></span>';
+  const own = r.own_share ?? 0;
+  const restShare = Math.max(0, r.share - own - all.reduce((a, b) => a + b.share, 0));
+  return (
+    `<button type="button" class="ag-fold bys-fold" data-act="fold" data-fold="${esc(key)}" data-k="${esc(`fold-${key}`)}" aria-expanded="${open}" aria-controls="${id}">` +
+    `${ic(open ? 'chevron-down' : 'chevron-right')}<span>${esc(builderWords(n))}<span class="vh">, ${esc(r.title)}</span></span></button>` +
+    `<ul class="bys-bls" id="${id}" aria-label="${esc(`Builders of ${r.title}`)}"${open ? '' : ' hidden'}>` +
+    (own > 0 ? line('The lead itself', own, Math.min(own, Math.max(0, r.agent_share - all.reduce((a, b) => a + b.agent_share, 0))), none, ' bys-self') : '') +
+    all.map((b) => line(b.work || b.title, b.share, b.agent_share, b.cse ? openLink(sessionLink(b.cse), '', false) : none)).join('') +
+    (r.builders_more ? `<li class="bys-bl-more">${esc(`${r.builders_more} more ${r.builders_more === 1 ? 'builder' : 'builders'} · ${pct1(restShare)} of your use`)}</li>` : '') +
+    `</ul>`
+  );
+}
+
+/** One row: a session, or a lead with the total of its block and its
+ *  builders folded under it. */
+function usageRow(k: Kit, r: UsageRow, top: number, tz: string, key: string, ui: Ui): string {
   const meta = [
     r.last_active ? `last active ${when(r.last_active, k.now, tz)}` : '',
     r.agents ? `${r.agents} ${r.agents === 1 ? 'agent' : 'agents'}` : '',
     r.human_hours && r.human_hours > 0 ? `≈ ${personWords(r.human_hours)}` : '',
   ].filter(Boolean);
-  const own = Math.max(0, r.share - r.agent_share);
-  const ag = Math.min(r.share, r.agent_share);
-  const width = Math.max(1, Math.min(100, (r.share / top) * 100));
-  const label = `${pct1(r.share)} of your use: the session ${pct1(own)}, its agents ${pct1(ag)}`;
-  const bar =
-    `<div class="bys-bar" style="width:${width.toFixed(1)}%" role="img" aria-label="${esc(label)}">` +
-    (own > 0 ? `<i class="own" style="flex:${own.toFixed(2)}"></i>` : '') +
-    (ag > 0 ? `<i class="ag" style="flex:${ag.toFixed(2)}"></i>` : '') +
-    `</div>`;
   return (
-    `<li><div class="bys-main"><div class="bys-top"><span class="name">${esc(r.title)}</span><b class="bys-pct">${pct1(r.share)}</b></div>` +
+    `<li${r.builders ? ' class="bys-block"' : ''}><div class="bys-main"><div class="bys-top"><span class="name">${esc(r.title)}</span><b class="bys-pct">${pct1(r.share)}</b></div>` +
     (meta.length ? `<div class="sub bys-meta">${parts(meta)}</div>` : '') +
-    `${bar}</div>${r.cse ? openLink(sessionLink(r.cse), '', false) : '<span class="open-none" aria-hidden="true"></span>'}</li>`
+    `${usageBar(r.share, r.agent_share, top)}</div>${r.cse ? openLink(sessionLink(r.cse), '', false) : '<span class="open-none" aria-hidden="true"></span>'}` +
+    (r.builders ? foldedBuilders(r, top, key, ui) : '') +
+    `</li>`
   );
 }
 
@@ -941,9 +1094,9 @@ function macUsage(k: Kit, ui: Ui, u: UsageView, mac: MacInfo, list: UsageList | 
   html += humanLine(ui, mac, list, live);
   const top = list.rows[0].share || 1;
   const shown = u.all ? list.rows : list.rows.slice(0, USAGE_SHOWN);
-  html += `<div${live ? '' : ' class="stale"'}><ul class="bys-rows">${shown.map((r) => usageRow(k, r, top, tz)).join('')}</ul></div>`;
+  html += `<div${live ? '' : ' class="stale"'}><ul class="bys-rows">${shown.map((r, i) => usageRow(k, r, top, tz, usageFold(mac.id, r, i), ui)).join('')}</ul></div>`;
   const rest = list.rows.slice(shown.length);
-  const restN = rest.length + list.more.sessions;
+  const restN = rest.reduce((a, r) => a + sessionsIn(r), 0) + list.more.sessions;
   const restShare = rest.reduce((a, r) => a + r.share, 0) + list.more.share;
   if (restN > 0) {
     html +=
@@ -951,7 +1104,7 @@ function macUsage(k: Kit, ui: Ui, u: UsageView, mac: MacInfo, list: UsageList | 
       (rest.length ? `<button type="button" class="btn ghost" data-act="usage-all" data-k="usage-all">Show all</button>` : '') +
       `</div>`;
   } else if (u.all && list.rows.length > USAGE_SHOWN) {
-    html += `<div class="bys-more"><span>All ${list.rows.length} sessions</span><button type="button" class="btn ghost" data-act="usage-all" data-k="usage-all">Show the top ${USAGE_SHOWN}</button></div>`;
+    html += `<div class="bys-more"><span>All ${list.rows.reduce((a, r) => a + sessionsIn(r), 0)} sessions</span><button type="button" class="btn ghost" data-act="usage-all" data-k="usage-all">Show the top ${USAGE_SHOWN}</button></div>`;
   }
   return html;
 }
@@ -1002,7 +1155,7 @@ function pageUsage(k: Kit, ui: Ui, u?: UsageView): Drawn {
     html +=
       `<section class="grp sec" aria-label="Held at usage limit"><h2 class="grp-h has-info">${ic('circle-pause')}Held at usage limit <span class="n">${held.length}</span>${infoBtn(ui, 'holds', 'About holds')}<span class="col">Goes on</span></h2>` +
       noteHtml(ui, 'holds', 'Held sessions use no credits. Each one goes on by itself when its limit resets. To let one go on now, open it and set At the usage limit to Always use credits.') +
-      `<ul class="rows">${held.map((p) => sessionRow(k, p, 'usage', false)).join('')}</ul></section>`;
+      `<ul class="rows">${blocksOf(held).map((b) => blockHtml(k, b, 'usage', ui, false)).join('')}</ul></section>`;
   }
   const credits = [...new Set(blocks.map((b) => b.snap.flags.credits_all))];
   if (credits.length === 1) {
@@ -1034,12 +1187,11 @@ function pageMac(k: Kit, id: string, ui: Ui): Drawn {
   let html = crumbs(L(k, '/'), 'Sessions') + `<div class="title-row"><h1 class="page-title">${esc(m.name)}</h1>${isLive(m) ? chip('good', 'Live') : chip('', STATE_WORD[m.state])}</div>`;
   const list = rowsOf(k, [m]);
   if (isLive(m)) {
-    html += list.length ? groupsHtml(k, list, from) : emptyHtml('inbox', 'Nothing on this Mac now', 'No session works, waits or holds on it.');
+    html += list.length ? groupsHtml(k, list, from, ui) : emptyHtml('inbox', 'Nothing on this Mac now', 'No session works, waits or holds on it.');
   } else {
     html += `<div class="card away-head">${ic('moon')}<span><b>${snap ? esc(`As of ${whenFull(snap.at, k.now, snap.mac.tz)}.`) : esc(awayHead(m))}</b> Actions work when this Mac is back. Open in Claude works now.</span></div>`;
-    html += list.length ? `<div class="stale">${groupsHtml(k, list, from, true)}</div>` : emptyHtml('inbox', 'No sessions then', 'Its last list had no session that worked, waited or held.');
+    html += list.length ? `<div class="stale">${groupsHtml(k, list, from, ui, true)}</div>` : emptyHtml('inbox', 'No sessions then', 'Its last list had no session that worked, waited or held.');
   }
-  void ui;
   return { title: m.name, tab: 'sessions', status: 200, html };
 }
 

@@ -29,7 +29,7 @@
     "args.set_auto": { "type": "object", "additionalProperties": false, "required": ["cse", "on"], "properties": { "cse": { "$ref": "#/$defs/id" }, "on": { "type": "boolean" } } },
     "effort_range": {
       "type": ["object", "null"], "additionalProperties": false, "required": ["min", "max"],
-      "description": "A session's Levels Claude can pick: the lowest and highest level Auto effort and the agents it starts may get. null: Same as Settings (the snapshot's flags.effort_range).",
+      "description": "A session's Levels Claude can pick: the lowest and highest level Auto effort and the agents it starts may get. null: Same as Settings (the snapshot's flags.effort_range), or on a builder Same as its lead.",
       "properties": { "min": { "enum": ["low", "medium", "high", "xhigh", "max"] }, "max": { "enum": ["low", "medium", "high", "xhigh", "max"] } }
     },
     "args.set_range": { "type": "object", "additionalProperties": false, "required": ["cse", "range"], "description": "The session's Levels Claude can pick. {min, max}: its own range, which replaces the range in Settings for the session and each agent it starts. null: Same as Settings. The Mac answers bad for a min above the max.", "properties": { "cse": { "$ref": "#/$defs/id" }, "range": { "$ref": "#/$defs/effort_range" } } },
@@ -118,7 +118,12 @@
           "type": "object", "additionalProperties": false, "required": ["phones", "watching"],
           "properties": {
             "phones": { "type": "integer", "minimum": 0, "maximum": 50, "description": "How many of the person's phones can get a push now. A change after this comes as phones." },
-            "watching": { "type": "boolean", "description": "A phone page of the person is visible now." }
+            "watching": { "type": "boolean", "description": "A phone page of the person is visible now." },
+            "takes": {
+              "type": "array", "maxItems": 20,
+              "description": "Optional: what this server takes beyond the first version of the messages, as an old server refuses a whole message with a field it does not know. builders: rows[].under, rows[].idle_builders and the rows of idle leads in a snapshot. usage_blocks: a usage list whose rows are blocks, a lead with its builders (rows[].own_share, rows[].builders, rows[].builders_more). The Mac sends those only after a welcome that names it, and does nothing for a name it does not know. A server from before it sends none.",
+              "items": { "type": "string", "minLength": 1, "maxLength": 40, "pattern": "^[a-z_]+$" }
+            }
           }
         }
       }

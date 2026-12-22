@@ -30,6 +30,8 @@ USAGE = os.path.join(T, 'usage-standin.json')
 EVENTS = os.path.join(T, 'events.json')
 POLLS = os.path.join(T, 'polls')
 CLAIM_WAIT = 0.6   # seconds the plain hook waits for the --hold entry's answer (3 in use)
+LONG = 25   # the same where the hook must answer at once: it did not wait when it answers before that, also on a busy Mac
+AT_ONCE = {'STTARK_LIMIT_CLAIM_WAIT': str(LONG)}
 for k in [k for k in os.environ if k.startswith('CLAUDE')]:
     del os.environ[k]   # no real session's ids leak in
 os.environ.update(HOME=HOME, STTARK_KIT_DIR=KIT, STTARK_KIT_LOG=LOG, STTARK_LIMIT_TEST=USAGE,
@@ -332,22 +334,22 @@ print('-- hooks')
 state(limit_credits_all=True, limit_modes=dict(HOLD80))
 open(LOG, 'w').close()
 usage(five=85)
-o, secs = timed(lambda: hook('PreToolUse', S1, TP1, {'tool_name': 'Edit', 'tool_input': {}, 'tool_use_id': 'toolu_m1'}))
+o, secs = timed(lambda: hook('PreToolUse', S1, TP1, {'tool_name': 'Edit', 'tool_input': {}, 'tool_use_id': 'toolu_m1'}, env=AT_ONCE))
 check('PreToolUse: hold-80 session at 85% (no credits yet) is stopped at once with the line and the wait',
-      'holds at 80% usage' in deny(o) and 'limit-hook.py" wait ' + S1 in deny(o) and secs < CLAIM_WAIT + 1.5, (o, secs))
+      'holds at 80% usage' in deny(o) and 'limit-hook.py" wait ' + S1 in deny(o) and secs < LONG, (o, secs))
 check('log: hold line, with the tool', 'limit  hold   11111111 at 80%: the 5-hour limit is at 85%, until' in logtext()
       and '(Edit)' in logtext(), logtext())
 AG = {'tool_name': 'Bash', 'tool_input': {'command': 'ls'}, 'agent_id': 'agentA1'}
 claim_as('toolu_a1', 'holding')
-o, secs = timed(lambda: hook('PreToolUse', S1, TP1, dict(AG, tool_use_id='toolu_a1')))
-check('PreToolUse: an agent call that --hold holds ("holding"): no deny', o is None and secs < 2, (o, secs))
+o, secs = timed(lambda: hook('PreToolUse', S1, TP1, dict(AG, tool_use_id='toolu_a1'), env=AT_ONCE))
+check('PreToolUse: an agent call that --hold holds ("holding"): no deny', o is None and secs < LONG, (o, secs))
 check('... the plain hook removes the claim once read', not os.path.exists(lh.claim_file('toolu_a1')))
 o, secs = timed(lambda: hook('PreToolUse', S1, TP1, dict(AG, tool_use_id='toolu_a2')))
 check('PreToolUse: no answer from --hold (a session without it): the agent is stopped with its own wait, as before',
       ('wait ' + S1 + '/agentA1') in deny(o) and secs >= CLAIM_WAIT, (o, secs))
 claim_as('toolu_a3', 'free')
-o, secs = timed(lambda: hook('PreToolUse', S1, TP1, dict(AG, tool_use_id='toolu_a3')))
-check('PreToolUse: --hold answers "free": the agent is stopped at once', bool(deny(o)) and secs < CLAIM_WAIT + 1, (o, secs))
+o, secs = timed(lambda: hook('PreToolUse', S1, TP1, dict(AG, tool_use_id='toolu_a3'), env=AT_ONCE))
+check('PreToolUse: --hold answers "free": the agent is stopped at once', bool(deny(o)) and secs < LONG, (o, secs))
 claim_as('toolu_a4', 'deciding')
 threading.Timer(1.2, lambda: claim_as('toolu_a4', 'holding')).start()
 o, secs = timed(lambda: hook('PreToolUse', S1, TP1, dict(AG, tool_use_id='toolu_a4')))
@@ -360,18 +362,18 @@ check('PreToolUse: at 100% with credits on, the session\'s own call held by --ho
 o = hook('PreToolUse', S1, TP1, {'tool_name': 'Edit', 'tool_input': {}, 'tool_use_id': 'toolu_m3'})
 check('PreToolUse: ... a session without the --hold entry is stopped with the line, as before', 'holds at 80% usage' in deny(o), o)
 usage(five=100, credits=False)
-o, secs = timed(lambda: hook('PreToolUse', S1, TP1, {'tool_name': 'Edit', 'tool_input': {}, 'tool_use_id': 'toolu_m4'}))
+o, secs = timed(lambda: hook('PreToolUse', S1, TP1, {'tool_name': 'Edit', 'tool_input': {}, 'tool_use_id': 'toolu_m4'}, env=AT_ONCE))
 check('PreToolUse: 100% without credits on the account: no credits at stake, stopped with the line at once',
-      'holds at 80% usage' in deny(o) and secs < CLAIM_WAIT + 1, (o, secs))
+      'holds at 80% usage' in deny(o) and secs < LONG, (o, secs))
 state(limit_modes={S1: {'mode': 'hold', 'at': 100, 'sid': S1, 'set_at': 1}})
 usage(five=100)
 claim_as('toolu_a5', 'holding')
 check('PreToolUse: an agent of a hold-100 session at 100%, held by --hold: no deny',
       hook('PreToolUse', S1, TP1, dict(AG, tool_use_id='toolu_a5')) is None)
 state(limit_modes={})
-o, secs = timed(lambda: hook('PreToolUse', S1, TP1, dict(AG, tool_use_id='toolu_a6')))
+o, secs = timed(lambda: hook('PreToolUse', S1, TP1, dict(AG, tool_use_id='toolu_a6'), env=AT_ONCE))
 check('PreToolUse: an agent of a follow session at the limit (credits off in the menu) is stopped at once with its own wait',
-      ('wait ' + S1 + '/agentA1') in deny(o) and secs < CLAIM_WAIT + 1, (o, secs))
+      ('wait ' + S1 + '/agentA1') in deny(o) and secs < LONG, (o, secs))
 state(limit_credits_all=True, limit_modes=dict(HOLD80))
 usage(five=85)
 check('PreToolUse: the wait command itself runs',
@@ -504,13 +506,30 @@ def start_hold(sid, tp, agent=None, env=None, tool=None, tuid=None, prompt=None,
     return p
 
 
-def wait_for(cond, secs=10):
+def wait_for(cond, secs=30):
+    """Wait until it is so. `secs` is only for a hook that never gets there: a busy computer may take long."""
     end = time.time() + secs
     while time.time() < end:
         if cond():
             return True
         time.sleep(0.1)
-    return False
+    return cond()
+
+
+def ended(*ps):
+    return wait_for(lambda: all(p.poll() is not None for p in ps))
+
+
+def said(*words):
+    """The log has each of these (the hook shows its row first, then writes its line)."""
+    return wait_for(lambda: all(w in logtext() for w in words), 10)
+
+
+def holds(p, key, secs=1):
+    """It shows its row `key`, and still holds `secs` after that (several of its checks)."""
+    wait_for(lambda: key in rows() or p.poll() is not None)
+    time.sleep(secs)
+    return p.poll() is None and key in rows()
 
 
 def rows():
@@ -521,7 +540,7 @@ def stop(*ps):
     for p in ps:
         if p.poll() is None:
             p.send_signal(signal.SIGTERM)
-            p.wait(5)
+            p.wait(30)
 
 
 EDIT = ('Edit', {'file_path': '/tmp/x'})
@@ -529,15 +548,15 @@ state(limit_credits_all=True, limit_modes=dict(HOLD80))
 open(LOG, 'w').close()
 usage(five=85)
 p = start_hold(S1, TP1, tuid='toolu_w1')
-time.sleep(2)
+still = holds(p, S1 + '/toolu_w1', 2)
 row = rows().get(S1 + '/toolu_w1', {})
-check('the session\'s wait command: --hold blocks it while held (still running after 2 s)', p.poll() is None)
+check('the session\'s wait command: --hold blocks it while held (still running after 2 s)', still)
 check('... with a row keyed <sid>/<tool_use_id>: sid, mode hold, at 80, percent 85, what hold, its pid, no agent',
       row.get('sid') == S1 and row.get('mode') == 'hold' and row.get('at') == 80 and row.get('percent') == 85
       and row.get('what') == 'hold' and row.get('pid') == p.pid and 'agent' not in row, rows())
-check('log: wait line, no model calls', 'wait   11111111 at 80%: the 5-hour limit is at 85%' in logtext(), logtext())
+check('log: wait line, no model calls', said('wait   11111111 at 80%: the 5-hour limit is at 85%'), logtext())
 usage(five=70)
-check('usage under 80% -> the hook ends with no output', wait_for(lambda: p.poll() is not None, 5) and p.stdout.read() == '')
+check('usage under 80% -> the hook ends with no output', ended(p) and p.stdout.read() == '')
 check('... the row is gone', S1 + '/toolu_w1' not in rows())
 check('log: resume line', 'resume 11111111 the 5-hour limit is under 80%, after 0 min' in logtext(), logtext())
 r = run(['wait', S1])
@@ -546,22 +565,20 @@ check('then the wait command prints GO ON at once', r.stdout.startswith('GO ON: 
 # no limit of its own: the command's 9-minute chunk does not end a hold in the hook
 usage(five=85)
 p = start_hold(S1, TP1, tuid='toolu_w2', env={'STTARK_LIMIT_CHUNK': '1'})
-time.sleep(2.5)
-check('--hold has no time limit of its own (still holding after 2.5 s with a 1-second command chunk)', p.poll() is None)
+check('--hold has no time limit of its own (still holding after 2.5 s with a 1-second command chunk)', holds(p, S1 + '/toolu_w2', 2.5))
 usage(five=60)
-check('... and ends when the hold ends', wait_for(lambda: p.poll() is not None, 5))
+check('... and ends when the hold ends', ended(p))
 
 # an agent's own tool call (not the wait) is held in the hook too, and goes on when the hold ends
 open(LOG, 'w').close()
 usage(five=85)
 pe = start_hold(S1, TP1, 'agentE', tool=EDIT, tuid='toolu_e1')
-check('an agent\'s Edit call is held in the hook', wait_for(lambda: S1 + '/toolu_e1' in rows(), 5) and pe.poll() is None
+check('an agent\'s Edit call is held in the hook', wait_for(lambda: S1 + '/toolu_e1' in rows()) and pe.poll() is None
       and rows()[S1 + '/toolu_e1'].get('agent') == 'agentE' and rows()[S1 + '/toolu_e1'].get('what') == 'hold', rows())
-check('... its claim says holding', wait_for(lambda: open(lh.claim_file('toolu_e1')).read().startswith('holding'), 3))
-check('log: the agent\'s hold line, with its tool', 'hold   11111111/agentE at 80%: the 5-hour limit is at 85%' in logtext()
-      and '(Edit)' in logtext(), logtext())
+check('... its claim says holding', wait_for(lambda: open(lh.claim_file('toolu_e1')).read().startswith('holding')))
+check('log: the agent\'s hold line, with its tool', said('hold   11111111/agentE at 80%: the 5-hour limit is at 85%', '(Edit)'), logtext())
 usage(five=60)
-check('... and goes on (no output: the Edit runs) under 80%', wait_for(lambda: pe.poll() is not None, 5)
+check('... and goes on (no output: the Edit runs) under 80%', ended(pe)
       and pe.stdout.read() == '' and S1 + '/toolu_e1' not in rows())
 check('... its claim is gone', not os.path.exists(lh.claim_file('toolu_e1')))
 
@@ -572,27 +589,27 @@ ph = start_hold(S1, TP1, 'agentQ', tool=('Bash', {'command': 'ls'}), tuid='toolu
 o, secs = timed(lambda: hook('PreToolUse', S1, TP1, d))
 check('both hooks of one agent call: the plain one adds nothing, --hold holds', o is None and ph.poll() is None, (o, secs))
 usage(five=60)
-check('... and the call goes on when the hold ends', wait_for(lambda: ph.poll() is not None, 5))
+check('... and the call goes on when the hold ends', ended(ph))
 
 # the session's own Edit at 85%: no credits at stake, so --hold leaves it to the plain hook (the visible line)
 usage(five=85)
 pm = start_hold(S1, TP1, None, tool=EDIT, tuid='toolu_own85')
 check('the session\'s own Edit call at 85% is not held here (it gets the line and the wait)',
-      wait_for(lambda: pm.poll() is not None, 3) and open(lh.claim_file('toolu_own85')).read().startswith('free'))
+      ended(pm) and open(lh.claim_file('toolu_own85')).read().startswith('free'))
 
 # agents of a follow session: --hold leaves them to the plain hook
 state(limit_credits_all=True)
 usage(five=85)
 pf = start_hold(S1, TP1, 'agentF', tool=EDIT, tuid='toolu_f1')
-check('an agent of a follow session at 85% (credits on in the menu): --hold exits at once', wait_for(lambda: pf.poll() is not None, 3))
+check('an agent of a follow session at 85% (credits on in the menu): --hold exits at once', ended(pf))
 state()
 usage(five=100)
 pf = start_hold(S1, TP1, 'agentF', tool=EDIT, tuid='toolu_f2')
 check('an agent of a follow session at 100% (credits off in the menu): --hold exits at once; the plain hook stops it',
-      wait_for(lambda: pf.poll() is not None, 3) and S1 + '/toolu_f2' not in rows())
+      ended(pf) and S1 + '/toolu_f2' not in rows())
 usage(five=100, credits=False)
 pf = start_hold(S1, TP1, 'agentF', tool=EDIT, tuid='toolu_f3')
-check('... and at 100% on an account without credits', wait_for(lambda: pf.poll() is not None, 3))
+check('... and at 100% on an account without credits', ended(pf))
 
 # a reply now would use credits: the session's own call, held with no reply at all
 state(limit_credits_all=True, limit_modes=dict(HOLD80))
@@ -601,14 +618,14 @@ usage(five=100)
 ps = start_hold(S1, TP1, None, tool=EDIT, tuid='toolu_s1')
 o, secs = timed(lambda: hook('PreToolUse', S1, TP1, {'tool_name': 'Edit', 'tool_input': {}, 'tool_use_id': 'toolu_s1'}))
 check('at 100% with credits on: the session\'s own Edit is held in --hold, and the plain hook adds nothing (no reply)',
-      o is None and ps.poll() is None and S1 + '/toolu_s1' in rows(), (o, rows()))
-check('log: the hold line says no reply', 'hold   11111111 at 80%: the 5-hour limit is at 100%' in logtext()
-      and '(Edit; no reply: one now would use credits)' in logtext(), logtext())
+      o is None and holds(ps, S1 + '/toolu_s1', 0), (o, rows()))
+check('log: the hold line says no reply', said('hold   11111111 at 80%: the 5-hour limit is at 100%',
+                                                  '(Edit; no reply: one now would use credits)'), logtext())
 usage(five=90)
 time.sleep(1.5)
 check('... once held with no reply, it stays held at 90% (still over 80, no longer charged)', ps.poll() is None)
 usage(five=60)
-check('... and goes on under 80%', wait_for(lambda: ps.poll() is not None, 5) and ps.stdout.read() == ''
+check('... and goes on under 80%', ended(ps) and ps.stdout.read() == ''
       and S1 + '/toolu_s1' not in rows())
 
 # a message at 100%: held in the --hold entry until the hold ends
@@ -616,16 +633,16 @@ usage(five=100)
 pp = start_hold(S1, TP1, prompt='fix the map', prompt_id='pp1')
 o = hook('UserPromptSubmit', S1, TP1, {'prompt': 'fix the map', 'prompt_id': 'pp1'})
 check('a message at 100%: --hold holds it, the plain hook adds nothing', o is None and pp.poll() is None
-      and wait_for(lambda: S1 + '/prompt-pp1' in rows(), 3), (o, rows()))
-check('log: the hold line for a message', '(message; no reply: one now would use credits)' in logtext(), logtext())
+      and wait_for(lambda: S1 + '/prompt-pp1' in rows()), (o, rows()))
+check('log: the hold line for a message', said('(message; no reply: one now would use credits)'), logtext())
 usage(five=40)
-check('... and it goes to Claude when the hold ends', wait_for(lambda: pp.poll() is not None, 5) and pp.stdout.read() == '')
+check('... and it goes to Claude when the hold ends', ended(pp) and pp.stdout.read() == '')
 # a phrase that ends the hold goes through at once
 usage(five=100)
 pp = start_hold(S1, TP1, prompt='credits ok', prompt_id='pp2')
 o = hook('UserPromptSubmit', S1, TP1, {'prompt': 'credits ok', 'prompt_id': 'pp2'})
 check('"credits ok" sent at 100%: --hold lets it through at once, and Claude is told the change',
-      wait_for(lambda: pp.poll() is not None, 3) and lh.mode_of(peek(), S1, '') == ('credits', None)
+      ended(pp) and lh.mode_of(peek(), S1, '') == ('credits', None)
       and 'always use credits' in o['hookSpecificOutput']['additionalContext'], o)
 check('... logged once', logtext().count('mode   11111111 always use credits (typed)') == 1, logtext())
 # a phrase that starts a hold while a reply would use credits: held at once, with no reply
@@ -636,7 +653,7 @@ ctx = o and o['hookSpecificOutput']['additionalContext']
 check('"no credits" sent at 100% in a follow session: set, and the message is held (no wait instruction)',
       lh.mode_of(peek(), S1, '') == ('hold', 80) and pp.poll() is None and ctx and ' wait ' not in ctx, (ctx, rows()))
 usage(five=50)
-check('... it goes on under 80%', wait_for(lambda: pp.poll() is not None, 5))
+check('... it goes on under 80%', ended(pp))
 
 # two agents of one session, and two parallel calls of one agent: each call its own row
 state(limit_credits_all=True, limit_modes=dict(HOLD80))
@@ -646,30 +663,31 @@ pa = start_hold(S1, TP1, 'agentA', tool=EDIT, tuid='toolu_A')
 pb = start_hold(S1, TP1, 'agentB', tool=EDIT, tuid='toolu_B')
 pb2 = start_hold(S1, TP1, 'agentB', tool=EDIT, tuid='toolu_B2')
 check('two agents, one of them with two calls: three rows', wait_for(
-      lambda: {S1 + '/toolu_A', S1 + '/toolu_B', S1 + '/toolu_B2'} <= set(rows()), 5), rows())
+      lambda: {S1 + '/toolu_A', S1 + '/toolu_B', S1 + '/toolu_B2'} <= set(rows())), rows())
 check('... rows carry their agent id', rows()[S1 + '/toolu_B2'].get('agent') == 'agentB')
+said('hold   11111111/agentA', 'hold   11111111/agentB')
 time.sleep(0.5)
 check('log: one hold line per agent, not per call', logtext().count('hold   11111111/agentB') == 1
       and logtext().count('hold   11111111/agentA') == 1, logtext())
 pb.send_signal(signal.SIGTERM)
-pb.wait(5)
+pb.wait(30)
 check('agent B\'s first call stopped: only its row goes; B\'s other call keeps its row',
-      wait_for(lambda: S1 + '/toolu_B' not in rows(), 5) and S1 + '/toolu_B2' in rows() and S1 + '/toolu_A' in rows(), rows())
+      wait_for(lambda: S1 + '/toolu_B' not in rows()) and S1 + '/toolu_B2' in rows() and S1 + '/toolu_A' in rows(), rows())
 check('... and no end line yet (B still holds)', 'end    11111111/agentB' not in logtext(), logtext())
 pb2.send_signal(signal.SIGTERM)
-pb2.wait(5)
+pb2.wait(30)
 check('log: end line once B\'s last call stops', logtext().count('end    11111111/agentB hold ended: the turn was stopped') == 1, logtext())
 usage(five=60)
 check('agent A goes on when the hold ends, with one resume line',
-      wait_for(lambda: pa.poll() is not None, 5) and logtext().count('resume 11111111/agentA') == 1, logtext())
+      ended(pa) and logtext().count('resume 11111111/agentA') == 1, logtext())
 
 # a phrase typed while it holds (the transcript's queue): "no credits 90" at 85% ends it
 usage(five=85)
 p = start_hold(S1, TP1, tuid='toolu_q1')
-time.sleep(1)
+wait_for(lambda: S1 + '/toolu_q1' in rows())   # from here it reads what comes into the transcript
 with open(TP1, 'a') as f:
     f.write(json.dumps({'type': 'queue-operation', 'operation': 'enqueue', 'content': 'no credits 90'}) + '\n')
-check('typed "no credits 90" during the hold: it ends', wait_for(lambda: p.poll() is not None, 5))
+check('typed "no credits 90" during the hold: it ends', ended(p))
 check('... the setting is now 90 (typed)', lh.mode_of(peek(), S1, '') == ('hold', 90) and
       'mode   11111111 never use credits; hold at 90% (typed)' in logtext(), logtext())
 lh.set_mode(S1, '', 'hold', 80, 'command')
@@ -677,10 +695,10 @@ lh.set_mode(S1, '', 'hold', 80, 'command')
 # "use credits" queued while two calls of the session hold: both end, it is logged once
 open(LOG, 'w').close()
 pa, pb = start_hold(S1, TP1, tuid='toolu_c1'), start_hold(S1, TP1, 'agentC', tool=EDIT, tuid='toolu_c2')
-wait_for(lambda: {S1 + '/toolu_c1', S1 + '/toolu_c2'} <= set(rows()), 5)
+wait_for(lambda: {S1 + '/toolu_c1', S1 + '/toolu_c2'} <= set(rows()))
 with open(TP1, 'a') as f:
     f.write(json.dumps({'type': 'queue-operation', 'operation': 'enqueue', 'content': 'use credits'}) + '\n')
-check('"use credits" queued during two holds: both end', wait_for(lambda: pa.poll() is not None and pb.poll() is not None, 6))
+check('"use credits" queued during two holds: both end', ended(pa, pb))
 check('... and the change to always use credits is logged once', logtext().count('mode   11111111 always use credits') == 1, logtext())
 check('... and is the session\'s setting now', lh.mode_of(peek(), S1, '') == ('credits', None))
 with lh.state() as st_:
@@ -692,44 +710,75 @@ state(limit_credits_all=True, limit_modes={C2: {'mode': 'hold', 'at': 80, 'sid':
 env2 = {'CLAUDE_CODE_BRIDGE_SESSION_ID': 'session_01TestSessionTwo', 'CLAUDE_CODE_SESSION_ID': S2, 'STTARK_LIMIT_POLLS': POLLS}
 p1 = start_hold(S2, TP2, env=env2, tuid='toolu_p1')
 p2 = start_hold(S2, TP2, 'agentP', env=env2, tool=EDIT, tuid='toolu_p2')
-time.sleep(3.5)
+wait_for(lambda: {S2 + '/toolu_p1', S2 + '/toolu_p2'} <= set(rows()) and os.path.exists(POLLS) and os.path.getsize(POLLS))
+time.sleep(2)   # the other one has its turn to check the server too
 pids = set(open(POLLS).read().split()) if os.path.exists(POLLS) else set()
 check('two holds of one session: one process checks the server', len(pids) == 1 and pids <= {str(p1.pid), str(p2.pid)}, pids)
 json.dump({'data': [{'source': 'client', 'event_type': 'user', 'payload': {
     'server_received_wall_ms': int(time.time() * 1000), 'message': {'content': 'credits ok'}}}]}, open(EVENTS, 'w'))
 check('"credits ok" sent from the app (server events) during the hold: both end',
-      wait_for(lambda: p1.poll() is not None and p2.poll() is not None, 6))
+      ended(p1, p2))
 check('... always use credits now', lh.mode_of(peek(), S2, C2) == ('credits', None))
 json.dump({'data': []}, open(EVENTS, 'w'))
 
 # the menu: an old limit_credits entry does nothing; Always use credits picked in the menu ends the hold
 state(limit_modes=dict(HOLD80))
 p = start_hold(S1, TP1, tuid='toolu_m5')
-time.sleep(1)
+wait_for(lambda: S1 + '/toolu_m5' in rows())
 with lh.state() as st_:
     st_['limit_credits'] = {S1: time.time() + 3600}
 time.sleep(1.5)
 check('an old limit_credits entry: the hold goes on', p.poll() is None)
 lh.set_mode(S1, '', 'credits', by='menu')
-check('Always use credits picked in the menu: the hold ends', wait_for(lambda: p.poll() is not None, 5))
+check('Always use credits picked in the menu: the hold ends', ended(p))
 check('... and the old entry is dropped and logged', 'limit_credits' not in peek() and 'dropped the old one-time' in logtext(), logtext())
 state(limit_modes=dict(HOLD80))
 p = start_hold(S1, TP1, tuid='toolu_m6')
-time.sleep(1)
+wait_for(lambda: S1 + '/toolu_m6' in rows())
 with lh.state() as st_:
     st_['limit_modes'][S1] = {'mode': 'hold', 'at': 90, 'sid': S1, 'set_at': time.time()}
-check('the menu raises the hold to 90%: it ends at 85%', wait_for(lambda: p.poll() is not None, 5))
+check('the menu raises the hold to 90%: it ends at 85%', ended(p))
 r = run(['wait', S1])
 check('... GO ON says why', r.stdout.startswith('GO ON: every usage limit is under 90%'), r.stdout)
 
 # the turn is stopped: the interrupt shows in the transcript
 state(limit_modes=dict(HOLD80))
 p = start_hold(S1, TP1, tuid='toolu_i1')
-time.sleep(1)
+wait_for(lambda: S1 + '/toolu_i1' in rows())
 with open(TP1, 'a') as f:
     f.write(json.dumps({'type': 'user', 'message': {'content': [{'type': 'text', 'text': '[Request interrupted by user for tool use]'}]}}) + '\n')
 check('the turn is stopped (interrupt in the transcript): the hook ends and drops its row',
-      wait_for(lambda: p.poll() is not None, 5) and S1 + '/toolu_i1' not in rows())
+      ended(p) and S1 + '/toolu_i1' not in rows())
+
+# the signal comes while Python cleans up an object by itself, where it drops an exit (a file that closes, in use)
+late = '''
+import importlib.util, os, signal, sys
+spec = importlib.util.spec_from_file_location('lh', sys.argv[1])
+lh = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(lh)
+class Closes(object):
+    def __del__(self):
+        os.kill(os.getpid(), signal.SIGTERM)
+        for _ in range(1000):
+            pass
+real, done = lh.queued, []
+def queued(*a):
+    if not done:
+        done.append(1)
+        Closes()
+    return real(*a)
+lh.queued = queued
+lh.main()
+'''
+p = subprocess.Popen(['/usr/bin/python3', '-c', late, HOOK, '--hold'], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                     stderr=subprocess.PIPE, text=True, env=os.environ, cwd=T)
+p.stdin.write(json.dumps({'hook_event_name': 'PreToolUse', 'session_id': S1, 'transcript_path': TP1, 'cwd': '/tmp/work',
+                          'tool_name': 'Edit', 'tool_input': {}, 'agent_id': 'agentL', 'tool_use_id': 'toolu_late'}))
+p.stdin.close()
+over = ended(p)
+check('a stop signal while Python closes a file: the hook ends, with its row and its claim gone', over and p.returncode == 0
+      and S1 + '/toolu_late' not in rows() and not os.path.exists(lh.claim_file('toolu_late')), (p.returncode, rows()))
+stop(p)
 
 # its Claude Code process is gone: a hold whose parent has already exited ends at once
 inp = os.path.join(T, 'orphan.json')
@@ -737,35 +786,35 @@ json.dump({'hook_event_name': 'PreToolUse', 'session_id': S1, 'transcript_path':
            'tool_name': 'Edit', 'tool_input': {}, 'agent_id': 'agentO', 'tool_use_id': 'toolu_orphan'}, open(inp, 'w'))
 open(LOG, 'w').close()
 usage(five=85)
-sh = subprocess.Popen(['/bin/sh', '-c', f'/usr/bin/python3 "{HOOK}" --hold orphan-test < "{inp}" > /dev/null 2>&1 & sleep 2'],
-                      env=os.environ, cwd=T)
-check('a hold under a parent that is still there: it holds', wait_for(lambda: S1 + '/toolu_orphan' in rows(), 3), rows())
-sh.wait(5)
+sh = subprocess.Popen(['/bin/sh', '-c', f'/usr/bin/python3 "{HOOK}" --hold orphan-test < "{inp}" > /dev/null 2>&1 & read _'],
+                      env=os.environ, cwd=T, stdin=subprocess.PIPE)
+check('a hold under a parent that is still there: it holds', wait_for(lambda: S1 + '/toolu_orphan' in rows()), rows())
+sh.communicate()
 check('... its parent (standing in for Claude Code) exits: the hold ends, drops its row and says why', wait_for(
-      lambda: not subprocess.run(['pgrep', '-f', 'orphan-test'], capture_output=True, text=True).stdout.strip(), 5)
+      lambda: not subprocess.run(['pgrep', '-f', 'orphan-test'], capture_output=True, text=True).stdout.strip())
       and S1 + '/toolu_orphan' not in rows() and 'end    11111111/agentO hold ended: the session closed' in logtext(),
       (rows(), logtext()))
 subprocess.run(['/bin/sh', '-c', f'/usr/bin/python3 "{HOOK}" --hold orphan-test < "{inp}" > /dev/null 2>&1 &'], env=os.environ, cwd=T)
 time.sleep(0.5)
 check('a hold whose parent is already gone (parent 1) ends at once, with no row', wait_for(
-      lambda: not subprocess.run(['pgrep', '-f', 'orphan-test'], capture_output=True, text=True).stdout.strip(), 5)
+      lambda: not subprocess.run(['pgrep', '-f', 'orphan-test'], capture_output=True, text=True).stdout.strip())
       and S1 + '/toolu_orphan' not in rows() and 'error' not in logtext(), (rows(), logtext()))
 
 # a reset passes in an old read: it ends at the reset
 usage(five=85, five_reset=3)
 p = start_hold(S1, TP1, tuid='toolu_r1')
-check('the reset time passes: the hold ends by itself', wait_for(lambda: p.poll() is not None, 10))
+check('the reset time passes: the hold ends by itself', ended(p))
 
 # a follow-the-menu wait is left to the command, as before
 state()
 usage(five=100)
 p = start_hold(S3, TP3, tuid='toolu_fw')
-check('--hold leaves a follow-the-menu wait to the command (exits at once)', wait_for(lambda: p.poll() is not None, 3))
+check('--hold leaves a follow-the-menu wait to the command (exits at once)', ended(p))
 # no id to answer by: --hold leaves the call to the plain hook
 state(limit_modes=dict(HOLD80))
 usage(five=85)
 p = start_hold(S1, TP1, 'agentN', tool=EDIT)
-check('an agent call with no tool_use_id: --hold exits at once (the plain hook stops it)', wait_for(lambda: p.poll() is not None, 3))
+check('an agent call with no tool_use_id: --hold exits at once (the plain hook stops it)', ended(p))
 
 # ---- the command's own loop (the fallback) -------------------------------------------------------------------
 print('-- claude-limit-wait')
@@ -801,16 +850,16 @@ fcntl.flock(lk, fcntl.LOCK_EX)   # another process is reading now
 
 
 def finish_read():
-    time.sleep(1)
+    time.sleep(1)   # after the read below starts to wait
     json.dump({'at': time.time(), 'usage': new_read}, open(lh.USAGE, 'w'))
     fcntl.flock(lk, fcntl.LOCK_UN)
 
 
 got, secs = timed(lambda: lh.usage())
-check('without waiting: the old read, at once', got == old_read and secs < 0.5, secs)
+check('without waiting: the old read, at once', got == old_read and secs < 3, secs)
 threading.Thread(target=finish_read).start()
-got, secs = timed(lambda: lh.usage(wait=3))
-check('with wait: the new read, once the other process has it', got == new_read and 0.8 < secs < 3, (got == old_read, secs))
+got, secs = timed(lambda: lh.usage(wait=30))
+check('with wait: the new read, once the other process has it', got == new_read and 0.8 < secs < 30, (got == old_read, secs))
 lk.close()
 lh.TEST, lh.USAGE, lh.DIR, lh.URL = saved
 

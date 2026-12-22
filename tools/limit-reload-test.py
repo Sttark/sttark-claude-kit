@@ -46,6 +46,16 @@ class S(http.server.BaseHTTPRequestHandler):
 srv = http.server.HTTPServer(('127.0.0.1', 0), S)
 threading.Thread(target=srv.serve_forever, daemon=True).start()
 d = tempfile.mkdtemp()
+
+
+def wait_for(cond, secs=30):
+    """Wait until it is so. `secs` is only for a hook that never gets there: a busy computer may take long."""
+    end = time.time() + secs
+    while time.time() < end and not cond():
+        time.sleep(0.1)
+    return cond()
+
+
 os.environ.update(STTARK_KIT_DIR=d, STTARK_KIT_LOG=d + '/log', STTARK_LIMIT_URL=f'http://127.0.0.1:{srv.server_port}/')
 old_src = subprocess.run(['git', 'show', '65d4d4f:Resources/hooks/limit-hook.py'], cwd=here, capture_output=True,
                          text=True).stdout
@@ -85,15 +95,18 @@ env.pop('STTARK_LIMIT_URL', None)
 # a parent that stays alive (the loop ends when its parent goes)
 parent = subprocess.Popen(['/bin/sh', '-c', f'"{sys.executable}" "{script}" wait {sid}; echo EXIT $?'],
                           env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
-time.sleep(1.5)
+log = lambda: open(T + '/log').read() if os.path.exists(T + '/log') else ''
+pauses = lambda: json.load(open(kit + '/state.json')).get('limit_pauses') or {}
+reloads = lambda: log().count('reload')
+wait_for(lambda: pauses() and 'wait   ' in log())
+time.sleep(0.5)
 kids = subprocess.run(['pgrep', '-P', str(parent.pid)], capture_output=True, text=True).stdout.split()
 pid = kids[0] if kids else ''
-log = lambda: open(T + '/log').read() if os.path.exists(T + '/log') else ''
 check('the wait loop runs', bool(pid))
-pauses = lambda: json.load(open(kit + '/state.json')).get('limit_pauses') or {}
 check('its row is in the menu', len(pauses()) == 1, pauses())
 with open(script, 'a') as f:
     f.write('\n# a Kit update\n')
+wait_for(reloads)
 time.sleep(1.5)
 kids2 = subprocess.run(['pgrep', '-P', str(parent.pid)], capture_output=True, text=True).stdout.split()
 check('after the update the same process still waits', kids2 == kids, f'{kids} -> {kids2}')
@@ -102,7 +115,7 @@ check('the row is kept, with the same pid', [r.get('pid') for r in pauses().valu
       pauses())
 check('no second hold/wait line after the reload', log().count('wait   ') <= 1, log())
 json.dump(under, open(stand, 'w'))           # the limit drops under 90%: the wait ends in the new code
-out = parent.communicate(timeout=10)[0]
+out = parent.communicate(timeout=60)[0]
 check('the wait ends when the limit is under the hold, and says GO ON', 'GO ON' in out, out)
 check('it printed the waiting line once', out.count('Holding at') == 1, out)
 check('the row is gone after the end', pauses() == {}, pauses())
@@ -117,17 +130,20 @@ inp = T + '/in.json'
 json.dump(data, open(inp, 'w'))
 parent = subprocess.Popen(['/bin/sh', '-c', f'"{sys.executable}" "{script}" --hold < "{inp}"; echo EXIT $?'],
                           env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
-time.sleep(1.5)
+n = reloads()
+wait_for(pauses)
+time.sleep(0.5)
 kids = subprocess.run(['pgrep', '-P', str(parent.pid)], capture_output=True, text=True).stdout.split()
 check('--hold: the agent tool call is held', bool(kids) and len(pauses()) == 1, pauses())
 with open(script, 'a') as f:
     f.write('# another Kit update\n')
+wait_for(lambda: reloads() > n)
 time.sleep(1.5)
 kids2 = subprocess.run(['pgrep', '-P', str(parent.pid)], capture_output=True, text=True).stdout.split()
 check('--hold: after the update the same process still holds', kids2 == kids and len(pauses()) == 1,
       f'{kids} -> {kids2} {pauses()}')
 json.dump(under, open(stand, 'w'))
-out = parent.communicate(timeout=10)[0]
+out = parent.communicate(timeout=60)[0]
 check('--hold: ends with exit 0 and no output when the limit drops', out.strip() == 'EXIT 0', out)
 check('--hold: the row is gone', pauses() == {}, pauses())
 print('FAILED' if fails else 'all passed')

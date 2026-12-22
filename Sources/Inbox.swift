@@ -7,6 +7,9 @@ import Foundation
 /// waiting on someone else (a wait handed to the Kit), then idle. The sessions that run only on this Mac (Terminal,
 /// or "This computer" in the desktop app, with no Remote Control) show before idle, since each one can move to
 /// Remote Control.
+///
+/// The list shows blocks, not single sessions: a lead with its builders is one block, in the group of its most urgent
+/// session (blocks()). The window, its search and the menu all show the same blocks.
 enum Inbox {
     enum Group: String, CaseIterable {
         case needs, working, waits, held, local, idle
@@ -44,6 +47,22 @@ enum Inbox {
             case .idle, .local: return "Last active"
             }
         }
+
+        /// Its place on the page.
+        var order: Int { Group.allCases.firstIndex(of: self)! }
+
+        /// How urgent a session in this group is in its block, 0 first: a block shows in the group of its most urgent
+        /// session. This is not the order of the groups on the page.
+        var urgency: Int {
+            switch self {
+            case .needs: return 0
+            case .working: return 1
+            case .held: return 2
+            case .waits: return 3
+            case .local: return 4
+            case .idle: return 5
+            }
+        }
     }
 
     struct Row: Identifiable {
@@ -62,6 +81,7 @@ enum Inbox {
         var late = false
         var session: Session? = nil
         /// The first wait (by deadline) and every wait of the session: a session that waits on several things is one row.
+        /// A session in a more urgent group keeps its waits here too.
         var wait: Waits.Wait? = nil
         var waits: [Waits.Wait] = []
         /// `subStrong` is a warning (a check that fails).
@@ -75,8 +95,16 @@ enum Inbox {
         var checkin: Checkins.Note? = nil
         /// Messages kept in the Kit app for this session (Kept), newest first: the last 7 days.
         var kept: [Kept.Message] = []
-        /// The agents the session started (Agents), running first: the page lists them under the row.
+        /// The agents the session started (Agents), running first: the page folds them into one line under the row.
         var agents: [Agents.Item] = []
+        /// The sessions above a builder (Lead.leads), its own lead first; none for every other session.
+        var leads: [Lead.Ref] = []
+        /// A builder's work, without its lead's name (Lead.work): its name on its line under its lead.
+        var work = ""
+        /// What a builder has from its lead when it has no setting of its own (Lead); nil for every other session.
+        var lead: Lead.Gives? = nil
+        /// How many open builders have this session's settings too.
+        var followers = Lead.Followers()
         /// When the person replied themselves where the row's item is about: an idle row's newest message (it is
         /// handled now), or a wait's thread (it still waits for the other person). The row says "You replied <time>"
         /// first, so it does not read as an open item.
@@ -96,6 +124,45 @@ enum Inbox {
             case .idle, .local: return now ? "active just now" : "active \(time) ago"
             }
         }
+        /// The time with what it is, as a lead or a builder shows it: timeLabel, but "idle 2 hr".
+        var timeWords: String { time.isEmpty ? "" : group == .idle || group == .local ? "idle \(time)" : timeLabel }
+        /// What its time says in a block of the group `g`: the time only, while the column's heading is true for it; else
+        /// the time with what it is, such as "idle 2 hr" for an idle lead under Claude working.
+        func time(in g: Group) -> String { group == g ? time : timeWords }
+        /// The agents that run now: "3 agents"; empty with none.
+        var agentsWords: String {
+            let n = agents.lazy.filter(\.running).count
+            return n == 0 ? "" : n == 1 ? "1 agent" : "\(n) agents"
+        }
+        /// What a builder says beside its state: the start of its latest check-in, why it needs the person, or what it holds
+        /// or waits for. Empty when there is nothing to say but that it works or is idle.
+        var says: String {
+            // a wait whose check fails never fails silently: first on the line of a session that does more than wait
+            group != .waits && subWarn ? [subStrong.prefix(1).uppercased() + subStrong.dropFirst(), doing].filter { !$0.isEmpty }.joined(separator: " · ") : doing
+        }
+        private var doing: String {
+            if let n = checkin { return n.text }
+            switch group {
+            case .needs, .held: return sub
+            case .waits: return [sub, subStrong].filter { !$0.isEmpty }.joined(separator: " · ")
+            case .working:
+                // its count of agents has its own place on the line
+                guard let b = background else { return "" }
+                return b.agents == 0 ? b.words : b.what
+            case .idle, .local:
+                let more = session.map { sub == Inbox.effortWords($0) } == true ? "" : sub
+                return [replied.map(Kept.youReplied) ?? "", more].filter { !$0.isEmpty }.joined(separator: " · ")
+            }
+        }
+        /// The words and the time of a builder's line in a block of the group `g`. `short`, for a narrow list: the time
+        /// alone and the reason alone, since the line's mark shows the state too.
+        func line(in g: Group, short: Bool) -> (words: String, time: String) {
+            let t = short ? time : self.time(in: g)
+            if short, group == .needs, let why = session?.why.nilIfEmpty { return (why.prefix(1).uppercased() + why.dropFirst(), t) }
+            // the state in a word, when neither the words nor the time say it
+            let state = t != time ? "" : group == .working ? "Working" : group == .idle ? "Idle" : ""
+            return (says.nilIfEmpty ?? state, t)
+        }
         /// The link that opens the session in the Claude app.
         var url: String { session?.url.nilIfEmpty ?? wait?.sessionURL.nilIfEmpty ?? "" }
         /// The folder the session works in, a full path, when the Kit knows it: from its saved conversation, its wait,
@@ -113,7 +180,74 @@ enum Inbox {
         }
     }
 
+    /// One place on the list: a lead with its builders, or a session with no lead and no builder there.
+    struct Block: Identifiable {
+        let lead: Row
+        /// Every builder under it, also a builder of a builder, in one level: the most urgent first, then in the order
+        /// of their group.
+        let builders: [Row]
+        /// The group that the block shows in: the one of its most urgent session.
+        let group: Group
+        var id: String { lead.id }
+        var rows: [Row] { [lead] + builders }
+        /// The builders with a line of their own: each one that needs the person, works, holds or waits.
+        var shown: [Row] { builders.filter { $0.group != .idle } }
+        /// The builders that fold into one line.
+        var idle: [Row] { builders.filter { $0.group == .idle } }
+        /// "3 idle builders".
+        var idleWords: String { idle.count == 1 ? "1 idle builder" : "\(idle.count) idle builders" }
+    }
+
+    /// The blocks that the sessions make, each session in exactly one. A builder goes under the highest lead above it that
+    /// is among `rows`; with none there, it is a block of its own. A block takes the place in its group that its most
+    /// urgent session has in `rows`, so the blocks keep the order of the rows.
+    static func blocks(_ rows: [Row]) -> [Block] {
+        var at: [String: Int] = [:]
+        for (i, r) in rows.enumerated() {
+            for id in [r.id, r.target?.cse ?? ""] where !id.isEmpty && at[id] == nil { at[id] = i }
+        }
+        func up(_ i: Int) -> Int? { rows[i].leads.lazy.reversed().compactMap { at[$0.id] }.first { $0 != i } }
+        /// The row that heads the block of row `i`. Records that lead in a loop: the first of the loop, for each of them.
+        func head(_ i: Int) -> Int {
+            var path = [i]
+            while let n = up(path[path.count - 1]) {
+                if let k = path.firstIndex(of: n) { return path[k...].min()! }
+                path.append(n)
+            }
+            return path[path.count - 1]
+        }
+        var members: [Int: [Int]] = [:]
+        for i in rows.indices { members[head(i), default: []].append(i) }
+        // the place of a block is the place of its most urgent row
+        let urgent = members.mapValues { $0.min { (rows[$0].group.urgency, $0) < (rows[$1].group.urgency, $1) }! }
+        return urgent.sorted { (rows[$0.value].group.order, $0.value) < (rows[$1.value].group.order, $1.value) }.map { h, first in
+            let builders = members[h]!.filter { $0 != h }.sorted { (rows[$0].group.urgency, $0) < (rows[$1].group.urgency, $1) }
+            return Block(lead: rows[h], builders: builders.map { rows[$0] }, group: rows[first].group)
+        }
+    }
+
+    /// The count in a group's heading: the blocks that show in it; under Needs you, each session that needs the person.
+    static func count(_ g: Group, in blocks: [Block]) -> Int {
+        g == .needs ? blocks.reduce(0) { $0 + $1.rows.lazy.filter { $0.group == .needs }.count } : blocks.lazy.filter { $0.group == g }.count
+    }
+
+    /// How many sessions are in each state: "1 needs you · 3 working · 2 idle".
+    static func states(_ rows: [Row]) -> String {
+        Group.allCases.sorted { $0.urgency < $1.urgency }.compactMap { g -> String? in
+            let n = rows.lazy.filter { $0.group == g }.count
+            guard n > 0 else { return nil }
+            switch g {
+            case .needs: return "\(n) need\(n == 1 ? "s" : "") you"
+            case .working: return "\(n) working"
+            case .held: return "\(n) held"
+            case .waits: return "\(n) waiting"
+            case .idle, .local: return "\(n) idle"
+            }
+        }.joined(separator: " · ")
+    }
+
     struct Snapshot {
+        /// Every session, each with its own state. The list shows them as `blocks`.
         var rows: [Row] = []
         var reach = Reach.Settings(ways: [], email: "", phone: "", chat: "")
         var creditsAll = false
@@ -129,16 +263,26 @@ enum Inbox {
             return alertsOn.contains(Alerts.cse(c))
         }
         func count(_ g: Group) -> Int { rows.lazy.filter { $0.group == g }.count }
+        /// The list: the page's groups in their order, with the blocks in each.
+        var blocks: [Block] { Inbox.blocks(rows) }
+        /// Every builder under a lead, also a builder of its builder, in the order of its block.
+        func builders(of r: Row) -> [Row] {
+            let ids = [r.id, r.target?.cse ?? ""]
+            guard rows.contains(where: { $0.leads.contains { ids.contains($0.id) } }) else { return [] }
+            return blocks.first { $0.rows.contains { $0.id == r.id } }?.builders.filter { $0.id != r.id && $0.leads.contains { ids.contains($0.id) } } ?? []
+        }
 
-        /// The page's status line: "3 need you · 2 hold until 4:40 PM".
+        /// The page's status line: "3 need you · 2 held, the first goes on at 4:40 PM", with the counts of the group headings.
         var summary: String {
             var parts: [String] = []
-            let n = count(.needs), w = count(.working), o = count(.waits), h = rows(.held)
+            let blocks = blocks
+            let n = Inbox.count(.needs, in: blocks), w = Inbox.count(.working, in: blocks), o = Inbox.count(.waits, in: blocks)
+            let h = blocks.filter { $0.group == .held }
             if n > 0 { parts.append("\(n) need\(n == 1 ? "s" : "") you") }
             if w > 0 { parts.append("\(w) working") }
             if o > 0 { parts.append("\(o) wait\(o == 1 ? "s" : "") on someone else") }
             if !h.isEmpty {
-                let next = h.compactMap { $0.hold?.until }.min()
+                let next = h.flatMap(\.rows).compactMap { $0.hold?.until }.min()
                 parts.append("\(h.count) held" + (next.map { ", the first goes on at \(Limit.clock($0))" } ?? ""))
             }
             return parts.isEmpty ? "Nothing needs you" : parts.joined(separator: " · ")
@@ -239,7 +383,8 @@ enum Inbox {
             snap.rows.append(r)
         }
 
-        // waits handed to the Kit, one row per session, by its first wait in Waits.before's order
+        // waits handed to the Kit, one row per session, by its first wait in Waits.before's order. A session that needs
+        // you, works or holds keeps its one row above, with its waits on it
         var bySession: [String: [Waits.Wait]] = [:], order: [String] = []
         for w in Waits.list(state) {
             let key = w.cse.isEmpty ? "wait:" + w.id : w.cse
@@ -248,21 +393,23 @@ enum Inbox {
         }
         for key in order {
             let ws = bySession[key]!, w = ws[0]
-            let s = session(cse: w.cse, sid: "")
-            if let s { used.insert(s.id) }
-            var r = Row(id: s?.id ?? (w.cse.isEmpty ? "wait:" + w.id : w.cse), group: .waits, title: w.title,
-                        sub: ws.count == 1 ? w.what : waitsWords(ws), time: w.by.map(day) ?? "")
-            if ws.count == 1, !w.from.isEmpty { r.subStrong = "from " + w.from }
+            if !w.cse.isEmpty { used.insert(w.cse) }
+            let there = w.cse.isEmpty ? nil : snap.rows.firstIndex { $0.target?.cse == w.cse }
+            var r = there.map { snap.rows[$0] } ?? Row(id: key, group: .waits, title: w.title, sub: ws.count == 1 ? w.what : waitsWords(ws),
+                                                       time: w.by.map(day) ?? "")
+            if there == nil {
+                if ws.count == 1, !w.from.isEmpty { r.subStrong = "from " + w.from }
+                r.timeAt = w.by
+                r.late = w.by.map { $0 < Date() } ?? false
+                r.session = session(cse: w.cse, sid: "")
+                r.replied = ws.compactMap(\.replied).max()
+            }
             let failing = ws.filter { !$0.failing.isEmpty }.count
             if failing > 0 { r.subStrong = ws.count == 1 || failing == ws.count ? "check failing" : "\(failing) check\(failing == 1 ? "" : "s") failing"; r.subWarn = true }
-            r.timeAt = w.by
-            r.late = w.by.map { $0 < Date() } ?? false
-            r.session = s
             r.wait = w
             r.waits = ws
-            r.replied = ws.compactMap(\.replied).max()
             r.archived = !w.cse.isEmpty && listedIds.map { !$0.contains(w.cse) } ?? false
-            snap.rows.append(r)
+            if let there { snap.rows[there] = r } else { snap.rows.append(r) }
         }
 
         // the rest: every other session the app lists (or, without the list, the last `hours`), newest first
@@ -289,8 +436,16 @@ enum Inbox {
             r.local = x
             snap.rows.append(r)
         }
+        let hasBuilders = !Limit.dicts(state["builders"]).isEmpty
         for i in snap.rows.indices {
-            if let cse = snap.rows[i].target?.cse, !cse.isEmpty { snap.rows[i].kept = kept[cse] ?? [] }
+            guard let t = snap.rows[i].target else { continue }
+            if !t.cse.isEmpty { snap.rows[i].kept = kept[t.cse] ?? [] }
+            if hasBuilders {
+                snap.rows[i].lead = Lead.gives(t, in: state)
+                snap.rows[i].followers = Lead.followers(t.cse, in: state)
+                snap.rows[i].leads = Lead.leads(t, in: state)
+                if !snap.rows[i].leads.isEmpty { snap.rows[i].work = Lead.work(t, in: state) }
+            }
         }
         // each session's agents: one with no end still runs while the session works or holds at the limit, or worked
         // in the last 30 min; else its end was lost, and it shows as finished

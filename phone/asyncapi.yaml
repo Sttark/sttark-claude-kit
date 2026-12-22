@@ -32,8 +32,9 @@ channels:
       One socket per linked Mac. The server sends challenge; the Mac answers with auth: an ECDSA P-256 signature,
       SHA-256, with the key it made at linking, of the UTF-8 text "kit-mac-v1", the Mac id and the nonce, one per
       line ("kit-mac-v1\n<mac>\n<nonce>", no newline at the end), DER (X9.62) or the 64-byte r and s, base64. Then
-      welcome, and the Mac sends its snapshot, and again on each change. Actions come down and results go back on
-      the same socket. A message that does not match its schema gets error bad_message and changes nothing.
+      welcome, and the Mac sends its snapshot, and again on each change. A field that the server's schema does not
+      know refuses the whole snapshot, so welcome says in takes which newer parts this server takes, and the Mac
+      sends those only then. Actions come down and results go back on the same socket. A message that does not match its schema gets error bad_message and changes nothing.
       Close codes: 4400 no valid auth in 15 seconds (connect again later); 4401 an unknown or removed Mac, or a
       wrong signature; 4403 its person is not on the roster; 4409 a newer connection of the same Mac took over;
       1000 after unlink; 1012 the server restarts (connect again at once). The Mac pings every 25 seconds and so

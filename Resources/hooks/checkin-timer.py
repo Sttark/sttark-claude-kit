@@ -327,7 +327,7 @@ def running(tp, now):
     e = load('effort-hook')
     w = e.running_work(tp, now)
     out = {'agents': w.get('agents') or [], 'commands': w.get('commands') or [], 'quiet': 0}
-    sub = os.path.join(tp[:-len('.jsonl')], 'subagents') if tp.endswith('.jsonl') else ''
+    sub = e.agents_folder(tp)
     try:
         metas = [n for n in os.listdir(sub) if n.endswith('.meta.json')] if sub else []
     except OSError:

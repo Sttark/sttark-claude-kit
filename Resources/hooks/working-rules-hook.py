@@ -17,6 +17,16 @@ tool call that a hook can see (an agent, a file edit in a repo, a new branch, a 
 claude-wait), skill-trigger-hook.py puts the skill in front of the session before that call runs; the rules keep only
 a one-line pointer for the rest.
 
+The "Multiple choice questions" switch (under Sttark working rules; on unless multiple-choice.off is in the Kit's folder,
+which the app writes): while it is on, the last part also carries MC_ON, only in a session a person talks to (not a
+`claude -p` run, not a builder; an agent never runs this hook): when a turn has more than one question for the person,
+the reply and the table come first, then all the questions at once with AskUserQuestion as the last step, each with a
+last option "Not now". A question put off stays as its 🔴 row, marked "not now", and comes back on a card only when the
+person asks for the open questions or the work cannot go on without it. While such questions are open and no card shows,
+the turn ends with "Type `q` to answer the N open questions.", and a prompt that is only `q` gets Q_ASK: each "not now"
+question again on a card, one at a time. Off adds nothing: the questions stay in the 🔴
+rows. No model call.
+
 Stop (--check, runs in the background): the last rule says replies are written in ASD-STE100 Simplified
 Technical English. A rule in the context is a request; this is the check. When Claude finishes a reply, the
 reply's prose goes to a quick side call (Haiku, with hooks off) that names the words and sentences that
@@ -34,10 +44,14 @@ And the status icon check, with no model call: a status table cell in the reply 
 ✅ 🔄 🔴 ⚪ gets a note in front of the next prompt. And the reply wait check, with no model call: work that
 contacted someone whose answer comes as a message (a mail or a draft, a web form, a supplier's messenger, read from
 the session's records and its agents' by watch.py) and set no wait for it but a time gets a note in front of the
-next prompt, with the claude-wait command to set.
+next prompt, with the claude-wait command to set. And the multiple choice check, with no model call, while the switch
+is on, in a session a person talks to: a reply with 2 or more open 🔴 rows (not marked "not now") that asked no question
+with AskUserQuestion since the person's last message, or with a "not now" row, no card in the turn and no `q` line, gets
+a note in front of the next prompt.
 
 Logged to the Kit log (kitplatform.kit_log()), lines starting "ste" (the reply check), "agents" (the
-manager check and the agent queue check), "icons" (the status icon check) and "watch" (the reply wait check).
+manager check and the agent queue check), "icons" (the status icon check), "watch" (the reply wait check) and "mc"
+(the multiple choice check). STTARK_CLAUDE_ARGS stands in for the session's Claude Code command line in tests.
 """
 import fcntl, json, os, re, subprocess, sys, time
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
@@ -51,8 +65,9 @@ _spec.loader.exec_module(kp)  # macOS or Linux: the Kit's folders and programs
 
 # STTARK_KIT_DIR and STTARK_KIT_LOG are for tests: a copy of the state folder and of the log.
 LOG = kp.kit_log()
-NOTES = os.path.join(kp.kit_dir(),
-                     'working-notes.json')  # misses per session
+KIT_DIR = kp.kit_dir()
+NOTES = os.path.join(KIT_DIR, 'working-notes.json')  # misses per session
+MC_OFF_FILE = os.path.join(KIT_DIR, 'multiple-choice.off')  # the "Multiple choice questions" switch is off
 MANAGER_MAX = 25    # tool calls a turn may make in the chat with no agent before the manager check notes it
 AGENT_TOOLS = ('Agent', 'Task', 'SendMessage', 'Workflow')  # starting or steering an agent
 NEW_AGENT_TOOLS = ('Agent', 'Task', 'Workflow')  # starting an agent
@@ -100,9 +115,9 @@ each number and claim against the source.
 estimate and name the source that would confirm it.
 - Run the tool, show the result, then comment. No narration mid-task.
 - End of turn: where we stand, what is left, what you need from the person; one line when nothing is left or \
-needed. When a prompt holds more than one ask, number the asks and end each turn with a table of each ask and one \
-status icon: ✅ Done, 🔄 In progress, 🔴 Needs you (say what; for a decision, each option and a link to a picture), \
-⚪ Dropped (say why). Keep each ask there until it is done or dropped. The row is the reminder: after the \
+needed. When a prompt holds more than one ask, number them and end each turn with a table of each ask and one \
+status icon: ✅ Done, 🔄 In progress, 🔴 Needs you (say what; for a decision, its options or "on the card", and a link \
+to a picture), ⚪ Dropped (say why). Keep each ask until it is done or dropped. The row is the reminder: after the \
 second time, do not ask its question again in prose.
 - Before repo work, pull and read the project docs. Before you comment on a task or a plan, read it, all its \
 comments and the related work.
@@ -144,6 +159,33 @@ Answer with the single word OK, or a list of at most 8 items, one per line, each
 word to use" or "sentence too long: its first five words...". When the ending asks for a go, add one line \
 that is exactly: ASKS FOR A GO. Nothing else."""
 GO = 'Your last reply asked for a go it did not need. Do not ask for a go: do the work, then report.'
+
+# "Multiple choice questions" (the switch under Sttark working rules; on unless MC_OFF_FILE is in the Kit's folder): the
+# session asks the person its open questions on cards (AskUserQuestion). Only in a session a person talks to (person()),
+# after the rules. Off adds nothing: the questions stay in the 🔴 rows of the end table.
+NOT_NOW = 'not now'  # the mark of a 🔴 row that the person put off; the check does not count it
+MC_ON = ('- Questions: when a turn has more than one question or decision for the person, write the reply and the end '
+         'table first. Then, as the last step of the turn, ask them all at once with AskUserQuestion (up to 4 in one '
+         'call; a question whose options depend on an earlier answer goes in a later call). Each question stands alone: '
+         'put in it the facts the person needs, as they often see only the card. Give 2 or 3 real options, your pick '
+         'first with "(Recommended)", and last "Not now", always with the description "Keep it open and ask later" and no '
+         'other meaning. Questions that someone else asks the person, such as in a reply you draft for them, are the '
+         'person\'s decisions too: ask them on cards before you write the draft, not after. A question '
+         'answered "Not now" or skipped stays as its 🔴 row, marked "not now". Do not put it on a card again unless the '
+         'person says "interview me" or asks for the open questions, or the work cannot go on without it: then say in '
+         'the question that it blocks the work. While such questions are open and no card shows in this turn, end the '
+         'turn with one line after the table: "Type `q` to answer the N open questions." Not for a go on clear work that can be undone, a fact you can find, or '
+         'open design where you cannot list the answers (ask that in prose). Exactly one open question: in the table '
+         'only, no card.')
+Q_LINE = re.compile(r'Type `?q`? to answer the \d+ open questions?', re.I)
+Q_ASK = ('The person typed `q`: show each open question marked "not now" again on a card with AskUserQuestion, one at a '
+         'time. Each question stands alone, with the facts the person needs in it, your pick first with '
+         '"(Recommended)", and still "Not now" last. When none is open, say so in one line.')
+MC_NOTE_Q = ('Your last reply had %d 🔴 rows marked "not now" and no `q` line. While such questions are open and no card '
+             'shows in the turn, end it with one line after the table: "Type `q` to answer the N open questions."')
+MC_NOTE = ('Your last reply had %d open 🔴 rows and asked no question with AskUserQuestion. When a turn has more than '
+           'one question for the person, write the reply and the table, then ask them all at once with AskUserQuestion '
+           'as the last step of the turn. Mark a row the person put off "not now".')
 
 NOTE = re.compile(r'<(system-reminder|command-[a-z-]+|local-command-[a-z-]+)>.*?</\1>', re.S)
 FENCE = re.compile(r'```.*?```', re.S)
@@ -270,6 +312,106 @@ def icon_check(data):
         'the state that matters now, with the other part in words, or split the ask into two rows.'
         % bad[0][:80]])[-3:]))
     log('%s status cell with more than one icon: noted for the next prompt' % full[:8], 'icons  ')
+
+
+def claude_args():
+    """The command line of this session's Claude Code process (STTARK_CLAUDE_ARGS stands in for it in tests)."""
+    if 'STTARK_CLAUDE_ARGS' in os.environ:
+        return os.environ['STTARK_CLAUDE_ARGS']
+    try:
+        return subprocess.run(['/bin/ps', '-ww', '-o', 'args=', '-p', os.environ.get('CLAUDE_PID') or str(os.getppid())],
+                              capture_output=True, encoding='utf-8', errors='replace', timeout=5).stdout.strip()
+    except (OSError, subprocess.SubprocessError):
+        return ''
+
+
+def person(data):
+    """'' for a session a person talks to, else why not: a `claude -p` run (print mode with no Remote Control link and no
+    app that feeds it prompts), or a builder (its questions go to its lead with claude-send; `builders` in the state
+    file, builder.py). An agent never gets here: UserPromptSubmit does not run for one, and its end is SubagentStop."""
+    a = ' ' + claude_args() + ' '
+    if re.search(r' (-p|--print) ', a) and '--sdk-url' not in a and not re.search(r'--input-format[= ]stream-json', a):
+        return 'a claude -p run'
+    b = os.environ.get('CLAUDE_CODE_BRIDGE_SESSION_ID', '')
+    m = re.search(r'--session-id[= ](cse_\w+)', a)
+    cse = ('cse_' + b.split('_', 1)[1] if b.startswith('session_') else b) or (m.group(1) if m else '')
+    if not cse:
+        return ''
+    try:
+        builders = json.load(open(os.path.join(KIT_DIR, 'state.json'))).get('builders') or {}
+    except (OSError, ValueError):
+        return ''
+    if any(k == cse or (isinstance(x, dict) and x.get('cse') == cse) for k, x in builders.items()):
+        return 'a builder'
+    return ''
+
+
+def mc_on():
+    return not os.path.exists(MC_OFF_FILE)
+
+
+def mc_part(data):
+    """The rule the "Multiple choice questions" switch adds after the rules: MC_ON while it is on, in a session a person
+    talks to, and Q_ASK when the whole prompt is `q` (any case, trimmed); else nothing."""
+    if not mc_on() or person(data):
+        return ''
+    return MC_ON + ('\n\n' + Q_ASK if (data.get('prompt') or '').strip().lower() == 'q' else '')
+
+
+def turn_tools(path):
+    """The names of the tools the session called itself since the person's last message. Subagent lines don't count."""
+    try:
+        with open(path, 'rb') as f:
+            f.seek(0, 2)
+            f.seek(max(0, f.tell() - 4000000))
+            lines = f.read().decode('utf-8', 'replace').splitlines()
+    except (OSError, TypeError):
+        return set()
+    names = set()
+    for line in lines:
+        try:
+            e = json.loads(line)
+        except ValueError:
+            continue
+        if e.get('isSidechain'):
+            continue
+        if is_person(e):
+            names = set()
+        elif e.get('type') == 'assistant':
+            names |= {b.get('name') for b in (e.get('message') or {}).get('content') or []
+                      if isinstance(b, dict) and b.get('type') == 'tool_use'}
+    return names
+
+
+def mc_check(data):
+    """No model call, while the switch is on, in a session a person talks to. A reply with 2 or more open 🔴 rows in its
+    status table that asked nothing with AskUserQuestion since the person's last message, or with a row marked "not
+    now", no card in that turn and no `q` line, gets a note in front of the next prompt."""
+    full = data.get('session_id') or ''
+    tp = data.get('transcript_path') or ''
+    if not full or not tp or not mc_on():
+        return
+    reply = prose(last_reply(tp))
+    red = [l for l in reply.splitlines() if l.strip().startswith('|') and '🔴' in l]
+    later = [l for l in red if NOT_NOW in l.lower()]
+    rows = len(red) - len(later)
+    if rows < 2 and not later:
+        return
+    what = '%d open 🔴 rows, %d not now' % (rows, len(later))
+    why = person(data)
+    if why:
+        return log('%s %s, not checked: %s' % (full[:8], what, why), 'mc     ')
+    if 'AskUserQuestion' in turn_tools(tp):
+        return log('%s ok: %s, asked on the card' % (full[:8], what), 'mc     ')
+    miss = []
+    if rows >= 2:
+        miss.append(('no card', MC_NOTE % rows))
+    if later and not Q_LINE.search(reply):
+        miss.append(('no q line', MC_NOTE_Q % len(later)))
+    if not miss:
+        return log('%s ok: %s, with the q line' % (full[:8], what), 'mc     ')
+    notes(lambda a: a.__setitem__(full, (a.get(full, []) + [' '.join(m[1] for m in miss)])[-3:]))
+    log('%s %s, %s: noted for the next prompt' % (full[:8], what, ' and '.join(m[0] for m in miss)), 'mc     ')
 
 
 def kit_module(name):
@@ -500,6 +642,10 @@ def main():
             reply_wait_check(data)
         except Exception as e:
             log('%s error reply wait check %s: %s' % ((data.get('session_id') or '')[:8], type(e).__name__, e), 'watch  ')
+        try:
+            mc_check(data)
+        except Exception as e:
+            log('%s error multiple choice check %s: %s' % ((data.get('session_id') or '')[:8], type(e).__name__, e), 'mc     ')
         return check(data)
     try:
         part = int(sys.argv[1])
@@ -509,7 +655,14 @@ def main():
     if not 1 <= part <= len(pieces):
         return
     text = pieces[part - 1]
-    if part == len(pieces):  # the note from the last reply's check, once, after the rules
+    if part == len(pieces):  # the multiple choice rule, then the note from the last reply's check, once, after the rules
+        try:
+            mc = mc_part(data)
+        except Exception as e:
+            mc = ''
+            log('%s error multiple choice rule %s: %s' % ((data.get('session_id') or '')[:8], type(e).__name__, e), 'mc     ')
+        if mc:
+            text += '\n' + mc
         try:
             missed = pending(data)
         except OSError:

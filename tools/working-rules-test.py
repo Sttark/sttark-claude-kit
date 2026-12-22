@@ -3,7 +3,9 @@
 a temporary Kit folder and log. Claude Code shows a session at most 10,000 characters of one hook's text; past that
 it shows only the first 2,000, and every rule after them is lost. build.sh runs this test, so a release whose rules
 need more parts than install-hooks.py adds, or a part over SIZE, does not build.
-Also tests the Sttark skills (Resources/skills/<name>/SKILL.md): each has its name, a description that says when to
+Also tests the "Multiple choice questions" part: the rule it adds after the rules while it is on (none with its off
+marker), only in a session a person talks to (not a claude -p run, not a builder), and the q ask that a prompt of
+only q gets. Also tests the Sttark skills (Resources/skills/<name>/SKILL.md): each has its name, a description that says when to
 load it, the Kit's mark and no person's name, and SKILL.md names each of its other files (references/, scripts/);
 and install-hooks.py, on a temporary home folder, puts them in ~/.claude/skills with their subfolders, brings back
 the Kit's text after a change on the Mac, removes one the Kit dropped, never touches a folder without the mark, and
@@ -15,7 +17,10 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 HOOK = os.path.join(ROOT, 'Resources/hooks/working-rules-hook.py')
 INSTALL = os.path.join(ROOT, 'Resources/hooks/install-hooks.py')
 tmp = tempfile.mkdtemp(prefix='kit-rules-')
-os.environ.update(STTARK_KIT_DIR=tmp, STTARK_KIT_LOG=os.path.join(tmp, 'log'))
+SERVER = ('claude --print --sdk-url https://api.example.com/v1/code/sessions/cse_01Person --session-id cse_01Person '
+          '--input-format stream-json --output-format stream-json')
+os.environ.update(STTARK_KIT_DIR=tmp, STTARK_KIT_LOG=os.path.join(tmp, 'log'), STTARK_CLAUDE_ARGS=SERVER)
+os.environ.pop('CLAUDE_CODE_BRIDGE_SESSION_ID', None)
 fails = []
 PEOPLE = re.compile(r'\b(Dan|Daniel|Frist|Kevin|Wilson|Mike|Dawson|Griffin|Cole|Nathan|Amanda)\b')
 
@@ -166,23 +171,96 @@ check('the rules stay short: one part, at most 4,000 characters (%d); a rule for
 check('each later part says which part it is', all(p.startswith(w.MORE % (i + 2, len(pieces))) for i, p in enumerate(pieces[1:])))
 
 
-def run(*args, sid='sid-test'):
-    r = subprocess.run(['/usr/bin/python3', HOOK] + list(args), input=json.dumps({'session_id': sid}),
-                       capture_output=True, text=True, env=os.environ)
+def run(*args, sid='sid-test', prompt=None, claude=SERVER):
+    data = {'session_id': sid}
+    if prompt is not None:
+        data['prompt'] = prompt
+    r = subprocess.run(['/usr/bin/python3', HOOK] + list(args), input=json.dumps(data),
+                       capture_output=True, text=True, env=dict(os.environ, STTARK_CLAUDE_ARGS=claude))
     return r.stdout.strip()
+
+
+def said(*args, **kw):
+    o = run(*args, **kw)
+    return json.loads(o)['hookSpecificOutput']['additionalContext'] if o else ''
 
 
 out = [run(str(i)) for i in range(1, w.PARTS + 1)]
 texts = [json.loads(o)['hookSpecificOutput']['additionalContext'] for o in out if o]
-check('the hook prints each part as its own text, and nothing for a part past the rules', texts == pieces
-      and all(not o for o in out[len(pieces):]))
-check('with no part number it prints part 1 (a settings file from before)', json.loads(run())['hookSpecificOutput']['additionalContext'] == pieces[0])
+check('the hook prints each part as its own text, and nothing for a part past the rules; the last part ends with '
+      'the multiple choice rule', texts[:-1] == pieces[:-1] and texts[-1] == pieces[-1] + '\n' + w.MC_ON
+      and all(not o for o in out[len(pieces):]), texts[-1][-200:])
+check('with no part number it prints part 1 (a settings file from before)', said().startswith(pieces[0]))
 json.dump({'sid-note': ['Use "begin", not "commence".']}, open(os.path.join(tmp, 'working-notes.json'), 'w'))
-last = json.loads(run(str(len(pieces)), sid='sid-note'))['hookSpecificOutput']['additionalContext']
-first = json.loads(run('1', sid='sid-note'))['hookSpecificOutput']['additionalContext'] if len(pieces) > 1 else ''
-check('the note from the last reply\'s check goes once, after the last part',
-      last.endswith('From the check of your last reply: Use "begin", not "commence".') and 'From the check' not in first)
-check('and stays under 10,000 characters there', len(last) < 10000, len(last))
+last = said(str(len(pieces)), sid='sid-note')
+first = said('1', sid='sid-note') if len(pieces) > 1 else ''
+check('the note from the last reply\'s check goes once, after the last part and the multiple choice rule',
+      last.endswith(w.MC_ON + '\n\nFrom the check of your last reply: Use "begin", not "commence".')
+      and 'From the check' not in first)
+longest = pieces[-1] + '\n' + w.MC_ON + '\n\n' + w.Q_ASK + '\n\nFrom the check of your last reply: ' + ' '.join([w.MC_NOTE % 9 + ' ' + w.MC_NOTE_Q % 9] * 3)
+check('the last part stays under 10,000 characters with the multiple choice rule and three notes (%d)' % len(longest),
+      len(longest) < 10000)
+
+# "Multiple choice questions": the rule after the rules while the switch is on, only in a session a person talks to.
+check('the 🔴 row fits both settings: its options, or "on the card" when a card asks it, and the picture link',
+      '🔴 Needs you (say what; for a decision, its options or "on the card", and a link to a picture)' in w.RULES)
+check('on: the reply and the table first, then all the questions at once with AskUserQuestion as the last step',
+      'write the reply and the end table first. Then, as the last step of the turn, ask them all at once with '
+      'AskUserQuestion' in w.MC_ON)
+check('on: each question stands alone, 2 or 3 options with the pick first and "(Recommended)", then "Not now"; up to 4 '
+      'in one call and a dependent question in a later call', all(t in w.MC_ON for t in (
+          'Each question stands alone', 'as they often see only the card', '2 or 3 real options',
+          'your pick first with "(Recommended)"',
+          'last "Not now", always with the description "Keep it open and ask later" and no other meaning',
+          'up to 4 in one call', 'depend on an earlier answer goes in a later call')))
+check('on: a question put off stays as its row marked "not now", and comes back on a card only when the person asks '
+      'or the work is blocked, and then says so', all(t in w.MC_ON for t in (
+          'answered "Not now" or skipped stays as its 🔴 row, marked "not now"', 'Do not put it on a card again unless',
+          'says "interview me" or asks for the open questions', 'the work cannot go on without it',
+          'say in the question that it blocks the work')) and w.NOT_NOW == 'not now')
+check('on: not for a go on clear work, a fact you can find or open design; exactly one open question goes in the '
+      'table only', all(t in w.MC_ON for t in ('Not for a go on clear work that can be undone', 'a fact you can find',
+                                              'ask that in prose', 'Exactly one open question: in the table only, no card')))
+check('on: questions that someone else asks the person (a reply drafted for them) go on cards before the draft',
+      'Questions that someone else asks the person, such as in a reply you draft for them, are the person\'s decisions '
+      'too: ask them on cards before you write the draft, not after.' in w.MC_ON)
+check('on: while "not now" questions are open and no card shows, the turn ends with the q line after the table',
+      'While such questions are open and no card shows in this turn, end the turn with one line after the table: '
+      '"Type `q` to answer the N open questions."' in w.MC_ON and w.Q_LINE.search('Type `q` to answer the 2 open questions.'))
+check('the q ask: each "not now" question again on a card, one at a time, still with "Not now"; none open says so',
+      all(t in w.Q_ASK for t in ('each open question marked "not now" again on a card with AskUserQuestion, one at a time',
+                                 'still "Not now" last', 'When none is open, say so in one line')))
+check('the multiple choice text is short, as every prompt carries it (%d, q %d)' % (len(w.MC_ON), len(w.Q_ASK)),
+      len(w.MC_ON) <= 1400 and len(w.Q_ASK) <= 300)
+check('no em-dash or person\'s name in the multiple choice text',
+      not any('\u2014' in t or PEOPLE.search(t) for t in (w.MC_ON, w.MC_NOTE, w.MC_NOTE_Q, w.Q_ASK)))
+lastn = str(len(pieces))
+check('on (no off marker) for a person\'s session: the rule', said(lastn).endswith(w.MC_ON))
+open(os.path.join(tmp, 'multiple-choice.off'), 'w').close()
+check('the switch off (its marker in the Kit\'s folder): no rule, from the next prompt; the rows stay as the rules say',
+      said(lastn) == pieces[-1])
+os.remove(os.path.join(tmp, 'multiple-choice.off'))
+check('a claude -p run gets no multiple choice rule', said(lastn, claude='claude -p "count the rolls"') == pieces[-1])
+check('a print-mode copy that an app feeds (stream-json input) is a person\'s session',
+      said(lastn, claude='claude --print --input-format stream-json --output-format stream-json').endswith(w.MC_ON))
+check('a Kit copy with Remote Control is a person\'s session',
+      said(lastn, claude='claude --resume 1234 --remote-control').endswith(w.MC_ON))
+json.dump({'builders': {'cse_01Builder': {'cse': 'cse_01Builder', 'lead': 'cse_01Person', 'at': 1}}},
+          open(os.path.join(tmp, 'state.json'), 'w'))
+check('a builder gets no multiple choice rule (its questions go to its lead)',
+      said(lastn, claude=SERVER.replace('cse_01Person', 'cse_01Builder')) == pieces[-1])
+check('its lead does', said(lastn).endswith(w.MC_ON))
+for p_ in ('q', ' Q ', 'Q'):
+    check('a prompt that is only %r: the q ask after the rule' % p_,
+          said(lastn, prompt=p_) == pieces[-1] + '\n' + w.MC_ON + '\n\n' + w.Q_ASK)
+for p_ in ('q please', 'quit', 'interview me', 'what is q?'):
+    check('a prompt with more than q (%r) gets no q ask' % p_, said(lastn, prompt=p_) == pieces[-1] + '\n' + w.MC_ON)
+check('a builder gets no q ask', said(lastn, prompt='q', claude=SERVER.replace('cse_01Person', 'cse_01Builder'))
+      == pieces[-1])
+open(os.path.join(tmp, 'multiple-choice.off'), 'w').close()
+check('the switch off: no q ask (no "not now" question without cards)', said(lastn, prompt='q') == pieces[-1])
+os.remove(os.path.join(tmp, 'multiple-choice.off'))
+os.remove(os.path.join(tmp, 'state.json'))
 
 # The Sttark skills: rules for one kind of work, in Resources/skills/<name>/SKILL.md, which install-hooks.py puts in
 # ~/.claude/skills under the same switch. Here on a temporary home folder: never the person's own ~/.claude.

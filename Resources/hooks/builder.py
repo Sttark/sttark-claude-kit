@@ -19,7 +19,8 @@ Then it posts the first prompt (say()): a line that says to work in the repo fol
 in its own folder, so the builder cds there first and reads the repo's CLAUDE.md and AGENTS.md, which do not load by
 themselves), then that it is the builder and who its lead is, then the spec. It waits START_WAIT seconds for the server's Claude Code
 for it (a child with --sdk-url .../sessions/<cse>), checks that Claude Code did not hold the prompt
-(peer_message_hold), and remembers it in `builders` in the state file (kind 'server') for --list. When no server
+(peer_message_hold). It is in `builders` in the state file (kind 'server') from before that first prompt, so the
+builder has its lead's usage limit setting and effort levels from its first step (follows() prints them). When no server
 runs, the API refuses, the prompt is held or no Claude Code starts, it says why and exits 1, and archives a session
 it made, so the lead does the work itself. After a start by the lead itself (by_lead()), the output ends with
 MORE_PARTS: can another part of the plan start now? The Kit's effort changes, agent effort, the check-in timer,
@@ -1503,8 +1504,10 @@ def path_in(folder, base, depth=3):
 
 
 def abandon(cse, title, why):
-    """The builder did not start: archive the session made for it, so it never starts later beside the lead's own
-    work, and log why."""
+    """The builder did not start: drop its record, archive the session made for it, so it never starts later beside
+    the lead's own work, and log why."""
+    with e.state() as s:
+        (s.get('builders') or {}).pop(cse, None)
     archived, err = archive(cse)
     log(f'nostart {cse} "{title}" {why}; ' + ('archived it' if archived else f'could not archive it: {err}'))
 
@@ -1544,6 +1547,14 @@ def start(folder, spec, title='', lead='.', work=''):
     if not cse:
         log(f'nostart "{title}" Claude refused the session (HTTP {code}): {one_line(str(d), 200)}')
         raise Bad('Claude refused the session (HTTP %d: %s)' % (code, one_line(str(d.get('error') or d), 160)))
+    # recorded before its first prompt goes out: from its first step it has its lead's usage limit setting and effort
+    # levels (limit-hook.py leads()), so it never spends usage credits that its lead may not
+    rec = {'cse': cse, 'title': title, 'folder': folder, 'repo': repo_of(folder) or folder, 'lead': boss.get('cse') or '',
+           'lead_title': boss.get('title') or '', 'at': time.time(), 'kind': 'server', 'env': env,
+           'start': start_, 'work': (title[len(start_):] if start_ else work) if work else '',
+           'auto': bool(start_ and not work)}  # auto: the name hook names its work (name-hook.py)
+    with e.state() as s:
+        s.setdefault('builders', {})[cse] = rec
     prompt = where_line(folder, base) + '\n' + first_prompt(boss, spec)
     log(f'start  {cse} "{title}" on the server ({env}) for {folder}, lead {boss.get("cse") or "none"} '
         f'"{boss.get("title") or ""}"')
@@ -1573,17 +1584,28 @@ def start(folder, spec, title='', lead='.', work=''):
         abandon(cse, title, f'the server started no Claude Code for it in {START_WAIT} s')
         raise Bad('the server started no Claude Code for the builder in %d s' % START_WAIT)
     now = time.time()
-    rec = {'cse': cse, 'title': title, 'folder': folder, 'repo': repo_of(folder) or folder, 'lead': boss.get('cse') or '',
-           'lead_title': boss.get('title') or '', 'at': now, 'kind': 'server', 'env': env, 'message': mid,
-           'start': start_, 'work': (title[len(start_):] if start_ else work) if work else '',
-           'auto': bool(start_ and not work)}  # auto: the name hook names its work (name-hook.py)
     with e.state() as s:
-        s.setdefault('builders', {})[cse] = rec
+        s.setdefault('builders', {}).setdefault(cse, rec).update(at=now, message=mid)
         x = s.setdefault('sessions', {}).setdefault(cse, {})
         if not x.get('title'):
             x.update(title=title, title_at=now)
     log(f'up     {cse} "{title}" runs on the server, {round(now - t0)} s after its first prompt')
     return cse, title
+
+
+def follows(cse):
+    """One line for the output of a start: what the new builder does at the usage limit and the levels Claude can pick
+    for it, and from where it has each: its lead, or Settings (limit-hook.py mode_from(), effort-hook.py range_from())."""
+    s, lh = e.peek(), load('limit-hook')
+    mode, n, by = lh.mode_from(s, '', cse)
+    lo, hi, where = e.range_from(s, cse)
+    if mode == 'follow':
+        limit = 'use credits' if s.get('limit_credits_all') else 'hold at the limit'
+    else:
+        limit = lh.describe(mode, n)
+    return '%s At the usage limit: %s (from %s). Levels Claude can pick: %s to %s (from %s).' % (
+        'It follows its lead for two settings.' if lh.leads(s, '', cse) else 'It has no lead, so it follows Settings.',
+        limit, 'its lead' if by else 'Settings', lo, hi, 'its lead' if where else 'Settings')
 
 
 def by_lead(cse):
@@ -1620,6 +1642,7 @@ def builder_main(args):
         print('claude-builder: %s. Do the work in this session.' % x, file=sys.stderr)
         return 1
     print('Builder started: %s\n  session: %s\n  link: %s' % (title, cse, url_of(cse)))
+    print(follows(cse))
     if by_lead(cse):
         print(MORE_PARTS)
     return 0

@@ -21,7 +21,8 @@ its agents in the state file up to date. Not every agent gets a SubagentStop
 (one that was stopped or failed, a web-fetch agent), so the session's own
 events, and the minute check (--track), also read each end from Claude Code's
 records: the agent's meta.json marks it finished, or the session's record says
-it was stopped or failed (close_ended_agents()).
+it was stopped or failed. A call that started no agent leaves the list
+(close_ended_agents()).
 
 Hands off when the app's "Auto effort" is off, when a session is set to Manual
 in the app, or when the person changes a session's effort themselves (the hook
@@ -33,7 +34,7 @@ Every decision is logged to the Kit log (kitplatform.kit_log()).
 STTARK_KIT_DIR and STTARK_KIT_LOG point it at a test folder and log. STTARK_EFFORT_DRY=1 sends no effort change
 to any session: --set still writes Manual and the level, and logs.
 """
-import calendar, fcntl, glob, importlib.util, json, os, re, shlex, shutil, signal, subprocess, sys, time, uuid
+import calendar, fcntl, glob, importlib.util, json, os, re, shlex, shutil, signal, subprocess, sys, time, unicodedata, uuid
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 import kit_env  # no API key or auth token reaches a claude call (kit_env.py)
 from contextlib import contextmanager
@@ -350,33 +351,51 @@ def range_value(r):
     return None
 
 
-def range_of(st=None, sid=None):
-    """The levels Auto effort may pick for this session, and whose they are: (lo, hi, own). own is True for the
-    session's own range (`effort_range` in its record in the state file, set in the window's session detail or with
-    claude-effort-range), which replaces the Settings range for the session and for every agent it starts. Else the
-    Settings range: `effort_range` at the top of the state file (the Settings row "Levels Claude can pick"). No key:
-    the next one; a value that is not a range of levels is logged once and the next one is used; at the end every
-    level, low to max. It limits only the Kit's own picks (at a prompt, at 10, 25 and 50 steps, for an agent, for a
-    prompt the Kit types in); a level the person picks can still be any level."""
-    st = peek() if st is None else st
-    if sid:
-        r = ((st.get('sessions') or {}).get(sid) or {}).get('effort_range')
+OWN_RANGE, LEAD_RANGE, SETTINGS_RANGE = 'session range', "lead's range", 'range'  # whose range moved a pick, in the log
+
+
+def leads_of(st, sid):
+    """The sessions whose range this session has when it has none of its own, the nearest first: the leads above a
+    builder (limit-hook.py leads(), the same way up as for the usage limit setting). [] for any other session."""
+    return hook('limit-hook').leads(st, '', sid) if sid and st.get('builders') else []
+
+
+def range_from(st, sid):
+    """(lo, hi, where): the levels Auto effort may pick for this session, and the session that has that range: itself,
+    a lead above it (leads_of()), or '' for the range in Settings. Looked up each time, so a change on a lead counts
+    for its builders at once."""
+    leads = leads_of(st, sid)
+    for i, c in enumerate([sid] + leads if sid else []):
+        r = ((st.get('sessions') or {}).get(c) or {}).get('effort_range')
         v = range_value(r)
         if v:
-            return v + (True,)
-        if r is not None and sid not in RANGE_LOGGED:
-            RANGE_LOGGED.append(sid)
-            log(f'error  {sid} Levels Claude can pick: the session\'s effort_range {json.dumps(r)[:120]} is not a range '
-                f'of levels, so Auto effort uses the range in Settings')
+            return v + (c,)
+        if r is not None and c not in RANGE_LOGGED:
+            RANGE_LOGGED.append(c)
+            log(f'error  {c} Levels Claude can pick: the session\'s effort_range {json.dumps(r)[:120]} is not a range '
+                f'of levels, so Auto effort uses the range {"of its lead" if i < len(leads) else "in Settings"}')
     r = st.get('effort_range')
     v = range_value(r)
     if v:
-        return v + (False,)
+        return v + ('',)
     if r is not None and '' not in RANGE_LOGGED:
         RANGE_LOGGED.append('')
         log(f'error  Levels Claude can pick: effort_range {json.dumps(r)[:120]} is not a range of levels, '
             f'so Auto effort uses every level')
-    return LEVELS[0], LEVELS[-1], False
+    return LEVELS[0], LEVELS[-1], ''
+
+
+def range_of(st=None, sid=None):
+    """The levels Auto effort may pick for this session, and whose they are: (lo, hi, whose), whose is OWN_RANGE,
+    LEAD_RANGE or SETTINGS_RANGE. The session's own range (`effort_range` in its record in the state file, set in the
+    window's session detail or with claude-effort-range) replaces the Settings range for the session and for every
+    agent it starts. A builder with none has its lead's, and so on up (range_from()). Else the Settings range:
+    `effort_range` at the top of the state file (the Settings row "Levels Claude can pick"). No key: the next one; a
+    value that is not a range of levels is logged once and the next one is used; at the end every level, low to max.
+    It limits only the Kit's own picks (at a prompt, at 10, 25 and 50 steps, for an agent, for a prompt the Kit types
+    in); a level the person picks can still be any level, and it is never passed on to a builder."""
+    lo, hi, where = range_from(peek() if st is None else st, sid)
+    return lo, hi, OWN_RANGE if where and where == sid else LEAD_RANGE if where else SETTINGS_RANGE
 
 
 def level_range(st=None, sid=None):
@@ -407,14 +426,14 @@ def ranged_rules(system, st=None, sid=None):
 def ranged(level, answer, st=None, sid=None):
     """The model's pick and its answer, moved into the session's range (clamp()). When the range changed the pick,
     the answer's reason says from which level and whose range it was, e.g. 'medium - Simple lookup [low->medium
-    (range medium-xhigh)]', or '(session range medium-xhigh)' for the session's own, so the stored reason and the
-    log line show both. (level, answer)."""
+    (range medium-xhigh)]', '(session range medium-xhigh)' for the session's own, or '(lead's range medium-xhigh)' for
+    a builder that has its lead's, so the stored reason and the log line show both. (level, answer)."""
     to = clamp(level, st, sid)
     if to == level:
         return level, answer
-    lo, hi, own = range_of(st, sid)
+    lo, hi, whose = range_of(st, sid)
     why = answer.split(' - ', 1)[1].strip() if ' - ' in answer else ''
-    return to, f'{to} - {why + " " if why else ""}[{level}->{to} ({"session range" if own else "range"} {lo}-{hi})]'
+    return to, f'{to} - {why + " " if why else ""}[{level}->{to} ({whose} {lo}-{hi})]'
 
 
 def list_models():
@@ -900,6 +919,32 @@ def agent_ends(data):
     return out
 
 
+IS_ERROR = b'"is_error":true'  # a tool result that is an error, in a record's line
+
+
+def call_errors(data):
+    """The tool calls that got an error result, from whole lines `data` of a session's record: {tool_use_id: when}. An
+    Agent call has one when its agent never started (another hook, the memory guard or the person refused the call), or
+    when its agent started and then failed. A line with no time of its own (Claude Code's copy of a request to the API,
+    which can be long) is left out."""
+    out, i = {}, data.find(IS_ERROR)
+    while i >= 0:
+        s, e = data.rfind(b'\n', 0, i) + 1, data.find(b'\n', i)
+        e = len(data) if e < 0 else e
+        t = STAMP.search(data, s, e)
+        try:
+            d = json.loads(data[s:e]) if t else {}
+        except ValueError:
+            d = {}
+        m = d.get('message')
+        blocks = m.get('content') if isinstance(m, dict) else None
+        for b in blocks if isinstance(blocks, list) else []:
+            if isinstance(b, dict) and b.get('type') == 'tool_result' and b.get('is_error'):
+                out.setdefault(b.get('tool_use_id'), iso_time(t.group(1).decode()))
+        i = data.find(IS_ERROR, e)
+    return out
+
+
 def last_time(path, default=0):
     """When a record's newest entry was written, from the entry itself: a new copy of a session can write an agent's
     record again when it starts, which changes the file's time, not its entries'."""
@@ -909,8 +954,8 @@ def last_time(path, default=0):
 
 def running_agents(tp, running, now=None, foreground=False):
     """The agents of a session (any kind, forks too) still at work: Claude Code marks an agent `finished` in its
-    subagents/agent-<id>.meta.json when it ends its work, and a foreground agent is part of the turn itself (counted
-    only with `foreground`). One that was stopped (TaskStop) or failed is never marked finished: the session's record
+    agent-<id>.meta.json (in agents_folder()) when it ends its work, and a foreground agent is part of the turn itself
+    (counted only with `foreground`). One that was stopped (TaskStop) or failed is never marked finished: the session's record
     says it ended (ended_tasks()), and it is at work again only when its record changed after that (a SendMessage
     continued it). One whose record has not changed for BG_QUIET is alive only while a background task of its own
     still runs (it waits on that); else it died with its session. `running`: this session's open tasks, from
@@ -918,12 +963,10 @@ def running_agents(tp, running, now=None, foreground=False):
     agent's own id, as SendMessage takes it), 'path' (its record), 'what' (its description), 'start', 'changed'}], the
     oldest first. The window's Claude working group (background()), the progress check-ins (checkin.py) and the
     check before the Kit ends a session's copy (running_work()) all count agents this way."""
-    if not tp.endswith('.jsonl'):
-        return []
     now, out, ended = now or time.time(), [], None
-    sub = os.path.join(tp[:-len('.jsonl')], 'subagents')
+    sub = agents_folder(tp)
     try:
-        metas = [n for n in os.listdir(sub) if n.endswith('.meta.json')]
+        metas = [n for n in os.listdir(sub) if n.endswith('.meta.json')] if sub else []
     except OSError:
         metas = []
     for n in metas:
@@ -1586,6 +1629,7 @@ QUIT_CLOCK = 2  # seconds that this Mac's clock and the one of Claude's server m
 QUIT_AFTER = 30  # seconds that the Claude app takes at most to quit, from its line in its log until its copies ended
 QUIT_GAP = 60  # its process alone says when it quit when two checks of it are at most this many seconds apart
 EXIT_MARK = 5  # seconds before its archive in which Claude Code that ends writes its worker_shutting_down event
+END_WAIT = 2  # seconds that the tools and MCP servers of a copy get to end after SIGTERM, before SIGKILL (end_copy())
 QUIT_WAIT = 600  # seconds the Kit waits at most for the turn and the agents of a copy that lost its link at a quit
 LINK_LOST = 30  # seconds after which Claude Code's record of a copy names no link when the copy lost it (about 15)
 APP_LINK = 30  # seconds a copy that the Claude app starts may take to connect to its link
@@ -1650,29 +1694,54 @@ def is_claude(command):
 def end_copy(pids, rows=None):
     """End the Claude Code processes `pids` (and what runs under them) without letting any archive its chat. Claude
     Code archives a Remote Control chat when it ends on its own (a hang-up, SIGTERM, /exit), and only the person
-    archives a session. SIGKILL runs none of its exit steps, so the chat stays in the person's list as it is; every
-    Claude Code process in the tree gets it first. The rest (its tools and MCP servers) gets SIGTERM after, so they
-    end cleanly. Returns the pids that got SIGKILL."""
+    archives a session. SIGKILL runs none of its exit steps, so the chat stays in the person's list as it is.
+    The order keeps each other end away from it, also on a busy Mac where time passes between two steps:
+    1. Claude Code itself, SIGKILL. Were the shell or login of its screen first, the system would close the terminal
+       and send it a hang-up; were its tools first, it would see them end and could record a step that failed. In a
+       screen that has not started it yet, the shell counts as Claude Code: it becomes it, under the same pid, and
+       would go on to that when what it runs now ended first.
+    2. Once it is gone, what ran under it (its tools and MCP servers), SIGTERM so they end cleanly, and SIGKILL for one
+       that still runs after END_WAIT seconds, so none stays behind.
+    3. What it ran in (a shell, the screen's login), the deepest first.
+    Returns the pids that got SIGKILL in 1 and 3."""
     rows = rows if rows is not None else ps_rows()
     kids, cmd = {}, {}
     for pid, ppid, command in rows:
         kids.setdefault(ppid, []).append(pid)
         cmd[pid] = command
-    tree, todo = [], list(pids)
-    while todo:
-        p = todo.pop(0)
-        if p in tree or p <= 1 or p == os.getpid():
-            continue
-        tree.append(p)
-        todo += kids.get(p, [])
-    killed = [p for p in tree if p in pids or is_claude(cmd.get(p, ''))]
-    for sig, group in ((signal.SIGKILL, killed), (signal.SIGTERM, [p for p in tree if p not in killed])):
+
+    def tree(tops):  # with all that runs under them, a parent before its children
+        out, todo = [], list(tops)
+        while todo:
+            p = todo.pop(0)
+            if p in out or p <= 1 or p == os.getpid():
+                continue
+            out.append(p)
+            todo += kids.get(p, [])
+        return out
+
+    def send(group, sig):
         for p in group:
             try:
                 os.kill(p, sig)
             except OSError:
                 pass
-    return killed
+
+    claude = []
+    for top in pids:
+        runs = [p for p in tree([top]) if is_claude(cmd.get(p, ''))]
+        login = os.path.basename((cmd.get(top, '').split() or [''])[0]) == 'login'
+        claude += runs or (kids.get(top, []) if login else [top])
+    under = [p for p in tree(claude) if p not in claude]
+    around = [p for p in reversed(tree(pids)) if p not in claude and p not in under]
+    send(claude, signal.SIGKILL)
+    if under:
+        gone(claude)
+        send(under, signal.SIGTERM)
+        if not gone(under, END_WAIT):
+            send(under, signal.SIGKILL)
+    send(around, signal.SIGKILL)
+    return claude + around
 
 
 def gone(pids, wait=5):
@@ -2579,10 +2648,17 @@ def hm(t):
     return time.strftime('%-I:%M %p', time.localtime(t))
 
 
+def plain(text):
+    """Text as both sides of a search have it: each run of spaces and line breaks as one space, and no invisible
+    characters. Claude Code takes those out of a prompt (a zero-width space in a supplier's mail), so the record of a
+    prompt that the Kit typed in can lack characters that the Kit's copy has."""
+    return re.sub(r'\s+', ' ', ''.join(c for c in text or '' if c.isspace() or unicodedata.category(c) not in ('Cf', 'Cc')))
+
+
 def needle_of(text):
-    """The words that find a prompt the Kit typed in, in the session's record: its first 160 characters, each run of
-    spaces and line breaks as one space."""
-    return re.sub(r'\s+', ' ', text or '').strip()[:160]
+    """The words that find a prompt the Kit typed in, in the session's record: its first 160 characters, as plain()
+    gives them."""
+    return plain(text).strip()[:160]
 
 
 def typed_list(cse, s=None):
@@ -2617,7 +2693,7 @@ def typed_state(tp, rec, before=None):
     over) only lines from before then: what the Kit's copy wrote after that reached no one. Once a check saw its line
     (`seen` on the record, confirm_typed()), it counts as in the record, also when its turn wrote more than the last
     ENDS_TAIL read since then."""
-    needle = rec.get('needle') or ''
+    needle = plain(rec.get('needle'))
     if not needle or not tp:
         return 'missing', None
     seen = rec.get('seen')
@@ -2635,10 +2711,10 @@ def typed_state(tp, rec, before=None):
         typ = x.get('type')
         msg = x.get('message') if isinstance(x.get('message'), dict) else {}
         if typ == 'user' and not x.get('isMeta') and x.get('toolUseResult') is None:
-            if needle in re.sub(r'\s+', ' ', text_of(msg.get('content'))):
+            if needle in plain(text_of(msg.get('content'))):
                 found, seen = 'waiting', seen or t
         elif typ == 'queue-operation':
-            if found == 'missing' and needle in re.sub(r'\s+', ' ', str(x.get('content') or '')):
+            if found == 'missing' and needle in plain(str(x.get('content') or '')):
                 found = 'waiting'
         elif found == 'waiting' and ((typ == 'assistant' and msg.get('stop_reason') in END_STOPS)
                                      or (typ == 'system' and x.get('subtype') in ('stop_hook_summary', 'turn_duration'))):
@@ -3425,7 +3501,7 @@ def on_prompt(data, sid):
         return
     current = os.environ.get('CLAUDE_EFFORT') or x.get('level', '')
     typed = typed_waits(sid)  # a prompt the Kit typed into its own copy has no answer yet: no change goes out now
-    if typed and typed.get('level') and typed.get('needle', '-') in re.sub(r'\s+', ' ', prompt) \
+    if typed and typed.get('level') and plain(typed.get('needle') or '-') in plain(prompt) \
             and (os.environ.get('CLAUDE_EFFORT') or launched) == typed['level']:
         remember(sid, level=typed['level'], reason=typed.get('reason') or '')
         log(f'keep   {sid} {typed["level"]} - the level the Kit selected when it typed this prompt in | {snippet}')
@@ -3566,6 +3642,8 @@ def agent_def_effort(typ, cwd):
 
 AGENTS_KEEP = 50  # entries kept in a session's list of its agents (`agents` in its record in the state file)
 AGENTS_DAYS = 7   # days the list keeps an agent that ended, or one that started and never showed an end
+AGENTS_LATE = 10  # entries kept in `agents_late`: they left the list because no agent started in START_WAIT
+START_WAIT = 600  # seconds an entry stays in the list while no agent starts for it
 
 
 def start_level(own, current):
@@ -3579,13 +3657,14 @@ def start_level(own, current):
     return current
 
 
-def agent_rows(x, now=None):
+def agent_rows(x, now=None, key='agents'):
     """The session's list of its agents, less the ones that ended more than AGENTS_DAYS ago (or started that long
-    ago and never showed an end), at most AGENTS_KEEP, oldest first."""
+    ago and never showed an end), at most AGENTS_KEEP, oldest first. With `key` 'agents_late': the entries that left
+    the list because no agent started in START_WAIT, for as many days, at most AGENTS_LATE."""
     old = (now or time.time()) - AGENTS_DAYS * 86400
-    rows = [a for a in (x.get('agents') or []) if isinstance(a, dict)
+    rows = [a for a in (x.get(key) or []) if isinstance(a, dict)
             and (a.get('done_at') or a.get('started_at') or 0) > old]
-    return rows[-AGENTS_KEEP:]
+    return rows[-(AGENTS_KEEP if key == 'agents' else AGENTS_LATE):]
 
 
 def agent_entry(sid, data, typ, desc, level, set_by, reason):
@@ -3595,7 +3674,9 @@ def agent_entry(sid, data, typ, desc, level, set_by, reason):
     SubagentStop, or the answer of an agent in the foreground, the time the agent ended (on_subagent(),
     on_agent_answer()). An agent with no SubagentStop gets its end from Claude Code's records (close_ended_agents()):
     its meta.json marks it finished, or the session's record, read from `pos` (the record's size now, since the end
-    comes after it), says it was stopped or failed. `level` is the level the agent starts at; `set_by` is 'kit' when
+    comes after it), says it was stopped or failed. A call can also start no agent: another hook, the memory guard or
+    the person refuses it. close_ended_agents() takes such an entry out of the list, so an entry with no agent id is a
+    call that waits, not an agent at work. `level` is the level the agent starts at; `set_by` is 'kit' when
     the Kit picked that level, else 'session' (Auto effort off, Manual, or no pick; a fork gets an entry only then, at
     the session's level). Only for a Remote Control session, which has a record in the state file."""
     if not sid or level not in LEVELS:
@@ -3611,42 +3692,56 @@ def agent_entry(sid, data, typ, desc, level, set_by, reason):
         rows.append({'tool_use_id': data.get('tool_use_id') or '', 'agent_id': None, 'type': typ, 'desc': desc,
                      'level': level, 'set_by': set_by, 'reason': reason, 'started_at': now, 'done_at': None,
                      'pos': pos})
-        x['agents'] = rows[-AGENTS_KEEP:]
-        for other in s['sessions'].values():  # old entries also leave the lists of sessions that start no agent now
-            if isinstance(other, dict) and other is not x and other.get('agents'):
-                kept = agent_rows(other, now)
-                if kept:
-                    other['agents'] = kept
-                else:
-                    other.pop('agents', None)
+        x['agents'] = rows
+        for y in s['sessions'].values():  # old entries also leave the lists of sessions that start no agent now
+            for key in ('agents', 'agents_late'):
+                if isinstance(y, dict) and y.get(key):
+                    y[key] = agent_rows(y, now, key)
+                    if not y[key]:
+                        del y[key]
 
 
-def set_agent_id(rows, e, aid):
-    """Gives entry `e` the agent's id. Another entry that has the id got it by type and order, so it was wrong."""
+def set_agent_id(x, rows, e, aid):
+    """Gives entry `e` of session `x`, whose list is `rows`, the agent's id. Another entry that has the id got it by
+    type and order, so it was wrong. An entry from `agents_late` goes back in the list: its agent started after all."""
     for a in rows:
         if a is not e and a.get('agent_id') == aid:
             a['agent_id'] = None
     e['agent_id'] = aid
-
-
-def agent_meta_tool(data, aid):
-    """The tool_use_id of the Agent call that started agent `aid`, from the record Claude Code keeps beside the
-    agent's transcript (`<session>/subagents/agent-<id>.meta.json`, `toolUseId`), or ''. Claude Code writes it
-    as the agent starts, so it can be missing at SubagentStart; at SubagentStop it is there."""
-    tp = data.get('agent_transcript_path') or ''
-    if not tp and (data.get('transcript_path') or '').endswith('.jsonl'):
-        tp = os.path.join(data['transcript_path'][:-len('.jsonl')], 'subagents', f'agent-{aid}.jsonl')
-    if not tp.endswith('.jsonl'):
-        return ''
-    try:
-        with open(tp[:-len('.jsonl')] + '.meta.json') as f:
-            meta = json.load(f)
-    except (OSError, ValueError):
-        return ''
-    return (meta.get('toolUseId') or '') if isinstance(meta, dict) else ''
+    if not any(a is e for a in rows):
+        rows.append(e)
+        x['agents_late'] = [a for a in x['agents_late'] if a is not e]
 
 
 AGENT_ID = re.compile(r'\w+')
+
+
+def agents_folder(tp):
+    """Where Claude Code keeps an agent-<id>.meta.json for each agent of the session whose record is `tp`, and the
+    agent's own record: `<session>/subagents`. A chat that this Mac's server runs has a second record,
+    `<session>/remote-control/<cid>.jsonl` (copy_file()), which its hooks name: the folder beside that one has copies
+    of the agents' records, but no meta.json. '' when `tp` is no record."""
+    if not (tp or '').endswith('.jsonl'):
+        return ''
+    folder = os.path.dirname(tp)
+    session = os.path.dirname(folder) if os.path.basename(folder) == 'remote-control' else tp[:-len('.jsonl')]
+    return os.path.join(session, 'subagents')
+
+
+def agent_meta(tp, aid):
+    """(Claude Code's record of agent `aid`, agent-<id>.meta.json in agents_folder(); its path). ({}, '') when there is
+    none. Claude Code writes it as the agent starts, so it can be missing at SubagentStart; at SubagentStop it is
+    there. `toolUseId` is the Agent call that started the agent."""
+    folder = agents_folder(tp)
+    if not folder or not AGENT_ID.fullmatch(aid or ''):
+        return {}, ''
+    path = os.path.join(folder, f'agent-{aid}.meta.json')
+    try:
+        with open(path) as f:
+            m = json.load(f)
+    except (OSError, ValueError):
+        return {}, ''
+    return (m, path) if isinstance(m, dict) else ({}, '')
 
 
 def agent_finished(tp, aid):
@@ -3656,16 +3751,12 @@ def agent_finished(tp, aid):
     web-fetch agent, for one). running_agents() counts an agent as at work by the same mark, so the list and the
     Claude working group agree. The time: that of the newest entry in the agent's own record (last_time()), or the
     meta file's time when that is earlier or the record has no time. 0 while it is not marked finished."""
-    if not (tp or '').endswith('.jsonl') or not AGENT_ID.fullmatch(aid or ''):
+    m, meta = agent_meta(tp, aid)
+    if not m.get('finished'):
         return 0
-    meta = os.path.join(tp[:-len('.jsonl')], 'subagents', f'agent-{aid}.meta.json')
     try:
-        with open(meta) as f:
-            m = json.load(f)
         when = os.path.getmtime(meta)
-    except (OSError, ValueError):
-        return 0
-    if not isinstance(m, dict) or not m.get('finished'):
+    except OSError:
         return 0
     t = last_time(meta[:-len('.meta.json')] + '.jsonl')
     return min(t, when) if t else when
@@ -3676,9 +3767,9 @@ def agent_by_call(tp, tool, since=0):
     (`toolUseId` in each `subagents/agent-<id>.meta.json`), or ''. For an entry that has no agent id: SubagentStart and
     the Agent tool's answer did not give it one. Claude Code writes the file as the agent starts, so only files changed
     since `since` (when the entry was made, less a minute) are read."""
-    if not (tp or '').endswith('.jsonl') or not tool:
+    sub = agents_folder(tp)
+    if not sub or not tool:
         return ''
-    sub = os.path.join(tp[:-len('.jsonl')], 'subagents')
     try:
         names = [n for n in os.listdir(sub) if n.startswith('agent-') and n.endswith('.meta.json')]
     except OSError:
@@ -3700,43 +3791,62 @@ def agent_by_call(tp, tool, since=0):
 def on_subagent(data, sid, event):
     """SubagentStart and SubagentStop, in the background: the agent's id, and the time it ended, in its entry in the
     session's list. The hook names the agent's id and type, not the Agent call. So the entry is the one that Claude
-    Code's record of the agent names (agent_meta_tool()), else the one with this id, else the oldest one of this type
-    that has no id yet."""
+    Code's record of the agent names (agent_meta()), also one in `agents_late`, else the one with this id. While that
+    record is not there yet, it is the oldest one of this type with no id, else the newest one of this type in
+    `agents_late` (the person allowed the call after START_WAIT). That last choice can be wrong when two calls of one
+    type wait; the Agent tool's answer, or the next read once the record is there, puts it right.
+    main() runs close_ended_agents() before this, so an entry whose call was refused is gone and cannot take the id of
+    the call that Claude sent again: the error is in the session's record before that call. Only a call that an agent
+    made has its error in that agent's record, which is not read: its entry leaves the list after START_WAIT, and an id
+    it took goes to the right entry at the next read."""
     aid = data.get('agent_id') or ''
-    if not aid or not (peek().get('sessions', {}).get(sid) or {}).get('agents'):
+    x = peek().get('sessions', {}).get(sid) or {}
+    if not aid or not (x.get('agents') or x.get('agents_late')):
         return
-    tool, typ, now = agent_meta_tool(data, aid), (data.get('agent_type') or '').lower(), time.time()
+    tool = agent_meta(data.get('transcript_path'), aid)[0].get('toolUseId')
+    typ, now = (data.get('agent_type') or '').lower(), time.time()
+
+    def waits(rows):
+        return [a for a in rows if not a.get('agent_id') and not a.get('done_at') and (a.get('type') or '').lower() == typ]
+
     with state() as s:
         x = s['sessions'].get(sid)
         if not x:
             return
-        rows = agent_rows(x, now)
-        e = (next((a for a in rows if tool and a.get('tool_use_id') == tool), None)
-             or next((a for a in rows if a.get('agent_id') == aid), None)
-             or min((a for a in rows if not a.get('agent_id') and not a.get('done_at')
-                     and (a.get('type') or '').lower() == typ), key=lambda a: a.get('started_at') or 0, default=None))
+        rows, late = agent_rows(x, now), agent_rows(x, now, 'agents_late')
+        e = (next((a for a in rows + late if tool and a.get('tool_use_id') == tool), None)
+             or next((a for a in rows if a.get('agent_id') == aid), None))
+        if e is None and not tool:
+            e = next(iter(waits(rows) or waits(late)[::-1]), None)
         if e is not None:
-            set_agent_id(rows, e, aid)
+            set_agent_id(x, rows, e, aid)
             if event == 'SubagentStop' and not e.get('done_at'):
                 e['done_at'] = now
         x['agents'] = rows
 
 
 def close_ended_agents(sid, tp):
-    """The end of each agent in the session's list that has no end yet. SubagentStop does not come for each agent: Claude
-    Code sends none for an agent that was stopped (TaskStop, for one) or that failed, and none reaches the Kit for a
-    web-fetch agent. So an entry would show its agent at work for good. Two records say that an agent ended:
+    """The end of each agent in the session's list that has no end yet, and the entries whose call started no agent.
+    SubagentStop does not come for each agent: Claude Code sends none for an agent that was stopped (TaskStop, for one)
+    or that failed, and none reaches the Kit for a web-fetch agent. No event at all comes for a call that was refused.
+    So an entry would show its agent at work for good. Two records tell:
     - Claude Code's record of the agent marks it `finished` when it ends its work, for each type of agent, in the
-      foreground or the background (agent_finished()). An entry with no agent id gets it from the same records, by its
-      Agent call (agent_by_call()).
-    - The session's record (`tp`) says when an agent was stopped or failed (agent_ends()). Each entry with no end is
-      read for from its `pos`: where the last read stopped, or the record's size when the entry was made. An entry from
-      before `pos` was kept reads from the start of the record, once. So a call reads only what the record gained, and
-      nothing while every entry has its end. An agent that another agent started gets its notice in that agent's
-      record, not the session's.
+      foreground or the background (agent_finished()). It also names the agent's call: an entry with no agent id gets
+      it from there (agent_by_call()), and an entry with the id of another call's agent loses it.
+    - The session's record (`tp`) says when an agent was stopped or failed (agent_ends()), and which calls got an error
+      (call_errors()). An agent that started ends at its error. An entry with an error and no agent never started, so
+      it leaves the list. Each entry with no end is read for from its `pos`: where the last read stopped, or the
+      record's size when the entry was made. An entry from before `pos` was kept reads from the start of the record,
+      once. So a call reads only what the record gained, and nothing while every entry has its end. An agent that
+      another agent started gets its notice, and its call its error, in that agent's record, not the session's.
+    An entry for which no agent started in START_WAIT leaves the list too: its error can be in an agent's record, or
+    gone. It goes to `agents_late` in the session's record in the state file (at most AGENTS_LATE, for AGENTS_DAYS),
+    since a permission prompt can stay open longer. No read looks for its agent there: SubagentStart, SubagentStop or
+    the Agent tool's answer puts it back in the list, with its level, who set it and the reason.
     The hook runs it on the session's own events (each prompt, and a <task-notification> comes as one; each step of the
-    session itself, not of its agents; SubagentStart and SubagentStop), and track() runs it each minute for each
-    session with an entry that has no end (close_agents()), also when the session sends no event after its agent ends."""
+    session itself, not of its agents; SubagentStart and SubagentStop, before on_subagent()), and track() runs it each
+    minute for each session with an entry that has no end (close_agents()), also when the session sends no event after
+    its agent ends."""
     try:
         read_agent_ends(sid, tp)
     except Exception as e:  # never stop the prompt, the step or the effort check for this
@@ -3744,22 +3854,32 @@ def close_ended_agents(sid, tp):
 
 
 def read_agent_ends(sid, tp):
-    """close_ended_agents() without its guard. Writes the state only when an entry gets an id, an end or a new `pos`."""
+    """close_ended_agents() without its guard. Writes the state only when an entry gets or loses an id, gets an end or a
+    new `pos`, or leaves the list."""
     if not sid or not tp:
         return
     now = time.time()
     open_ = [a for a in agent_rows((peek().get('sessions') or {}).get(sid) or {}, now) if not a.get('done_at')]
     if not open_:
         return
-    ids, ends = {}, {}  # {tool_use_id: the agent id its call started}, {agent id or tool_use_id: when it ended}
+    overdue = lambda a: not a.get('agent_id') and (a.get('started_at') or 0) < now - START_WAIT
+    ids, wrong = {}, set()  # {tool_use_id: the agent id its call started}, {(tool_use_id, an agent id that is not its)}
+    ends, errors = {}, {}   # {agent id or tool_use_id: when it ended}, {tool_use_id: when its call got an error}
+    rest = []               # the entries whose end is not in their agent's own record
     for a in open_:
-        aid = a.get('agent_id') or agent_by_call(tp, a.get('tool_use_id') or '', a.get('started_at') or 0)
-        if aid and not a.get('agent_id'):
-            ids[a.get('tool_use_id')] = aid
+        tool, aid = a.get('tool_use_id') or '', a.get('agent_id') or ''
+        if aid and tool and agent_meta(tp, aid)[0].get('toolUseId', tool) != tool:
+            wrong.add((tool, aid))
+            aid = ''
+        if not aid:
+            aid = agent_by_call(tp, tool, a.get('started_at') or 0)
+            if aid:
+                ids[tool] = aid
         t = agent_finished(tp, aid)
         if t:
             ends[aid] = t
-    rest = [a for a in open_ if not ends.get(a.get('agent_id') or ids.get(a.get('tool_use_id')) or '')]
+        else:
+            rest.append(a)
     end = size = None
     if rest:
         try:
@@ -3775,32 +3895,46 @@ def read_agent_ends(sid, tp):
                 end = e
                 for k, t in agent_ends(data).items():
                     ends.setdefault(k, t)
-    if not ids and not ends and end is None:
+                errors = call_errors(data)
+    if not ids and not wrong and not ends and end is None and not any(map(overdue, rest)):
         return
+    seen = {a.get('tool_use_id') for a in open_}
     with state() as s:
         x = s['sessions'].get(sid)
         if not x:
             return
-        rows = agent_rows(x, now)
+        rows, kept = agent_rows(x, now), []
         for a in rows:
-            if a.get('done_at'):
+            tool = a.get('tool_use_id')
+            if a.get('done_at') or tool not in seen:  # an entry made after the look above: the next read is for it
+                kept.append(a)
                 continue
-            if not a.get('agent_id') and ids.get(a.get('tool_use_id')):
-                set_agent_id(rows, a, ids[a['tool_use_id']])
-            t = ends.get(a.get('agent_id') or '') or ends.get(a.get('tool_use_id') or '')
+            if (tool, a.get('agent_id')) in wrong:
+                a['agent_id'] = None
+            if not a.get('agent_id') and ids.get(tool):
+                set_agent_id(x, rows, a, ids[tool])
+            aid = a.get('agent_id')
+            t = ends.get(aid or '') or ends.get(tool or '') or (errors.get(tool) if aid else 0)
             if t:
                 a['done_at'] = t
+            elif not aid and tool in errors:  # refused: its agent never started
+                continue
+            elif overdue(a):
+                x['agents_late'] = ((x.get('agents_late') or []) + [a])[-AGENTS_LATE:]
+                continue
             elif end is not None and ((a.get('pos') or 0) <= end or (a.get('pos') or 0) > size):
                 a['pos'] = end  # read up to here
-        x['agents'] = rows
+            kept.append(a)
+        x['agents'] = kept
 
 
 def close_agents():
     """Each minute, from track(): close_ended_agents() for each session in the state file that has an entry with no
     end in its list of its agents. The hook reads ends only on the session's own events, and a session can send none
     after its agent ends: a foreground agent's end is often the last step of a turn, and a session can stop with an
-    agent stopped in it. So an agent that ended shows as done on the Sessions page within a minute. It reads only for
-    entries with no end: their agents' meta.json files, and what the session's record gained since the last read."""
+    agent stopped in it. So an agent that ended shows as done on the Sessions page within a minute, and a call that
+    started no agent leaves it. It reads only for entries with no end: their agents' meta.json files, and what the
+    session's record gained since the last read. An entry with no agent id is looked for at most START_WAIT."""
     now = time.time()
     for sid, x in list((peek().get('sessions') or {}).items()):
         if (isinstance(x, dict) and isinstance(x.get('transcript'), str) and x['transcript']
@@ -3811,7 +3945,8 @@ def close_agents():
 def on_agent_answer(data, sid):
     """After the Agent tool, in the background: its answer names the agent's id, at once for an agent in the
     background and at its end for one in the foreground. The entry of this call gets that id, also when
-    SubagentStart gave it the id of another agent of the same type that started at the same time. An answer with the
+    SubagentStart gave it the id of another agent of the same type that started at the same time, or when the entry
+    is in `agents_late` (it left the list while a permission prompt was open). An answer with the
     status `completed` comes when the agent ended in the foreground (an agent in the background answers
     `async_launched`, and one sent to the background while it ran answers `backgrounded`). So the entry also gets its
     end, for each type of agent, with no SubagentStop: the time Claude Code's record of the agent gives
@@ -3820,19 +3955,21 @@ def on_agent_answer(data, sid):
     res = res if isinstance(res, dict) else {}
     aid, tool = res.get('agentId') or '', data.get('tool_use_id') or ''
     ended = res.get('status') == 'completed'
-    rows = (peek().get('sessions', {}).get(sid) or {}).get('agents') or []
+    x = peek().get('sessions', {}).get(sid) or {}
     if not (aid and tool) or not any(a.get('tool_use_id') == tool and (a.get('agent_id') != aid
                                                                        or (ended and not a.get('done_at')))
-                                     for a in rows if isinstance(a, dict)):
+                                     for a in agent_rows(x) + agent_rows(x, key='agents_late')):
         return
     t = (agent_finished(data.get('transcript_path') or '', aid) or time.time()) if ended else 0
     with state() as s:
-        rows = (s['sessions'].get(sid) or {}).get('agents') or []
-        e = next((a for a in rows if isinstance(a, dict) and a.get('tool_use_id') == tool), None)
+        x = s['sessions'].get(sid) or {}
+        rows = agent_rows(x)
+        e = next((a for a in rows + agent_rows(x, key='agents_late') if a.get('tool_use_id') == tool), None)
         if e is not None:
-            set_agent_id(rows, e, aid)
+            set_agent_id(x, rows, e, aid)
             if t and not e.get('done_at'):
                 e['done_at'] = t
+            x['agents'] = rows
 
 
 FORK_STOP = ("Sttark Claude Kit stopped this fork before it started. A fork runs at the session's effort level, so "
@@ -3937,8 +4074,9 @@ RANGE_USAGE = """usage: claude-effort-range [<session>] [<lowest> <highest> | fo
 
 Sets the levels Auto effort can pick for one Claude Code session and for each agent it starts (Sttark Claude Kit):
   <lowest> <highest>   its own range, for example medium xhigh (levels: low, medium, high, xhigh or extra, max)
-  follow               the range in Settings, "Levels Claude can pick" (the default)
-With no range, prints the session's range. Its own range replaces the range in Settings for this session. A level
+  follow               the range in Settings, "Levels Claude can pick" (the default); a builder follows its lead
+With no range, prints the session's range. Its own range replaces the range in Settings for this session. A lead's
+range also counts for each of its builders that has none of its own. A level
 that you pick yourself can still be any level. <session>: left out or "." for this session, a session id, a cse_ or
 session_ id, a unique start of one (6 or more characters), or a session's full name."""
 
@@ -3946,8 +4084,9 @@ RANGE_WORDS = {'extra': 'xhigh'}  # the window's name for xhigh
 
 
 def set_range(sid, lo=None, hi=None, by='command'):
-    """A session's own range (lo, hi), or the range in Settings again (no lo): effort_range in its record. Logged as
-    'range  <cse> medium-xhigh, its own (command)' or 'range  <cse> same as Settings (window)'. True when it changed."""
+    """A session's own range (lo, hi), or none again (no lo): effort_range in its record. Logged as
+    'range  <cse> medium-xhigh, its own (command)', 'range  <cse> same as Settings (window)' or, for a builder, 'range
+    <cse> same as its lead (window)'. True when it changed."""
     with state() as s:
         x = s['sessions'].setdefault(sid, {})
         before = range_value(x.get('effort_range'))
@@ -3955,10 +4094,11 @@ def set_range(sid, lo=None, hi=None, by='command'):
             x.pop('effort_range', None)
         else:
             x['effort_range'] = {'min': lo, 'max': hi, 'by': by, 'set_at': time.time()}
+        follows = 'its lead' if leads_of(s, sid) else 'Settings'
     after = (lo, hi) if lo is not None else None
     if after == before:
         return False
-    log(f'range  {sid} {f"{lo}-{hi}, its own" if after else "same as Settings"} ({by})')
+    log(f'range  {sid} {f"{lo}-{hi}, its own" if after else f"same as {follows}"} ({by})')
     return True
 
 
@@ -3972,6 +4112,10 @@ def range_main(args):
     s = peek()
     sessions = s.get('sessions') or {}
     settings = range_value(s.get('effort_range')) or (LEVELS[0], LEVELS[-1])
+
+    def also(c):  # the builders that its range also counts for
+        n = lim.followers(s, c, lambda st, x: range_value(((st.get('sessions') or {}).get(x) or {}).get('effort_range')))
+        return f', for {lim.and_builders(n)}' if n else ''
     if args[:1] == ['--list']:
         rows = sorted(((x['effort_range'].get('set_at') or 0, k, x) for k, x in sessions.items()
                        if isinstance(x, dict) and range_value(x.get('effort_range'))), key=lambda r: r[0])
@@ -3982,7 +4126,7 @@ def range_main(args):
             r = x['effort_range']
             when = time.strftime('%b %d %I:%M %p', time.localtime(at)) if at else '?'
             print(f'{(x.get("title") or "Session").strip()} ({lim.short("", k)}): {r["min"]} to {r["max"]}, '
-                  f'its own range (set by {r.get("by") or "?"}, {when})')
+                  f'its own range{also(k)} (set by {r.get("by") or "?"}, {when})')
         return 0
     words = [RANGE_WORDS.get(a.lower(), a.lower()) for a in args]
     if words and (words[0] == 'follow' or words[0] in LEVELS):
@@ -4018,8 +4162,12 @@ def range_main(args):
     x = sessions.get(c) or {}
     own = range_value(x.get('effort_range'))
     name = (x.get('title') or lim.name_of(s, sid, c)).strip()
-    print(f'{name} ({lim.short(sid, c)}): ' + (f'{own[0]} to {own[1]}, its own range' if own
-                                               else f'same as Settings ({settings[0]} to {settings[1]})'))
+    up = leads_of(s, c)
+    lo, hi, where = range_from(s, c)
+    print(f'{name} ({lim.short(sid, c)}): ' + (
+        f'{lo} to {hi}, its own range' if own else f'same as Settings ({lo} to {hi})' if not up
+        else f'same as its lead {lim.title_of(s, up[0])} ({lo} to {hi}'
+        + (', from Settings)' if not where else f', from {lim.title_of(s, where)})' if where != up[0] else ')')) + also(c))
     return 0
 
 
@@ -4079,8 +4227,8 @@ def main():
         return
     if event in ('SubagentStart', 'SubagentStop'):  # an agent started or ended: its entry in the session's list
         if sid:
+            close_ended_agents(sid, data.get('transcript_path'))  # first: a refused call's entry must not take the id
             on_subagent(data, sid, event)
-            close_ended_agents(sid, data.get('transcript_path'))
         return
     if not sid:
         if event == 'UserPromptSubmit':

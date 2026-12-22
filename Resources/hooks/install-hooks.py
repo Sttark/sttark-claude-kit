@@ -246,6 +246,7 @@ WAIT = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'wait.py')
 MIGRATE = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'migrate.py')
 MAIL = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'mail.py')
 BUILDER = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'builder.py')
+KIT_UPDATE = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'kit-update.py')
 # commands in ~/.local/bin, next to claude, and the script each points at
 LINKS = {'claude-limit-wait': LIMIT, 'claude-limit-mode': LIMIT, 'claude-notify': NOTIFY, 'claude-wait': WAIT,
          'claude-migrate': MIGRATE, 'claude-mail': MAIL, 'claude-effort-range': HOOK,
@@ -254,6 +255,8 @@ LINKS = {'claude-limit-wait': LIMIT, 'claude-limit-mode': LIMIT, 'claude-notify'
          'claude-builder': BUILDER, 'claude-send': BUILDER}
 if sys.platform.startswith('linux'):   # on the Mac the app links claude-window (Switches.swift)
     LINKS['claude-window'] = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'claude-window-cdp.py')
+else:   # claude-kit-update asks the Mac app to update; on Linux the Kit updates with git
+    LINKS['claude-kit-update'] = KIT_UPDATE
 
 
 def is_limit(cmd):
@@ -453,8 +456,8 @@ def set_lead(hooks, on):
 def set_links(on):
     """claude-limit-wait and claude-limit-mode (links to limit-hook.py), claude-notify (notify.py), claude-wait (wait.py),
     claude-migrate (migrate.py), claude-move (move.py), claude-mail (mail.py), claude-effort-range (effort-hook.py), claude-job (job.py),
-    claude-builder and claude-send (builder.py) and, on Linux, claude-window (claude-window-cdp.py) in ~/.local/bin,
-    next to claude. Removed on --remove, only when they point at this kit's copy."""
+    claude-builder and claude-send (builder.py), on a Mac claude-kit-update (kit-update.py) and, on Linux, claude-window
+    (claude-window-cdp.py) in ~/.local/bin, next to claude. Removed on --remove, only when they point at this kit's copy."""
     home_bin = os.path.expanduser('~/.local/bin')
     for name, script in LINKS.items():
         target = os.path.realpath(script)

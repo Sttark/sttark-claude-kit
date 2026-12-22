@@ -4,11 +4,12 @@
 import Base from '../../layouts/Base.astro';
 import { loadKit } from '../../lib/state.ts';
 import { draw, type View } from '../../view/render.ts';
-import { emptyUi } from '../../view/model.ts';
+import { FOLDS_COOKIE, emptyUi, foldsIn } from '../../view/model.ts';
 const id = Astro.params.id ?? '';
 const kit = loadKit(Astro.locals.user!);
 const view: View = { page: 'mac', id };
-const drawn = draw(view, kit, emptyUi());
+const ui = { ...emptyUi(), folds: foldsIn(Astro.cookies.get(FOLDS_COOKIE)?.value) };
+const drawn = draw(view, kit, ui);
 Astro.response.status = drawn.status;
 ---
-<Base title={drawn.title} drawn={drawn} kit={kit} view={view} />
+<Base title={drawn.title} drawn={drawn} kit={kit} view={view} ui={{ folds: ui.folds }} />

@@ -120,6 +120,18 @@ import Foundation
         check("an effort change while the session waits: not_now, nothing changed", r.reason == .notNow && r.words == W.waiting
               && session("cse_WAIT")["level"] as? String == "high" && session("cse_WAIT")["manual"] as? Bool == false
               && log().contains("set effort low for cse_WAIT (phone): not_now, nothing changed"))
+        State.change { s in   // the same session, now in a turn: its wait stays, and its effort can change
+            var all = s["sessions"] as! [String: [String: Any]]
+            all["cse_WAIT"]!["app"] = ["working": true, "checked": now] as [String: Any]
+            s["sessions"] = all
+        }
+        r = act("set_level while it works and waits") { KitActions.setLevel(cse: "cse_WAIT", level: "high", origin: .window, done: $0) }
+        check("an effort change while a session works and also waits: ok", r.reason == .ok && session("cse_WAIT")["manual"] as? Bool == true)
+        State.change { s in
+            var all = s["sessions"] as! [String: [String: Any]]
+            all["cse_WAIT"]!["app"] = nil; all["cse_WAIT"]!["manual"] = false
+            s["sessions"] = all
+        }
         r = act("set_level for a session in no group") { KitActions.setLevel(cse: "cse_NONE", level: "low", origin: .phone, done: $0) }
         check("a session in no group: gone, with the design's words", r.reason == .gone && r.words == W.sessionGone && session("cse_NONE").isEmpty)
         r = act("set_level huge") { KitActions.setLevel(cse: "cse_IDLE", level: "huge", origin: .phone, done: $0) }

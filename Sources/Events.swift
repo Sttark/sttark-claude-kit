@@ -370,7 +370,7 @@ enum Events {
                 e.detail.append("Not checked now. " + sentence(reason[r.upperBound...]))
             } else if !reason.isEmpty { e.detail.append("Why: " + reason) }
             promptDetail(prompt)
-        case "range":   // a session's own Levels Claude can pick: "cse_… medium-xhigh, its own (window)", "cse_… same as Settings (command)"
+        case "range":   // a session's own Levels Claude can pick: "cse_… medium-xhigh, its own (window)", "cse_… same as Settings (command)", or a builder's "cse_… same as its lead (phone)"
             e.kind = .effort
             who(first)
             var x = words.dropFirst().joined(separator: " ")
@@ -382,7 +382,7 @@ enum Events {
                 }
             }
             let ends = (x.split(separator: ",").first ?? "").split(separator: "-")
-            if x.hasPrefix("same as Settings") { e.text = "Levels Claude can pick: same as Settings" }
+            if x.hasPrefix("same as ") { e.text = "Levels Claude can pick: " + x }   // "same as Settings", "same as its lead"
             else if ends.count == 2 {
                 e.text = "Levels Claude can pick: " + (ends[0] == ends[1] ? "\(level(ends[0])) only" : "\(level(ends[0])) to \(level(ends[1]))") + ", only for this session"
             }
@@ -715,6 +715,15 @@ enum Events {
             e.detail = ["The session gets a note with its next prompt to hand such work to an agent."]
         case "icons":
             e.kind = .check; who(first); e.text = "A status cell had more than one icon"
+        case "mc":   // the working rules' multiple choice check: "<sid> ok: ...", "<sid> N open 🔴 rows and no card: noted ..."
+            e.kind = .check; who(first)
+            let x = words.dropFirst().joined(separator: " ")
+            if x.hasPrefix("error") { e.kind = .problem; e.level = .warn; e.text = "Multiple choice check could not run" }
+            else if x.hasPrefix("ok") { e.text = "Open questions asked on cards"; e.routine = true; e.detail = [String(x.dropFirst(4))] }
+            else if x.contains("noted") {
+                e.text = x.contains("no card") ? "Open questions with no multiple choice card" : "Questions kept open with no q line"
+                e.detail = ["The session gets a note with its next prompt."]
+            } else { e.text = "Multiple choice check: " + x; e.routine = true }
         case "skills":   // skill-trigger-hook.py: "<sid>[.<agent>] loaded <skill> (<why>), ..." or "error ..."
             if first == "error" { e.kind = .problem; e.level = .warn; e.text = "Skill trigger hook failed"; break }
             e.kind = .check; e.routine = true

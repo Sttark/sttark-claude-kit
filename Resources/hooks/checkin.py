@@ -522,7 +522,7 @@ def parts_of(c, x, work, now):
             part['last'] = last_step(p)
         out.append(part)
     tp = x.get('transcript') or ''
-    sub = os.path.join(tp[:-len('.jsonl')], 'subagents')
+    sub = load('effort-hook').agents_folder(tp)  # the folder that the paths in `seen` are in (running_agents())
     try:
         names = [n for n in os.listdir(sub) if n.endswith('.jsonl')]
     except OSError:

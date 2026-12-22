@@ -5,7 +5,7 @@
 import { describe, it, expect, beforeEach } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { agentTime, draw, resultHtml, type View } from '../src/view/render.ts';
-import { emptyUi, periodOf, rangeWith, usageQuery, usageView, type Kit, type MacInfo, type Snapshot, type UsageView } from '../src/view/model.ts';
+import { emptyUi, followedRange, periodOf, rangeWith, usageQuery, usageView, type Kit, type MacInfo, type Snapshot, type UsageView } from '../src/view/model.ts';
 import { ago, span, until, when } from '../src/view/time.ts';
 import { db, resetDbForTests } from '../src/lib/db.ts';
 import { loadKit, kitJson } from '../src/lib/state.ts';
@@ -36,6 +36,13 @@ function kit(over: Partial<Kit> = {}, macs?: MacInfo[]): Kit {
 }
 const one = () => kit({}, [{ id: PRO, name: 'MacBook Pro', state: 'live', last_seen: AT, kit: '1.140' }]);
 const html = (v: View, k = kit(), ui = emptyUi()) => draw(v, k, ui).html;
+/** A block on a list: from the link to its row to the next block. */
+const rowOf = (h: string, cse: string) => {
+  const from = h.indexOf(`<a class="row" href="/s/${cse}`);
+  expect(from).toBeGreaterThan(0);
+  const next = h.indexOf('<a class="row"', from + 1);
+  return h.slice(from, next < 0 ? undefined : next);
+};
 
 describe('Sessions', () => {
   it('draws the groups, Needs you first, then Idle with a message, then the Macs away', () => {
@@ -100,8 +107,8 @@ describe('Sessions', () => {
   it('finds the sessions of a Mac that is away, in gray as of its last list', () => {
     const h = html({ page: 'sessions' }, kit(), { ...emptyUi(), q: 'label printer' });
     expect(h).toContain('href="/s/session_01SampleBinLabels?from=search"');
-    expect(h).toContain(`<li class="stale"><a class="row" href="/s/session_01SampleBinLabels?from=search">`);
-    expect(html({ page: "sessions" }, kit(), { ...emptyUi(), q: "lam" })).toContain(`<li><a class="row" href="/s/session_01SampleLaminator?from=search">`);
+    expect(h).toContain(`<li class="stale"><a class="row" href="/s/session_01SampleBinLabels?from=search"`);
+    expect(html({ page: "sessions" }, kit(), { ...emptyUi(), q: "lam" })).toContain(`<li><a class="row" href="/s/session_01SampleLaminator?from=search"`);
   });
   it('shows a session’s folder on its page, which the search finds it by', () => {
     expect(html({ page: 'session', cse: 'session_01SampleLaminator', from: 'search' }, one())).toContain('<p class="page-sub">Folder <span class="folder">purchasing</span></p>');
@@ -294,6 +301,68 @@ describe('One session', () => {
     expect(own).toContain('<h2 class="sub-h" id="rng-h">Levels Claude can pick</h2><div class="card readout"><span>Its own levels: High to Max</span></div>');
     expect(html({ page: 'session', cse: 'session_01SampleLaminator', from: 'sessions' }, away)).toContain('<div class="card readout"><span>Same as Settings (Medium to Extra)</span></div>');
   });
+  describe('a builder and its lead', () => {
+    const LEAD = 'session_01SampleHvacUpdates';
+    const BUILDER = 'session_01SampleHvacFilters';
+    const page = (cse: string, change: (row: any, snap: Snapshot) => void = () => {}, macs?: MacInfo[]) => {
+      const k = kit({}, macs);
+      change(k.snaps[PRO].rows.find((r) => r.cse === cse), k.snaps[PRO]);
+      return html({ page: 'session', cse, from: 'sessions' }, k);
+    };
+    it('a builder has Same as its lead in both, with what that is now', () => {
+      const h = page(BUILDER);
+      expect(h).toContain('<option value="follow" selected>Same as its lead (hold at 100%)</option>');
+      expect(h).toContain('<p class="why">Its lead: never use credits. Hold at 100%, and go on by itself when the limit resets.</p>');
+      // its lead has no range, so it is the one in Settings
+      expect(h).toContain('<option value="settings" selected>Same as its lead (Medium to Extra)</option>');
+      expect(h).toContain('<p class="why">Settings: Auto effort and its agents pick from Medium to Extra.');
+      expect(h).not.toContain('Same as Settings');
+      expect(h).not.toContain('also applies');
+    });
+    it('says its lead always uses credits, and has its lead\'s range', () => {
+      const h = page(BUILDER, (r) => (r.lead = { limit_mode: { mode: 'credits', at: null }, effort_range: { min: 'low', max: 'high' } }));
+      expect(h).toContain('>Same as its lead (always use credits)</option>');
+      expect(h).toContain('<p class="why">Its lead: always use credits at the limit.</p>');
+      expect(h).toContain('>Same as its lead (Low to High)</option>');
+      expect(h).toContain('<p class="why">From its lead: Auto effort and its agents pick from Low to High.');
+    });
+    it('says what Settings does when its lead has no setting', () => {
+      const none = (credits: boolean) => page(BUILDER, (r, s) => ((r.lead = { limit_mode: { mode: 'follow', at: null }, effort_range: null }), (s.flags.credits_all = credits)));
+      expect(none(true)).toContain('>Same as its lead (use credits)</option>');
+      expect(none(true)).toContain('Settings on your Mac: use credits at the limit.');
+      expect(none(false)).toContain('>Same as its lead (hold at the limit)</option>');
+    });
+    it('keeps a setting of its own, each one by itself', () => {
+      const h = page(BUILDER, (r) => ((r.limit_mode = { mode: 'credits', at: null }), (r.session.effort_range = { min: 'high', max: 'max' })));
+      expect(h).toContain('<option value="credits" selected>Always use credits</option>');
+      expect(h).toContain('<option value="own" selected>Its own levels</option>');
+      expect(h).toContain('Only this session: Auto effort and its agents pick from High to Max, whatever its lead says.');
+    });
+    it('a lead says each setting also applies to its builders, and how many', () => {
+      const h = page(LEAD);
+      expect(h).toContain('Same as Settings (hold at the limit)');
+      expect(h).toContain('<option value="hold:100" selected>');
+      expect(h.match(/This setting also applies to its builder\./g)?.length).toBe(2);
+      const three = page(LEAD, (r) => (r.builders = { limit: 3, range: 0 }));
+      expect(three.match(/This setting also applies to its 3 builders\./g)?.length).toBe(1);
+      expect(three).toContain('<p class="why">This setting also applies to its 3 builders. Settings on your Mac: hold at the limit, and go on by itself when it resets.</p>');
+      expect(page(LEAD, (r) => (r.session.effort_range = { min: 'high', max: 'max' }))).toContain('Its own: Auto effort and its agents pick from High to Max, whatever Settings says. A level you pick yourself can be any level. This setting also applies to its builder.');
+    });
+    it('shows the same words for a Mac that is away, and Same as Settings for a builder of a Kit from before it', () => {
+      const away: MacInfo[] = [{ id: PRO, name: 'MacBook Pro', state: 'asleep', last_seen: AT, kit: '1.140' }];
+      const h = page(BUILDER, () => {}, away);
+      expect(h).toContain('<div class="card readout"><span>Same as its lead (hold at 100%)</span></div>');
+      expect(h).toContain('<div class="card readout"><span>Same as its lead (Medium to Extra)</span></div>');
+      expect(page(BUILDER, (r) => delete r.lead)).toContain('>Same as Settings (hold at the limit)</option>');
+    });
+    it('starts a builder\'s own levels from its lead\'s', () => {
+      const snap: Snapshot = fixture('snapshot.macbook-pro.json');
+      const b = snap.rows.find((r) => r.cse === BUILDER)!;
+      expect(followedRange(snap, b)).toEqual({ min: 'medium', max: 'xhigh' });
+      b.lead!.effort_range = { min: 'low', max: 'high' };
+      expect(followedRange(snap, b)).toEqual({ min: 'low', max: 'high' });
+    });
+  });
   it('moves the other end with an end picked past it', () => {
     const r = { min: 'medium', max: 'xhigh' } as const;
     expect(rangeWith(r, 'min', 'low')).toEqual({ min: 'low', max: 'xhigh' });
@@ -392,36 +461,39 @@ describe('Agents', () => {
     later.now = AT + 10 * 60;
     expect(page(HVAC, later)).toContain('<span class="long">running 19 min</span>');
   });
-  it('shows only the running ones under a row on Sessions, and how many more past 4', () => {
+  it('folds them into one line under each row on Sessions, closed at first, beside the row’s link', () => {
     const h = html({ page: 'sessions' }, one());
-    // a row: from its name to its ↗
-    const row = (title: string) => h.slice(h.indexOf(`>${title}<`), h.indexOf('<a class="open-btn"', h.indexOf(`>${title}<`)));
-    const hvac = row('HVAC updates');
-    expect(hvac).toContain('<ul class="ag-lines" aria-label="Agents running">');
-    expect(lines(hvac).map((l) => l.words)).toEqual([
-      'Sort the B unit head photos · Explore · Medium · running 9 min',
-      'Match each head to the line diagram · general-purpose · High · running 6 min',
+    const hvac = rowOf(h, HVAC);
+    const id = `ag-${PRO}-${HVAC}`;
+    expect(hvac).toMatch(new RegExp(`<button type="button" class="ag-fold" data-act="fold" data-cse="${HVAC}" data-k="fold-${HVAC}" aria-expanded="false" aria-controls="${id}"><svg[^>]*>.*?</svg><span>2 agents running · 5 finished<span class="vh">, HVAC updates</span></span></button><ul class="ag-lines" id="${id}" aria-label="Agents" hidden>`));
+    // not in the row's link, nor in its ↗
+    expect(hvac.indexOf('class="ag-fold"')).toBeGreaterThan(hvac.lastIndexOf('</a>', hvac.indexOf('class="ag-fold"')));
+    expect(hvac.slice(0, hvac.indexOf('class="ag-fold"')).match(/<a /g)?.length).toBe(hvac.slice(0, hvac.indexOf('class="ag-fold"')).match(/<\/a>/g)?.length);
+    // every row with agents, also with only finished ones; none on a row with no agents
+    expect(rowOf(h, 'session_01SampleOrderLogin')).toContain('1 agent finished<');
+    expect(rowOf(h, 'session_01SamplePressColor')).not.toContain('ag-fold');
+    // every fold's list is there, with an id of its own
+    const ids = [...h.matchAll(/ id="(ag-[^"]+)"/g)].map((m) => m[1]);
+    expect(new Set(ids).size).toBe(ids.length);
+    expect([...h.matchAll(/ aria-controls="(ag-[^"]+)"/g)].map((m) => m[1])).toEqual(ids);
+  });
+  it('opens a row’s agents in place, running first, and only that row’s', () => {
+    const h = html({ page: 'sessions' }, one(), { ...emptyUi(), folds: [HVAC] });
+    expect(h.match(/aria-expanded="true"/g)?.length).toBe(1);
+    const hvac = rowOf(h, HVAC);
+    expect(hvac).toContain(`aria-expanded="true" aria-controls="ag-${PRO}-${HVAC}"`);
+    expect(hvac).toContain('aria-label="Agents">');
+    expect(lines(hvac).map((l) => l.fin)).toEqual([false, false, true, true, true, true, true]);
+    expect(lines(hvac)[0].words).toBe('Sort the B unit head photos · Explore · Medium · running 9 min');
+  });
+  it('gives each row’s list its own id when two Macs have the session', () => {
+    const k = kit({}, [
+      { id: PRO, name: 'MacBook Pro', state: 'live', last_seen: AT, kit: '1.140' },
+      { id: MINI, name: 'Mac mini', state: 'live', last_seen: AT, kit: '1.140' },
     ]);
-    // inside the row's link, so a tap opens the page with all of them
-    expect(hvac.endsWith('</ul></a>')).toBe(true);
-    expect(hvac).not.toContain('Find the B unit service manual');
-    expect(hvac).not.toContain('ag-fold');
-    // a held session's agent holds with it; a row with only finished ones has no lines
-    expect(lines(row('Site map plan')).map((l) => l.words)).toEqual(['Trace the dock doors on the plan · Explore · High · running 40 min']);
-    expect(row('Order page login')).not.toContain('ag-lines');
-    // 6 running: the first 3, then one line for the rest; 4 running: all 4
-    const k = one();
-    const r = k.snaps[PRO].rows.find((x) => x.cse === HVAC)!;
-    const run = r.agents!.find((a) => a.state === 'running')!;
-    r.agents = [1, 2, 3, 4, 5, 6].map((n) => ({ ...run, id: `run${n}`, task: `Task ${n}` }));
-    const six = html({ page: 'sessions' }, k);
-    expect(six).toContain('>Task 3<');
-    expect(six).not.toContain('>Task 4<');
-    expect(six).toContain('<li class="agl more">3 more running</li>');
-    r.agents = r.agents.slice(0, 4);
-    const four = html({ page: 'sessions' }, k);
-    expect(four).toContain('>Task 4<');
-    expect(four).not.toContain('more running');
+    k.snaps[MINI] = structuredClone(k.snaps[PRO]);
+    const ids = [...html({ page: 'sessions' }, k).matchAll(/ id="([^"]+)"/g)].map((m) => m[1]);
+    expect(new Set(ids).size).toBe(ids.length);
   });
   it('draws nothing for a Kit before agents, or a session with none', () => {
     const k = one();
@@ -434,7 +506,7 @@ describe('Agents', () => {
   });
   it('shows a Mac that is away as of its time, in gray', () => {
     const h = html({ page: 'mac', id: MINI });
-    expect(h).toMatch(/<li class="stale"><a class="row"[^>]*>.*?>Nozzle check page<.*?<ul class="ag-lines"/);
+    expect(h).toMatch(/<a class="row"[^>]*>.*?>Nozzle check page<.*?<ul class="ag-lines"/);
     // its time is as of the snapshot, not now
     expect(h).toContain('<span class="long">running 10 min</span>');
     const p = html({ page: 'session', cse: 'session_01SampleNozzleCheck', from: `mac:${MINI}` });
@@ -447,6 +519,149 @@ describe('Agents', () => {
     const h = page(HVAC, k);
     expect(h).not.toContain('<b>bold</b>');
     expect(h).toContain('&lt;b&gt;bold&lt;/b&gt;');
+  });
+});
+
+describe('Builders', () => {
+  const s = (name: string) => `session_01Sample${name}`;
+  const open = (cse: string, k = one(), ui = emptyUi()) => html({ page: 'session', cse, from: 'sessions' }, k, ui);
+  /** The builder lines in a piece of HTML: where each goes, and its words. */
+  const builders = (h: string) =>
+    [...h.matchAll(/<li><a class="bl" href="([^"]+)"[^>]*>(.*?)<\/a><\/li>/g)].map(([, to, x]) => ({
+      to,
+      words: x.replace(/<svg.*?<\/svg>/g, '').replace(/<span class="short">.*?<\/span>/g, '').replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim(),
+    }));
+
+  it('shows each builder under its lead, the most urgent first, and the block once, where its most urgent session is', () => {
+    const h = html({ page: 'sessions' }, one());
+    const board = rowOf(h, s('PlateBoard'));
+    expect(h.indexOf('>Plate room board<')).toBeLessThan(h.indexOf('>Claude working <'));
+    expect(h.match(/>Plate room board</g)?.length).toBe(1);
+    expect(builders(board)).toEqual([
+      { to: `/s/${s('PlateJobCard')}`, words: 'Needs you: Job card Needs you: which plate number goes on the card 7 min' },
+      { to: `/s/${s('PlateSearch')}`, words: expect.stringMatching(/^Claude working: Search .+ 3 agents running working 41 min Alerts on$/) },
+      { to: `/s/${s('PlateCounts')}`, words: expect.stringMatching(/^Claude working: Plate counts .+ 2 agents running working 18 min$/) },
+    ]);
+    // the idle ones: their count in words, no link and no fold
+    expect(board).toContain('<li class="bl-idle">2 idle builders</li>');
+    // a builder's agents are on its own page
+    expect(board.match(/class="ag-fold"/g)?.length).toBe(1);
+    // the lead's own time says what it is, as the heading names another
+    expect(board).toMatch(/<span class="time[^"]*">(<[^>]+>)*working/);
+  });
+  it('counts the blocks in each heading, and under Needs you each session that needs the person', () => {
+    const k = one();
+    const h = html({ page: 'sessions' }, k);
+    const count = (label: string) => Number(h.match(new RegExp(`>${label} <span class="n">(\\d+)<`))?.[1] ?? 0);
+    const rows = k.snaps[PRO].rows;
+    expect(count('Needs you')).toBe(rows.filter((r) => r.group === 'needs_you').length);
+    expect(count('Claude working')).toBeLessThan(rows.filter((r) => r.group === 'working').length);
+    const sections = h.split('<section class="grp"').slice(1);
+    for (const x of sections.slice(1)) expect(Number(x.match(/<span class="n">(\d+)</)![1])).toBe(x.match(/<a class="row"/g)!.length);
+  });
+  it('loses no session, with and without its lead', () => {
+    const all = (h: string, k: Kit) => {
+      for (const r of k.snaps[PRO].rows) expect(h.match(new RegExp(`href="/s/${r.cse}(\\?[^"]*)?"`, 'g'))?.length, r.title).toBe(1);
+    };
+    const k = one();
+    all(html({ page: 'sessions' }, k), k);
+    k.snaps[PRO].rows = k.snaps[PRO].rows.filter((r) => r.cse !== s('PlateBoard'));
+    const h = html({ page: 'sessions' }, k);
+    all(h, k);
+    // with no lead there: rows of their own, with their whole titles
+    expect(h).toContain('>Plate room board · Search</span>');
+    expect(rowOf(h, s('PlateSearch'))).toContain('3 agents running · 2 finished');
+  });
+  it('shows an idle lead with its builders, and says no more of it than the Mac sent', () => {
+    const h = html({ page: 'sessions' }, one());
+    const list = rowOf(h, s('DieList'));
+    expect(list).toMatch(/idle/);
+    expect(list).not.toContain('alerts-off');
+    expect(list).not.toContain('class="sub"');
+    expect(builders(list).length).toBe(2);
+    expect(list).toContain('<li class="bl-idle">1 idle builder</li>');
+    const p = open(s('DieList'));
+    expect(p).toContain('>Die cabinet list</h1>');
+    expect(p).toContain('1 working · 1 waiting · 1 idle');
+    expect(p).toContain('While it is idle, its settings show only in the Kit on your Mac.');
+    // nothing that it has no data for
+    for (const x of ['id="eff-h"', 'data-level=', 'data-act="alerts"', 'data-act="limit"', 'data-act="range"', 'data-act="stop']) expect(p).not.toContain(x);
+    // Open in Claude is there
+    expect(p).toContain(`href="https://claude.ai/code/${s('DieList')}"`);
+  });
+  it('lists a lead’s builders on its page with their states, and a builder’s page names its lead', () => {
+    const p = open(s('PlateBoard'));
+    expect(p).toContain('1 needs you · 2 working · 2 idle');
+    for (const b of ['PlateJobCard', 'PlateSearch', 'PlateCounts']) expect(p).toContain(`href="/s/${s(b)}`);
+    const b = open(s('PlateSearch'));
+    expect(b).toMatch(new RegExp(`Builder of <a href="/s/${s('PlateBoard')}[^"]*"[^>]*>Plate room board</a>`));
+    // with its lead not there, no such line
+    const k = one();
+    k.snaps[PRO].rows = k.snaps[PRO].rows.filter((r) => r.cse !== s('PlateBoard'));
+    expect(open(s('PlateSearch'), k)).not.toContain('Builder of');
+  });
+  it('shows what a held session also waits on, with Stop, and leaves its effort on', () => {
+    const p = open(s('InventoryPhotos'));
+    expect(p).toContain('>Also waits on someone else<');
+    expect(p.match(/data-act="stop"/g)?.length).toBe(2);
+    expect(p).toContain('data-act="stopall"');
+    expect(p).toContain('data-level=');
+    expect(p).not.toContain('It does not run while it waits.');
+    // a session that waits, and one with no waits, have no such part
+    expect(open(s('Laminator'))).not.toContain('Also waits on someone else');
+    expect(open(s('PressColor'))).not.toContain('Also waits on someone else');
+    // the same on a session that works or needs the person
+    for (const group of ['working', 'needs_you'] as const) {
+      const k = one();
+      k.snaps[PRO].rows.find((r) => r.cse === s('InventoryPhotos'))!.group = group;
+      expect(open(s('InventoryPhotos'), k)).toContain('>Also waits on someone else<');
+    }
+  });
+  it('finds a builder by its lead’s name, under the lead, and alone when the lead does not match', () => {
+    const find = (q: string) => html({ page: 'sessions' }, one(), { ...emptyUi(), q });
+    const both = find('plate room');
+    expect(both.match(/<a class="row"/g)?.length).toBe(1);
+    expect(builders(both).length).toBe(3);
+    const alone = find('job card');
+    expect(alone).toContain('>Plate room board · Job card</span>');
+    expect(alone).not.toContain('>Plate room board</span>');
+    // an idle lead alone: no message, so its group says no more than Idle
+    const idle = find('die cabinet list').replace(/<a class="bl".*?<\/a>/g, '');
+    expect(idle).toContain('>Die cabinet list</span>');
+    const k = one();
+    k.snaps[PRO].rows = k.snaps[PRO].rows.filter((r) => r.under?.cse !== s('DieList'));
+    expect(html({ page: 'sessions' }, k, { ...emptyUi(), q: 'die cabinet' })).toMatch(/aria-label="Idle"/);
+  });
+  it('draws a Kit from before this as rows of their own, each with its agents', () => {
+    const k = one();
+    const now = k.snaps[PRO].rows.filter((r) => r.group !== 'idle' || r.messages?.length);
+    for (const r of now) {
+      delete r.under;
+      delete r.idle_builders;
+    }
+    k.snaps[PRO].rows = now;
+    const h = html({ page: 'sessions' }, k);
+    expect(h.match(/<a class="row"/g)?.length).toBe(now.length);
+    expect(h).not.toContain('class="bl');
+    expect(rowOf(h, s('PlateSearch'))).toContain('3 agents running · 2 finished');
+    expect(open(s('PlateSearch'), k)).not.toContain('Builder of');
+    expect(open(s('PlateBoard'), k)).not.toContain('idle');
+  });
+  it('draws what the Mac’s own builder makes: each session once, its builders under their lead', () => {
+    const k = kit({ now: AT, snaps: { [PRO]: fixture('from-mac/snapshot-builders.json') } }, [{ id: PRO, name: 'MacBook Pro', state: 'live', last_seen: AT, kit: '1.150' }]);
+    const h = html({ page: 'sessions' }, k);
+    const rows = k.snaps[PRO].rows;
+    for (const r of rows) expect(h.match(new RegExp(`href="/s/${r.cse}(\\?[^"]*)?"`, 'g'))?.length, r.title).toBe(1);
+    expect(builders(h).length).toBe(rows.filter((r) => r.under).length);
+    expect(h).toContain('<li class="bl-idle">2 idle builders</li>');
+  });
+  it('escapes a builder’s work', () => {
+    const k = one();
+    k.snaps[PRO].rows.find((r) => r.cse === s('PlateSearch'))!.under!.work = '<b>x</b>';
+    for (const h of [html({ page: 'sessions' }, k), open(s('PlateBoard'), k)]) {
+      expect(h).not.toContain('<b>x</b>');
+      expect(h).toContain('&lt;b&gt;x&lt;/b&gt;');
+    }
   });
 });
 
@@ -522,14 +737,15 @@ describe('Usage by session', () => {
   const u = (over: Partial<UsageView> = {}): View => ({ page: 'usage', usage: { pick: '7d', from: null, to: null, all: false, ...over } });
   /** The By session section only. */
   const bys = (h: string) => h.slice(h.indexOf('<section class="bys'));
-  const rows = (h: string) => (bys(h).match(/<li><div class="bys-main">/g) ?? []).length;
+  /** The rows of the list: a session, or a lead with its builders. */
+  const rows = (h: string) => (bys(h).match(/<li(?: class="bys-block")?><div class="bys-main">/g) ?? []).length;
 
   it('lists the sessions under the limits, biggest share first, with the note, the totals and the legend', () => {
     const h = html(u(), kit({ usage: lists() }, one().macs));
     expect(h.indexOf('By session')).toBeGreaterThan(h.indexOf('Change it in Settings on your Mac.'));
     const b = bys(h);
     expect(b).toContain('It is not a percent of your limit: Anthropic gives only the total percent.');
-    expect(b).toContain('18 sessions · 8.1 billion tokens · agents did <b>77%</b> · worth $3,106 at API prices');
+    expect(b).toContain('21 sessions · 8.1 billion tokens · agents did <b>77%</b> · worth $3,106 at API prices');
     expect(b).toContain('<i class="own"></i>The session</span><span><i class="ag"></i>Its agents');
     expect(b).toContain('Claude Code on this Mac · Nov 7 to Nov 13');
     expect(b.indexOf('Site map plan')).toBeLessThan(b.indexOf('Sttark Claude Kit<'));
@@ -638,12 +854,97 @@ describe('Usage by session', () => {
     expect(b).not.toContain('Human work');
     expect(b).not.toContain('≈');
     expect(b).not.toContain('note-human');
-    expect(b).toContain('18 sessions · 8.1 billion tokens · agents did <b>77%</b> · worth $3,106 at API prices</p><div><ul class="bys-rows">');
+    expect(b).toContain('21 sessions · 8.1 billion tokens · agents did <b>77%</b> · worth $3,106 at API prices</p><div><ul class="bys-rows">');
     expect(b).toMatch(/<div class="sub bys-meta"><span>last active \d+:\d\d [AP]M ·<\/span> <span>75 agents<\/span><\/div>/);
     // A list whose work comes to 0 hours says nothing either.
     const none = fixture('usage.macbook-pro.json');
     none.total.human_hours = 0;
     expect(bys(html(u(), kit({ usage: { [PRO]: none } }, one().macs)))).not.toContain('Human work');
+  });
+  describe('a lead with its builders', () => {
+    const key = `u-${PRO}-session_01SampleHvacUpdates`;
+    const k = () => kit({ usage: lists() }, one().macs);
+    /** The HVAC updates row, from its <li> to the next row. */
+    const lead = (h: string) => {
+      const b = bys(h);
+      const at = b.indexOf('<li class="bys-block">');
+      return b.slice(at, b.indexOf('<li><div class="bys-main">', at));
+    };
+    const text = (h: string) => h.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
+
+    it('shows the block’s total on the lead’s line, and its builders in one line under it, closed at first', () => {
+      const l = lead(html(u(), k()));
+      expect(l).toMatch(/^<li class="bys-block"><div class="bys-main"><div class="bys-top"><span class="name">HVAC updates<\/span><b class="bys-pct">8\.5%<\/b>/);
+      expect(text(l)).toMatch(/last active \d+:\d\d [AP]M · 26 agents · ≈ 1 person for 8 days 3 builders/);
+      expect(l).toContain('aria-label="8.5% of your use: the session 1.6%, its agents 6.9%"');
+      expect(l).toContain('href="https://claude.ai/code/session_01SampleHvacUpdates"');
+      expect(l).toContain(
+        `<button type="button" class="ag-fold bys-fold" data-act="fold" data-fold="${key}" data-k="fold-${key}" aria-expanded="false" aria-controls="bys-${key}">`,
+      );
+      expect(text(l)).toContain('3 builders , HVAC updates');
+      expect(l).toContain(`<ul class="bys-bls" id="bys-${key}" aria-label="Builders of HVAC updates" hidden>`);
+      // the top line still counts sessions, the builders too
+      expect(bys(html(u(), k()))).toContain('21 sessions · 8.1 billion tokens');
+    });
+    it('opens in place: the lead’s own part first, then each builder by its work, with its share and its ↗', () => {
+      const l = lead(draw(u(), k(), { ...emptyUi(), folds: [key] }).html);
+      expect(l).toContain(`aria-expanded="true" aria-controls="bys-${key}"`);
+      expect(l).toContain(`<ul class="bys-bls" id="bys-${key}" aria-label="Builders of HVAC updates">`);
+      const lines = [...l.matchAll(/<li class="bys-bl(?: bys-self)?">(.*?)<\/li>/g)].map((m) => text(m[1]));
+      expect(lines).toEqual(['The lead itself 3.1%', 'Filter dates 2.6%', 'Fan schedule 1.7%', 'Sensor map 1.1%']);
+      expect(l).toMatch(/<li class="bys-bl bys-self">.*?<span class="open-none" aria-hidden="true"><\/span><\/li>/);
+      expect(l).toContain('href="https://claude.ai/code/session_01SampleHvacFilters" target="_blank" rel="noopener" aria-label="Open in Claude"');
+      expect(l).toContain('href="https://claude.ai/code/session_01SampleHvacSensors"');
+      // each builder's bar is on the list's scale, thin, with its agents' part
+      expect(l).toContain('<div class="bys-bar thin" style="width:9.2%" role="img" aria-label="2.6% of your use: the session 0.4%, its agents 2.2%">');
+      // a builder line opens nothing in the app, and has no green
+      expect(l).not.toContain('href="/s/');
+      expect(l).not.toMatch(/green/);
+    });
+    it('keeps the fold of each Mac’s lead apart from a row’s agents', () => {
+      const ui = { ...emptyUi(), folds: ['session_01SampleHvacUpdates'] };
+      expect(lead(draw(u(), k(), ui).html)).toContain('aria-expanded="false"');
+      expect(html({ page: 'sessions' }, one(), { ...emptyUi(), folds: [key] })).not.toContain('aria-expanded="true"');
+    });
+    it('leaves out the lead’s own line when it had no use, and names a builder with no work by its title', () => {
+      const l = fixture('usage.macbook-pro.json');
+      const r = l.rows.find((x: any) => x.builders);
+      r.own_share = 0;
+      delete r.builders[2].work;
+      const open = lead(draw(u(), kit({ usage: { [PRO]: l } }, one().macs), { ...emptyUi(), folds: [key] }).html);
+      const lines = [...open.matchAll(/<li class="bys-bl(?: bys-self)?">(.*?)<\/li>/g)].map((m) => text(m[1]));
+      expect(lines).toEqual(['Filter dates 2.6%', 'Fan schedule 1.7%', 'HVAC updates · Sensor map 1.1%']);
+    });
+    it('counts the builders that did not fit, and says their share', () => {
+      const l = fixture('usage.macbook-pro.json');
+      const r = l.rows.find((x: any) => x.builders);
+      r.builders = r.builders.slice(0, 1);
+      r.builders_more = 2;
+      const open = lead(draw(u(), kit({ usage: { [PRO]: l } }, one().macs), { ...emptyUi(), folds: [key] }).html);
+      expect(text(open)).toContain('3 builders , HVAC updates');
+      expect(open).toContain('<li class="bys-bl-more">2 more builders · 2.8% of your use</li>');
+    });
+    it('counts the sessions of a block in the rest, after the top 15', () => {
+      const l = fixture('usage.macbook-pro.json');
+      const [hvac] = l.rows.splice(2, 1);
+      l.rows.push(hvac);
+      const h = html(u(), kit({ usage: { [PRO]: l } }, one().macs));
+      expect(rows(h)).toBe(15);
+      expect(bys(h)).toContain('6 more sessions · 11.1% of your use');
+      expect(bys(html(u({ all: true }), kit({ usage: { [PRO]: l } }, one().macs)))).toContain('All 21 sessions');
+    });
+    it('draws a list from a Kit before blocks as before: each row alone, with no fold', () => {
+      const l = fixture('usage.macbook-pro.json');
+      for (const r of l.rows) {
+        delete r.own_share;
+        delete r.builders;
+      }
+      const b = bys(html(u({ all: true }), kit({ usage: { [PRO]: l } }, one().macs)));
+      expect(b).not.toContain('bys-fold');
+      expect(b).not.toContain('bys-block');
+      expect(b).toMatch(/<li><div class="bys-main"><div class="bys-top"><span class="name">HVAC updates<\/span><b class="bys-pct">8\.5%<\/b><\/div>/);
+      expect(rows(b)).toBe(18);
+    });
   });
   it('reads its choice from the address, and writes it back', () => {
     const v = usageView(new URLSearchParams('p=custom&from=2026-11-09&to=2026-11-02&all=1'));
