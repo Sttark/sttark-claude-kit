@@ -432,13 +432,13 @@ try:
     before = still()
     check('the Claude window is in front', before['windows'][:2] == ['KIT:' + kit, 'JOB'], before)
     same('its agent is done: it stays, as a spare one', lambda: cw('done', agent='b1'), lambda out, said: os.path.exists(SPARE + '/' + kit))
-    check('Chrome does not say if it is in front: the window is not closed', cw('raw', 'close-win', kit, path=BLIND) == 'front' and kit in ids())
     same('another agent gets another window', lambda: cw('js', '1', agent='b3'), opened())
     os.utime(SPARE + '/' + kit, (946684800, 946684800))
     same('cleanup does not close it, 30 minutes later', lambda: cw('cleanup'), lambda out, said: kit in ids() and os.path.exists(SPARE + '/' + kit))
     os.remove(SPARE + '/' + kit)
     same('cleanup does not close it with no record', lambda: cw('cleanup'), lambda out, said: kit in ids())
     chrome_front(P2)
+    check('Chrome does not say if it is in front: the window is not closed', cw('raw', 'close-win', kit, path=BLIND) == 'front' and kit in ids())
     same('cleanup closes it when it is not in front', lambda: cw('cleanup'), lambda out, said: kit not in ids())
 
     # --- each other step, with Chrome in front and with another app in front ---
