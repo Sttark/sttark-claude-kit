@@ -96,7 +96,7 @@ TESTS = {
     'working-rules-test.py': Test(7),
 }
 
-TESTS = {k: v for k, v in TESTS.items() if 'claude-window' in k}  # PROBE: temporary
+TESTS = {k: v for k, v in TESTS.items() if 'claude-window-go' in k}; TESTS['claude-window-probe-test.py'] = Test(100)  # PROBE: temporary
 
 # Never run here: each needs a real Claude login, a person's Mac, or money. Run one by hand when you change its part.
 BY_HAND = {

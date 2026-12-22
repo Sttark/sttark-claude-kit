@@ -18,7 +18,7 @@ The person goes to Chrome while claude-window still looks (they stay there), a w
 person used (it stays), and Chrome does not run (it starts hidden, and its restored windows stay hidden).
 Prints each case; exits 1 if any fails.
 Run: python3 tools/test.py claude-window-front-test (on a runner)"""
-import base64, json, os, pwd, shutil, socket, struct, subprocess, sys, tempfile, time
+import base64, functools, http.server, json, os, pwd, shutil, socket, struct, subprocess, sys, tempfile, threading, time
 
 if not os.environ.get('GITHUB_ACTIONS'):
     print('skipped: it takes the screen, so it runs only on a GitHub runner')
@@ -36,6 +36,7 @@ for n in ('claude-window.sh', 'chrome-ae.js'):
     shutil.copy(os.path.join(HOOKS, n), HOOK)
 with open(HOOK + '/chrome-ae.js') as f:
     AE = f.read()
+HOME = pwd.getpwuid(os.getuid()).pw_dir   # the runner's own; HOME in the environment is the test's
 failed, PID, seen = [], 0, None   # seen: the last still(), as long as nothing changed since
 
 
@@ -78,6 +79,18 @@ def read(code, *a):
 ObjC.import('AppKit')
 function W(i) { return obj('cwin', null, 'ID  ', D.descriptorWithInt32(Number(i))) }
 function run(a) { PID = Number(a[0]); %s }''' % code)
+
+
+class Pages(http.server.SimpleHTTPRequestHandler):
+    def log_message(self, *a):
+        pass
+
+
+with open(T + '/order.html', 'w') as f:
+    f.write('<title>order</title>A press order')
+SITE = http.server.ThreadingHTTPServer(('127.0.0.1', 0), functools.partial(Pages, directory=T))
+threading.Thread(target=SITE.serve_forever, daemon=True).start()
+PAGE = 'http://127.0.0.1:%d/order.html' % SITE.server_port
 
 
 class CDP(object):
@@ -201,6 +214,7 @@ def cw(*a, **k):
            'STTARK_KIT_DIR': KIT, 'STTARK_KIT_LOG': LOG, 'STTARK_WINDOW_CHROME': str(PID)}
     if k.pop('own', False):   # the runner's own Chrome, which claude-window finds or starts
         del env['STTARK_WINDOW_CHROME']
+        env['HOME'] = HOME
     return sh('/bin/zsh', HOOK + '/claude-window.sh', *a, env=env, timeout=100)
 
 
@@ -384,7 +398,7 @@ UNREAD = stub('unread', 'osascript', """sed "s/prop('pvis'/prop('zzzz'/" | /usr/
 try:
     # The runner lets osascript control the Finder and System Events, with no question on the screen. The same for
     # Chrome: this Mac is thrown away after the job.
-    db = pwd.getpwuid(os.getuid()).pw_dir + '/Library/Application Support/com.apple.TCC/TCC.db'
+    db = HOME + '/Library/Application Support/com.apple.TCC/TCC.db'
     cols = 'service,client,client_type,auth_value,auth_reason,auth_version,csreq,policy_id,indirect_object_identifier_type,%s,%s,flags'
     sh('sudo', '-n', '/usr/bin/sqlite3', db, "insert or replace into access (%s) select %s from access where service = 'kTCCServiceAppleEvents' and "
        "indirect_object_identifier = 'com.apple.finder'" % (cols % ('indirect_object_identifier', 'indirect_object_code_identity'), cols % ("'com.google.Chrome'", 'NULL')))
@@ -507,7 +521,7 @@ try:
     def unowned(agent, click):
         """A Claude window with no record, with a page, in which somebody really clicked, or nobody did."""
         between()
-        cw('go', 'data:text/html,<title>order</title>order', agent=agent)
+        cw('go', PAGE, agent=agent)
         with open('%s/claude-window-wins/front-test.%s' % (KIT, agent)) as f:
             wid = f.read().split()[0]
         if click:
@@ -542,7 +556,8 @@ try:
             between()
         for g in ('g1', 'g2', 'g3', 'g4'):
             cw('js', '1', agent=g)
-        same('%s: go, text and js' % where, lambda: cw('go', 'about:blank#a', agent='g1') + cw('text', agent='g1') + cw('js', 'document.title', agent='g1'))
+        same('%s: go, text and js' % where, lambda: cw('go', PAGE, agent='g1') + cw('text', agent='g1') + cw('js', 'document.title', agent='g1'),
+             lambda out, said: out == 'order\n' + PAGE + 'A press orderorder')
         same('%s: done, the window becomes a spare one' % where, lambda: cw('done', agent='g1'), lambda out, said: 'given back; 1 spare' in said)
         same('%s: a spare window is taken' % where, lambda: cw('js', '1', agent='g5'), lambda out, said: 'taken by an agent' in said)
         same('%s: an agent stops' % where, lambda: cw('agent-done', 'g2'), lambda out, said: 'given back; 1 spare' in said)
@@ -561,34 +576,6 @@ try:
         os.remove(os.path.join(SPARE, k[1]))
         same('%s: cleanup closes a window with no record' % where, lambda: cw('cleanup'), lambda out, said: 'with no session' in said and kits() == k[2:])
     same('the switch goes off, every Claude window closes', lambda: cw('close-window'), lambda out, said: not kits())
-
-    # --- PROBE: a dialog of a program that is not in front, on top of the app in front ---
-    DIALOG = '''ObjC.import('AppKit')
-function run() {
-  var app = $.NSApplication.sharedApplication
-  app.setActivationPolicy(1)
-  var w = $.NSWindow.alloc.initWithContentRectStyleMaskBackingDefer($.NSMakeRect(200, 300, 400, 150), 1, 2, false)
-  w.title = 'Permission'
-  w.orderFrontRegardless
-  for (var i = 0; i < 600; i++) delay(0.1)
-}'''
-    between()
-    dialog = subprocess.Popen(['/usr/bin/osascript', '-l', 'JavaScript', '-e', DIALOG])
-    time.sleep(3)
-    print('PROBE dialog before', still()); cw('js', '1', agent='d1'); print('PROBE dialog after', still())
-    VARIANTS = {'event': "var e = D.appleEventWithEventClassEventIDTargetDescriptorReturnIDTransactionID(fc('misc'), fc('actv'), D.descriptorWithProcessIdentifier(Number(a[1])), -1, 0); e.sendEventWithOptionsTimeoutError(1, 2, Ref())",
-                'running0': '$.NSRunningApplication.runningApplicationWithProcessIdentifier(Number(a[1])).activateWithOptions(0)',
-                'running1': '$.NSRunningApplication.runningApplicationWithProcessIdentifier(Number(a[1])).activateWithOptions(1)',
-                'hidechrome': '$.NSRunningApplication.runningApplicationWithProcessIdentifier(PID).hide'}
-    te = sh('pgrep', '-x', 'TextEdit').split()[0]
-    for name, code in VARIANTS.items():
-        dialog.kill(); between()
-        dialog = subprocess.Popen(['/usr/bin/osascript', '-l', 'JavaScript', '-e', DIALOG]); time.sleep(3)
-        step("make('cwin')"); time.sleep(1); b = still(); r = step(code, te); time.sleep(1)
-        print('PROBE', name, 'chrome in front:', b.get('app'), b.get('windows'), '->', r, still(), flush=True)
-    step('$.NSRunningApplication.runningApplicationWithProcessIdentifier(PID).unhide')
-    dialog.kill()
-    time.sleep(1)
 
     # --- no Chrome window shows ---
     between()
@@ -613,7 +600,7 @@ function run() {
     # It is the runner's own Chrome, as claude-window starts no other. It quits with one window, W1, and restores it.
     chrome.kill()
     chrome.wait()
-    base = pwd.getpwuid(os.getuid()).pw_dir + '/Library/Application Support/Google/Chrome'
+    base = HOME + '/Library/Application Support/Google/Chrome'
     shutil.rmtree(base, ignore_errors=True)
     os.makedirs(base + '/Default')
     open(base + '/First Run', 'w').close()
@@ -627,7 +614,7 @@ function run() {
         rows = [l.split(None, 1) for l in sh('ps', '-axww', '-o', 'pid=,args=').splitlines()]
         PID = next((int(r[0]) for r in rows if len(r) > 1 and (r[1] + ' ').startswith(CHROME + ' ')), 0)
         return PID
-    sh('open', '-b', 'com.google.Chrome', T + '/w1.html')
+    sh('open', '-b', 'com.google.Chrome', PAGE.replace('order', 'w1'), env={'PATH': '/usr/bin:/bin', 'HOME': HOME})
     until(main_chrome, 60)
     until(lambda: 'W1' in [name for i, name in chromes()], 60)
     time.sleep(3)   # Chrome writes its session a moment after a change
@@ -650,4 +637,4 @@ finally:
     shutil.rmtree(T, ignore_errors=True)
 
 print('\n%d failed' % len(failed) if failed else '\nall passed')
-sys.exit(1)
+sys.exit(1 if failed else 0)
