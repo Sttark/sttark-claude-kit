@@ -336,6 +336,33 @@ def click(what, num, *at):
     return sh('/usr/bin/osascript', '-l', 'JavaScript', '-e', MEANWHILE.replace('if (l.some', 'if (true || l.some'), what, str(num), '0', T + '/x', *[str(x) for x in at])
 
 
+# A panel above all windows for 20 s, with its middle at this point, as an app's palette or a notice. A click on it
+# changes no app in front.
+PANEL = '''ObjC.import('AppKit')
+function run(a) {
+  $.NSApplication.sharedApplication
+  var h = $.NSScreen.screens.objectAtIndex(0).frame.size.height
+  var w = $.NSPanel.alloc.initWithContentRectStyleMaskBackingDefer($.NSMakeRect(Number(a[0]) - 60, h - Number(a[1]) - 30, 120, 60), 128, 2, false)
+  w.level = 25
+  w.orderFrontRegardless
+  delay(20)
+}'''
+
+
+def under(x, y):
+    """What is at a point, front to back, without the Dock: ['<app> <layer>', ...]."""
+    out = sh('/usr/bin/osascript', '-l', 'JavaScript', '-e', '''ObjC.import('CoreGraphics')
+function run(a) {
+  var x = Number(a[0]), y = Number(a[1])
+  return JSON.stringify(ObjC.deepUnwrap(ObjC.castRefToObject($.CGWindowListCopyWindowInfo(17, 0))).filter(function (w) { var b = w.kCGWindowBounds
+    return w.kCGWindowOwnerName !== 'Dock' && x >= b.X && x < b.X + b.Width && y >= b.Y && y < b.Y + b.Height }).map(function (w) { return w.kCGWindowOwnerName + ' ' + w.kCGWindowLayer }))
+}''', str(x), str(y))
+    try:
+        return json.loads(out)
+    except ValueError:
+        return [out]
+
+
 def dock_icon():
     """The middle of Chrome's icon in the Dock, or nothing."""
     out = sh('/usr/bin/osascript', '-e', 'tell application "System Events" to get {position, size} of UI element "Google Chrome" of list 1 of process "Dock"')
@@ -598,13 +625,21 @@ try:
             check('the person goes to Chrome with %s: it stays in front, with their window' % name, s.get('app') == 'Google Chrome' and s['windows'][0] == 'P2'
                   and s['keyboard'].startswith('P2') and 'the person went to Chrome' in log()[n:], (icon, did, s, log()[n:]))
         for what, name, at in (('self', 'by itself later', ()), ('click self 0.2', 'by itself just after a click in the person\'s own window', ()),
-                               ('at self 0.2', 'by itself just after a click on the menu bar', (600, 12))):
+                               ('at self 0.2', 'by itself just after a click on the menu bar', (600, 12)),
+                               ('at self 0.1', 'by itself just after a click on a panel above a window of Chrome', (850, 640))):
             between()
             n = len(log())
+            panel = subprocess.Popen(['/usr/bin/osascript', '-l', 'JavaScript', '-e', PANEL, str(at[0]), str(at[1])], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) if 'panel' in name else None
+            if panel:
+                until(lambda: under(*at)[:1] == ['osascript 25'])
+                check('a panel is above a window of Chrome', under(*at)[:2] == ['osascript 25', 'Google Chrome 0'], under(*at))
             did = meanwhile(what, 'TextEdit', lambda: cw('js', '1', agent='c-self'), at)
             s = still()
             check('Chrome comes in front %s: the app goes back in front' % name, s.get('app') == 'TextEdit' and s['windows'][0] == 'TextEdit'
+                  and 'opened for' in log()[n:] and ('click' not in what and 'at' not in what or 'clicked' in did[0])
                   and 'put com.apple.TextEdit back in front 1 time' not in log()[n:] and 'the person went' not in log()[n:], (did, s, log()[n:]))
+            if panel:
+                panel.kill()
             cw('done', agent='c-self')
             for i in kits():
                 close(i)
@@ -675,6 +710,7 @@ try:
                     t.join()
             main_chrome()
             until(chromes)
+            print('PROBE ' + log()[n:], flush=True)
             return before, still(), out, log()[n:], w.fronts
         for page in ('about:blank', PAGE):   # the first time, Chrome opens pages of its own, and one more at the next start
             sh('open', '-b', 'com.google.Chrome', page, env={'PATH': '/usr/bin:/bin', 'HOME': HOME})

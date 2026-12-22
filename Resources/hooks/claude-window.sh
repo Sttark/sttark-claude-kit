@@ -183,7 +183,7 @@ function app(pid) { return $.NSRunningApplication.runningApplicationWithProcessI
 // window of Chrome, or a click on the Dock. Call look(), follow() and wait() in each turn of a loop: a click is matched
 // with the windows that look() saw. Keys and clicks are read every 10 ms, but not while Chrome is asked something.
 function Person(mode, pid) {
-  var all = [], on = [], old = null, clicks = 0, keys = 0, switching = false, went = 0, acted = 0, me = this
+  var all = [], on = [], old = null, clicks = 0, keys = 0, switching = false, went = 0, acted = 0, other = 0, since = 0, me = this
   function count(type) { return Number($.CGEventSourceCounterForEventType(0, type)) }   // 1: left clicks so far; 10: keys
   function inside(at, x, y, w, h) { return at.x >= x && at.x < x + w && at.y >= y && at.y < y + h }
   // The Dock's own window covers the whole screen while the Dock shows, so its size says nothing (tested). The Dock is in
@@ -211,10 +211,14 @@ function Person(mode, pid) {
     if (old === null) old = on.map(function (o) { return o.kCGWindowNumber })
     return on
   }
-  this.follow = function () {   // the app they are in now: it has the first window, it is active, and they did something just before
+  // The app they are in now: it has the first window and is active, and they did something just before, or it has been so
+  // for 0.3 s (they can also get to it with a swipe). An app that macOS itself puts in front for a moment is not theirs.
+  this.follow = function () {
     try {
       var p = on.length ? on[0].kCGWindowOwnerPID : 0
-      if (p && p !== PID && p !== me.pid && Date.now() - acted < 1500 && app(p).active) { me.pid = p; went = 0 }
+      if (!p || p === PID || p === me.pid || !app(p).active) { other = 0; return }
+      if (p !== other) { other = p; since = Date.now() }
+      if (Date.now() - acted < 1500 || Date.now() - since > 300) { me.pid = p; went = 0; other = 0 }
     } catch (e) {}
   }
   this.input = function () {
@@ -228,10 +232,12 @@ function Person(mode, pid) {
       clicks = n
       var at = $.CGEventGetLocation($.CGEventCreate($()))
       if (dock(at)) { if (me.away()) went = Date.now(); return }
-      var under = on.filter(function (o) { var b = o.kCGWindowBounds; return inside(at, b.X, b.Y, b.Width, b.Height) })[0]
+      // The first window at that point. The Dock's covers the whole screen, so it says nothing. A menu, a notice or a panel
+      // is above the apps' windows (its layer is not 0): a click on one says nothing about the window under it.
+      var under = all.filter(function (o) { var b = o.kCGWindowBounds; return !(o.kCGWindowOwnerName === 'Dock' && o.kCGWindowLayer === 20) && inside(at, b.X, b.Y, b.Width, b.Height) })[0]
+      if (!under || under.kCGWindowLayer !== 0) return
       went = 0
-      if (!under) return
-      if (under.kCGWindowOwnerPID !== PID) { if (!cmd) me.pid = under.kCGWindowOwnerPID }   // they go to that app, or stay in it
+      if (under.kCGWindowOwnerPID !== PID) { if (!cmd && mode !== 'chrome') me.pid = under.kCGWindowOwnerPID }   // they go to that app, or stay in it
       // someone who is in Chrome goes to the new window only with a click on that one, not with a click in their own page
       else if (me.away() || old.indexOf(under.kCGWindowNumber) < 0) went = Date.now()
     } catch (e) {}
@@ -298,7 +304,7 @@ open_window() {  # under the lock: make a window for this session or agent, then
     out=$(jxa "${bpid:-0}" "$chrome_id" <<'JXA' 2>&1
 function run(argv) {
   PID = 0
-  var id = argv[3], person = new Person('other', Number(argv[2]) || 0), t0 = Date.now(), calm = t0, n = 0, ready = false, theirs = false
+  var id = argv[3], person = new Person('other', Number(argv[2]) || 0), t0 = Date.now(), calm = t0, n = 0, ready = false, theirs = false, probe = []
   function pids() {
     var l = $.NSRunningApplication.runningApplicationsWithBundleIdentifier(id), r = []
     for (var k = 0; k < l.count; k++) r.push(Number(l.objectAtIndex(k).processIdentifier))
@@ -325,10 +331,11 @@ function run(argv) {
     if (!PID && !open.running && open.terminationStatus) return 'failed'
     person.follow()
     if (showing(on) && !theirs) {
+      for (var z = 0, zz = []; z < 8; z++) { zz.push(app(PID).active ? 'A' : '-'); delay(0.02) } probe.push(zz.join(''))  // PROBE
       if (person.moved(5000)) theirs = true   // they went to it, and it takes a while to start: it shows from now on
       else {
-        hideChrome()
         if (person.pid) activate(person.pid)
+        hideChrome()
         n++
         calm = Date.now()
       }
@@ -338,20 +345,20 @@ function run(argv) {
     delay(0.01)
     person.input()
   }
-  return (theirs ? 'person ' : 'hid ') + n
+  return [theirs ? 'person' : 'hid', n, person.pid, probe.join('/')].join(' ')
 }
 JXA
     )
     case $out in
-      person\ *) log "Chrome wasn't running; started it hidden; the person went to it, so it shows" ;;
-      hid\ *) hidden=1; log "Chrome wasn't running; started it hidden; hid it again ${out#* } time(s) as it started" ;;
+      person\ *) log "Chrome wasn't running; started it hidden; the person went to it, so it shows PROBE $out" ;;
+      hid\ *) hidden=1; log "Chrome wasn't running; started it hidden; hid it again ${${=out}[2]} time(s) as it started PROBE $out" ;;
       failed) log "Claude window: couldn't start Chrome"; return 1 ;;
       *) log "Chrome wasn't running; started it, but could not keep it hidden: $out" ;;
     esac
     chrome_running
-    note=$bpid p=$before
     read_front   # the start took some seconds: the person can be in another app now
-    if [[ -n $hidden && ( -z $front_pid || $front_pid == "$cpid" ) ]]; then bpid=$note before=$p; else bpid=$front_pid before=$front_id why=$front_why; fi
+    if [[ -z $hidden || ( -n $front_pid && $front_pid != "$cpid" ) ]]; then bpid=$front_pid before=$front_id why=$front_why
+    elif [[ ${${=out}[3]} != "${bpid:-0}" ]]; then bpid=${${=out}[3]} before=""; fi   # the app that the script saw
   fi
   # Making a window brings it to the front (tested: a plain window, a minimized one and Chrome's --new-window all
   # do): in front of every Chrome window always, and Chrome in front of the app they were in, at once or a moment
@@ -537,7 +544,9 @@ function run(argv) {
       if (owned.indexOf(i) >= 0) return
       var t = []; try { t = tabIds(win(i)) } catch (e) { return }
       if (t.some(function (x) { return kept.indexOf(x) >= 0 })) return
-      if (t.some(function (x) { return !blank(address(win(i), x)) })) {
+      var at = t.map(function (x) { return address(win(i), x) })
+      if (at.indexOf('') >= 0) return   // it could not be read: a later run asks again
+      if (!at.every(blank)) {
         try { set(prop('GNam', win(i)), str('')); left++ } catch (e) {}
         return
       }
