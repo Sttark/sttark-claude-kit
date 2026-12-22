@@ -46,6 +46,7 @@ TESTS = {
     'checkin-test.py': Test(26),
     'checkin-timer-test.py': Test(33),
     'claude-window-front-test.py': Test(200),
+    'claude-window-front-old-test.py': Test(150),
     'claude-window-go-test.py': Test(11),
     'defaults-test.swift': Test(15),
     'desktop-default-test.py': Test(4),

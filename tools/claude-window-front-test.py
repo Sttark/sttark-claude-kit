@@ -130,9 +130,11 @@ function run(a) {
         s = json.loads(out)
     except ValueError:
         return {'error': out}
-    if 'app' in s:
-        s['keyboard'] = sh('/usr/bin/osascript', '-e', 'tell application "System Events" to get name of (value of attribute "AXFocusedWindow" of (first process whose frontmost is true))')
     return s
+
+
+def keyboard():
+    return sh('/usr/bin/osascript', '-e', 'tell application "System Events" to get name of (value of attribute "AXFocusedWindow" of (first process whose frontmost is true))')
 
 
 def still():
@@ -145,6 +147,7 @@ def still():
         last[0] = s
         return ok
     until(same, 20)
+    last[0]['keyboard'] = keyboard()
     return last[0]
 
 
@@ -194,16 +197,25 @@ def log():
         return f.read()
 
 
+def chromes():
+    """[[id, name], ...] of every Chrome window, front to back; a Claude window's name is Claude."""
+    out = step("return JSON.stringify((get(prop('ID  ', every('cwin'))) || []).map(function (i) { return [String(i), get(prop('GNam', W(i))) || get(prop('pnam', W(i)))] }))")
+    try:
+        return json.loads(out)
+    except ValueError:
+        return []
+
+
 def ids():
-    return step("return (get(prop('ID  ', every('cwin'))) || []).join(' ')").split()
+    return [i for i, name in chromes()]
 
 
 def kits():
-    return [i for i in ids() if step("return get(prop('GNam', W(a[1])))", i) == 'Claude']
+    return [i for i, name in chromes() if name == 'Claude']
 
 
 def named(name):
-    return next(i for i in ids() if step("return get(prop('pnam', W(a[1])))", i) == name)
+    return next(i for i, n in chromes() if n == name)
 
 
 def up(i):
@@ -216,7 +228,7 @@ def close(i):
 
 def make(name, background, **k):
     CONN.call('Target.createTarget', url='data:text/html,<title>%s</title>%s' % (name, name), newWindow=True, background=background, **k)
-    until(lambda: name in [step("return get(prop('pnam', W(a[1])))", i) for i in ids()])
+    until(lambda: name in [n for i, n in chromes()])
 
 
 def front(app):
@@ -238,18 +250,19 @@ def between():
     front('TextEdit')
 
 
-def same(name, do, also=None, brief=False):
+def same(name, do, also=None, moves=()):
     """Does a step: the app in front, the keyboard's window and the order of all the windows that were there before and
-    are there after must be the same. A new window may be in front for a moment; no other window may."""
+    are there after must be the same (but for those in `moves`). A new window may be in front for a moment; no other
+    window may."""
     before, n = still(), len(log())
     with Watch() as w:
         out = do()
     after, said = still(), log()[n:].strip()
     a, b = before.get('windows') or [], after.get('windows') or []
     new = [x for x in b if x not in a]
-    stayed = [x for x in a if x in b]
+    stayed = [x for x in a if x in b and x not in moves]
     ok = bool(a) and before.get('app') == after.get('app') and before.get('keyboard') == after.get('keyboard') \
-        and [x for x in b if x in a] == stayed and b[:1] == a[:1] and all(x.startswith('KIT:') for x in new)
+        and [x for x in b if x in a and x not in moves] == stayed and b[:1] == a[:1] and all(x.startswith('KIT:') for x in new)
     may = {before['numbers'][0]} if a else set()
     if a:
         may |= {x for x, nm in zip(after.get('numbers') or [], b) if nm in new}
@@ -323,8 +336,10 @@ try:
     until(lambda: {'TextEdit', 'Finder', 'P1'} <= set(look().get('windows') or []), 60)
 
     # --- a window is made: one Chrome window, then two and a job window ---
+    # With one window, Chrome refuses the second place for the new one, so that window goes in front of the new one. This
+    # also puts it in front of the apps that are not in front, here the Finder.
     between()
-    same('made, with one Chrome window, another app in front', lambda: cw('js', '1'), opened('put com.apple.TextEdit back in front'))
+    same('made, with one Chrome window, another app in front', lambda: cw('js', '1'), opened('put com.apple.TextEdit back in front'), moves=['P1'])
     chrome_front(named('P1'))
     for i in kits():
         close(i)
@@ -362,11 +377,12 @@ try:
     chrome_front(P2)
     same('made, the person in P2, JOB behind it: P2 has the keyboard', lambda: cw('js', '1', agent='b1'), opened('the person was in Chrome', 'behind the Chrome window'))
     kit = kits()[0]
-    chrome_front(JOB)
+    up(JOB)
     chrome_front(kit)
     same('made, a Claude window in front, JOB behind it', lambda: cw('js', '1', agent='b2'), opened('behind the Claude window that was in front'))
 
     # --- a Claude window that is in front is not closed and not given out ---
+    up(JOB)
     chrome_front(kit)
     before = still()
     check('the Claude window is in front', before['windows'][:2] == ['KIT:' + kit, 'JOB'], before)
