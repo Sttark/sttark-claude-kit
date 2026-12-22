@@ -255,7 +255,7 @@ open_window() {  # under the lock: make a window for this session or agent, then
     out=$(jxa "${bpid:-0}" "$chrome_id" <<'JXA' 2>&1
 function run(argv) {
   PID = 0
-  var bpid = Number(argv[2]) || 0, id = argv[3], person = new Person(bpid ? 'other' : 'none', bpid), t0 = Date.now(), calm = t0, n = 0, ready = false
+  var bpid = Number(argv[2]) || 0, id = argv[3], person = new Person(bpid ? 'other' : 'none', bpid), t0 = Date.now(), calm = t0, n = 0, ready = false, theirs = false
   function app(pid) { return $.NSRunningApplication.runningApplicationWithProcessIdentifier(pid) }
   function pids() {
     var l = $.NSRunningApplication.runningApplicationsWithBundleIdentifier(id), r = []
@@ -280,8 +280,8 @@ function run(argv) {
     var up = person.look().filter(function (o) { return o.kCGWindowLayer === 0 && (PID ? o.kCGWindowOwnerPID === PID : mine(o.kCGWindowOwnerPID)) })
     if (!PID) PID = up.length ? up[0].kCGWindowOwnerPID : pids().filter(mine)[0] || 0
     if (!PID && !open.running && open.terminationStatus) return 'failed'
-    if (up.length) {
-      if (person.moved()) return 'person ' + n
+    if (up.length && person.moved()) theirs = true   // the person went to it: it shows from now on
+    if (up.length && !theirs) {
       app(PID).hide
       if (bpid) activate(bpid)
       n++
@@ -292,14 +292,14 @@ function run(argv) {
     delay(0.01)
     person.input()
   }
-  return (ready ? 'ready ' : 'slow ') + n
+  return (theirs ? 'person ' : 'hid ') + n
 }
 JXA
     )
     case $out in
       person\ *) log "Chrome wasn't running; started it hidden; the person went to it, so it shows"
                  read_front; before=$front_id bpid=$front_pid why=$front_why ;;
-      ready\ *|slow\ *) log "Chrome wasn't running; started it hidden; hid it again ${out#* } time(s) as it started" ;;
+      hid\ *) log "Chrome wasn't running; started it hidden; hid it again ${out#* } time(s) as it started" ;;
       failed) log "Claude window: couldn't start Chrome"; return 1 ;;
       *) log "Chrome wasn't running; started it, but could not keep it hidden: $out" ;;
     esac
