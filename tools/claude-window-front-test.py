@@ -21,26 +21,19 @@ def sh(*a, **k):
 def jxa(code, *args, **k):
     return sh('/usr/bin/osascript', '-l', 'JavaScript', '-', *[str(a) for a in args], input=code, **k)
 
-STATE = AE + r'''
+STATE = AE + r"""
 ObjC.import('CoreGraphics'); ObjC.import('AppKit')
 function run(a) {
   PID = Number(a[0])
-  var l = ObjC.deepUnwrap(ObjC.castRefToObject($.CGWindowListCopyWindowInfo(17, 0)))
-  var out = ['front app ' + ObjC.unwrap($.NSWorkspace.sharedWorkspace.frontmostApplication.localizedName) + ' hidden=' + $.NSRunningApplication.runningApplicationWithProcessIdentifier(PID).hidden]
-  out.push('  screen: ' + l.filter(function (w) { return w.kCGWindowLayer === 0 }).map(function (w) { var b = w.kCGWindowBounds; return w.kCGWindowOwnerName + (w.kCGWindowOwnerPID === PID ? '*' : '') + '#' + w.kCGWindowNumber + '[' + [b.X, b.Y, b.Width, b.Height].join(',') + ']' }).join('  '))
-  try {
-    out.push('  chrome frontmost=' + get(prop('pisf', null)))
-    ;(get(prop('ID  ', every('cwin'))) || []).forEach(function (i) {
-      var w = obj('cwin', null, 'ID  ', D.descriptorWithInt32(Number(i)))
-      function g(c) { try { return get(prop(c, w)) } catch (e) { return 'ERR ' + e.message } }
-      var c = null; try { c = ObjC.unwrap(send('core', 'getd', {'----': prop('pbnd', w)}).description) } catch (e) { c = e.message }
-      out.push('  win ' + i + ' given=' + g('GNam') + ' title=' + g('pnam') + ' idx=' + g('pidx') + ' vis=' + g('pvis') + ' min=' + g('pmnd') + ' zoom=' + g('pzum') + ' b=' + c)
-    })
-  } catch (e) { out.push('  chrome: ' + e.message) }
-  return out.join('\n')
-}'''
+  function screen() { return ObjC.deepUnwrap(ObjC.castRefToObject($.CGWindowListCopyWindowInfo(17, 0))).filter(function (w) { return w.kCGWindowLayer === 0 }) }
+  var ch = (get(prop('ID  ', every('cwin'))) || []).map(function (i) { var w = obj('cwin', null, 'ID  ', D.descriptorWithInt32(Number(i))); return {t: get(prop('GNam', w)) ? 'KIT' + String(i).slice(-3) : get(prop('pnam', w)), v: get(prop('pvis', w))} })
+  var vis = ch.filter(function (c) { return c.v }), l = screen(), k = 0, n = l.filter(function (w) { return w.kCGWindowOwnerPID === PID }).length
+  return ObjC.unwrap($.NSWorkspace.sharedWorkspace.frontmostApplication.localizedName) + ' || ' + l.map(function (w) { return w.kCGWindowOwnerPID === PID ? (n === vis.length ? vis[k++].t : 'chrome?') : '<' + w.kCGWindowOwnerName + '>' }).join(' ') + (n === vis.length ? '' : ' (chrome says ' + vis.map(function (c) { return c.t }).join(' ') + ')')
+}"""
+def focus():
+    return sh('/usr/bin/osascript', '-e', 'tell application "System Events" to tell (first process whose unix id is %d) to get {frontmost, name of (value of attribute "AXFocusedWindow")}' % PID)
 def state(label):
-    print('--', label); print(jxa(STATE, PID)); sys.stdout.flush()
+    print('--', label, '\n     ', jxa(STATE, PID), '| focus', focus()); sys.stdout.flush()
 
 def step(code, *a):
     """one step with W(id) in scope"""
@@ -102,49 +95,49 @@ for i in range(100):
 cdp = CDP(int(port), path)
 time.sleep(3)
 state('chrome started')
-if 'chrome frontmost' not in jxa(STATE, PID): print('no Apple events'); p.kill(); sys.exit(1)
+if '||' not in jxa(STATE, PID): print('no Apple events'); p.kill(); sys.exit(1)
 subprocess.Popen(['open', '-a', 'TextEdit', os.path.join(HOOKS, 'chrome-ae.js')]); time.sleep(4)
 state('TextEdit opened')
 def newwin(name, bg, **k):
     r = cdp.call('Target.createTarget', url='data:text/html,<title>%s</title>%s' % (name, name), newWindow=True, background=bg, **k)
     time.sleep(1.5); print('made', name, 'background' if bg else 'front', r); return r
-newwin('P2', False, width=1000, height=650); state('P2 made with focus')
-sh('open', '-a', 'TextEdit'); time.sleep(1.5)
-newwin('JOB', True, windowState='maximized'); state('JOB made with no focus, TextEdit in front')
+newwin('P2', False, width=1000, height=650)
 def activate(): return step("var e = D.appleEventWithEventClassEventIDTargetDescriptorReturnIDTransactionID(fc('misc'), fc('actv'), D.descriptorWithProcessIdentifier(PID), -1, 0); e.sendEventWithOptionsTimeoutError(3, 10, Ref())")
 def ids(): return [x for x in step("return (get(prop('ID  ', every('cwin')))||[]).join(' ')").split() if x.isdigit()]
 def title(i): return step("return get(prop('pnam', W(a[1])))", i)
-def raise_(i): print('raise', i, step("set(prop('pidx', W(a[1])), D.descriptorWithInt32(1))", i)); time.sleep(0.7)
-names = {title(i).split(' ')[0]: i for i in ids()}; print(names)
-P1 = next((i for n, i in names.items() if n.startswith('P1')), None); P2 = next((i for n, i in names.items() if n.startswith('P2')), None); JOB = next((i for n, i in names.items() if n.startswith('JOB')), None)
-raise_(P2); state('P2 raised by index 1, TextEdit in front')
-activate(); time.sleep(1); state('Chrome activated')
-newwin('JOB2', True, windowState='maximized'); state('JOB2 made with no focus, Chrome in front')
-if P2: raise_(P2)
-state('P2 raised, Chrome in front')
-cw('js', 'location.href'); state('A: after open, Chrome in front (P2)')
-cw('done'); state('A: after done')
-sh('open', '-a', 'TextEdit'); time.sleep(1.5); state('TextEdit in front')
-cw('js', 'location.href', agent='B1'); cw('js', 'location.href', agent='B2'); state('B: after take + open, TextEdit in front')
-kit = [i for i in ids() if step("return get(prop('GNam', W(a[1])))", i) == 'Claude']; print('kit', kit)
-if kit:
-    raise_(kit[-1]); state('a Kit window raised in Chrome, TextEdit in front')
-    cw('js', 'location.href', agent='B3'); state('C: after open with a Kit window first')
-    cw('raw', 'close-win', kit[-1]); state('C: that Kit window closed')
-    kit = [i for i in ids() if step("return get(prop('GNam', W(a[1])))", i) == 'Claude']
-    activate(); time.sleep(1); raise_(kit[-1]); state('Chrome active, Kit window raised')
-    cw('raw', 'close-win', kit[-1]); time.sleep(1); state('D: the key Kit window closed, Chrome active')
-# lower a new window by index
-if P2: raise_(P2)
-print('make + index 2:', step("var w = make('cwin'); var i = get(prop('ID  ', w)); set(prop('pidx', W(i)), D.descriptorWithInt32(2)); return i")); time.sleep(1); state('E: new window at index 2, Chrome active')
-# minimized
-for i in ids(): print('min', i, step("set(prop('pmnd', W(a[1])), D.descriptorWithBoolean(true))", i))
-time.sleep(2); sh('open', '-a', 'TextEdit'); time.sleep(1); state('F: all minimized')
-cw('js', 'location.href', agent='F1'); state('F: after open')
-for i in ids(): step("set(prop('pmnd', W(a[1])), D.descriptorWithBoolean(false))", i)
-time.sleep(2); sh('open', '-a', 'TextEdit'); time.sleep(1)
-print('hide', step("return $.NSRunningApplication.runningApplicationWithProcessIdentifier(PID).hide")); time.sleep(2); state('G: Chrome hidden')
-cw('js', 'location.href', agent='G1'); state('G: after open')
+def raise_(i): r = step("set(prop('pidx', W(a[1])), D.descriptorWithInt32(1))", i); time.sleep(0.7); return r
+def kits(): return [i for i in ids() if step("return get(prop('GNam', W(a[1])))", i) == 'Claude']
+def close(i): step("send('core', 'clos', {'----': W(a[1])})", i); time.sleep(0.7)
+def front(app): sh('open', '-a', app); time.sleep(1.5)
+newwin('JOB', True, windowState='maximized')
+names = {title(i): i for i in ids()}; print(names)
+P1, P2, JOB = names['P1'], names['P2'], names['JOB']
+os.makedirs(T + '/folder'); sh('open', T + '/folder'); time.sleep(3)
+front('TextEdit'); state('1: order between apps')
+for wait in (0, 0.05, 0.3, 1):
+    print('make, wait %s, index 2:' % wait, step("var w = make('cwin'); var i = get(prop('ID  ', w)); delay(%s); try { set(prop('pidx', W(i)), D.descriptorWithInt32(2)) } catch (e) { return i + ' ' + e.message } return i" % wait)); time.sleep(1); state('2: after')
+    n = [i for i in ids() if title(i) == 'New Tab'][0]
+    if wait == 1:
+        for k in (3, 4, 2):
+            print('index', k, step("set(prop('pidx', W(a[1])), D.descriptorWithInt32(%d))" % k, n)); time.sleep(0.7); state('2: index %d' % k)
+    close(n); state('2: closed'); front('Finder'); front('TextEdit')
+state('3: before open, other apps between'); cw('js', 'location.href'); state('3: after open')
+k = kits()[0]; raise_(k); front('Finder'); front('TextEdit'); state('4: Kit window first in Chrome, other apps in front'); cw('raw', 'close-win', k); time.sleep(1); state('4: closed')
+raise_(JOB); front('Finder'); front('TextEdit')
+# macOS 27's lsappinfo
+os.makedirs(T + '/bin')
+open(T + '/bin/lsappinfo', 'w').write("""#!/bin/zsh
+[[ $1 == front ]] && exec /usr/bin/lsappinfo front
+v=$(/usr/bin/lsappinfo "$@" | sed -n 's/^"pid"=//p')
+if [[ $3 == pid ]]; then print -r -- "    pid = $v !cgsConnection !signalled type=[ NULL ]"; else /usr/bin/lsappinfo "$@"; fi
+""")
+os.chmod(T + '/bin/lsappinfo', 0o755)
+P27 = T + '/bin:/usr/bin:/bin:/usr/sbin:/sbin'
+state('5: JOB first in Chrome; before open on macOS 27')
+cw('js', 'location.href', agent='E1', PATH=P27); state('5: after open')
+raise_(P2); activate(); time.sleep(1); state('6: Chrome in front, P2 first')
+k = kits()[0]; raise_(JOB); raise_(k); state('6: Kit first, JOB second'); cw('js', 'location.href', agent='E2'); state('6: after open')
+k = kits()[0]; raise_(k); state('7: Kit first'); cw('raw', 'close-win', k); time.sleep(1); state('7: key Kit window closed')
 p.terminate()
 shutil.rmtree(T, ignore_errors=True)
 sys.exit(1)
