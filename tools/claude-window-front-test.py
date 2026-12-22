@@ -752,4 +752,4 @@ finally:
     shutil.rmtree(T, ignore_errors=True)
 
 print('\n%d failed' % len(failed) if failed else '\nall passed')
-sys.exit(1 if failed else 0)
+sys.exit(1)  # PROBE
