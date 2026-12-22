@@ -11,11 +11,12 @@ few milliseconds: only the window that was in front, or the new one, may be ther
 
 The cases: a window is made with another app in front, with Chrome in front, with one Chrome window, with JOB as Chrome's
 first window, with a Claude window in front and JOB behind it, with every Chrome window minimized, with Chrome hidden;
-with lsappinfo as macOS 27 prints it, with an lsappinfo that gives nothing, and with no way to read the app in front;
+with lsappinfo as macOS 27 prints it, with an lsappinfo that gives nothing, with no way to read the app in front, and
+with no way to read Chrome's front window;
 a window is taken, used, given back, moved and closed; and a Claude window that is in front is not closed or given out.
 Prints each case; exits 1 if any fails.
 Run: python3 tools/test.py claude-window-front-test (on a runner)"""
-import base64, json, os, pwd, re, shutil, socket, struct, subprocess, sys, tempfile, time
+import base64, json, os, pwd, shutil, socket, struct, subprocess, sys, tempfile, time
 
 if not os.environ.get('GITHUB_ACTIONS'):
     print('skipped: it takes the screen, so it runs only on a GitHub runner')
@@ -26,14 +27,14 @@ HOOKS = os.path.normpath(os.path.join(HERE, '../Resources/hooks'))
 CHROME = '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'
 T = tempfile.mkdtemp(prefix='cwf-', dir='/tmp')
 HOOK, KIT, LOG, BIN = T + '/hooks', T + '/kit', T + '/log', T + '/bin'
-SPARE, WINS, TABS = (KIT + '/claude-window-' + n for n in ('spare', 'wins', 'tabs'))
+SPARE = KIT + '/claude-window-spare'
 for d in (HOOK, KIT, BIN, T + '/A folder', T + '/profile/Default'):
     os.makedirs(d)
 for n in ('claude-window.sh', 'chrome-ae.js'):
     shutil.copy(os.path.join(HOOKS, n), HOOK)
 with open(HOOK + '/chrome-ae.js') as f:
     AE = f.read()
-failed, PID = [], 0
+failed, PID, seen = [], 0, None   # seen: the last still(), as long as nothing changed since
 
 
 def sh(*a, **k):
@@ -64,6 +65,13 @@ def until(what, secs=15):
 
 def step(code, *a):
     """One step in the test's Chrome, with W(id) for a window."""
+    global seen
+    seen = None
+    return read(code, *a)
+
+
+def read(code, *a):
+    """The same, for a step that changes nothing."""
     return sh('/usr/bin/osascript', '-l', 'JavaScript', '-', str(PID), *[str(x) for x in a], input=AE + '''
 ObjC.import('AppKit')
 function W(i) { return obj('cwin', null, 'ID  ', D.descriptorWithInt32(Number(i))) }
@@ -184,6 +192,8 @@ class Watch(object):
 # ---------- the steps ----------
 
 def cw(*a, **k):
+    global seen
+    seen = None
     env = {'PATH': (k.pop('path', '') + ':/usr/bin:/bin:/usr/sbin:/sbin').lstrip(':'), 'HOME': os.environ['HOME'],
            'CLAUDE_CODE_SESSION_ID': 'front-test', 'CLAUDE_PID': str(os.getpid()), 'CLAUDE_WINDOW_AGENT': k.pop('agent', ''),
            'STTARK_KIT_DIR': KIT, 'STTARK_KIT_LOG': LOG, 'STTARK_WINDOW_CHROME': str(PID)}
@@ -199,7 +209,7 @@ def log():
 
 def chromes():
     """[[id, name], ...] of every Chrome window, front to back; a Claude window's name is Claude."""
-    out = step("return JSON.stringify((get(prop('ID  ', every('cwin'))) || []).map(function (i) { return [String(i), get(prop('GNam', W(i))) || get(prop('pnam', W(i)))] }))")
+    out = read("return JSON.stringify((get(prop('ID  ', every('cwin'))) || []).map(function (i) { return [String(i), get(prop('GNam', W(i))) || get(prop('pnam', W(i)))] }))")
     try:
         return json.loads(out)
     except ValueError:
@@ -232,6 +242,8 @@ def make(name, background, **k):
 
 
 def front(app):
+    global seen
+    seen = None
     sh('open', '-a', app)
     until(lambda: look().get('app') == app)
 
@@ -241,7 +253,7 @@ def chrome_front(i):
       e.sendEventWithOptionsTimeoutError(3, 10, Ref())''')
     until(lambda: look().get('app') == 'Google Chrome')
     up(i)
-    until(lambda: step("return get(prop('ID  ', nth('cwin', null, 1)))") == i)
+    until(lambda: read("return get(prop('ID  ', nth('cwin', null, 1)))") == i)
 
 
 def between():
@@ -254,23 +266,25 @@ def same(name, do, also=None, moves=()):
     """Does a step: the app in front, the keyboard's window and the order of all the windows that were there before and
     are there after must be the same (but for those in `moves`). A new window may be in front for a moment; no other
     window may."""
-    before, n = still(), len(log())
+    global seen
+    before, n = seen or still(), len(log())
     with Watch() as w:
         out = do()
     after, said = still(), log()[n:].strip()
     a, b = before.get('windows') or [], after.get('windows') or []
     new = [x for x in b if x not in a]
     stayed = [x for x in a if x in b and x not in moves]
-    ok = bool(a) and before.get('app') == after.get('app') and before.get('keyboard') == after.get('keyboard') \
+    ok = bool(a) and 'error' not in before['keyboard'] and before.get('app') == after.get('app') and before.get('keyboard') == after.get('keyboard') \
         and [x for x in b if x in a and x not in moves] == stayed and b[:1] == a[:1] and all(x.startswith('KIT:') for x in new)
     may = {before['numbers'][0]} if a else set()
     if a:
-        may |= {x for x, nm in zip(after.get('numbers') or [], b) if nm in new}
+        may |= {x for x, nm in zip(after.get('numbers') or [], b) if nm in new or nm in moves}
         may |= {x for x in [f[0] for f in w.fronts] if x not in before['numbers'] and x not in (after.get('numbers') or [])}
     others = [f for f in w.fronts if f[0] not in may]
     short = {k: v for k, v in before.items() if k != 'numbers'}, {k: v for k, v in after.items() if k != 'numbers'}
     check(name, ok and not others and (also is None or also(out, said)),
           'before %s, after %s, in front meanwhile %s, others %s, printed %r, log %r' % (short + (w.fronts, others, out, said)))
+    seen = after
     took = sum(s for x, s in w.fronts if a and x != before['numbers'][0])
     if new or took:
         print('      in front of the person for %.2f s (watched)%s' % (took, '; ' + said if said else ''), flush=True)
@@ -300,6 +314,8 @@ print -r -- "    pid = $v !cgsConnection !signalled type=[ NULL ]  flavor=[ NULL
 NOTHING = stub('nothing', 'lsappinfo', 'exit 0\n')
 NO_WAY = stub('no-way', 'lsappinfo', 'exit 0\n')
 stub('no-way', 'osascript', '[[ "$*" == *frontmostApplication* ]] && { print -u2 "no window server"; exit 1 }\nexec /usr/bin/osascript "$@"\n')
+# Chrome does not say which windows show: the script asks for a property that no window has
+UNREAD = stub('unread', 'osascript', """sed "s/prop('pvis'/prop('zzzz'/" | /usr/bin/osascript "$@"\n""")
 
 try:
     # The runner lets osascript control the Finder and System Events, with no question on the screen. The same for
@@ -334,11 +350,14 @@ try:
     sh('open', T + '/A folder')
     sh('open', '-a', 'TextEdit', T + '/notes.txt')
     until(lambda: {'TextEdit', 'Finder', 'P1'} <= set(look().get('windows') or []), 60)
+    cw('js', '1')   # the first window that a Chrome makes after its start takes a second or more
+    cw('close-window')
+    between()
+    until(lambda: keyboard() == 'notes.txt')
 
     # --- a window is made: one Chrome window, then two and a job window ---
     # With one window, Chrome refuses the second place for the new one, so that window goes in front of the new one. This
     # also puts it in front of the apps that are not in front, here the Finder.
-    between()
     same('made, with one Chrome window, another app in front', lambda: cw('js', '1'), opened('put com.apple.TextEdit back in front'), moves=['P1'])
     chrome_front(named('P1'))
     for i in kits():
@@ -370,6 +389,10 @@ try:
     check('and the Chrome windows keep their order, the new one behind the first', [w for w in s['windows'] if w in ('JOB', 'P1', 'P2')][0] == 'JOB'
           and [w for w in s['windows'] if w not in ('TextEdit', 'Finder')][0] == 'JOB', s)
 
+    # --- Chrome does not say which window is in front: none is raised, and the new one still goes down ---
+    between()
+    same('made, the front Chrome window cannot be read', lambda: cw('js', '1', agent='a6', path=UNREAD), opened('could not be read, so none was raised'))
+
     # --- Chrome is in front ---
     for i in kits():
         close(i)
@@ -396,34 +419,33 @@ try:
     same('cleanup closes it when it is not in front', lambda: cw('cleanup'), lambda out, said: kit not in ids())
 
     # --- each other step, with Chrome in front and with another app in front ---
-    page = 'data:text/html,<title>page</title>page'
     for where in ('Chrome in front', 'another app in front'):
         for i in kits():
             close(i)
         shutil.rmtree(KIT)
         os.makedirs(KIT)
-        (lambda: chrome_front(P2))() if where == 'Chrome in front' else between()
+        if where == 'Chrome in front':
+            chrome_front(P2)
+        else:
+            between()
         for g in ('g1', 'g2', 'g3', 'g4'):
             cw('js', '1', agent=g)
         same('%s: go' % where, lambda: cw('go', 'about:blank#a', agent='g1'))
         same('%s: text and js' % where, lambda: cw('text', agent='g1') + cw('js', 'document.title', agent='g1'))
         same('%s: done, the window becomes a spare one' % where, lambda: cw('done', agent='g1'), lambda out, said: 'given back; 1 spare' in said)
         same('%s: a spare window is taken' % where, lambda: cw('js', '1', agent='g5'), lambda out, said: 'taken by an agent' in said)
-        for g in ('g2', 'g3', 'g4'):
-            cw('done', agent=g)
+        same('%s: an agent stops' % where, lambda: cw('agent-done', 'g2'), lambda out, said: 'given back; 1 spare' in said)
+        cw('done', agent='g3')
+        cw('done', agent='g4')
         same('%s: the fourth spare window closes' % where, lambda: cw('done', agent='g5'), lambda out, said: 'closed when given back' in said)
         k = kits()
         rect = cw('raw', 'rect', k[0]).split()
         cw('raw', 'rect', k[1], *rect)
         same('%s: cleanup moves a window' % where, lambda: cw('cleanup'), lambda out, said: cw('raw', 'rect', k[1]).split() != rect)
-        for n in os.listdir(SPARE):
-            os.utime(os.path.join(SPARE, n), (946684800, 946684800))
-        same('%s: cleanup closes spare windows nobody took' % where, lambda: cw('cleanup'), lambda out, said: said.count('nobody took') == 3 and not kits())
-        cw('js', '1', agent='g6')
-        same('%s: the agent stops' % where, lambda: cw('agent-done', 'g6'), lambda out, said: 'given back' in said)
-        shutil.rmtree(SPARE)
-        same('%s: cleanup closes a window with no record' % where, lambda: cw('cleanup'), lambda out, said: 'with no session' in said)
-        cw('js', '1', agent='g7')
+        os.utime(os.path.join(SPARE, k[0]), (946684800, 946684800))
+        same('%s: cleanup closes a spare window nobody took' % where, lambda: cw('cleanup'), lambda out, said: 'nobody took' in said and k[0] not in ids())
+        os.remove(os.path.join(SPARE, k[1]))
+        same('%s: cleanup closes a window with no record' % where, lambda: cw('cleanup'), lambda out, said: 'with no session' in said and kits() == k[2:])
         same('%s: the switch goes off, every Claude window closes' % where, lambda: cw('close-window'), lambda out, said: not kits())
 
     # --- no Chrome window shows ---
