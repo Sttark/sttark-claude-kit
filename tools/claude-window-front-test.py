@@ -56,7 +56,7 @@ def check(name, ok, detail=''):
         failed.append(name)
 
 
-PERSON = os.path.basename(sys.argv[0]) == 'claude-window-person-test.py'   # the other half of the checks
+PERSON = globals().get('PERSON', False)   # claude-window-person-test.py sets it: the other half of the checks
 
 
 def until(what, secs=15):
