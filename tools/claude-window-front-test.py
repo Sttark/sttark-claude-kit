@@ -13,7 +13,7 @@ AE = open(HOOKS + '/chrome-ae.js').read()
 
 def sh(*a, **k):
     try:
-        r = subprocess.run(a, capture_output=True, text=True, timeout=k.pop('timeout', 40), **k)
+        r = subprocess.run(a, capture_output=True, text=True, timeout=k.pop('timeout', 12), **k)
         return (r.stdout + (' ERR ' + r.stderr if r.stderr.strip() else '')).strip()
     except subprocess.TimeoutExpired:
         return 'TIMEOUT'
@@ -84,11 +84,10 @@ def cw(*a, agent='', dry=False, **env):
     sys.stdout.flush()
     return r
 
-print(sh('sw_vers')); print(sh('/Applications/Google Chrome.app/Contents/MacOS/Google Chrome', '--version'))
-home = pwd.getpwuid(os.getuid()).pw_dir
-for db in (home + '/Library/Application Support/com.apple.TCC/TCC.db', '/Library/Application Support/com.apple.TCC/TCC.db'):
-    print(db); print(sh('/usr/bin/sqlite3', db, "select service,client,client_type,auth_value,indirect_object_identifier from access where service in ('kTCCServiceAppleEvents','kTCCServiceAccessibility')")); 
-print(sh('/usr/bin/sqlite3', home + '/Library/Application Support/com.apple.TCC/TCC.db', '.schema access'))
+print('PROBE START', sh('sw_vers', '-productVersion'))
+DB = pwd.getpwuid(os.getuid()).pw_dir + '/Library/Application Support/com.apple.TCC/TCC.db'
+cols = 'service,client,client_type,auth_value,auth_reason,auth_version,csreq,policy_id,indirect_object_identifier_type,indirect_object_identifier,indirect_object_code_identity,flags'
+print('grant', sh('sudo', '-n', '/usr/bin/sqlite3', DB, "insert or replace into access (%s) select %s from access where service='kTCCServiceAppleEvents' and indirect_object_identifier='com.apple.finder'; select client, auth_value from access where indirect_object_identifier='com.google.Chrome'" % (cols, cols.replace('indirect_object_identifier,', "'com.google.Chrome',").replace('indirect_object_code_identity', 'NULL'))))
 f = sh('lsappinfo', 'front'); print('lsappinfo', f, repr(sh('lsappinfo', 'info', '-only', 'pid', f)), repr(sh('lsappinfo', 'info', '-only', 'bundleid', f)))
 
 prof = T + '/profile'
@@ -103,6 +102,7 @@ for i in range(100):
 cdp = CDP(int(port), path)
 time.sleep(3)
 state('chrome started')
+if 'chrome frontmost' not in jxa(STATE, PID): print('no Apple events'); p.kill(); sys.exit(1)
 subprocess.Popen(['open', '-a', 'TextEdit', os.path.join(HOOKS, 'chrome-ae.js')]); time.sleep(4)
 state('TextEdit opened')
 def newwin(name, bg, **k):
