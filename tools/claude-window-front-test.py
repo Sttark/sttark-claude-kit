@@ -326,6 +326,12 @@ print -r -- "    pid = $v !cgsConnection !signalled type=[ NULL ]  flavor=[ NULL
 NOTHING = stub('nothing', 'lsappinfo', 'exit 0\n')
 NO_WAY = stub('no-way', 'lsappinfo', 'exit 0\n')
 stub('no-way', 'osascript', '[[ "$*" == *frontmostApplication* ]] && { print -u2 "no window server"; exit 1 }\nexec /usr/bin/osascript "$@"\n')
+# Chrome gives an error to the first two reads after it made the window
+SLOW = stub('slow', 'osascript', """sed "s/var w = make('cwin'),/var g0 = get, bad = 2; var w = make('cwin'); get = function (s) { if (bad-- > 0) throw new Error('slow'); return g0(s) }; var/" | /usr/bin/osascript "$@"\n""")
+# Chrome never answers after it made the window
+DEAF = stub('deaf', 'osascript', """sed "s/var w = make('cwin'),/var w = make('cwin'); get = function (s) { throw new Error('no answer') }; var/" | /usr/bin/osascript "$@"\n""")
+# Chrome does not say if it is the app in front
+BLIND = stub('blind', 'osascript', """sed "s/prop('pisf'/prop('zzzz'/" | /usr/bin/osascript "$@"\n""")
 # Chrome does not say which windows show: the script asks for a property that no window has
 UNREAD = stub('unread', 'osascript', """sed "s/prop('pvis'/prop('zzzz'/" | /usr/bin/osascript "$@"\n""")
 
@@ -404,6 +410,10 @@ try:
     # --- Chrome does not say which window is in front: none is raised, and the new one still goes down ---
     between()
     same('made, the front Chrome window cannot be read', lambda: cw('js', '1', agent='a6', path=UNREAD), opened('could not be read, so none was raised'))
+    same('made, Chrome gives errors just after it: it is asked again', lambda: cw('js', '1', agent='a7', path=SLOW), opened('put com.apple.TextEdit back in front'))
+    n = len(ids())
+    same('Chrome gives no answer after it made the window: the app is back, the window closes', lambda: cw('js', '1', agent='a8', path=DEAF),
+         lambda out, said: "couldn't open" in said and len(ids()) == n)
 
     # --- Chrome is in front ---
     for i in kits():
@@ -422,6 +432,7 @@ try:
     before = still()
     check('the Claude window is in front', before['windows'][:2] == ['KIT:' + kit, 'JOB'], before)
     same('its agent is done: it stays, as a spare one', lambda: cw('done', agent='b1'), lambda out, said: os.path.exists(SPARE + '/' + kit))
+    check('Chrome does not say if it is in front: the window is not closed', cw('raw', 'close-win', kit, path=BLIND) == 'front' and kit in ids())
     same('another agent gets another window', lambda: cw('js', '1', agent='b3'), opened())
     os.utime(SPARE + '/' + kit, (946684800, 946684800))
     same('cleanup does not close it, 30 minutes later', lambda: cw('cleanup'), lambda out, said: kit in ids() and os.path.exists(SPARE + '/' + kit))
@@ -452,6 +463,9 @@ try:
         cw('raw', 'rect', k[1], *rect)
         same('%s: cleanup moves a window' % where, lambda: cw('cleanup'), lambda out, said: cw('raw', 'rect', k[1]).split() != rect)
         os.utime(os.path.join(SPARE, k[0]), (946684800, 946684800))
+        if where != 'Chrome in front':
+            up(k[0])   # the first of Chrome's windows, behind the person's apps
+            between()
         same('%s: cleanup closes a spare window nobody took' % where, lambda: cw('cleanup'), lambda out, said: 'nobody took' in said and k[0] not in ids())
         os.remove(os.path.join(SPARE, k[1]))
         same('%s: cleanup closes a window with no record' % where, lambda: cw('cleanup'), lambda out, said: 'with no session' in said and kits() == k[2:])

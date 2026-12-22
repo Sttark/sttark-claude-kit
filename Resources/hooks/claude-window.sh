@@ -259,7 +259,10 @@ function run(argv) {
   // A Chrome that the person hid shows all its windows when one is made: it is hidden again.
   var chrome = $.NSRunningApplication.runningApplicationWithProcessIdentifier(PID), hid = !started && was === 'none' && !chrome.isNil() && chrome.hidden
   var t0 = Date.now(), napp = 0, nwin = 0, nup = 0, nhid = 0, last = 0, seen = [], state = ''
-  var w = make('cwin'), wid = get(prop('ID  ', w))
+  function again(f) {  // an answer that does not come at once is asked for 5 times
+    for (var k = 1; ; k++) try { return f() } catch (e) { if (k === 5) throw e; delay(0.05) }
+  }
+  var w = make('cwin'), wid = null, tab = ''
   // Chrome puts a window that gets index 3 in the second place, and leaves one that gets index 2 where it is (tested).
   // With index 1 a window goes in front of the other apps' windows too, so only the one window that was in front gets
   // that, and only when the new one did not go down.
@@ -270,12 +273,23 @@ function run(argv) {
     try { if (first() === wid) { set(prop('pidx', win(own)), D.descriptorWithInt32(1)); nup++ } } catch (e) {}
   }
   function hide() { chrome.hide; nhid++ }
+  // First the steps that need nothing more from Chrome: when Chrome is slow or gives an error, the person has their app.
   if (hid) hide()
   if (mode === 'other') { activate(); napp++ }
-  if (was !== 'none') down()
-  last = Date.now() - t0
-  set(prop('GNam', win(wid)), str(NAME))
-  var tab = String((get(prop('ID  ', every('CrTb', win(wid)))) || [''])[0])
+  try {
+    wid = again(function () { return get(prop('ID  ', w)) })
+    if (was !== 'none') down()
+    last = Date.now() - t0
+    again(function () { set(prop('GNam', win(wid)), str(NAME)) })
+    tab = again(function () { return String((get(prop('ID  ', every('CrTb', win(wid)))) || [''])[0]) })
+  } catch (e) {   // a window with no name is one that cleanup does not find: it closes here
+    try { send('core', 'clos', {'----': wid === null ? w : win(wid)}) } catch (x) {}
+    while (mode === 'other' && Date.now() - t0 < 1500) {
+      try { if (get(prop('pisf', null)) === true) activate() } catch (x) {}
+      delay(0.05)
+    }
+    throw e
+  }
   place(wid, ours)
   do {   // one look at least, also when Chrome took longer than that to answer
     var active = false, front = null
@@ -442,8 +456,8 @@ function run(argv) {
     throw gone ? new Error('NO_TAB') : e
   }
 }
-function inFront(i) {  // Chrome is the app in front, and this is its front window
-  try { return get(prop('pisf', null)) === true && String(get(prop('ID  ', nth('cwin', null, 1)))) === String(i) } catch (e) { return false }
+function inFront(i) {  // Chrome is the app in front, and this is its front window; also when Chrome does not say it, as a later run can ask again
+  try { return get(prop('pisf', null)) === true && String(get(prop('ID  ', nth('cwin', null, 1)))) === String(i) } catch (e) { return true }
 }
 function tabOf(w, id) { return obj('CrTb', w, 'ID  ', D.descriptorWithInt32(Number(id))) }
 function address(w, id) { try { return String(get(prop('URL ', tabOf(w, id))) || '') } catch (e) { return '' } }
@@ -497,7 +511,7 @@ take_spare() {  # under the lock: this session or agent gets a spare window, the
   for f in "$spare"/*(Nom); do
     read -r wid tab url < "$f"
     out=$(chrome take "$wid" "$tab" "$url" 2>/dev/null)
-    [[ $out == front ]] && continue   # the person has it in front: it stays spare
+    [[ -z $out || $out == front ]] && continue   # no answer, or the person has it in front: it stays spare
     rm -f "$f"
     case $out in
       ok) print -r -- "$wid ${CLAUDE_PID:-} $tab" > "$mywin"
@@ -639,7 +653,7 @@ cleanup() {  # take back what a session or agent that ended, or did not use it f
       rm -f "$f"
     elif (( ++n > spare_max || now - $(stat -f %m "$f") > spare_limit )); then
       out=$(chrome drop "$wid" "$tab" "$url" 2>/dev/null)
-      [[ $out == front ]] && continue   # the person has it in front: a later run closes it
+      [[ -z $out || $out == front ]] && continue   # no answer, or the person has it in front: a later run closes it
       rm -f "$f"
       case $out in
         closed) log "Claude window: closed, a spare one that nobody took for $(( spare_limit / 60 )) minutes" ;;
