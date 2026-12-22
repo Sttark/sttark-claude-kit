@@ -1,143 +1,438 @@
 #!/usr/bin/python3
-"""PROBE (temporary): what a real Chrome does with its windows on a GitHub macOS runner."""
-import base64, json, os, pwd, re, shutil, socket, struct, subprocess, sys, tempfile, threading, time, urllib.request
+"""Tests that no step of claude-window changes which app, which window and which other windows are in front, with a real
+Chrome on a real screen. It takes the screen, so it runs only on a GitHub runner; on a person's Mac it skips.
+
+It starts its own Chrome (its own user data folder; STTARK_WINDOW_CHROME points claude-window at it) with two windows of
+the person, P1 and P2, and opens TextEdit and a Finder window as the person's other apps. JOB is a maximized window that
+another program made with no focus (Chrome's Target.createTarget with background, as an extension's focused: false).
+Before and after each step it reads the windows on the screen, front to back, over all apps (CGWindowList), the app in
+front, and the window that has the keyboard (Accessibility). While the step runs, a watcher reads the front window every
+few milliseconds: only the window that was in front, or the new one, may be there.
+
+The cases: a window is made with another app in front, with Chrome in front, with one Chrome window, with JOB as Chrome's
+first window, with a Claude window in front and JOB behind it, with every Chrome window minimized, with Chrome hidden;
+with lsappinfo as macOS 27 prints it, with an lsappinfo that gives nothing, and with no way to read the app in front;
+a window is taken, used, given back, moved and closed; and a Claude window that is in front is not closed or given out.
+Prints each case; exits 1 if any fails.
+Run: python3 tools/test.py claude-window-front-test (on a runner)"""
+import base64, json, os, pwd, re, shutil, socket, struct, subprocess, sys, tempfile, time
+
+if not os.environ.get('GITHUB_ACTIONS'):
+    print('skipped: it takes the screen, so it runs only on a GitHub runner')
+    sys.exit(0)
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 HOOKS = os.path.normpath(os.path.join(HERE, '../Resources/hooks'))
-if not os.environ.get('GITHUB_ACTIONS'):
-    print('skipped: only on a GitHub runner'); sys.exit(0)
+CHROME = '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'
 T = tempfile.mkdtemp(prefix='cwf-', dir='/tmp')
-KIT, LOG = T + '/kit', T + '/log'
-os.makedirs(KIT)
-AE = open(HOOKS + '/chrome-ae.js').read()
+HOOK, KIT, LOG, BIN = T + '/hooks', T + '/kit', T + '/log', T + '/bin'
+SPARE, WINS, TABS = (KIT + '/claude-window-' + n for n in ('spare', 'wins', 'tabs'))
+for d in (HOOK, KIT, BIN, T + '/A folder', T + '/profile/Default'):
+    os.makedirs(d)
+for n in ('claude-window.sh', 'chrome-ae.js'):
+    shutil.copy(os.path.join(HOOKS, n), HOOK)
+with open(HOOK + '/chrome-ae.js') as f:
+    AE = f.read()
+failed, PID = [], 0
+
 
 def sh(*a, **k):
     try:
-        r = subprocess.run(a, capture_output=True, text=True, timeout=k.pop('timeout', 12), **k)
-        return (r.stdout + (' ERR ' + r.stderr if r.stderr.strip() else '')).strip()
+        r = subprocess.run(a, capture_output=True, text=True, timeout=k.pop('timeout', 30), **k)
+        return (r.stdout.strip() + ('\n' + r.stderr.strip() if r.returncode else '')).strip()
     except subprocess.TimeoutExpired:
         return 'TIMEOUT'
 
-def jxa(code, *args, **k):
-    return sh('/usr/bin/osascript', '-l', 'JavaScript', '-', *[str(a) for a in args], input=code, **k)
 
-STATE = AE + r"""
-ObjC.import('CoreGraphics'); ObjC.import('AppKit')
-function run(a) {
-  PID = Number(a[0])
-  function screen() { return ObjC.deepUnwrap(ObjC.castRefToObject($.CGWindowListCopyWindowInfo(17, 0))).filter(function (w) { return w.kCGWindowLayer === 0 }) }
-  var ch = (get(prop('ID  ', every('cwin'))) || []).map(function (i) { var w = obj('cwin', null, 'ID  ', D.descriptorWithInt32(Number(i))); return {t: get(prop('GNam', w)) ? 'KIT' + String(i).slice(-3) : get(prop('pnam', w)), v: get(prop('pvis', w))} })
-  var vis = ch.filter(function (c) { return c.v }), l = screen(), k = 0, n = l.filter(function (w) { return w.kCGWindowOwnerPID === PID }).length
-  return ObjC.unwrap($.NSWorkspace.sharedWorkspace.frontmostApplication.localizedName) + ' || ' + l.map(function (w) { return w.kCGWindowOwnerPID === PID ? (n === vis.length ? vis[k++].t : 'chrome?') : '<' + w.kCGWindowOwnerName + '>' }).join(' ') + (n === vis.length ? '' : ' (chrome says ' + vis.map(function (c) { return c.t }).join(' ') + ')')
-}"""
-def focus():
-    return sh('/usr/bin/osascript', '-e', 'tell application "System Events" to tell (first process whose unix id is %d) to get {frontmost, name of (value of attribute "AXFocusedWindow")}' % PID)
-def state(label):
-    print('--', label, '\n     ', jxa(STATE, PID), '| focus', focus()); sys.stdout.flush()
+def check(name, ok, detail=''):
+    print('ok    ' + name if ok else 'FAIL  %s  -- %s' % (name, detail), flush=True)
+    if not ok:
+        failed.append(name)
+
+
+def until(what, secs=15):
+    """Waits until what() is true; its last answer."""
+    end = time.time() + secs
+    while True:
+        v = what()
+        if v or time.time() > end:
+            return v
+        time.sleep(0.1)
+
+
+# ---------- the test's Chrome ----------
 
 def step(code, *a):
-    """one step with W(id) in scope"""
-    return jxa(AE + "\nObjC.import('AppKit');function W(i) { return obj('cwin', null, 'ID  ', D.descriptorWithInt32(Number(i))) }\nfunction run(a) { PID = Number(a[0]); " + code + ' }', PID, *a)
+    """One step in the test's Chrome, with W(id) for a window."""
+    return sh('/usr/bin/osascript', '-l', 'JavaScript', '-', str(PID), *[str(x) for x in a], input=AE + '''
+ObjC.import('AppKit')
+function W(i) { return obj('cwin', null, 'ID  ', D.descriptorWithInt32(Number(i))) }
+function run(a) { PID = Number(a[0]); %s }''' % code)
+
 
 class CDP(object):
+    """Chrome's DevTools connection: a websocket, with only what this test needs."""
     def __init__(self, port, path):
-        self.s = socket.create_connection(('127.0.0.1', port), 20)
-        self.s.sendall(('GET %s HTTP/1.1\r\nHost: 127.0.0.1:%d\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: %s\r\nSec-WebSocket-Version: 13\r\n\r\n' % (path, port, base64.b64encode(os.urandom(16)).decode())).encode())
-        b = b''
-        while b'\r\n\r\n' not in b: b += self.s.recv(1)
-        self.n = 0
+        self.s, self.n = socket.create_connection(('127.0.0.1', port), 20), 0
+        self.s.sendall(('GET %s HTTP/1.1\r\nHost: 127.0.0.1:%d\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n'
+                        'Sec-WebSocket-Key: %s\r\nSec-WebSocket-Version: 13\r\n\r\n'
+                        % (path, port, base64.b64encode(os.urandom(16)).decode())).encode())
+        head = b''
+        while b'\r\n\r\n' not in head:
+            head += self.read(1)
+
     def read(self, n):
         b = b''
         while len(b) < n:
             c = self.s.recv(n - len(b))
-            if not c: raise EOFError
+            if not c:
+                raise EOFError('Chrome closed the DevTools connection')
             b += c
         return b
+
     def call(self, method, **params):
         self.n += 1
         d = json.dumps({'id': self.n, 'method': method, 'params': params}).encode()
-        h = bytes([0x81]) + (bytes([0x80 | len(d)]) if len(d) < 126 else bytes([0x80 | 126]) + struct.pack('>H', len(d)))
-        self.s.sendall(h + b'\0\0\0\0' + d)
+        size = bytes([0x80 | len(d)]) if len(d) < 126 else bytes([0x80 | 126]) + struct.pack('>H', len(d))
+        self.s.sendall(b'\x81' + size + b'\0\0\0\0' + d)
         while True:
-            x = self.read(2); n = x[1] & 127
-            if n == 126: n = struct.unpack('>H', self.read(2))[0]
-            elif n == 127: n = struct.unpack('>Q', self.read(8))[0]
+            n = self.read(2)[1] & 127
+            if n > 125:
+                n = struct.unpack('>H', self.read(2))[0] if n == 126 else struct.unpack('>Q', self.read(8))[0]
             m = json.loads(self.read(n))
-            if m.get('id') == self.n: return m.get('result', m.get('error'))
+            if m.get('id') == self.n:
+                return m.get('result') or {}
 
-def cw(*a, agent='', dry=False, **env):
-    e = {'PATH': '/usr/bin:/bin:/usr/sbin:/sbin', 'HOME': os.environ['HOME'], 'CLAUDE_CODE_SESSION_ID': 's1', 'CLAUDE_PID': str(os.getpid()),
-         'CLAUDE_WINDOW_AGENT': agent, 'STTARK_KIT_DIR': KIT, 'STTARK_KIT_LOG': LOG, 'STTARK_WINDOW_CHROME': str(PID)}
-    e.update(env)
-    n = len(open(LOG).read()) if os.path.exists(LOG) else 0
-    t0 = time.time()
-    r = sh('/bin/zsh', HOOKS + '/claude-window.sh', *a, env=e, timeout=100)
-    print('$ claude-window', *a, agent, '->', r[:300].replace('\n', ' | '), '(%.1f s)' % (time.time() - t0))
-    if os.path.exists(LOG): print('  LOG', open(LOG).read()[n:].strip())
-    sys.stdout.flush()
-    return r
 
-print('PROBE START', sh('sw_vers', '-productVersion'))
-DB = pwd.getpwuid(os.getuid()).pw_dir + '/Library/Application Support/com.apple.TCC/TCC.db'
-cols = 'service,client,client_type,auth_value,auth_reason,auth_version,csreq,policy_id,indirect_object_identifier_type,indirect_object_identifier,indirect_object_code_identity,flags'
-print('grant', sh('sudo', '-n', '/usr/bin/sqlite3', DB, "insert or replace into access (%s) select %s from access where service='kTCCServiceAppleEvents' and indirect_object_identifier='com.apple.finder'; select client, auth_value from access where indirect_object_identifier='com.google.Chrome'" % (cols, cols.replace('indirect_object_identifier,', "'com.google.Chrome',").replace('indirect_object_code_identity', 'NULL'))))
-f = sh('lsappinfo', 'front'); print('lsappinfo', f, repr(sh('lsappinfo', 'info', '-only', 'pid', f)), repr(sh('lsappinfo', 'info', '-only', 'bundleid', f)))
+# The windows on the screen, front to back, over all apps. Chrome's own list has the same order (checked by the
+# number of windows), so each of its windows on the screen gets its name from there: P1, P2, JOB, or KIT:<id>.
+SCREEN = '''ObjC.import('CoreGraphics')
+function screen() { return ObjC.deepUnwrap(ObjC.castRefToObject($.CGWindowListCopyWindowInfo(17, 0))).filter(function (w) { return w.kCGWindowLayer === 0 }) }
+'''
 
-prof = T + '/profile'
-os.makedirs(prof + '/Default')
-json.dump({'browser': {'allow_javascript_apple_events': True}, 'account_values': {}}, open(prof + '/Default/Preferences', 'w'))
-p = subprocess.Popen(['/Applications/Google Chrome.app/Contents/MacOS/Google Chrome', '--user-data-dir=' + prof, '--remote-debugging-port=0', '--no-first-run', '--no-default-browser-check',
-                      '--window-size=900,600', '--use-mock-keychain', 'data:text/html,<title>P1</title>P1'], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-PID = p.pid
-for i in range(100):
-    try: port, path = open(prof + '/DevToolsActivePort').read().split('\n')[:2]; break
-    except (OSError, ValueError): time.sleep(0.3)
-cdp = CDP(int(port), path)
-time.sleep(3)
-state('chrome started')
-if '||' not in jxa(STATE, PID): print('no Apple events'); p.kill(); sys.exit(1)
-subprocess.Popen(['open', '-a', 'TextEdit', os.path.join(HOOKS, 'chrome-ae.js')]); time.sleep(4)
-state('TextEdit opened')
-def newwin(name, bg, **k):
-    r = cdp.call('Target.createTarget', url='data:text/html,<title>%s</title>%s' % (name, name), newWindow=True, background=bg, **k)
-    time.sleep(1.5); print('made', name, 'background' if bg else 'front', r); return r
-newwin('P2', False, width=1000, height=650)
-def activate(): return step("var e = D.appleEventWithEventClassEventIDTargetDescriptorReturnIDTransactionID(fc('misc'), fc('actv'), D.descriptorWithProcessIdentifier(PID), -1, 0); e.sendEventWithOptionsTimeoutError(3, 10, Ref())")
-def ids(): return [x for x in step("return (get(prop('ID  ', every('cwin')))||[]).join(' ')").split() if x.isdigit()]
-def title(i): return step("return get(prop('pnam', W(a[1])))", i)
-def raise_(i): r = step("set(prop('pidx', W(a[1])), D.descriptorWithInt32(1))", i); time.sleep(0.7); return r
-def kits(): return [i for i in ids() if step("return get(prop('GNam', W(a[1])))", i) == 'Claude']
-def close(i): step("send('core', 'clos', {'----': W(a[1])})", i); time.sleep(0.7)
-def front(app): sh('open', '-a', app); time.sleep(1.5)
-newwin('JOB', True, windowState='maximized')
-names = {title(i): i for i in ids()}; print(names)
-P1, P2, JOB = names['P1'], names['P2'], names['JOB']
-os.makedirs(T + '/folder'); sh('open', T + '/folder'); time.sleep(3)
-front('TextEdit'); state('1: order between apps')
-for wait in (0, 0.05, 0.3, 1):
-    print('make, wait %s, index 2:' % wait, step("var w = make('cwin'); var i = get(prop('ID  ', w)); delay(%s); try { set(prop('pidx', W(i)), D.descriptorWithInt32(2)) } catch (e) { return i + ' ' + e.message } return i" % wait)); time.sleep(1); state('2: after')
-    n = [i for i in ids() if title(i) == 'New Tab'][0]
-    if wait == 1:
-        for k in (3, 4, 2):
-            print('index', k, step("set(prop('pidx', W(a[1])), D.descriptorWithInt32(%d))" % k, n)); time.sleep(0.7); state('2: index %d' % k)
-    close(n); state('2: closed'); front('Finder'); front('TextEdit')
-state('3: before open, other apps between'); cw('js', 'location.href'); state('3: after open')
-k = kits()[0]; raise_(k); front('Finder'); front('TextEdit'); state('4: Kit window first in Chrome, other apps in front'); cw('raw', 'close-win', k); time.sleep(1); state('4: closed')
-raise_(JOB); front('Finder'); front('TextEdit')
-# macOS 27's lsappinfo
-os.makedirs(T + '/bin')
-open(T + '/bin/lsappinfo', 'w').write("""#!/bin/zsh
-[[ $1 == front ]] && exec /usr/bin/lsappinfo front
-v=$(/usr/bin/lsappinfo "$@" | sed -n 's/^"pid"=//p')
-if [[ $3 == pid ]]; then print -r -- "    pid = $v !cgsConnection !signalled type=[ NULL ]"; else /usr/bin/lsappinfo "$@"; fi
-""")
-os.chmod(T + '/bin/lsappinfo', 0o755)
-P27 = T + '/bin:/usr/bin:/bin:/usr/sbin:/sbin'
-state('5: JOB first in Chrome; before open on macOS 27')
-cw('js', 'location.href', agent='E1', PATH=P27); state('5: after open')
-raise_(P2); activate(); time.sleep(1); state('6: Chrome in front, P2 first')
-k = kits()[0]; raise_(JOB); raise_(k); state('6: Kit first, JOB second'); cw('js', 'location.href', agent='E2'); state('6: after open')
-k = kits()[0]; raise_(k); state('7: Kit first'); cw('raw', 'close-win', k); time.sleep(1); state('7: key Kit window closed')
-p.terminate()
-shutil.rmtree(T, ignore_errors=True)
-sys.exit(1)
+
+def look():
+    """{'app': the app in front, 'windows': [name, ...] front to back, 'keyboard': the window with the keyboard, 'numbers'}"""
+    out = sh('/usr/bin/osascript', '-l', 'JavaScript', '-', str(PID), input=AE + SCREEN + '''ObjC.import('AppKit')
+function run(a) {
+  PID = Number(a[0])
+  var mine = (get(prop('ID  ', every('cwin'))) || []).map(function (i) {
+    var w = obj('cwin', null, 'ID  ', D.descriptorWithInt32(Number(i)))
+    return {id: String(i), name: get(prop('GNam', w)) ? 'KIT:' + i : get(prop('pnam', w)), shows: get(prop('pvis', w)) === true}
+  }).filter(function (w) { return w.shows })
+  var l = screen(), k = 0, n = l.filter(function (w) { return w.kCGWindowOwnerPID === PID }).length
+  if (n !== mine.length) return JSON.stringify({wait: n + ' on the screen, ' + mine.length + ' in Chrome'})
+  var names = l.map(function (w) { return w.kCGWindowOwnerPID === PID ? mine[k++].name : w.kCGWindowOwnerName })
+  return JSON.stringify({app: ObjC.unwrap($.NSWorkspace.sharedWorkspace.frontmostApplication.localizedName), windows: names,
+    numbers: l.map(function (w) { return w.kCGWindowNumber })})
+}''')
+    try:
+        s = json.loads(out)
+    except ValueError:
+        return {'error': out}
+    if 'app' in s:
+        s['keyboard'] = sh('/usr/bin/osascript', '-e', 'tell application "System Events" to get name of (value of attribute "AXFocusedWindow" of (first process whose frontmost is true))')
+    return s
+
+
+def still():
+    """look(), when two looks one after the other are the same."""
+    last = [None]
+
+    def same():
+        s = look()
+        ok = 'app' in s and s == last[0]
+        last[0] = s
+        return ok
+    until(same, 20)
+    return last[0]
+
+
+WATCH = SCREEN + '''function run(a) {
+  var fm = $.NSFileManager.defaultManager, last = 0, out = []
+  fm.createFileAtPathContentsAttributes(a[0] + '.on', $(), $())
+  while (!fm.fileExistsAtPath(a[0])) {
+    var w = screen()[0], n = w ? w.kCGWindowNumber : 0
+    if (n !== last) { out.push(Date.now() + ' ' + n); last = n }
+    delay(0.005)
+  }
+  out.push(Date.now() + ' 0')
+  return out.join('\\n')
+}'''
+
+
+class Watch(object):
+    """The front window of the screen, all the time a step runs: .fronts is [(window number, seconds in front), ...]."""
+    count = 0
+
+    def __enter__(self):
+        Watch.count += 1
+        self.stop = '%s/watch%d' % (T, Watch.count)
+        self.p = subprocess.Popen(['/usr/bin/osascript', '-l', 'JavaScript', '-e', WATCH, self.stop], stdout=subprocess.PIPE, text=True)
+        until(lambda: os.path.exists(self.stop + '.on'))
+        return self
+
+    def __exit__(self, *a):
+        open(self.stop, 'w').close()
+        rows = [[int(x) for x in l.split()] for l in self.p.communicate(timeout=20)[0].split('\n') if l]
+        self.fronts = [(r[1], (rows[i + 1][0] - r[0]) / 1000.0) for i, r in enumerate(rows[:-1])]
+
+
+# ---------- the steps ----------
+
+def cw(*a, **k):
+    env = {'PATH': (k.pop('path', '') + ':/usr/bin:/bin:/usr/sbin:/sbin').lstrip(':'), 'HOME': os.environ['HOME'],
+           'CLAUDE_CODE_SESSION_ID': 'front-test', 'CLAUDE_PID': str(os.getpid()), 'CLAUDE_WINDOW_AGENT': k.pop('agent', ''),
+           'STTARK_KIT_DIR': KIT, 'STTARK_KIT_LOG': LOG, 'STTARK_WINDOW_CHROME': str(PID)}
+    return sh('/bin/zsh', HOOK + '/claude-window.sh', *a, env=env, timeout=100)
+
+
+def log():
+    if not os.path.exists(LOG):
+        return ''
+    with open(LOG) as f:
+        return f.read()
+
+
+def ids():
+    return step("return (get(prop('ID  ', every('cwin'))) || []).join(' ')").split()
+
+
+def kits():
+    return [i for i in ids() if step("return get(prop('GNam', W(a[1])))", i) == 'Claude']
+
+
+def named(name):
+    return next(i for i in ids() if step("return get(prop('pnam', W(a[1])))", i) == name)
+
+
+def up(i):
+    step("set(prop('pidx', W(a[1])), D.descriptorWithInt32(1))", i)
+
+
+def close(i):
+    step("send('core', 'clos', {'----': W(a[1])})", i)
+
+
+def make(name, background, **k):
+    CONN.call('Target.createTarget', url='data:text/html,<title>%s</title>%s' % (name, name), newWindow=True, background=background, **k)
+    until(lambda: name in [step("return get(prop('pnam', W(a[1])))", i) for i in ids()])
+
+
+def front(app):
+    sh('open', '-a', app)
+    until(lambda: look().get('app') == app)
+
+
+def chrome_front(i):
+    step('''var e = D.appleEventWithEventClassEventIDTargetDescriptorReturnIDTransactionID(fc('misc'), fc('actv'), D.descriptorWithProcessIdentifier(PID), -1, 0)
+      e.sendEventWithOptionsTimeoutError(3, 10, Ref())''')
+    until(lambda: look().get('app') == 'Google Chrome')
+    up(i)
+    until(lambda: step("return get(prop('ID  ', nth('cwin', null, 1)))") == i)
+
+
+def between():
+    """The person is in TextEdit, with the Finder's window behind it and Chrome's windows behind both."""
+    front('Finder')
+    front('TextEdit')
+
+
+def same(name, do, also=None, brief=False):
+    """Does a step: the app in front, the keyboard's window and the order of all the windows that were there before and
+    are there after must be the same. A new window may be in front for a moment; no other window may."""
+    before, n = still(), len(log())
+    with Watch() as w:
+        out = do()
+    after, said = still(), log()[n:].strip()
+    a, b = before.get('windows') or [], after.get('windows') or []
+    new = [x for x in b if x not in a]
+    stayed = [x for x in a if x in b]
+    ok = bool(a) and before.get('app') == after.get('app') and before.get('keyboard') == after.get('keyboard') \
+        and [x for x in b if x in a] == stayed and b[:1] == a[:1] and all(x.startswith('KIT:') for x in new)
+    may = {before['numbers'][0]} if a else set()
+    if a:
+        may |= {x for x, nm in zip(after.get('numbers') or [], b) if nm in new}
+        may |= {x for x in [f[0] for f in w.fronts] if x not in before['numbers'] and x not in (after.get('numbers') or [])}
+    others = [f for f in w.fronts if f[0] not in may]
+    short = {k: v for k, v in before.items() if k != 'numbers'}, {k: v for k, v in after.items() if k != 'numbers'}
+    check(name, ok and not others and (also is None or also(out, said)),
+          'before %s, after %s, in front meanwhile %s, others %s, printed %r, log %r' % (short + (w.fronts, others, out, said)))
+    took = sum(s for x, s in w.fronts if a and x != before['numbers'][0])
+    if new or took:
+        print('      in front of the person for %.2f s (watched)%s' % (took, '; ' + said if said else ''), flush=True)
+    return out, said
+
+
+def opened(*words):
+    return lambda out, said: 'opened for' in said and all(x in said for x in words)
+
+
+def stub(folder, name, body):
+    os.makedirs(os.path.join(BIN, folder), exist_ok=True)
+    p = os.path.join(BIN, folder, name)
+    with open(p, 'w') as f:
+        f.write('#!/bin/zsh\n' + body)
+    os.chmod(p, 0o755)
+    return os.path.join(BIN, folder)
+
+
+# macOS 26 prints "pid"=478. macOS 27 prints it so, with other fields:
+MACOS27 = stub('macos27', 'lsappinfo', r'''[[ $1 == info && $3 == pid ]] || exec /usr/bin/lsappinfo "$@"
+v=$(/usr/bin/lsappinfo "$@" | grep -oE '[0-9]+' | tail -1)
+print -r -- "[ NULL ]  [ NULL ]  "
+print -r -- "    bundleID=[ NULL ] "
+print -r -- "    pid = $v !cgsConnection !signalled type=[ NULL ]  flavor=[ NULL ]  Version=[ NULL ]  Arch=!!none "
+''')
+NOTHING = stub('nothing', 'lsappinfo', 'exit 0\n')
+NO_WAY = stub('no-way', 'lsappinfo', 'exit 0\n')
+stub('no-way', 'osascript', '[[ "$*" == *frontmostApplication* ]] && { print -u2 "no window server"; exit 1 }\nexec /usr/bin/osascript "$@"\n')
+
+try:
+    # The runner lets osascript control the Finder and System Events, with no question on the screen. The same for
+    # Chrome: this Mac is thrown away after the job.
+    db = pwd.getpwuid(os.getuid()).pw_dir + '/Library/Application Support/com.apple.TCC/TCC.db'
+    cols = 'service,client,client_type,auth_value,auth_reason,auth_version,csreq,policy_id,indirect_object_identifier_type,%s,%s,flags'
+    sh('sudo', '-n', '/usr/bin/sqlite3', db, "insert or replace into access (%s) select %s from access where service = 'kTCCServiceAppleEvents' and "
+       "indirect_object_identifier = 'com.apple.finder'" % (cols % ('indirect_object_identifier', 'indirect_object_code_identity'), cols % ("'com.google.Chrome'", 'NULL')))
+
+    with open(T + '/profile/Default/Preferences', 'w') as f:
+        json.dump({'browser': {'allow_javascript_apple_events': True}}, f)
+    chrome = subprocess.Popen([CHROME, '--user-data-dir=' + T + '/profile', '--remote-debugging-port=0', '--no-first-run', '--no-default-browser-check',
+                               '--use-mock-keychain', '--window-size=900,600', 'data:text/html,<title>P1</title>P1'],
+                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    PID = chrome.pid
+
+    def devtools():
+        try:
+            with open(T + '/profile/DevToolsActivePort') as f:
+                port, path = f.read().split('\n')[:2]
+            return int(port), path
+        except (OSError, ValueError):
+            return None
+    at = until(devtools, 60)
+    if not at:
+        sys.exit('FAIL  Chrome did not start')
+    CONN = CDP(*at)
+    if not until(lambda: 'P1' in (look().get('windows') or []), 60):
+        sys.exit('FAIL  no answer from Chrome: %s' % look())
+    with open(T + '/notes.txt', 'w') as f:
+        f.write('The notes of a press job.\n')
+    sh('open', T + '/A folder')
+    sh('open', '-a', 'TextEdit', T + '/notes.txt')
+    until(lambda: {'TextEdit', 'Finder', 'P1'} <= set(look().get('windows') or []), 60)
+
+    # --- a window is made: one Chrome window, then two and a job window ---
+    between()
+    same('made, with one Chrome window, another app in front', lambda: cw('js', '1'), opened('put com.apple.TextEdit back in front'))
+    chrome_front(named('P1'))
+    for i in kits():
+        close(i)
+    same('made, with one Chrome window, which is in front', lambda: cw('js', '1'), opened('the person was in Chrome'))
+    for i in kits():
+        close(i)
+    make('P2', False)
+    between()
+    make('JOB', True, windowState='maximized')
+    P1, P2, JOB = named('P1'), named('P2'), named('JOB')
+    check('JOB is there, made with no focus', still().get('app') == 'TextEdit' and look()['windows'][0] == 'TextEdit', look())
+    same('made, another app in front', lambda: cw('js', '1', agent='a1'), opened('put com.apple.TextEdit back in front'))
+
+    # --- JOB is Chrome's first window, behind the person's apps: Chrome must not stay in front with it ---
+    up(JOB)
+    between()
+    s = still()
+    check('JOB is the first Chrome window, behind the two apps', s['windows'][:3] == ['TextEdit', 'Finder', 'JOB'], s)
+    same('made, JOB first in Chrome', lambda: cw('js', '1', agent='a2'), opened('put com.apple.TextEdit back in front'))
+    same('made, JOB first in Chrome, lsappinfo of macOS 27', lambda: cw('js', '1', agent='a3', path=MACOS27), opened('put com.apple.TextEdit back in front'))
+    same('made, JOB first in Chrome, lsappinfo gives nothing: NSWorkspace says it', lambda: cw('js', '1', agent='a4', path=NOTHING),
+         opened('put com.apple.TextEdit back in front'))
+    n = len(log())
+    cw('js', '1', agent='a5', path=NO_WAY)
+    s, said = still(), log()[n:]
+    check('no way to read the app in front: the log says the true reason', 'the app in front could not be read' in said and 'no window server' in said
+          and 'no app was in front' not in said, said)
+    check('and the Chrome windows keep their order, the new one behind the first', [w for w in s['windows'] if w in ('JOB', 'P1', 'P2')][0] == 'JOB'
+          and [w for w in s['windows'] if w not in ('TextEdit', 'Finder')][0] == 'JOB', s)
+
+    # --- Chrome is in front ---
+    for i in kits():
+        close(i)
+    chrome_front(JOB)
+    chrome_front(P2)
+    same('made, the person in P2, JOB behind it: P2 has the keyboard', lambda: cw('js', '1', agent='b1'), opened('the person was in Chrome', 'behind the Chrome window'))
+    kit = kits()[0]
+    chrome_front(JOB)
+    chrome_front(kit)
+    same('made, a Claude window in front, JOB behind it', lambda: cw('js', '1', agent='b2'), opened('behind the Claude window that was in front'))
+
+    # --- a Claude window that is in front is not closed and not given out ---
+    chrome_front(kit)
+    before = still()
+    check('the Claude window is in front', before['windows'][:2] == ['KIT:' + kit, 'JOB'], before)
+    same('its agent is done: it stays, as a spare one', lambda: cw('done', agent='b1'), lambda out, said: os.path.exists(SPARE + '/' + kit))
+    same('another agent gets another window', lambda: cw('js', '1', agent='b3'), opened())
+    os.utime(SPARE + '/' + kit, (946684800, 946684800))
+    same('cleanup does not close it, 30 minutes later', lambda: cw('cleanup'), lambda out, said: kit in ids() and os.path.exists(SPARE + '/' + kit))
+    os.remove(SPARE + '/' + kit)
+    same('cleanup does not close it with no record', lambda: cw('cleanup'), lambda out, said: kit in ids())
+    chrome_front(P2)
+    same('cleanup closes it when it is not in front', lambda: cw('cleanup'), lambda out, said: kit not in ids())
+
+    # --- each other step, with Chrome in front and with another app in front ---
+    page = 'data:text/html,<title>page</title>page'
+    for where in ('Chrome in front', 'another app in front'):
+        for i in kits():
+            close(i)
+        shutil.rmtree(KIT)
+        os.makedirs(KIT)
+        (lambda: chrome_front(P2))() if where == 'Chrome in front' else between()
+        for g in ('g1', 'g2', 'g3', 'g4'):
+            cw('js', '1', agent=g)
+        same('%s: go' % where, lambda: cw('go', 'about:blank#a', agent='g1'))
+        same('%s: text and js' % where, lambda: cw('text', agent='g1') + cw('js', 'document.title', agent='g1'))
+        same('%s: done, the window becomes a spare one' % where, lambda: cw('done', agent='g1'), lambda out, said: 'given back; 1 spare' in said)
+        same('%s: a spare window is taken' % where, lambda: cw('js', '1', agent='g5'), lambda out, said: 'taken by an agent' in said)
+        for g in ('g2', 'g3', 'g4'):
+            cw('done', agent=g)
+        same('%s: the fourth spare window closes' % where, lambda: cw('done', agent='g5'), lambda out, said: 'closed when given back' in said)
+        k = kits()
+        rect = cw('raw', 'rect', k[0]).split()
+        cw('raw', 'rect', k[1], *rect)
+        same('%s: cleanup moves a window' % where, lambda: cw('cleanup'), lambda out, said: cw('raw', 'rect', k[1]).split() != rect)
+        for n in os.listdir(SPARE):
+            os.utime(os.path.join(SPARE, n), (946684800, 946684800))
+        same('%s: cleanup closes spare windows nobody took' % where, lambda: cw('cleanup'), lambda out, said: said.count('nobody took') == 3 and not kits())
+        cw('js', '1', agent='g6')
+        same('%s: the agent stops' % where, lambda: cw('agent-done', 'g6'), lambda out, said: 'given back' in said)
+        shutil.rmtree(SPARE)
+        same('%s: cleanup closes a window with no record' % where, lambda: cw('cleanup'), lambda out, said: 'with no session' in said)
+        cw('js', '1', agent='g7')
+        same('%s: the switch goes off, every Claude window closes' % where, lambda: cw('close-window'), lambda out, said: not kits())
+
+    # --- no Chrome window shows ---
+    between()
+    for i in ids():
+        step("set(prop('pmnd', W(a[1])), D.descriptorWithBoolean(true))", i)
+    until(lambda: look().get('windows') == ['TextEdit', 'Finder'])
+    n = len(log())
+    cw('js', '1', agent='m1')
+    s = still()
+    check('made, every Chrome window minimized: none comes back, the app stays in front', s.get('app') == 'TextEdit' and s['windows'][0] == 'TextEdit'
+          and not {'P1', 'P2', 'JOB'} & set(s['windows']) and 'no Chrome window showed before' in log()[n:], (s, log()[n:]))
+    for i in ids():
+        step("set(prop('pmnd', W(a[1])), D.descriptorWithBoolean(false))", i)
+    until(lambda: {'P1', 'P2', 'JOB'} <= set(look().get('windows') or []))
+    between()
+    step('$.NSRunningApplication.runningApplicationWithProcessIdentifier(PID).hide')
+    until(lambda: look().get('windows') == ['TextEdit', 'Finder'])
+    same('made, Chrome hidden: it is hidden again', lambda: cw('js', '1 + 1', agent='h1'), lambda out, said: 'hidden again' in said and '2' in out)
+    same('Chrome hidden: a page of a Claude window still answers', lambda: cw('js', 'document.readyState', agent='h1'), lambda out, said: out == 'complete')
+finally:
+    if PID:
+        chrome.kill()
+    sh('killall', 'TextEdit')
+    shutil.rmtree(T, ignore_errors=True)
+
+print('\n%d failed' % len(failed) if failed else '\nall passed')
+sys.exit(1 if failed else 0)
