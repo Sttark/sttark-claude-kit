@@ -8,8 +8,9 @@
 # script brings Chrome forward, so this never does. The one step that brings a window forward is making one. So a
 # window is made only when no spare one is there: a session or an agent that has finished gives its window back,
 # blank, and the next one that needs a window takes it. A spare window that nobody takes for 30 minutes closes.
-# When a window is made, the app you were in goes back in front at once, and your own Chrome window goes in front
-# of the new one (the new window is in front for about a tenth of a second; the log says how long).
+# When a window is made, the app you were in goes back in front at once, and the new window goes behind the Chrome
+# window that was in front, so every other window stays where it was (the new window is in front for about a tenth of
+# a second; the log says how long). A Claude window that you have in front is never closed and never given out.
 #
 #   claude-window go <url>      open a page in this session's tab, wait for it to load, print its title and URL
 #   claude-window url           print the current title and URL
@@ -30,7 +31,8 @@
 #
 # For tests: STTARK_KIT_DIR and STTARK_KIT_LOG point it at a test folder and log, STTARK_WINDOW_NAME gives its
 # windows another name than Claude (so a test never touches a session's windows), and STTARK_WINDOW_DRY=1 keeps it
-# from making a window or starting Chrome (a command that needs a new window then fails).
+# from making a window or starting Chrome (a command that needs a new window then fails). STTARK_WINDOW_CHROME=<process
+# id> makes it work in that Chrome, one that the test started, and in no other.
 set -uo pipefail
 cmd=${1:-}
 [[ -n $cmd ]] || { sed -n '2,24p' "$0" | sed 's/^# \{0,1\}//'; exit 2; }
@@ -83,6 +85,10 @@ cpid="" skipped=""
 find_chrome() {
   local p args f flag
   cpid="" skipped=""
+  if [[ -n ${STTARK_WINDOW_CHROME:-} ]]; then   # a test's own Chrome
+    kill -0 "$STTARK_WINDOW_CHROME" 2>/dev/null && cpid=$STTARK_WINDOW_CHROME
+    [[ -n $cpid ]]; return
+  fi
   ps -axww -o pid=,args= | while read -r p args; do
     [[ $args == */Google\ Chrome.app/Contents/MacOS/Google\ Chrome || $args == */Google\ Chrome.app/Contents/MacOS/Google\ Chrome\ * ]] || continue
     f=""
@@ -161,8 +167,27 @@ JXA
 )
 jxa() { { print -r -- "$ae_lib"; print -r -- "$win_lib"; cat } | osascript -l JavaScript - "$cpid" "$wname" "$@" }  # script on stdin; run(argv) gets the pid and the windows' name first
 
-front_app() {  # the bundle ID of the app in front
-  lsappinfo info -only bundleid "$(lsappinfo front)" 2>/dev/null | sed -n 's/.*="\(.*\)"/\1/p'
+# The app in front: its process id in front_pid and its bundle ID in front_id. front_why says why when no process id
+# can be read. macOS 26 prints "pid"=478; macOS 27 prints pid = 478 among other fields. When lsappinfo gives no
+# process id, NSWorkspace is asked: that takes about 40 ms more.
+front_pid="" front_id="" front_why=""
+read_front() {
+  local asn raw out
+  front_pid="" front_id="" front_why=""
+  asn=$(lsappinfo front 2>&1)
+  raw=$(lsappinfo info -only pid "$asn" 2>&1)
+  front_pid=$(print -r -- "$raw" | sed -nE 's/^[[:space:]]*"?pid"?[[:space:]]*=[[:space:]]*([0-9]+).*/\1/p' | head -1)
+  front_id=$(lsappinfo info -only bundleid "$asn" 2>/dev/null | sed -n 's/.*="\(.*\)"/\1/p' | head -1)
+  [[ -n $front_pid ]] && return 0
+  out=$(osascript -l JavaScript -e 'ObjC.import("AppKit"); var a = $.NSWorkspace.sharedWorkspace.frontmostApplication; a.isNil() ? "none" : a.processIdentifier + " " + (ObjC.unwrap(a.bundleIdentifier) || "")' 2>&1)
+  if [[ $out =~ '^([0-9]+) ([^ ]*)$' ]]; then
+    front_pid=$match[1] front_id=$match[2]
+    return 0
+  fi
+  front_id=""
+  front_why="lsappinfo front: ${asn:-nothing}; its pid: ${raw:-nothing}; NSWorkspace: ${out:-nothing}"
+  front_why=${(j: :)${=front_why}}   # on one line
+  return 1
 }
 
 lock() {  # one at a time for every step that gives, takes back, makes or closes a tab or a window; held until the (sub)shell that took it ends
@@ -172,11 +197,10 @@ lock() {  # one at a time for every step that gives, takes back, makes or closes
 }
 
 open_window() {  # under the lock: make a window for this session or agent, then put back what was in front at once
-  local asn before bpid mode after out started="" wid note p s i
+  local before bpid why mode out started="" wid note p s i
   [[ -z ${STTARK_WINDOW_DRY:-} ]] || return 1  # a test that must not bring Chrome forward
-  asn=$(lsappinfo front 2>/dev/null)
-  before=$(lsappinfo info -only bundleid "$asn" 2>/dev/null | sed -n 's/.*="\(.*\)"/\1/p')
-  bpid=$(lsappinfo info -only pid "$asn" 2>/dev/null | sed -n 's/.*=\([0-9][0-9]*\).*/\1/p')
+  read_front
+  before=$front_id bpid=$front_pid why=$front_why
   if ! chrome_running; then
     # a Chrome passed over here is not the person's (a test tool's flag); starting another copy can show it
     [[ -n $skipped ]] && log "Claude window: Chrome $skipped skipped as not the person's; starting another copy"
@@ -191,26 +215,28 @@ open_window() {  # under the lock: make a window for this session or agent, then
     started=1
   fi
   # Making a window brings it to the front (tested: a plain window, a minimized one and Chrome's --new-window all
-  # do): in front of the person's own Chrome window always, and Chrome in front of the app they were in, at once
-  # or a moment later. So, in the same Apple event script and right after the window is made, two things go back:
-  # the app that was in front (when it was not this Chrome; a Chrome app window is another app), and the person's
-  # own front Chrome window, in front of the new one. That window is the first in Chrome's order that shows and
-  # does not have the Kit's name; putting it first also gives it the keyboard when Chrome is the app in front
-  # (read through Accessibility in a test). One look is not enough, because Chrome can come forward after the
-  # first look, so the script then looks every 50 ms until 1.5 s after the window was made, and puts back again
-  # each time Chrome or the new window is in front. The log says until when one of them was in front, how often
-  # each went back, and what each look saw. Making two windows in one go was measured too: each one more adds
-  # about 0.1 s in front (71 ms for one, 169 for two, 326 for four), so one window is made at a time.
+  # do): in front of every Chrome window always, and Chrome in front of the app they were in, at once or a moment
+  # later. So, in the same Apple event script and right after the window is made, two things go back: the app that was
+  # in front (when it was not this Chrome; a Chrome app window is another app), and the new window goes down, right
+  # behind the Chrome window that was in front, whoever's that is. No other window is touched, so none can come in
+  # front that was not: raising a window instead also moves it over the windows of other apps that covered it, and a
+  # guess at "the person's own window" once raised a window that another program had made behind it. Going down also
+  # gives the keyboard back to the window that was in front when Chrome is the app in front (read through
+  # Accessibility in a test). One look is not enough, because Chrome can come forward after the first look, so the
+  # script then looks every 50 ms until 1.5 s after the window was made, and puts back again each time Chrome or the
+  # new window is in front. The log says until when one of them was in front, how often each went back, and what each
+  # look saw. Making two windows in one go was measured too: each one more adds about 0.1 s in front (71 ms for one,
+  # 169 for two, 326 for four), so one window is made at a time.
   chrome_running || { log "Claude window: Chrome didn't start"; return 1; }
   mode=other
   [[ -n $bpid && $bpid == "$cpid" && -z $started ]] && mode=chrome   # the person was in this Chrome itself
   [[ -n $bpid ]] || mode=none
-  out=$(jxa "$mode" "${bpid:-0}" <<'JXA' 2>&1
+  out=$(jxa "$mode" "${bpid:-0}" "${started:-0}" <<'JXA' 2>&1
+ObjC.import('AppKit')
 function run(argv) {
   PID = Number(argv[0])
   NAME = argv[1]
-  var mode = argv[2], bpid = Number(argv[3]) || 0
-  function first() { set(prop('pidx', win(own)), D.descriptorWithInt32(1)) }
+  var mode = argv[2], bpid = Number(argv[3]) || 0, started = argv[4] === '1'
   function activate() {  // one "activate" event to the app that was in front. It does not wait for the answer: a Chrome app window took 0.5 s to give one
     try {
       var e = D.appleEventWithEventClassEventIDTargetDescriptorReturnIDTransactionID(fc('misc'), fc('actv'),
@@ -218,37 +244,67 @@ function run(argv) {
       e.sendEventWithOptionsTimeoutError(0x1, 2, Ref())
     } catch (x) {}
   }
-  var own = null, ours = []
-  try {   // each window's name and "visible" by the window's id: see named()
-    (get(prop('ID  ', every('cwin'))) || []).forEach(function (i) {
-      var nm
-      try { nm = get(prop('GNam', win(i))) } catch (e) { return }
-      if (nm === NAME) ours.push(String(i))
-      else if (own === null) try { if (get(prop('pvis', win(i))) === true) own = i } catch (e) {}
-    })
-  } catch (e) {}
-  var t0 = Date.now(), napp = 0, nwin = 0, last = 0, seen = [], state = ''
-  var w = make('cwin')
+  function first() { return get(prop('ID  ', nth('cwin', null, 1))) }
+  function shows(i) { return get(prop('pvis', win(i))) === true }
+  // The Chrome window in front: the first in Chrome's order, which is the order on the screen (tested). A window that
+  // does not show (minimized, or of a hidden Chrome) is not in front. One that cannot be read can be the one in
+  // front, so then the answer is not known, and no window is raised.
+  var own = null, ours = [], was = 'none', why = ''
+  try {
+    var ids = get(prop('ID  ', every('cwin'))) || []
+    for (var k = 0; k < ids.length && own === null; k++) if (shows(ids[k])) own = ids[k]
+    if (own !== null) was = alive(own) ? 'kit' : 'own'
+    ours = ids.map(String).filter(alive)
+  } catch (e) { was = 'unread'; why = String(e.message).replace(/\s+/g, ' ') }
+  // A Chrome that the person hid shows all its windows when one is made: it is hidden again.
+  var chrome = $.NSRunningApplication.runningApplicationWithProcessIdentifier(PID), hid = !started && was === 'none' && !chrome.isNil() && chrome.hidden
+  var t0 = Date.now(), napp = 0, nwin = 0, nup = 0, nhid = 0, last = 0, seen = [], state = ''
+  function again(f) {  // an answer that does not come at once is asked for 5 times
+    for (var k = 1; ; k++) try { return f() } catch (e) { if (k === 5) throw e; delay(0.05) }
+  }
+  var w = make('cwin'), wid = null, tab = ''
+  // Chrome puts a window that gets index 3 in the second place, and leaves one that gets index 2 where it is (tested).
+  // With index 1 a window goes in front of the other apps' windows too, so only the one window that was in front gets
+  // that, and only when the new one did not go down.
+  function down() {
+    nwin++
+    try { set(prop('pidx', win(wid)), D.descriptorWithInt32(3)) } catch (e) {}
+    if (own === null) return
+    try { if (first() === wid) { set(prop('pidx', win(own)), D.descriptorWithInt32(1)); nup++ } } catch (e) {}
+  }
+  function hide() { chrome.hide; nhid++ }
+  // First the steps that need nothing more from Chrome: when Chrome is slow or gives an error, the person has their app.
+  if (hid) hide()
   if (mode === 'other') { activate(); napp++ }
-  if (own !== null) try { first(); nwin++ } catch (e) {}
-  last = Date.now() - t0
-  var wid = get(prop('ID  ', w))
-  set(prop('GNam', w), str(NAME))
-  var tab = String((get(prop('ID  ', every('CrTb', w))) || [''])[0])
+  try {
+    wid = again(function () { return get(prop('ID  ', w)) })
+    if (was !== 'none') down()
+    last = Date.now() - t0
+    again(function () { set(prop('GNam', win(wid)), str(NAME)) })
+    tab = again(function () { return String((get(prop('ID  ', every('CrTb', win(wid)))) || [''])[0]) })
+  } catch (e) {   // a window with no name is one that cleanup does not find: it closes here
+    try { send('core', 'clos', {'----': wid === null ? w : win(wid)}) } catch (x) {}
+    while (mode === 'other' && Date.now() - t0 < 1500) {
+      try { if (get(prop('pisf', null)) === true) activate() } catch (x) {}
+      delay(0.05)
+    }
+    throw e
+  }
   place(wid, ours)
-  while (Date.now() - t0 < 1500) {
+  do {   // one look at least, also when Chrome took longer than that to answer
     var active = false, front = null
     try { active = get(prop('pisf', null)) === true } catch (e) {}
-    try { front = get(prop('ID  ', nth('cwin', null, 1))) } catch (e) {}
-    var c = mode !== 'chrome' && active, n = own !== null && front === wid
+    try { front = first() } catch (e) {}
+    var c = mode !== 'chrome' && active, n = was !== 'none' && front === wid
     var s = (c ? 'C' : '-') + (n ? 'W' : '-')
     if (s !== state) { seen.push(((Date.now() - t0) / 1000).toFixed(2) + ':' + s); state = s }
+    if (hid) try { if (shows(wid)) hide() } catch (e) {}
     if (c && mode === 'other') { activate(); napp++ }
-    if (n) try { first(); nwin++ } catch (e) {}
-    if ((c && mode === 'other') || n) last = Date.now() - t0
+    if (n) down()
+    if (c || n) last = Date.now() - t0
     delay(0.05)
-  }
-  return ['opened', wid, tab, (last / 1000).toFixed(2), napp, nwin, seen.join(',')].join(' ')
+  } while (Date.now() - t0 < 1500)
+  return ['opened', wid, tab, (last / 1000).toFixed(2), napp, nwin, seen.join(','), was, nup, nhid].join(' ') + (why ? ' ' + why : '')
 }
 JXA
   )
@@ -259,26 +315,31 @@ JXA
   p=(${=out})
   wid=$p[2]
   print -r -- "$wid ${CLAUDE_PID:-} $p[3]" > "$mywin"
-  after=$(front_app)
   note="Chrome or the new window was in front for at most $p[4] s"
   case $mode in
-    other)  note+="; put $before back in front $p[5] time(s)" ;;
+    other)  note+="; put ${before:-process $bpid} back in front $p[5] time(s)" ;;
     chrome) note+="; the person was in Chrome" ;;
-    none)   note+="; no app was in front before" ;;
+    none)   note+="; the app in front could not be read, so none was put back ($why)" ;;
   esac
-  if (( p[6] )); then note+="; put the person's own Chrome window in front of the new one $p[6] time(s)"
-  else note+="; the person had no Chrome window of their own"; fi
+  case $p[8] in
+    own)    note+="; put the new window behind the Chrome window that was in front $p[6] time(s)" ;;
+    kit)    note+="; put the new window behind the Claude window that was in front $p[6] time(s)" ;;
+    none)   note+="; no Chrome window showed before" ;;
+    unread) note+="; the front Chrome window could not be read, so none was raised (${p[11,-1]})" ;;
+  esac
+  (( p[9] )) && note+="; raised that window $p[9] time(s), as the new one did not go down"
+  (( p[10] )) && note+="; Chrome was hidden before, so it was hidden again"
   note+="; looked until 1.5 s:"
   for s in ${(s:,:)p[7]}; do
     case ${s#*:} in
       CW) note+=" at ${s%%:*} s Chrome and the new window were in front," ;;
       C-) note+=" at ${s%%:*} s Chrome was in front," ;;
-      -W) note+=" at ${s%%:*} s the new window was in front of the person's," ;;
+      -W) note+=" at ${s%%:*} s the new window was in front of the other Chrome windows," ;;
       *)  note+=" at ${s%%:*} s neither was in front," ;;
     esac
   done
   note=${note%,}
-  if [[ $mode == other && $after == "$chrome_id" && $before != "$chrome_id" ]]; then   # the events did not do it: the old way
+  if [[ $mode == other && -n $before && $before != "$chrome_id" ]] && read_front && [[ $front_pid == "$cpid" ]]; then   # the events did not do it: the old way
     osascript -e "tell application id \"$before\" to activate" >/dev/null 2>&1
     note+="; Chrome was still in front after that, so $before was activated again"
   fi
@@ -308,7 +369,9 @@ function run(argv) {
     return all.join(' ')
   }
   if (op === 'close-window') { named().forEach(closeWin); return '' }
-  if (op === 'close-win') { if (alive(argv[2])) closeWin(argv[2]); return '' }
+  // Closing the window in front of the person shows the next Chrome window, whoever made that. So a window that the
+  // person has in front is not closed or given out: these steps print "front", and cleanup tries again later.
+  if (op === 'close-win') { if (!alive(argv[2])) return ''; if (inFront(argv[2])) return 'front'; closeWin(argv[2]); return '' }
   if (op === 'front') return String(get(prop('ID  ', nth('cwin', null, 1))))   // Chrome's front window, whoever's it is
   if (op === 'rect') {  // a window's frame: left top right bottom; with four numbers more, the frame it gets first
     if (!alive(argv[2])) return ''
@@ -320,7 +383,7 @@ function run(argv) {
     named().forEach(function (i) {
       if (owned.indexOf(i) >= 0) return
       var t = []; try { t = tabIds(win(i)) } catch (e) { return }
-      if (t.some(function (x) { return kept.indexOf(x) >= 0 })) return
+      if (t.some(function (x) { return kept.indexOf(x) >= 0 }) || inFront(i)) return
       closeWin(i); n++
     })
     return String(n)
@@ -349,7 +412,7 @@ function run(argv) {
   // tab's address when it was given back. Still as it was left: "ok" (and for take it moves off another window's
   // place), or it closes and this prints "closed". With another tab, more tabs, or a page in it, somebody used it:
   // the person opened something there. Then it is theirs: its name is taken off, it stays open with its pages,
-  // and this prints "used". "gone" when it was closed by hand.
+  // and this prints "used". "gone" when it was closed by hand, "front" when the person has it in front.
   if (op === 'take' || op === 'drop') {
     if (!alive(wid)) return 'gone'
     var sw = win(wid), st = tabIds(sw), now = st.length === 1 ? address(sw, st[0]) : ''
@@ -357,6 +420,7 @@ function run(argv) {
       try { set(prop('GNam', sw), str('')) } catch (e) {}
       return 'used'
     }
+    if (inFront(wid)) return 'front'
     if (op === 'drop') { closeWin(wid); return 'closed' }
     place(wid, named().filter(function (i) { return i !== String(wid) }))
     return 'ok'
@@ -391,6 +455,9 @@ function run(argv) {
     if (/\(-1728\)/.test(e.message)) try { gone = tabIds(w).indexOf(id) < 0 } catch (x) { gone = true }
     throw gone ? new Error('NO_TAB') : e
   }
+}
+function inFront(i) {  // Chrome is the app in front, and this is its front window; also when Chrome does not say it, as a later run can ask again
+  try { return get(prop('pisf', null)) === true && String(get(prop('ID  ', nth('cwin', null, 1)))) === String(i) } catch (e) { return true }
 }
 function tabOf(w, id) { return obj('CrTb', w, 'ID  ', D.descriptorWithInt32(Number(id))) }
 function address(w, id) { try { return String(get(prop('URL ', tabOf(w, id))) || '') } catch (e) { return '' } }
@@ -440,11 +507,13 @@ explain() {  # turn a failure from chrome() into a plain message
 }
 
 take_spare() {  # under the lock: this session or agent gets a spare window, the one given back last, if one is there
-  local f wid tab url
+  local f wid tab url out
   for f in "$spare"/*(Nom); do
     read -r wid tab url < "$f"
+    out=$(chrome take "$wid" "$tab" "$url" 2>/dev/null)
+    [[ -z $out || $out == front ]] && continue   # no answer, or the person has it in front: it stays spare
     rm -f "$f"
-    case $(chrome take "$wid" "$tab" "$url" 2>/dev/null) in
+    case $out in
       ok) print -r -- "$wid ${CLAUDE_PID:-} $tab" > "$mywin"
           log "Claude window: taken by ${${owner/agent/an agent}/session/a session} from the spare ones; no new window"
           return 0 ;;
@@ -454,11 +523,10 @@ take_spare() {  # under the lock: this session or agent gets a spare window, the
   return 1
 }
 
-give_window() {  # under the lock: give_window <window id>. The window goes to the spare ones, blank; with $spare_max there already, it closes
+give_window() {  # under the lock: give_window <window id>. The window goes to the spare ones, blank; with $spare_max there already, it closes (one that the person has in front waits as a spare one, for cleanup)
   local wid=$1 out n
   n=("$spare"/*(N))
-  if (( ${#n} >= spare_max )); then
-    chrome close-win "$wid" >/dev/null 2>&1
+  if (( ${#n} >= spare_max )) && [[ $(chrome close-win "$wid" 2>/dev/null) != front ]]; then
     log "Claude window: closed when given back; $spare_max spare ones are there already"
     return 0
   fi
@@ -585,6 +653,7 @@ cleanup() {  # take back what a session or agent that ended, or did not use it f
       rm -f "$f"
     elif (( ++n > spare_max || now - $(stat -f %m "$f") > spare_limit )); then
       out=$(chrome drop "$wid" "$tab" "$url" 2>/dev/null)
+      [[ -z $out || $out == front ]] && continue   # no answer, or the person has it in front: a later run closes it
       rm -f "$f"
       case $out in
         closed) log "Claude window: closed, a spare one that nobody took for $(( spare_limit / 60 )) minutes" ;;
