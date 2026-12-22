@@ -307,7 +307,7 @@ function run(a) {
   }
   var did = []
   if (what[0] === 'tab') { key(55, true, 0x100000); key(48, true, 0x100000); key(48, false, 0x100000); key(55, false, 0); did.push('tab') }
-  if (what[0] === 'click') did.push(click())
+  if (what[0] === 'click') { for (var c = click(), i = 0; c === 'no free point' && i < 40; i++) { delay(0.05); c = click() } did.push(c) }   // another window can cover it for a moment
   if (what[0] === 'at') did.push(press(Number(a[4]), Number(a[5])))
   if (what.indexOf('self') >= 0) {
     for (var k = 0; k < 100 && num && screen()[0].kCGWindowNumber !== num; k++) delay(0.01)   // the app that was clicked is in front
@@ -340,7 +340,9 @@ def click(what, num, *at):
 # changes no app in front.
 PANEL = '''ObjC.import('AppKit')
 function run(a) {
-  $.NSApplication.sharedApplication
+  var app = $.NSApplication.sharedApplication
+  app.setActivationPolicy(1)
+  app.finishLaunching
   var h = $.NSScreen.screens.objectAtIndex(0).frame.size.height
   var w = $.NSPanel.alloc.initWithContentRectStyleMaskBackingDefer($.NSMakeRect(Number(a[0]) - 60, h - Number(a[1]) - 30, 120, 60), 128, 2, false)
   w.level = 25
@@ -630,10 +632,10 @@ try:
                                ('at self 0.1', 'by itself just after a click on a panel above a window of Chrome', (850, 640))):
             between()
             n = len(log())
-            panel = subprocess.Popen(['/usr/bin/osascript', '-l', 'JavaScript', '-e', PANEL, str(at[0]), str(at[1])], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) if 'panel' in name else None
+            panel = subprocess.Popen(['/usr/bin/osascript', '-l', 'JavaScript', '-e', PANEL, str(at[0]), str(at[1])], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True) if 'panel' in name else None
             if panel:
                 until(lambda: under(*at)[:1] == ['osascript 25'])
-                check('a panel is above a window of Chrome', under(*at)[:2] == ['osascript 25', 'Google Chrome 0'], under(*at))
+                check('a panel is above a window of Chrome', under(*at)[:2] == ['osascript 25', 'Google Chrome 0'], (under(*at), panel.poll(), panel.poll() is not None and panel.communicate()[0]))
             did = meanwhile(what, 'TextEdit', lambda: cw('js', '1', agent='c-self'), at)
             s = still()
             check('Chrome comes in front %s: the app goes back in front' % name, s.get('app') == 'TextEdit' and s['windows'][0] == 'TextEdit'

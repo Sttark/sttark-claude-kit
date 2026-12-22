@@ -244,7 +244,9 @@ function Person(mode, pid) {
     } catch (e) {}
   }
   this.wait = function () { for (var q = 0; q < 5; q++) { delay(0.01); me.input() } }
-  this.moved = function (ms, dock) { return Date.now() - went < ms || Date.now() - docked < (dock || ms) }   // dock: the time for a click on the Dock, when that is another one
+  // They went to Chrome in the last ms. dock: the time for a click on the Dock, when that is another one. Ask this after
+  // Chrome was seen in front: it reads the input once more, so the click that brought Chrome there is known by then.
+  this.moved = function (ms, dock) { me.input(); return Date.now() - went < ms || Date.now() - docked < (dock || ms) }
   try { clicks = count(1); keys = count(10) } catch (e) {}
   this.look()
 }
