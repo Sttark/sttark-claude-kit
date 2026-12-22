@@ -664,8 +664,12 @@ try:
         main_chrome()
         until(chromes)
         return before, still(), out, log()[n:], w.fronts
-    sh('open', '-b', 'com.google.Chrome', PAGE, env={'PATH': '/usr/bin:/bin', 'HOME': HOME})
-    until(main_chrome, 60)
+    for page in ('about:blank', PAGE):   # the first time, Chrome opens pages of its own, and one more at the next start
+        sh('open', '-b', 'com.google.Chrome', page, env={'PATH': '/usr/bin:/bin', 'HOME': HOME})
+        until(main_chrome, 60)
+        until(chromes, 60)
+        if page != PAGE:
+            quits()
     check('the runner has its own Chrome with a window', until(lambda: [c for c in chromes() if c[1] == 'order'], 60), (look(), chromes()))
     quits()
     shutil.rmtree(KIT)

@@ -409,11 +409,12 @@ function run(argv) {
   function back() { if (person.pid) { activate(person.pid); napp++ } }
   function active() { try { return get(prop('pisf', null)) === true } catch (e) { return false } }
   // First the steps that need nothing more from Chrome: when Chrome is slow or gives an error, the person has their app.
-  if (hid) {   // when the new window is up: a hide before that does not hold
-    for (var h = 0; h < 30 && !showing(person.look()); h++) delay(0.01)
-    hide()
-  }
+  if (hid) { app(PID).hide; nhid++ }
   back()
+  if (hid) {   // a hide before the new window is up does not hold, so once more when it is
+    for (var h = 0; h < 10 && !showing(person.look()); h++) delay(0.01)
+    if (showing(person.look())) hide()
+  }
   try {
     wid = again(function () { return get(prop('ID  ', w)) })
     if (was !== 'none') down()
