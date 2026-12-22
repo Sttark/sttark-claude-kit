@@ -14,9 +14,13 @@ first window, with a Claude window in front and JOB behind it, with every Chrome
 with lsappinfo as macOS 27 prints it, with an lsappinfo that gives nothing, with no way to read the app in front, and
 with no way to read Chrome's front window;
 a window is taken, used, given back, moved and closed; and a Claude window that is in front is not closed or given out.
+The second half runs as claude-window-person-test.py, on a runner of its own: the person goes to Chrome while
+claude-window still looks (they stay there) or to another app (that one goes back in front), or Chrome comes in front by
+itself (it does not stay); a window has no record (a blank one closes, one with a page is left to the person); and Chrome
+does not run (it starts hidden, and its restored windows stay hidden, but not when the person goes to it).
 Prints each case; exits 1 if any fails.
 Run: python3 tools/test.py claude-window-front-test (on a runner)"""
-import base64, json, os, pwd, shutil, socket, struct, subprocess, sys, tempfile, time
+import base64, functools, http.server, json, os, pwd, re, shutil, socket, struct, subprocess, sys, tempfile, threading, time
 
 if not os.environ.get('GITHUB_ACTIONS'):
     print('skipped: it takes the screen, so it runs only on a GitHub runner')
@@ -34,6 +38,7 @@ for n in ('claude-window.sh', 'chrome-ae.js'):
     shutil.copy(os.path.join(HOOKS, n), HOOK)
 with open(HOOK + '/chrome-ae.js') as f:
     AE = f.read()
+HOME = pwd.getpwuid(os.getuid()).pw_dir   # the runner's own; HOME in the environment is the test's
 failed, PID, seen = [], 0, None   # seen: the last still(), as long as nothing changed since
 
 
@@ -49,6 +54,9 @@ def check(name, ok, detail=''):
     print('ok    ' + name if ok else 'FAIL  %s  -- %s' % (name, detail), flush=True)
     if not ok:
         failed.append(name)
+
+
+PERSON = globals().get('PERSON', False)   # claude-window-person-test.py sets it: the other half of the checks
 
 
 def until(what, secs=15):
@@ -76,6 +84,18 @@ def read(code, *a):
 ObjC.import('AppKit')
 function W(i) { return obj('cwin', null, 'ID  ', D.descriptorWithInt32(Number(i))) }
 function run(a) { PID = Number(a[0]); %s }''' % code)
+
+
+class Pages(http.server.SimpleHTTPRequestHandler):
+    def log_message(self, *a):
+        pass
+
+
+with open(T + '/order.html', 'w') as f:
+    f.write('<title>order</title>A press order')
+SITE = http.server.ThreadingHTTPServer(('127.0.0.1', 0), functools.partial(Pages, directory=T))
+threading.Thread(target=SITE.serve_forever, daemon=True).start()
+PAGE = 'http://127.0.0.1:%d/order.html' % SITE.server_port
 
 
 class CDP(object):
@@ -124,7 +144,7 @@ def look():
     out = sh('/usr/bin/osascript', '-l', 'JavaScript', '-', str(PID), input=AE + SCREEN + '''ObjC.import('AppKit')
 function run(a) {
   PID = Number(a[0])
-  var mine = (get(prop('ID  ', every('cwin'))) || []).map(function (i) {
+  var mine = (PID && get(prop('ID  ', every('cwin'))) || []).map(function (i) {
     var w = obj('cwin', null, 'ID  ', D.descriptorWithInt32(Number(i)))
     return {id: String(i), name: get(prop('GNam', w)) ? 'KIT:' + i : get(prop('pnam', w)), shows: get(prop('pvis', w)) === true}
   }).filter(function (w) { return w.shows })
@@ -197,6 +217,9 @@ def cw(*a, **k):
     env = {'PATH': (k.pop('path', '') + ':/usr/bin:/bin:/usr/sbin:/sbin').lstrip(':'), 'HOME': os.environ['HOME'],
            'CLAUDE_CODE_SESSION_ID': 'front-test', 'CLAUDE_PID': str(os.getpid()), 'CLAUDE_WINDOW_AGENT': k.pop('agent', ''),
            'STTARK_KIT_DIR': KIT, 'STTARK_KIT_LOG': LOG, 'STTARK_WINDOW_CHROME': str(PID)}
+    if k.pop('own', False):   # the runner's own Chrome, which claude-window finds or starts
+        del env['STTARK_WINDOW_CHROME']
+        env['HOME'] = HOME
     return sh('/bin/zsh', HOOK + '/claude-window.sh', *a, env=env, timeout=100)
 
 
@@ -232,6 +255,10 @@ def up(i):
     step("set(prop('pidx', W(a[1])), D.descriptorWithInt32(1))", i)
 
 
+def url(i):
+    return read("return get(prop('URL ', prop('acTa', W(a[1]))))", i)
+
+
 def close(i):
     step("send('core', 'clos', {'----': W(a[1])})", i)
 
@@ -254,6 +281,107 @@ def chrome_front(i):
     until(lambda: look().get('app') == 'Google Chrome')
     up(i)
     until(lambda: read("return get(prop('ID  ', nth('cwin', null, 1)))") == i)
+
+
+# The person, or Chrome, does something while claude-window looks: as soon as a new window is on the screen and TextEdit
+# is in front again, and 0.3 s later. click: a click on the window with this number; at: a click at this point; tab:
+# Command-Tab; self: Chrome comes to the front by itself, also some time after a click ("click self 0.2").
+MEANWHILE = SCREEN + '''ObjC.import('AppKit')
+function run(a) {
+  var what = a[0].split(' '), num = Number(a[1]), pid = Number(a[2]), old = screen().map(function (w) { return w.kCGWindowNumber }), t0 = Date.now()
+  $.NSFileManager.defaultManager.createFileAtPathContentsAttributes(a[3], $(), $())
+  while (Date.now() - t0 < 20000) {
+    var l = screen()
+    if (l.some(function (w) { return old.indexOf(w.kCGWindowNumber) < 0 }) && l[0].kCGWindowNumber === old[0]) break
+    delay(0.01)
+  }
+  delay(what[0] !== 'self' && what.indexOf('self') > 0 ? 0.1 : 0.3)   // two steps must fit in the time that claude-window looks
+  function key(code, down, flags) { var e = $.CGEventCreateKeyboardEvent($(), code, down); $.CGEventSetFlags(e, flags); $.CGEventPost(0, e); delay(0.06) }
+  function press(x, y) { [5, 1, 2].forEach(function (t) { $.CGEventPost(0, $.CGEventCreateMouseEvent($(), t, $.CGPointMake(x, y), 0)); delay(0.05) }); return 'clicked ' + x + ' ' + y }
+  function click() {
+    l = screen()
+    function top(x, y) { return (l.filter(function (w) { var b = w.kCGWindowBounds; return x >= b.X && x < b.X + b.Width && y >= b.Y && y < b.Y + b.Height })[0] || {}).kCGWindowNumber }
+    var b = l.filter(function (w) { return w.kCGWindowNumber === num })[0].kCGWindowBounds
+    for (var y = b.Y + b.Height - 20; y > b.Y + 150; y -= 10) for (var x = b.X + 20; x < b.X + b.Width - 20; x += 10) if (top(x, y) === num) return press(x, y)
+    return 'no free point'
+  }
+  var did = []
+  if (what[0] === 'tab') { key(55, true, 0x100000); key(48, true, 0x100000); key(48, false, 0x100000); key(55, false, 0); did.push('tab') }
+  if (what[0] === 'click') { for (var c = click(), i = 0; c === 'no free point' && i < 40; i++) { delay(0.05); c = click() } did.push(c) }   // another window can cover it for a moment
+  if (what[0] === 'at') did.push(press(Number(a[4]), Number(a[5])))
+  if (what.indexOf('self') >= 0) {
+    for (var k = 0; k < 100 && num && screen()[0].kCGWindowNumber !== num; k++) delay(0.01)   // the app that was clicked is in front
+    delay(Number(what[what.length - 1]) || 0)
+    var e = $.NSAppleEventDescriptor.appleEventWithEventClassEventIDTargetDescriptorReturnIDTransactionID(0x6d697363, 0x61637476,
+      $.NSAppleEventDescriptor.descriptorWithProcessIdentifier(pid), -1, 0)
+    e.sendEventWithOptionsTimeoutError(1, 2, Ref())
+    did.push('self')
+  }
+  return did.join(', ')
+}'''
+
+
+def meanwhile(what, name, do, at=()):
+    """do(), while somebody does `what`; the window with this name is clicked. (what it did, what do() printed)"""
+    s, on = still(), '%s/meanwhile%d' % (T, time.time() * 1000)
+    p = subprocess.Popen(['/usr/bin/osascript', '-l', 'JavaScript', '-e', MEANWHILE, what, str(s['numbers'][s['windows'].index(name)]), str(PID), on] + [str(x) for x in at],
+                         stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    until(lambda: os.path.exists(on))
+    out = do()
+    return p.communicate(timeout=30)[0].strip(), out
+
+
+def click(what, num, *at):
+    """The same click, at once."""
+    return sh('/usr/bin/osascript', '-l', 'JavaScript', '-e', MEANWHILE.replace('if (l.some', 'if (true || l.some').replace(': 0.3)', ': 0)'), what, str(num), '0', T + '/x', *[str(x) for x in at])
+
+
+# A panel above all windows for 30 s, with its middle at this point, as an app's palette or a notice. A click on it
+# changes no app in front.
+PANEL = '''import AppKit
+let a = CommandLine.arguments.dropFirst().map { Double($0)! }, app = NSApplication.shared
+app.setActivationPolicy(.accessory)
+let w = NSPanel(contentRect: NSRect(x: a[0] - 60, y: NSScreen.screens[0].frame.height - a[1] - 30, width: 120, height: 60), styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+w.level = .statusBar
+w.hidesOnDeactivate = false
+w.backgroundColor = .systemYellow
+w.orderFrontRegardless()
+DispatchQueue.main.asyncAfter(deadline: .now() + 30) { exit(0) }
+app.run()
+'''
+
+
+def panel_at(x, y):
+    with open(T + '/panel.swift', 'w') as f:
+        f.write(PANEL)
+    said = sh('/usr/bin/swiftc', '-o', T + '/panel', T + '/panel.swift', timeout=120)
+    p = subprocess.Popen([T + '/panel', str(x), str(y)])
+    check('a panel is above a window of Chrome', until(lambda: under(x, y)[:2] == ['panel 25', 'Google Chrome 0']), (said, under(x, y), p.poll()))
+    return p
+
+
+def under(x, y):
+    """What is at a point, front to back, without the Dock: ['<app> <layer>', ...]."""
+    out = sh('/usr/bin/osascript', '-l', 'JavaScript', '-e', '''ObjC.import('CoreGraphics')
+function run(a) {
+  var x = Number(a[0]), y = Number(a[1])
+  return JSON.stringify(ObjC.deepUnwrap(ObjC.castRefToObject($.CGWindowListCopyWindowInfo(17, 0))).filter(function (w) { var b = w.kCGWindowBounds
+    return w.kCGWindowOwnerName !== 'Dock' && x >= b.X && x < b.X + b.Width && y >= b.Y && y < b.Y + b.Height }).map(function (w) { return w.kCGWindowOwnerName + ' ' + w.kCGWindowLayer }))
+}''', str(x), str(y))
+    try:
+        return json.loads(out)
+    except ValueError:
+        return [out]
+
+
+def dock_icon():
+    """The middle of Chrome's icon in the Dock, or nothing."""
+    out = sh('/usr/bin/osascript', '-e', 'tell application "System Events" to get {position, size} of UI element "Google Chrome" of list 1 of process "Dock"')
+    try:
+        x, y, w, h = [int(v) for v in out.split(',')]
+        return x + w // 2, y + h // 2
+    except ValueError:
+        return ()
 
 
 def between():
@@ -338,7 +466,7 @@ UNREAD = stub('unread', 'osascript', """sed "s/prop('pvis'/prop('zzzz'/" | /usr/
 try:
     # The runner lets osascript control the Finder and System Events, with no question on the screen. The same for
     # Chrome: this Mac is thrown away after the job.
-    db = pwd.getpwuid(os.getuid()).pw_dir + '/Library/Application Support/com.apple.TCC/TCC.db'
+    db = HOME + '/Library/Application Support/com.apple.TCC/TCC.db'
     cols = 'service,client,client_type,auth_value,auth_reason,auth_version,csreq,policy_id,indirect_object_identifier_type,%s,%s,flags'
     sh('sudo', '-n', '/usr/bin/sqlite3', db, "insert or replace into access (%s) select %s from access where service = 'kTCCServiceAppleEvents' and "
        "indirect_object_identifier = 'com.apple.finder'" % (cols % ('indirect_object_identifier', 'indirect_object_code_identity'), cols % ("'com.google.Chrome'", 'NULL')))
@@ -373,125 +501,261 @@ try:
     between()
     until(lambda: keyboard() == 'notes.txt')
 
-    # --- a window is made: one Chrome window, then two and a job window ---
-    # With one window, Chrome refuses the second place for the new one, so that window goes in front of the new one. This
-    # also puts it in front of the apps that are not in front, here the Finder.
-    same('made, with one Chrome window, another app in front', lambda: cw('js', '1'), opened('put com.apple.TextEdit back in front'), moves=['P1'])
-    chrome_front(named('P1'))
-    for i in kits():
-        close(i)
-    same('made, with one Chrome window, which is in front', lambda: cw('js', '1'), opened('the person was in Chrome'))
-    for i in kits():
-        close(i)
-    make('P2', False)
-    between()
-    make('JOB', True, windowState='maximized')
-    P1, P2, JOB = named('P1'), named('P2'), named('JOB')
-    check('JOB is there, made with no focus', still().get('app') == 'TextEdit' and look()['windows'][0] == 'TextEdit', look())
-    same('made, another app in front', lambda: cw('js', '1', agent='a1'), opened('put com.apple.TextEdit back in front'))
+    if not PERSON:
+        # --- a window is made: one Chrome window, then two and a job window ---
+        # With one window, Chrome refuses the second place for the new one, so that window goes in front of the new one. This
+        # also puts it in front of the apps that are not in front, here the Finder.
+        same('made, with one Chrome window, another app in front', lambda: cw('js', '1'), opened('put com.apple.TextEdit back in front'), moves=['P1'])
+        chrome_front(named('P1'))
+        for i in kits():
+            close(i)
+        same('made, with one Chrome window, which is in front', lambda: cw('js', '1'), opened('the person was in Chrome'))
+        for i in kits():
+            close(i)
+        make('P2', False)
+        between()
+        make('JOB', True, windowState='maximized')
+        P1, P2, JOB = named('P1'), named('P2'), named('JOB')
+        check('JOB is there, made with no focus', still().get('app') == 'TextEdit' and look()['windows'][0] == 'TextEdit', look())
+        same('made, another app in front', lambda: cw('js', '1', agent='a1'), opened('put com.apple.TextEdit back in front'))
 
-    # --- JOB is Chrome's first window, behind the person's apps: Chrome must not stay in front with it ---
-    up(JOB)
-    between()
-    s = still()
-    check('JOB is the first Chrome window, behind the two apps', s['windows'][:3] == ['TextEdit', 'Finder', 'JOB'], s)
-    same('made, JOB first in Chrome', lambda: cw('js', '1', agent='a2'), opened('put com.apple.TextEdit back in front'))
-    same('made, JOB first in Chrome, lsappinfo of macOS 27', lambda: cw('js', '1', agent='a3', path=MACOS27), opened('put com.apple.TextEdit back in front'))
-    same('made, JOB first in Chrome, lsappinfo gives nothing: NSWorkspace says it', lambda: cw('js', '1', agent='a4', path=NOTHING),
-         opened('put com.apple.TextEdit back in front'))
-    n = len(log())
-    cw('js', '1', agent='a5', path=NO_WAY)
-    s, said = still(), log()[n:]
-    check('no way to read the app in front: the log says the true reason', 'the app in front could not be read' in said and 'no window server' in said
-          and 'no app was in front' not in said, said)
-    check('and the Chrome windows keep their order, the new one behind the first', [w for w in s['windows'] if w in ('JOB', 'P1', 'P2')][0] == 'JOB'
-          and [w for w in s['windows'] if w not in ('TextEdit', 'Finder')][0] == 'JOB', s)
+        # --- JOB is Chrome's first window, behind the person's apps: Chrome must not stay in front with it ---
+        up(JOB)
+        between()
+        s = still()
+        check('JOB is the first Chrome window, behind the two apps', s['windows'][:3] == ['TextEdit', 'Finder', 'JOB'], s)
+        same('made, JOB first in Chrome', lambda: cw('js', '1', agent='a2'), opened('put com.apple.TextEdit back in front'))
+        same('made, JOB first in Chrome, lsappinfo of macOS 27', lambda: cw('js', '1', agent='a3', path=MACOS27), opened('put com.apple.TextEdit back in front'))
+        same('made, JOB first in Chrome, lsappinfo gives nothing: NSWorkspace says it', lambda: cw('js', '1', agent='a4', path=NOTHING),
+             opened('put com.apple.TextEdit back in front'))
+        n = len(log())
+        cw('js', '1', agent='a5', path=NO_WAY)
+        s, said = still(), log()[n:]
+        check('no way to read the app in front: the log says the true reason', 'the app in front could not be read' in said and 'no window server' in said
+              and 'no app was in front' not in said, said)
+        check('and the Chrome windows keep their order, the new one behind the first', [w for w in s['windows'] if w in ('JOB', 'P1', 'P2')][0] == 'JOB'
+              and [w for w in s['windows'] if w not in ('TextEdit', 'Finder')][0] == 'JOB', s)
 
-    # --- Chrome does not say which window is in front: none is raised, and the new one still goes down ---
-    between()
-    same('made, the front Chrome window cannot be read', lambda: cw('js', '1', agent='a6', path=UNREAD), opened('could not be read, so none was raised'))
-    same('made, Chrome gives errors just after it: it is asked again', lambda: cw('js', '1', agent='a7', path=SLOW), opened('put com.apple.TextEdit back in front'))
-    n = len(ids())
-    same('Chrome gives no answer after it made the window: the app is back, the window closes', lambda: cw('js', '1', agent='a8', path=DEAF),
-         lambda out, said: "couldn't open" in said and len(ids()) == n)
+        # --- Chrome does not say which window is in front: none is raised, and the new one still goes down ---
+        between()
+        same('made, the front Chrome window cannot be read', lambda: cw('js', '1', agent='a6', path=UNREAD), opened('could not be read, so none was raised'))
+        same('made, Chrome gives errors just after it: it is asked again', lambda: cw('js', '1', agent='a7', path=SLOW), opened('put com.apple.TextEdit back in front'))
+        n = len(ids())
+        same('Chrome gives no answer after it made the window: the app is back, the window closes', lambda: cw('js', '1', agent='a8', path=DEAF),
+             lambda out, said: "couldn't open" in said and len(ids()) == n)
 
-    # --- Chrome is in front ---
-    for i in kits():
-        close(i)
-    chrome_front(JOB)
-    chrome_front(P2)
-    same('made, the person in P2, JOB behind it: P2 has the keyboard', lambda: cw('js', '1', agent='b1'), opened('the person was in Chrome', 'behind the Chrome window'))
-    kit = kits()[0]
-    up(JOB)
-    chrome_front(kit)
-    same('made, a Claude window in front, JOB behind it', lambda: cw('js', '1', agent='b2'), opened('behind the Claude window that was in front'))
+        # --- Chrome is in front ---
+        for i in kits():
+            close(i)
+        chrome_front(JOB)
+        chrome_front(P2)
+        same('made, the person in P2, JOB behind it: P2 has the keyboard', lambda: cw('js', '1', agent='b1'), opened('the person was in Chrome', 'behind the Chrome window'))
+        kit = kits()[0]
+        up(JOB)
+        chrome_front(kit)
+        same('made, a Claude window in front, JOB behind it', lambda: cw('js', '1', agent='b2'), opened('behind the Claude window that was in front'))
 
-    # --- a Claude window that is in front is not closed and not given out ---
-    up(JOB)
-    chrome_front(kit)
-    before = still()
-    check('the Claude window is in front', before['windows'][:2] == ['KIT:' + kit, 'JOB'], before)
-    same('its agent is done: it stays, as a spare one', lambda: cw('done', agent='b1'), lambda out, said: os.path.exists(SPARE + '/' + kit))
-    same('another agent gets another window', lambda: cw('js', '1', agent='b3'), opened())
-    os.utime(SPARE + '/' + kit, (946684800, 946684800))
-    same('cleanup does not close it, 30 minutes later', lambda: cw('cleanup'), lambda out, said: kit in ids() and os.path.exists(SPARE + '/' + kit))
-    os.remove(SPARE + '/' + kit)
-    same('cleanup does not close it with no record', lambda: cw('cleanup'), lambda out, said: kit in ids())
-    chrome_front(P2)
-    check('Chrome does not say if it is in front: the window is not closed', cw('raw', 'close-win', kit, path=BLIND) == 'front' and kit in ids())
-    same('cleanup closes it when it is not in front', lambda: cw('cleanup'), lambda out, said: kit not in ids())
+        # --- a Claude window that is in front is not closed and not given out ---
+        up(JOB)
+        chrome_front(kit)
+        before = still()
+        check('the Claude window is in front', before['windows'][:2] == ['KIT:' + kit, 'JOB'], before)
+        same('its agent is done: it stays, as a spare one', lambda: cw('done', agent='b1'), lambda out, said: os.path.exists(SPARE + '/' + kit))
+        same('another agent gets another window', lambda: cw('js', '1', agent='b3'), opened())
+        os.utime(SPARE + '/' + kit, (946684800, 946684800))
+        same('cleanup does not close it, 30 minutes later', lambda: cw('cleanup'), lambda out, said: kit in ids() and os.path.exists(SPARE + '/' + kit))
+        os.remove(SPARE + '/' + kit)
+        same('cleanup does not close it with no record', lambda: cw('cleanup'), lambda out, said: kit in ids())
+        chrome_front(P2)
+        check('Chrome does not say if it is in front: the window is not closed', cw('raw', 'close-win', kit, path=BLIND) == 'front' and kit in ids())
+        same('cleanup closes it when it is not in front', lambda: cw('cleanup'), lambda out, said: kit not in ids())
 
-    # --- each other step, with Chrome in front and with another app in front ---
-    cw('agent-done', 'b2')
-    cw('agent-done', 'b3')
-    for where in ('Chrome in front', 'another app in front'):
-        if where == 'Chrome in front':
+        # --- each other step, with Chrome in front and with another app in front ---
+        cw('agent-done', 'b2')
+        cw('agent-done', 'b3')
+        for where in ('Chrome in front', 'another app in front'):
+            if where == 'Chrome in front':
+                chrome_front(P2)
+            else:
+                between()
+            for g in ('g1', 'g2', 'g3', 'g4'):
+                cw('js', '1', agent=g)
+            same('%s: go, text and js' % where, lambda: cw('go', PAGE, agent='g1') + cw('text', agent='g1') + cw('js', 'document.title', agent='g1'),
+                 lambda out, said: out == 'order\n' + PAGE + 'A press orderorder')
+            same('%s: done, the window becomes a spare one' % where, lambda: cw('done', agent='g1'), lambda out, said: 'given back; 1 spare' in said)
+            same('%s: a spare window is taken' % where, lambda: cw('js', '1', agent='g5'), lambda out, said: 'taken by an agent' in said)
+            same('%s: an agent stops' % where, lambda: cw('agent-done', 'g2'), lambda out, said: 'given back; 1 spare' in said)
+            cw('done', agent='g3')
+            cw('done', agent='g4')
+            same('%s: the fourth spare window closes' % where, lambda: cw('done', agent='g5'), lambda out, said: 'closed when given back' in said)
+            k = kits()
+            rect = cw('raw', 'rect', k[0]).split()
+            cw('raw', 'rect', k[1], *rect)
+            same('%s: cleanup moves a window' % where, lambda: cw('cleanup'), lambda out, said: cw('raw', 'rect', k[1]).split() != rect)
+            os.utime(os.path.join(SPARE, k[0]), (946684800, 946684800))
+            if where != 'Chrome in front':
+                up(k[0])   # the first of Chrome's windows, behind the person's apps
+                between()
+            same('%s: cleanup closes a spare window nobody took' % where, lambda: cw('cleanup'), lambda out, said: 'nobody took' in said and k[0] not in ids())
+            os.remove(os.path.join(SPARE, k[1]))
+            same('%s: cleanup closes a window with no record' % where, lambda: cw('cleanup'), lambda out, said: 'with no session' in said and kits() == k[2:])
+        same('the switch goes off, every Claude window closes', lambda: cw('close-window'), lambda out, said: not kits())
+
+        # --- no Chrome window shows ---
+        between()
+        for i in ids():
+            step("set(prop('pmnd', W(a[1])), D.descriptorWithBoolean(true))", i)
+        until(lambda: look().get('windows') == ['TextEdit', 'Finder'])
+        n = len(log())
+        cw('js', '1', agent='m1')
+        s = still()
+        check('made, every Chrome window minimized: none comes back, the app stays in front', s.get('app') == 'TextEdit' and s['windows'][0] == 'TextEdit'
+              and not {'P1', 'P2', 'JOB'} & set(s['windows']) and 'no Chrome window showed before' in log()[n:], (s, log()[n:]))
+        for i in ids():
+            step("set(prop('pmnd', W(a[1])), D.descriptorWithBoolean(false))", i)
+        until(lambda: {'P1', 'P2', 'JOB'} <= set(look().get('windows') or []))
+        between()
+        step('$.NSRunningApplication.runningApplicationWithProcessIdentifier(PID).hide')
+        until(lambda: look().get('windows') == ['TextEdit', 'Finder'])
+        same('made, Chrome hidden: it is hidden again', lambda: cw('js', '1 + 1', agent='h1'), lambda out, said: 'hidden again' in said and '2' in out)
+        same('Chrome hidden: a page of a Claude window still answers', lambda: cw('js', 'document.readyState', agent='h1'), lambda out, said: out == 'complete')
+    else:
+        make('P2', False)
+        between()
+        make('JOB', True, windowState='maximized')
+        P1, P2, JOB = named('P1'), named('P2'), named('JOB')
+        check('JOB is there, made with no focus', still().get('app') == 'TextEdit' and look()['windows'][0] == 'TextEdit', look())
+
+        # --- the person goes to Chrome while claude-window still looks: they stay there. Chrome by itself does not ---
+        for what, name in (('click', 'a click on a window of Chrome'), ('tab', 'Command-Tab'), ('at', 'a click on its icon in the Dock')):
             chrome_front(P2)
-        else:
             between()
-        for g in ('g1', 'g2', 'g3', 'g4'):
-            cw('js', '1', agent=g)
-        same('%s: go, text and js' % where, lambda: cw('go', 'about:blank#a', agent='g1') + cw('text', agent='g1') + cw('js', 'document.title', agent='g1'))
-        same('%s: done, the window becomes a spare one' % where, lambda: cw('done', agent='g1'), lambda out, said: 'given back; 1 spare' in said)
-        same('%s: a spare window is taken' % where, lambda: cw('js', '1', agent='g5'), lambda out, said: 'taken by an agent' in said)
-        same('%s: an agent stops' % where, lambda: cw('agent-done', 'g2'), lambda out, said: 'given back; 1 spare' in said)
-        cw('done', agent='g3')
-        cw('done', agent='g4')
-        same('%s: the fourth spare window closes' % where, lambda: cw('done', agent='g5'), lambda out, said: 'closed when given back' in said)
-        k = kits()
-        rect = cw('raw', 'rect', k[0]).split()
-        cw('raw', 'rect', k[1], *rect)
-        same('%s: cleanup moves a window' % where, lambda: cw('cleanup'), lambda out, said: cw('raw', 'rect', k[1]).split() != rect)
-        os.utime(os.path.join(SPARE, k[0]), (946684800, 946684800))
-        if where != 'Chrome in front':
-            up(k[0])   # the first of Chrome's windows, behind the person's apps
+            n, icon = len(log()), dock_icon()
+            did = meanwhile(what, 'P2', lambda: cw('js', '1', agent='c-' + what), icon)
+            s = still()
+            check('the person goes to Chrome with %s: it stays in front, with their window' % name, s.get('app') == 'Google Chrome' and s['windows'][0] == 'P2'
+                  and s['keyboard'].startswith('P2') and 'the person went to Chrome' in log()[n:], (icon, did, s, log()[n:]))
+        for what, name, at in (('self', 'by itself later', ()), ('click self 0.2', 'by itself just after a click in the person\'s own window', ()),
+                               ('at self 0.2', 'by itself just after a click on the menu bar', (600, 12)),
+                               ('at self 0.1', 'by itself just after a click on a panel above a window of Chrome', (850, 640))):
             between()
-        same('%s: cleanup closes a spare window nobody took' % where, lambda: cw('cleanup'), lambda out, said: 'nobody took' in said and k[0] not in ids())
-        os.remove(os.path.join(SPARE, k[1]))
-        same('%s: cleanup closes a window with no record' % where, lambda: cw('cleanup'), lambda out, said: 'with no session' in said and kits() == k[2:])
-    same('the switch goes off, every Claude window closes', lambda: cw('close-window'), lambda out, said: not kits())
+            n = len(log())
+            panel = panel_at(*at) if 'panel' in name else None
+            did = meanwhile(what, 'TextEdit', lambda: cw('js', '1', agent='c-self'), at)
+            s = still()
+            check('Chrome comes in front %s: the app goes back in front' % name, s.get('app') == 'TextEdit' and s['windows'][0] == 'TextEdit'
+                  and 'opened for' in log()[n:] and ('click' not in what and 'at' not in what or 'clicked' in did[0])
+                  and 'put com.apple.TextEdit back in front 1 time' not in log()[n:] and 'the person went' not in log()[n:], (did, s, log()[n:]))
+            if panel:
+                panel.kill()
+            cw('done', agent='c-self')
+            for i in kits():
+                close(i)
+        between()
+        n = len(log())
+        did = meanwhile('click self 0.1', 'Finder', lambda: cw('js', '1', agent='c-other'))
+        s = still()
+        check('the person goes to another app, then Chrome comes in front by itself: that app goes back in front', s.get('app') == 'Finder' and s['windows'][0] == 'Finder'
+              and 'the person went to another app' in log()[n:], (did, s, log()[n:]))
 
-    # --- no Chrome window shows ---
-    between()
-    for i in ids():
-        step("set(prop('pmnd', W(a[1])), D.descriptorWithBoolean(true))", i)
-    until(lambda: look().get('windows') == ['TextEdit', 'Finder'])
-    n = len(log())
-    cw('js', '1', agent='m1')
-    s = still()
-    check('made, every Chrome window minimized: none comes back, the app stays in front', s.get('app') == 'TextEdit' and s['windows'][0] == 'TextEdit'
-          and not {'P1', 'P2', 'JOB'} & set(s['windows']) and 'no Chrome window showed before' in log()[n:], (s, log()[n:]))
-    for i in ids():
-        step("set(prop('pmnd', W(a[1])), D.descriptorWithBoolean(false))", i)
-    until(lambda: {'P1', 'P2', 'JOB'} <= set(look().get('windows') or []))
-    between()
-    step('$.NSRunningApplication.runningApplicationWithProcessIdentifier(PID).hide')
-    until(lambda: look().get('windows') == ['TextEdit', 'Finder'])
-    same('made, Chrome hidden: it is hidden again', lambda: cw('js', '1 + 1', agent='h1'), lambda out, said: 'hidden again' in said and '2' in out)
-    same('Chrome hidden: a page of a Claude window still answers', lambda: cw('js', 'document.readyState', agent='h1'), lambda out, said: out == 'complete')
-finally:
-    if PID:
+        # --- a Claude window with no record and a page in it ---
+        def unowned(agent, *step):
+            """A Claude window with no record."""
+            between()
+            cw(*step, agent=agent)
+            with open('%s/claude-window-wins/front-test.%s' % (KIT, agent)) as f:
+                wid = f.read().split()[0]
+            for d in ('wins', 'tabs'):
+                os.remove('%s/claude-window-%s/front-test.%s' % (KIT, d, agent))
+            return wid
+        wid = unowned('u1', 'js', '1')
+        chrome_front(wid)
+        same('a blank window with no record, in front of the person: cleanup leaves it', lambda: cw('cleanup'), lambda out, said: wid in kits())
+        between()
+        same('a blank window with no record: cleanup closes it', lambda: cw('cleanup'), lambda out, said: wid not in ids() and 'closed 1 with no session' in said)
+        wid = unowned('u2', 'go', PAGE)
+        before, n = still(), len(log())
+        cw('cleanup')
+        s = still()
+        check('a window with a page and no record: cleanup leaves it and its page, and takes the name off', wid in ids() and wid not in kits() and s['numbers'] == before['numbers']
+              and s['app'] == 'TextEdit' and 'left 1 with no session to the person' in log()[n:] and url(wid) == PAGE, (before, s, chromes(), url(wid), log()[n:]))
+        close(wid)
+
+        # --- Chrome does not run: claude-window starts it hidden, and the windows that it restores stay hidden ---
+        # It is the runner's own Chrome, as claude-window starts no other. It quits with one window and restores it. macOS asks
+        # on the screen before it opens an app with a quarantine mark, so the mark is taken off.
+        sh('sudo', '-n', 'xattr', '-dr', 'com.apple.quarantine', '/Applications/Google Chrome.app', timeout=60)
         chrome.kill()
+        chrome.wait()
+        base = HOME + '/Library/Application Support/Google/Chrome'
+        shutil.rmtree(base, ignore_errors=True)
+        os.makedirs(base)
+        # Chrome takes these settings from this file at its first run. It drops "continue where you left off" when that is
+        # written in a profile by hand, and then opens a New Tab window and restores nothing.
+        with open(base + '/Google Chrome Initial Preferences', 'w') as f:
+            json.dump({'distribution': {'skip_first_run_ui': True, 'suppress_first_run_default_browser_prompt': True, 'make_chrome_default': False, 'import_bookmarks': False},
+                       'browser': {'allow_javascript_apple_events': True, 'show_home_button': False}, 'session': {'restore_on_startup': 1}, 'sync_promo': {'show_on_first_run_allowed': False}}, f)
+        def main_chrome():
+            global PID
+            rows = [l.split(None, 1) for l in sh('ps', '-axww', '-o', 'pid=,args=').splitlines()]
+            PID = next((int(r[0]) for r in rows if len(r) > 1 and (r[1] + ' ').startswith(CHROME + ' ')), 0)
+            return PID
+        def quits():
+            time.sleep(3)   # Chrome writes its session a moment after a change
+            step("send('aevt', 'quit', {})")
+            until(lambda: not main_chrome(), 60)
+
+        def starts(do=None):
+            """claude-window starts Chrome, and somebody does something as soon as Chrome runs."""
+            between()
+            before, n = still(), len(log())
+            t = threading.Thread(target=lambda: (until(main_chrome, 30), do(before))) if do else None
+            with Watch() as w:
+                if t:
+                    t.start()
+                out = cw('js', '1 + 1', own=True)
+                if t:
+                    t.join()
+            main_chrome()
+            until(chromes)
+            return before, still(), out, log()[n:], w.fronts
+        for page in ('about:blank', PAGE):   # the first time, Chrome opens pages of its own, and one more at the next start
+            sh('open', '-b', 'com.google.Chrome', page, env={'PATH': '/usr/bin:/bin', 'HOME': HOME})
+            until(main_chrome, 60)
+            until(chromes, 60)
+            if page != PAGE:
+                quits()
+        check('the runner has its own Chrome with a window', until(lambda: [c for c in chromes() if c[1] == 'order'], 60), (look(), chromes()))
+        quits()
+        shutil.rmtree(KIT)
+        os.makedirs(KIT)
+        before, s, out, said, fronts = starts()
+        check('Chrome did not run: it is started, the window is made, and nothing of Chrome shows', s.get('windows') == before.get('windows') == ['TextEdit', 'Finder'] and s.get('app') == 'TextEdit'
+              and out.endswith('2') and re.search('hid it again [1-9]', said) and 'so it was hidden again' in said, (before, s, out, said, fronts))
+        short = sum(x for num, x in fronts if num not in before['numbers'])
+        check('and a window of Chrome was in front of the person for less than 1 s in all (%.2f s)' % short, short < 1, (fronts, said))
+        check('and it had restored its window', 'order' in [c[1] for c in chromes()] and len(kits()) == 1, chromes())
+
+        cw('go', PAGE, own=True)
+        quits()
+        did = []
+        before, s, out, said, fronts = starts(lambda b: did.append(click('click', b['numbers'][b['windows'].index('Finder')])))
+        check('the person goes to another app while Chrome starts: they stay there', s.get('app') == 'Finder' and s.get('windows') == ['Finder', 'TextEdit'] and out.endswith('2'), (did, s, out, said, fronts))
+        n, k = len(log()), kits()
+        cw('cleanup', own=True)
+        check('Chrome restored a Claude window with a page: cleanup leaves it to the person', len(k) == 2 and len(kits()) == 1 and [c[1] for c in chromes()].count('order') == 2 and 'left 1 with no session' in log()[n:], (k, chromes(), log()[n:]))
+
+        quits()
+        did = []
+
+        def to_dock(b):
+            until(dock_icon, 20)
+            x, y = dock_icon()
+            did.append((x, y, click('at', 0, x, y)))
+        before, s, out, said, fronts = starts(to_dock)
+        check('the person clicks Chrome in the Dock while it starts: it shows, and stays in front', s.get('app') == 'Google Chrome' and 'the person went to it, so it shows' in said and out.endswith('2'), (did, s, out, said, fronts))
+finally:
+    sh('killall', 'Google Chrome')
     sh('killall', 'TextEdit')
     shutil.rmtree(T, ignore_errors=True)
 
