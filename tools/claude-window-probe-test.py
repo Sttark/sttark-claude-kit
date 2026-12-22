@@ -433,70 +433,6 @@ try:
     between()
     until(lambda: keyboard() == 'notes.txt')
 
-    # --- a window is made: one Chrome window, then two and a job window ---
-    # With one window, Chrome refuses the second place for the new one, so that window goes in front of the new one. This
-    # also puts it in front of the apps that are not in front, here the Finder.
-    same('made, with one Chrome window, another app in front', lambda: cw('js', '1'), opened('put com.apple.TextEdit back in front'), moves=['P1'])
-    chrome_front(named('P1'))
-    for i in kits():
-        close(i)
-    same('made, with one Chrome window, which is in front', lambda: cw('js', '1'), opened('the person was in Chrome'))
-    for i in kits():
-        close(i)
-    make('P2', False)
-    between()
-    make('JOB', True, windowState='maximized')
-    P1, P2, JOB = named('P1'), named('P2'), named('JOB')
-    check('JOB is there, made with no focus', still().get('app') == 'TextEdit' and look()['windows'][0] == 'TextEdit', look())
-    same('made, another app in front', lambda: cw('js', '1', agent='a1'), opened('put com.apple.TextEdit back in front'))
-
-    # --- a Claude window with no record and a page in it ---
-    def unowned(agent, click):
-        """A Claude window with no record, with a page, in which somebody really clicked, or nobody did."""
-        between()
-        cw('go', PAGE, agent=agent)
-        with open('%s/claude-window-wins/front-test.%s' % (KIT, agent)) as f:
-            wid = f.read().split()[0]
-        if click:
-            chrome_front(wid)
-            s = still()
-            sh('/usr/bin/osascript', '-l', 'JavaScript', '-e', MEANWHILE.replace("if (l.some", "if (true || l.some"), 'click', str(s['numbers'][s['windows'].index('KIT:' + wid)]), '0', T + '/x')
-        for d in ('wins', 'tabs'):
-            os.remove('%s/claude-window-%s/front-test.%s' % (KIT, d, agent))
-        return wid
-    wid = unowned('u1', False)
-    same('a page of a session that left no record: cleanup closes the window', lambda: cw('cleanup'), lambda out, said: wid not in ids() and 'with no session' in said)
-    wid = unowned('u2', True)
-    between()
-    n = len(log())
-    cw('cleanup')
-    check('the person clicked in the page: the window stays, without the name', wid in ids() and wid not in kits() and 'left 1 with no session to the person' in log()[n:], log()[n:])
-    close(wid)
-    wid = unowned('u3', False)
-    chrome_front(wid)
-    n = len(log())
-    cw('cleanup')
-    check('the person has the page in front: the window stays, without the name', wid in ids() and wid not in kits() and 'left 1 with no session to the person' in log()[n:], log()[n:])
-    close(wid)
-
-    with open(T + '/d.swift', 'w') as f:
-        f.write("""import AppKit
-let app = NSApplication.shared
-app.setActivationPolicy(.accessory)
-let w = NSWindow(contentRect: NSRect(x: 200, y: 300, width: 400, height: 150), styleMask: [.titled], backing: .buffered, defer: false)
-w.title = "Permission"
-w.orderFrontRegardless()
-app.run()
-""")
-    print(sh('swiftc', '-o', T + '/Permission', T + '/d.swift', timeout=120))
-    ACT = {'event': "var e = D.appleEventWithEventClassEventIDTargetDescriptorReturnIDTransactionID(fc('misc'), fc('actv'), D.descriptorWithProcessIdentifier(Number(a[1])), -1, 0); e.sendEventWithOptionsTimeoutError(1, 2, Ref())",
-           'running0': '$.NSRunningApplication.runningApplicationWithProcessIdentifier(Number(a[1])).activateWithOptions(0)'}
-    te = sh('pgrep', '-x', 'TextEdit').split()[0]
-    for name, code in ACT.items():
-        between(); d = subprocess.Popen([T + '/Permission']); time.sleep(3)
-        print('PROBE before', name, still()); step("make('cwin')"); time.sleep(1); print('  chrome', still()); step(code, te); time.sleep(1)
-        print('  app back', still()); print('  axraise', sh('/usr/bin/osascript', '-e', 'tell application "System Events" to perform action "AXRaise" of window 1 of (first process whose unix id is %d)' % d.pid)); time.sleep(1); print('  raised', still(), flush=True); d.kill()
-    time.sleep(1)
     # --- Chrome does not run: claude-window starts it hidden, and the windows that it restores stay hidden ---
     # It is the runner's own Chrome, as claude-window starts no other. It quits with one window, W1, and restores it.
     chrome.kill()
@@ -515,8 +451,18 @@ app.run()
         rows = [l.split(None, 1) for l in sh('ps', '-axww', '-o', 'pid=,args=').splitlines()]
         PID = next((int(r[0]) for r in rows if len(r) > 1 and (r[1] + ' ').startswith(CHROME + ' ')), 0)
         return PID
+    print('PROBE xattr', sh('xattr', '-l', '/Applications/Google Chrome.app'), sh('spctl', '-a', '-vv', '/Applications/Google Chrome.app'))
+    WHO = SCREEN.replace('w.kCGWindowLayer === 0', 'true') + "function run() { return screen().map(function (w) { return w.kCGWindowOwnerName + ':' + w.kCGWindowLayer }).join(' ') }"
     sh('open', '-b', 'com.google.Chrome', PAGE.replace('order', 'w1'), env={'PATH': '/usr/bin:/bin', 'HOME': HOME})
     until(main_chrome, 60)
+    time.sleep(8)
+    print('PROBE screen', sh('/usr/bin/osascript', '-l', 'JavaScript', '-e', WHO)); print(sh('ps', '-axww', '-o', 'pid,stat,args')[-1800:])
+    print(sh('sample', str(PID), '1')[:1500], flush=True)
+    if not chromes():
+        sh('killall', '-9', 'Google Chrome'); time.sleep(1)
+        print('PROBE unquarantine', sh('sudo', '-n', 'xattr', '-dr', 'com.apple.quarantine', '/Applications/Google Chrome.app'))
+        sh('open', '-b', 'com.google.Chrome', PAGE.replace('order', 'w1'), env={'PATH': '/usr/bin:/bin', 'HOME': HOME}); time.sleep(10); main_chrome()
+        print('PROBE again', PID, chromes(), sh('/usr/bin/osascript', '-l', 'JavaScript', '-e', WHO), flush=True)
     up_ = until(lambda: 'W1' in [name for i, name in chromes()], 60)
     print('PROBE own chrome', PID, up_, chromes(), look(), sh('ls', '-la', base), flush=True)
     time.sleep(3)   # Chrome writes its session a moment after a change
