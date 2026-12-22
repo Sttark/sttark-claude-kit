@@ -553,10 +553,12 @@ try:
     chrome.wait()
     base = HOME + '/Library/Application Support/Google/Chrome'
     shutil.rmtree(base, ignore_errors=True)
-    os.makedirs(base + '/Default')
-    open(base + '/First Run', 'w').close()
-    with open(base + '/Default/Preferences', 'w') as f:
-        json.dump({'browser': {'allow_javascript_apple_events': True}, 'session': {'restore_on_startup': 1}}, f)
+    os.makedirs(base)
+    # Chrome takes these settings from this file at its first run. It drops "continue where you left off" when that is
+    # written in a profile by hand, and then opens a New Tab window and restores nothing.
+    with open(base + '/Google Chrome Initial Preferences', 'w') as f:
+        json.dump({'distribution': {'skip_first_run_ui': True, 'suppress_first_run_default_browser_prompt': True, 'make_chrome_default': False, 'import_bookmarks': False},
+                   'browser': {'allow_javascript_apple_events': True, 'show_home_button': False}, 'session': {'restore_on_startup': 1}, 'sync_promo': {'show_on_first_run_allowed': False}}, f)
     def main_chrome():
         global PID
         rows = [l.split(None, 1) for l in sh('ps', '-axww', '-o', 'pid=,args=').splitlines()]
@@ -583,7 +585,7 @@ try:
         return before, still(), out, log()[n:], w.fronts
     sh('open', '-b', 'com.google.Chrome', PAGE, env={'PATH': '/usr/bin:/bin', 'HOME': HOME})
     until(main_chrome, 60)
-    check('the runner has its own Chrome with a window', until(chromes, 60), look())
+    check('the runner has its own Chrome with a window', until(lambda: [c for c in chromes() if c[1] == 'order'], 60), (look(), chromes()))
     quits()
     shutil.rmtree(KIT)
     os.makedirs(KIT)
@@ -592,7 +594,7 @@ try:
           and out.endswith('2') and re.search('hid it again [1-9]', said) and 'so it was hidden again' in said, (before, s, out, said, fronts))
     short = sum(x for num, x in fronts if num not in before['numbers'])
     check('and a window of Chrome was in front of the person for less than 1 s in all (%.2f s)' % short, short < 1, (fronts, said))
-    check('and it had restored its window', len(chromes()) == 2 and len(kits()) == 1, chromes())
+    check('and it had restored its window', 'order' in [c[1] for c in chromes()] and len(kits()) == 1, chromes())
 
     cw('go', PAGE, own=True)
     quits()
@@ -600,7 +602,7 @@ try:
     check('the person goes to another app while Chrome starts: they stay there', s.get('app') == 'Finder' and s.get('windows') == ['Finder', 'TextEdit'] and out.endswith('2'), (s, out, said, fronts))
     n, k = len(log()), kits()
     cw('cleanup', own=True)
-    check('Chrome restored a Claude window with a page: cleanup leaves it to the person', len(k) == 2 and len(kits()) == 1 and len(chromes()) == 3 and 'left 1 with no session' in log()[n:], (k, chromes(), log()[n:]))
+    check('Chrome restored a Claude window with a page: cleanup leaves it to the person', len(k) == 2 and len(kits()) == 1 and [c[1] for c in chromes()].count('order') == 2 and 'left 1 with no session' in log()[n:], (k, chromes(), log()[n:]))
 
     quits()
     did = []

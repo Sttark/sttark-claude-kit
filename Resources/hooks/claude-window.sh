@@ -229,8 +229,11 @@ function Person(mode, pid) {
       var at = $.CGEventGetLocation($.CGEventCreate($()))
       if (dock(at)) { if (me.away()) went = Date.now(); return }
       var under = on.filter(function (o) { var b = o.kCGWindowBounds; return inside(at, b.X, b.Y, b.Width, b.Height) })[0]
+      went = 0
+      if (!under) return
+      if (under.kCGWindowOwnerPID !== PID) { if (!cmd) me.pid = under.kCGWindowOwnerPID }   // they go to that app, or stay in it
       // someone who is in Chrome goes to the new window only with a click on that one, not with a click in their own page
-      went = under && under.kCGWindowOwnerPID === PID && (me.away() || old.indexOf(under.kCGWindowNumber) < 0) ? Date.now() : 0
+      else if (me.away() || old.indexOf(under.kCGWindowNumber) < 0) went = Date.now()
     } catch (e) {}
   }
   this.wait = function () { for (var q = 0; q < 5; q++) { delay(0.01); me.input() } }
