@@ -83,6 +83,10 @@ cpid="" skipped=""
 find_chrome() {
   local p args f flag
   cpid="" skipped=""
+  if [[ -n ${STTARK_WINDOW_CHROME:-} ]]; then   # a test's own Chrome, never the person's
+    kill -0 "$STTARK_WINDOW_CHROME" 2>/dev/null && cpid=$STTARK_WINDOW_CHROME
+    [[ -n $cpid ]]; return
+  fi
   ps -axww -o pid=,args= | while read -r p args; do
     [[ $args == */Google\ Chrome.app/Contents/MacOS/Google\ Chrome || $args == */Google\ Chrome.app/Contents/MacOS/Google\ Chrome\ * ]] || continue
     f=""
