@@ -336,20 +336,28 @@ def click(what, num, *at):
     return sh('/usr/bin/osascript', '-l', 'JavaScript', '-e', MEANWHILE.replace('if (l.some', 'if (true || l.some').replace(': 0.3)', ': 0)'), what, str(num), '0', T + '/x', *[str(x) for x in at])
 
 
-# A panel above all windows for 20 s, with its middle at this point, as an app's palette or a notice. A click on it
+# A panel above all windows for 30 s, with its middle at this point, as an app's palette or a notice. A click on it
 # changes no app in front.
-PANEL = '''ObjC.import('AppKit')
-function run(a) {
-  var app = $.NSApplication.sharedApplication
-  app.setActivationPolicy(1)
-  app.finishLaunching
-  var h = $.NSScreen.screens.objectAtIndex(0).frame.size.height
-  var w = $.NSPanel.alloc.initWithContentRectStyleMaskBackingDefer($.NSMakeRect(Number(a[0]) - 60, h - Number(a[1]) - 30, 120, 60), 128, 2, false)
-  w.level = 25
-  w.hidesOnDeactivate = false
-  w.orderFrontRegardless
-  delay(20)
-}'''
+PANEL = '''import AppKit
+let a = CommandLine.arguments.dropFirst().map { Double($0)! }, app = NSApplication.shared
+app.setActivationPolicy(.accessory)
+let w = NSPanel(contentRect: NSRect(x: a[0] - 60, y: NSScreen.screens[0].frame.height - a[1] - 30, width: 120, height: 60), styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+w.level = .statusBar
+w.hidesOnDeactivate = false
+w.backgroundColor = .systemYellow
+w.orderFrontRegardless()
+DispatchQueue.main.asyncAfter(deadline: .now() + 30) { exit(0) }
+app.run()
+'''
+
+
+def panel_at(x, y):
+    with open(T + '/panel.swift', 'w') as f:
+        f.write(PANEL)
+    said = sh('/usr/bin/swiftc', '-o', T + '/panel', T + '/panel.swift', timeout=120)
+    p = subprocess.Popen([T + '/panel', str(x), str(y)])
+    check('a panel is above a window of Chrome', until(lambda: under(x, y)[:2] == ['panel 25', 'Google Chrome 0']), (said, under(x, y), p.poll()))
+    return p
 
 
 def under(x, y):
@@ -632,10 +640,7 @@ try:
                                ('at self 0.1', 'by itself just after a click on a panel above a window of Chrome', (850, 640))):
             between()
             n = len(log())
-            panel = subprocess.Popen(['/usr/bin/osascript', '-l', 'JavaScript', '-e', PANEL, str(at[0]), str(at[1])], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True) if 'panel' in name else None
-            if panel:
-                until(lambda: under(*at)[:1] == ['osascript 25'])
-                check('a panel is above a window of Chrome', under(*at)[:2] == ['osascript 25', 'Google Chrome 0'], (under(*at), panel.poll(), panel.poll() is not None and panel.communicate()[0]))
+            panel = panel_at(*at) if 'panel' in name else None
             did = meanwhile(what, 'TextEdit', lambda: cw('js', '1', agent='c-self'), at)
             s = still()
             check('Chrome comes in front %s: the app goes back in front' % name, s.get('app') == 'TextEdit' and s['windows'][0] == 'TextEdit'
