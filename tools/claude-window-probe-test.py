@@ -139,7 +139,7 @@ def look():
     out = sh('/usr/bin/osascript', '-l', 'JavaScript', '-', str(PID), input=AE + SCREEN + '''ObjC.import('AppKit')
 function run(a) {
   PID = Number(a[0])
-  var mine = (get(prop('ID  ', every('cwin'))) || []).map(function (i) {
+  var mine = (PID && get(prop('ID  ', every('cwin'))) || []).map(function (i) {
     var w = obj('cwin', null, 'ID  ', D.descriptorWithInt32(Number(i)))
     return {id: String(i), name: get(prop('GNam', w)) ? 'KIT:' + i : get(prop('pnam', w)), shows: get(prop('pvis', w)) === true}
   }).filter(function (w) { return w.shows })
@@ -464,10 +464,11 @@ try:
         out = cw('js', '1 + 1', own=True)
     main_chrome()
     until(chromes)
+    print('      state: ' + read("var a = $.NSRunningApplication.runningApplicationWithProcessIdentifier(PID); return JSON.stringify([a.hidden, a.active, (get(prop('ID  ', every('cwin'))) || []).map(function (i) { return [i, get(prop('pvis', W(i)))] })])"), flush=True)  # PROBE
     s = still()
     check('Chrome did not run: it is started, the window is made, and nothing of Chrome shows', s.get('windows') == before.get('windows') == ['TextEdit', 'Finder'] and s.get('app') == 'TextEdit'
           and out.endswith('2') and 'started it hidden' in log()[n:] and 'hidden again' in log()[n:], (before, s, out, log()[n:], w.fronts))
-    print('      in front of the person for %.2f s (watched); %s' % (sum(x for num, x in w.fronts if num not in before['numbers']), log()[n:].strip()), flush=True)
+    print('      in front of the person for %.2f s (watched); %s' % (sum(x for num, x in w.fronts if num not in before.get('numbers', [])), log()[n:].strip()), flush=True)
     check('and it had restored its window', len(chromes()) == 2 and len(kits()) == 1, chromes())
 finally:
     sh('killall', 'Google Chrome')

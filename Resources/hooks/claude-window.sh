@@ -247,17 +247,26 @@ open_window() {  # under the lock: make a window for this session or agent, then
     # a Chrome passed over here is not the person's (a test tool's flag); starting another copy can show it
     [[ -n $skipped ]] && log "Claude window: Chrome $skipped skipped as not the person's; starting another copy"
     rm -f "$tabs"/*(N) "$wins"/*(N) "$spare"/*(N)  # Chrome quit, so every tab and window is gone
+    # In the background and hidden. "Hidden" holds only until Chrome shows a window that it restores: then that window
+    # came in front for 1.9 s in a test, and stayed over the windows of other apps. So the script that starts Chrome
+    # looks from before the start: until Chrome answers and shows nothing for 0.7 s, each window that comes hides Chrome
+    # again, and the app that was in front goes back.
     # -n: a test tool's Chrome may be running, and without -n macOS would only hand the request to that one
-    open -n -g -j -b "$chrome_id" || { log "Claude window: couldn't start Chrome"; return 1; }  # in the background, hidden
-    for i in {1..300}; do chrome_running && break; sleep 0.1; done
-    chrome_running || { log "Claude window: Chrome didn't start"; return 1; }
-    # "Hidden" holds only until Chrome shows a window that it restores: then that window came in front for 1.9 s in a
-    # test, and stayed over the windows of other apps. So until Chrome answers and shows nothing for 0.7 s, each window
-    # that comes hides Chrome again, and the app that was in front goes back.
-    out=$(jxa "${bpid:-0}" <<'JXA' 2>&1
+    out=$(jxa "${bpid:-0}" "$chrome_id" <<'JXA' 2>&1
 function run(argv) {
-  PID = Number(argv[0])
-  var bpid = Number(argv[2]) || 0, person = new Person(bpid ? 'other' : 'none', bpid), t0 = Date.now(), calm = t0, n = 0, ready = false
+  PID = 0
+  var bpid = Number(argv[2]) || 0, id = argv[3], person = new Person(bpid ? 'other' : 'none', bpid), t0 = Date.now(), calm = t0, n = 0, ready = false
+  function app(pid) { return $.NSRunningApplication.runningApplicationWithProcessIdentifier(pid) }
+  function pids() {
+    var l = $.NSRunningApplication.runningApplicationsWithBundleIdentifier(id), r = []
+    for (var k = 0; k < l.count; k++) r.push(Number(l.objectAtIndex(k).processIdentifier))
+    return r
+  }
+  var old = pids(), open = $.NSTask.alloc.init
+  function mine(pid) { return old.indexOf(pid) < 0 && !app(pid).isNil() && ObjC.unwrap(app(pid).bundleIdentifier) === id }
+  open.launchPath = '/usr/bin/open'
+  open.arguments = $(['-n', '-g', '-j', '-b', id])
+  open.launch
   function answers() {   // Chrome's number of windows, asked for with a short wait, as a Chrome that starts does not answer
     try {
       var e = D.appleEventWithEventClassEventIDTargetDescriptorReturnIDTransactionID(fc('core'), fc('cnte'), D.descriptorWithProcessIdentifier(PID), -1, 0)
@@ -268,15 +277,17 @@ function run(argv) {
     } catch (x) { return false }
   }
   while (Date.now() - t0 < 30000) {
-    if (person.look().some(function (o) { return o.kCGWindowOwnerPID === PID && o.kCGWindowLayer === 0 })) {
+    var up = person.look().filter(function (o) { return o.kCGWindowLayer === 0 && (PID ? o.kCGWindowOwnerPID === PID : mine(o.kCGWindowOwnerPID)) })
+    if (!PID) PID = up.length ? up[0].kCGWindowOwnerPID : pids().filter(mine)[0] || 0
+    if (!PID && !open.running && open.terminationStatus) return 'failed'
+    if (up.length) {
       if (person.moved()) return 'person ' + n
-      var app = $.NSRunningApplication.runningApplicationWithProcessIdentifier(PID)
-      if (!app.isNil()) app.hide
+      app(PID).hide
       if (bpid) activate(bpid)
       n++
       calm = Date.now()
     }
-    if (!ready) ready = answers()
+    if (PID && !ready) ready = answers()
     if (ready && Date.now() - calm > 700) break
     delay(0.01)
     person.input()
@@ -289,6 +300,7 @@ JXA
       person\ *) log "Chrome wasn't running; started it hidden; the person went to it, so it shows"
                  read_front; before=$front_id bpid=$front_pid why=$front_why ;;
       ready\ *|slow\ *) log "Chrome wasn't running; started it hidden; hid it again ${out#* } time(s) as it started" ;;
+      failed) log "Claude window: couldn't start Chrome"; return 1 ;;
       *) log "Chrome wasn't running; started it, but could not keep it hidden: $out" ;;
     esac
   fi
@@ -405,7 +417,7 @@ JXA
     unread) note+="; the front Chrome window could not be read, so none was raised (${p[12,-1]})" ;;
   esac
   (( p[9] )) && note+="; raised that window $p[9] time(s), as the new one did not go down"
-  (( p[10] )) && note+="; Chrome was hidden before, so it was hidden again"
+  (( p[10] )) && note+="; Chrome was hidden before, so it was hidden again $p[10] time(s)"
   note+="; looked until 1.5 s:"
   for s in ${(s:,:)p[7]}; do
     case ${s#*:} in
