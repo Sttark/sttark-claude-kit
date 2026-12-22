@@ -356,7 +356,9 @@ function run(argv) {
     if (own === null) return
     try { if (first() === wid) { set(prop('pidx', win(own)), D.descriptorWithInt32(1)); nup++ } } catch (e) {}
   }
-  function hide() { chrome.hide; nhid++ }
+  // The new window can come up after Chrome was hidden, and Chrome stays "hidden" then: macOS does nothing for an app that
+  // is hidden already, so it is shown and hidden in one go (tested on a Chrome that had just started).
+  function hide(stays) { if (stays && chrome.hidden) chrome.unhide; chrome.hide; nhid++ }
   // First the steps that need nothing more from Chrome: when Chrome is slow or gives an error, the person has their app.
   if (hid) hide()
   if (mode === 'other') { activate(bpid); napp++ }
@@ -385,7 +387,7 @@ function run(argv) {
     var up = false
     if (hid) try { up = shows(wid) } catch (e) {}
     if ((c || n || up) && calm && person.moved()) { moved = 1; break }
-    if (up) hide()
+    if (up) hide(true)
     if (c && mode === 'other') { activate(bpid); napp++ }
     if (n) down()
     if (c || n) last = Date.now() - t0
