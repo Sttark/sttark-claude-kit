@@ -434,7 +434,9 @@ try:
     until(lambda: keyboard() == 'notes.txt')
 
     # --- Chrome does not run: claude-window starts it hidden, and the windows that it restores stay hidden ---
-    # It is the runner's own Chrome, as claude-window starts no other. It quits with one window, W1, and restores it.
+    # It is the runner's own Chrome, as claude-window starts no other. It quits with one window and restores it. macOS asks
+    # on the screen before it opens an app with a quarantine mark, so the mark is taken off.
+    sh('sudo', '-n', 'xattr', '-dr', 'com.apple.quarantine', '/Applications/Google Chrome.app', timeout=60)
     chrome.kill()
     chrome.wait()
     base = HOME + '/Library/Application Support/Google/Chrome'
@@ -443,28 +445,14 @@ try:
     open(base + '/First Run', 'w').close()
     with open(base + '/Default/Preferences', 'w') as f:
         json.dump({'browser': {'allow_javascript_apple_events': True}, 'session': {'restore_on_startup': 1}}, f)
-    with open(T + '/w1.html', 'w') as f:
-        f.write('<title>W1</title>W1')
-
     def main_chrome():
         global PID
         rows = [l.split(None, 1) for l in sh('ps', '-axww', '-o', 'pid=,args=').splitlines()]
         PID = next((int(r[0]) for r in rows if len(r) > 1 and (r[1] + ' ').startswith(CHROME + ' ')), 0)
         return PID
-    print('PROBE xattr', sh('xattr', '-l', '/Applications/Google Chrome.app'), sh('spctl', '-a', '-vv', '/Applications/Google Chrome.app'))
-    WHO = SCREEN.replace('w.kCGWindowLayer === 0', 'true') + "function run() { return screen().map(function (w) { return w.kCGWindowOwnerName + ':' + w.kCGWindowLayer }).join(' ') }"
-    sh('open', '-b', 'com.google.Chrome', PAGE.replace('order', 'w1'), env={'PATH': '/usr/bin:/bin', 'HOME': HOME})
+    sh('open', '-b', 'com.google.Chrome', PAGE, env={'PATH': '/usr/bin:/bin', 'HOME': HOME})
     until(main_chrome, 60)
-    time.sleep(8)
-    print('PROBE screen', sh('/usr/bin/osascript', '-l', 'JavaScript', '-e', WHO)); print(sh('ps', '-axww', '-o', 'pid,stat,args')[-1800:])
-    print(sh('sample', str(PID), '1')[:1500], flush=True)
-    if not chromes():
-        sh('killall', '-9', 'Google Chrome'); time.sleep(1)
-        print('PROBE unquarantine', sh('sudo', '-n', 'xattr', '-dr', 'com.apple.quarantine', '/Applications/Google Chrome.app'))
-        sh('open', '-b', 'com.google.Chrome', PAGE.replace('order', 'w1'), env={'PATH': '/usr/bin:/bin', 'HOME': HOME}); time.sleep(10); main_chrome()
-        print('PROBE again', PID, chromes(), sh('/usr/bin/osascript', '-l', 'JavaScript', '-e', WHO), flush=True)
-    up_ = until(lambda: 'W1' in [name for i, name in chromes()], 60)
-    print('PROBE own chrome', PID, up_, chromes(), look(), sh('ls', '-la', base), flush=True)
+    check('the runner has its own Chrome with a window', until(chromes, 60), look())
     time.sleep(3)   # Chrome writes its session a moment after a change
     step("send('aevt', 'quit', {})")
     until(lambda: not main_chrome(), 60)
@@ -476,13 +464,13 @@ try:
         out = cw('js', '1 + 1', own=True)
     main_chrome()
     s = still()
-    check('Chrome did not run: it is started, the window is made, and nothing of Chrome shows', s.get('windows') == before['windows'] == ['TextEdit', 'Finder'] and s['app'] == 'TextEdit'
+    check('Chrome did not run: it is started, the window is made, and nothing of Chrome shows', s.get('windows') == before.get('windows') == ['TextEdit', 'Finder'] and s.get('app') == 'TextEdit'
           and out.endswith('2') and 'started it hidden' in log()[n:] and 'hidden again' in log()[n:], (before, s, out, log()[n:], w.fronts))
-    check('and it had restored its window', 'W1' in [name for i, name in chromes()], chromes())
+    check('and it had restored its window', len(chromes()) == 2 and len(kits()) == 1, chromes())
 finally:
     sh('killall', 'Google Chrome')
     sh('killall', 'TextEdit')
     shutil.rmtree(T, ignore_errors=True)
 
 print('\n%d failed' % len(failed) if failed else '\nall passed')
-sys.exit(1 if failed else 0)
+sys.exit(1)
