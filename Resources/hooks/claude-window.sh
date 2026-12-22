@@ -238,6 +238,12 @@ function Person(mode, pid) {
   try { clicks = count(1); keys = count(10) } catch (e) {}
   this.look()
 }
+// Hides this Chrome. A window can come up in a Chrome that is "hidden" and stay on the screen, and macOS does nothing for an
+// app that is hidden already: then Chrome is shown first, and hidden when macOS says that it shows (tested).
+function hideChrome() {
+  if (app(PID).hidden) { app(PID).unhide; for (var k = 0; k < 20 && app(PID).hidden; k++) delay(0.01) }
+  app(PID).hide
+}
 function showing(on) { return on.some(function (o) { return o.kCGWindowOwnerPID === PID }) }   // Chrome has a window on the screen
 JXA
 )
@@ -318,7 +324,7 @@ function run(argv) {
     if (showing(on) && !theirs) {
       if (person.moved(5000)) theirs = true   // they went to it, and it takes a while to start: it shows from now on
       else {
-        app(PID).hide
+        hideChrome()
         if (person.pid) activate(person.pid)
         n++
         calm = Date.now()
@@ -396,13 +402,14 @@ function run(argv) {
     if (own === null) return
     try { if (first() === wid) { set(prop('pidx', win(own)), D.descriptorWithInt32(1)); nup++ } } catch (e) {}
   }
-  // The new window can come up after Chrome was hidden, and Chrome stays "hidden" then: macOS does nothing for an app that
-  // is hidden already, so it is shown and hidden in one go (tested on a Chrome that had just started).
-  function hide() { if (nhid && app(PID).hidden) app(PID).unhide; app(PID).hide; nhid++ }
+  function hide() { hideChrome(); nhid++ }
   function back() { if (person.pid) { activate(person.pid); napp++ } }
   function active() { try { return get(prop('pisf', null)) === true } catch (e) { return false } }
   // First the steps that need nothing more from Chrome: when Chrome is slow or gives an error, the person has their app.
-  if (hid) hide()
+  if (hid) {   // when the new window is up: a hide before that does not hold
+    for (var h = 0; h < 30 && !showing(person.look()); h++) delay(0.01)
+    hide()
+  }
   back()
   try {
     wid = again(function () { return get(prop('ID  ', w)) })
@@ -439,6 +446,7 @@ function run(argv) {
   } while (Date.now() - t0 < 1500)
   var stuck = !moved && person.away() && active()   // Chrome came in front after the last look
   if (stuck && person.moved(700)) { moved = 1; stuck = false }
+  if (stuck) back()
   return ['opened', wid, tab, (last / 1000).toFixed(2), napp, nwin, seen.join(','), was, nup, nhid, moved, stuck ? 1 : 0, person.pid].join(' ') + (why ? ' ' + why : '')
 }
 JXA
@@ -489,6 +497,7 @@ if ! chrome_running; then
   [[ $cmd == agent-done && ${2:-} =~ $agent_ok ]] && { rm -f "$tabs"/*."$2"(N) "$wins"/*."$2"(N); exit 0; }
   [[ $cmd == exists ]] && { echo false; exit 0; }
   [[ $cmd == close-window ]] && { rm -rf "$wins" "$spare"; exit 0; }
+  rm -f "$mine" "$mywin"   # the tab and window of this session or agent are gone too: it gets new ones
 fi
 
 chrome() {  # chrome <op> [window id] [tab id] [javascript]; never activates Chrome

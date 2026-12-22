@@ -250,6 +250,10 @@ def up(i):
     step("set(prop('pidx', W(a[1])), D.descriptorWithInt32(1))", i)
 
 
+def url(i):
+    return read("return get(prop('URL ', prop('acTa', W(a[1]))))", i)
+
+
 def close(i):
     step("send('core', 'clos', {'----': W(a[1])})", i)
 
@@ -301,6 +305,7 @@ function run(a) {
   if (what[0] === 'click') did.push(click())
   if (what[0] === 'at') did.push(press(Number(a[4]), Number(a[5])))
   if (what.indexOf('self') >= 0) {
+    for (var k = 0; k < 100 && num && screen()[0].kCGWindowNumber !== num; k++) delay(0.01)   // the app that was clicked is in front
     delay(Number(what[what.length - 1]) || 0)
     var e = $.NSAppleEventDescriptor.appleEventWithEventClassEventIDTargetDescriptorReturnIDTransactionID(0x6d697363, 0x61637476,
       $.NSAppleEventDescriptor.descriptorWithProcessIdentifier(pid), -1, 0)
@@ -517,7 +522,7 @@ try:
             close(i)
     between()
     n = len(log())
-    did = meanwhile('click self 0.5', 'Finder', lambda: cw('js', '1', agent='c-other'))
+    did = meanwhile('click self 0.2', 'Finder', lambda: cw('js', '1', agent='c-other'))
     s = still()
     check('the person goes to another app, then Chrome comes in front by itself: that app goes back in front', s.get('app') == 'Finder' and s['windows'][0] == 'Finder'
           and 'the person went to another app' in log()[n:], (did, s, log()[n:]))
@@ -564,8 +569,11 @@ try:
     between()
     same('a blank window with no record: cleanup closes it', lambda: cw('cleanup'), lambda out, said: wid not in ids() and 'closed 1 with no session' in said)
     wid = unowned('u2', 'go', PAGE)
-    same('a window with a page and no record: cleanup leaves it and its page, and takes the name off', lambda: cw('cleanup'),
-         lambda out, said: wid in ids() and wid not in kits() and 'left 1 with no session to the person' in said)
+    before, n = still(), len(log())
+    cw('cleanup')
+    s = still()
+    check('a window with a page and no record: cleanup leaves it and its page, and takes the name off', wid in ids() and wid not in kits() and s['numbers'] == before['numbers']
+          and s['app'] == 'TextEdit' and 'left 1 with no session to the person' in log()[n:] and url(wid) == PAGE, (before, s, chromes(), url(wid), log()[n:]))
     close(wid)
 
     # --- each other step, with Chrome in front and with another app in front ---
