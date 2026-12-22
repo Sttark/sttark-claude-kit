@@ -66,6 +66,7 @@ TESTS = {
     'mail-test.py': Test(25),
     'manager-check-test.py': Test(15),
     'migrate-test.py': Test(14),
+    'name-hook-test.py': Test(2),
     'new-link-test.py': Test(2),
     'notify-test.py': Test(8),
     'one-copy-test.py': Test(12),

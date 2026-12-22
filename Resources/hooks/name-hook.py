@@ -4,7 +4,8 @@
 Gives each session a short handle for its project or area, like "Order Page" or "Label Printer", instead of
 the long description Claude generates. On each prompt, if the session has no custom name yet (Claude Code
 passes the name in `session_title` once one is set, by you or by this hook), a quick side call reads the
-prompt and the conversation so far and picks a handle. It reuses one of your existing handles when the
+prompt and the conversation so far and picks a handle. On the first prompt after a resume Claude Code passes no
+`session_title`, so the hook reads the session's name from its transcript or the Kit's record first (name_now()). It reuses one of your existing handles when the
 session belongs to the same area. If it can't tell yet what the session is about, it waits for a later
 prompt. It looks again at a name it chose after the 3rd, 6th and 12th prompt and every 12th after that,
 and renames the session when the work has moved to another topic. It never changes a name you set. When it names
@@ -133,8 +134,8 @@ def main():
     if os.environ.get('EFFORT_JUDGE'):
         return
     data = json.load(sys.stdin)
-    title = (data.get('session_title') or '').strip()
     sid = effort.own_cse(data.get('session_id'), data.get('transcript_path'))
+    title = (data.get('session_title') or '').strip() or name_now(data.get('transcript_path'), sid)
     effort.limit_for(data.get('session_id'), data.get('transcript_path'), sid)   # this session's usage setting decides
     st = effort.peek()
     bld = builder_of(st, sid)
@@ -163,6 +164,25 @@ def main():
                 effort.log(f'name   {data.get("session_id", "")[:8]} has "{title}", remembered as a handle')
         return
     name_it(data, sid)
+
+
+def name_now(path, sid):
+    """The session's name when Claude Code passes no `session_title`, as on the first prompt after a resume: the
+    last custom-title in its transcript, else the title in the Kit's record of it. '' when it has none, so only a
+    session with no name anywhere is named from the start."""
+    last = ''
+    try:
+        for line in open(path or ''):
+            if '"custom-title"' in line:
+                try:
+                    last = (json.loads(line).get('customTitle') or '').strip() or last
+                except ValueError:
+                    pass
+    except OSError:
+        pass
+    if last or not sid:
+        return last
+    return ((effort.peek().get('sessions') or {}).get(sid) or {}).get('title') or ''
 
 
 def ask_model(system, ask):
