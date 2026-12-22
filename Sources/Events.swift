@@ -738,6 +738,24 @@ enum Events {
             e.text = "Memory guard stopped a start"
             if let c = x.firstIndex(of: ":") { e.detail.append("This Mac: " + x[x.index(after: c)...].trimmingCharacters(in: .whitespaces) + ".") }
             e.detail.append("The session waits for its running jobs, or runs fewer at the same time.")
+        case "model":   // Model for new sessions (session-model.py): the model set, held or taken back, with why
+            e.kind = .app
+            let said = SessionModel.names(rest)
+            func before(_ mark: String) -> String? { said.range(of: mark).map { String(said[..<$0.lowerBound]) } }
+            if let m = before(" for new sessions, was ") {
+                e.text = "New sessions start on \(m)"; e.routine = said.hasSuffix(": unchanged")
+            } else if let m = before(" stopped session ") {
+                let back = said.components(separatedBy: "new sessions are back on ").last?.components(separatedBy: ": ").first ?? "the model before it"
+                e.level = .warn; who(words.count > 3 ? words[3] : "")
+                e.text = "This session could not start on \(m), so new sessions are back on \(back)"
+            } else if let m = before(" is held: ") {
+                let why = said.components(separatedBy: " is held: ").last ?? ""
+                e.routine = why.hasPrefix("no price") || why.hasPrefix("not tried")
+                e.text = "\(m) is not used for new sessions: " + (why.hasPrefix("price") ? "it costs more"
+                    : why.hasPrefix("refused") ? "this Mac's Claude Code can't run it yet"
+                    : why.hasPrefix("failed") ? "a session could not start on it"
+                    : why.hasPrefix("not listed") ? "it is not on Anthropic's list any more" : "the Kit has not checked it yet")
+            } else { e.text = said.prefix(1).uppercased() + said.dropFirst(); e.routine = true }
         case "rules":
             e.kind = .check; e.routine = true
             who(first)

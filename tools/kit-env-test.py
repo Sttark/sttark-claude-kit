@@ -6,7 +6,8 @@ a temp Kit folder, log and HOME, and a stub `claude` that writes down the enviro
 - every caller: the child of each call gets no key and no token, and still gets the base URL: the reply check
   (working-rules-hook.py), the effort judge (effort-hook.py), the name call (name-hook.py), the same-work call
   (same-work.py), the reply watch's check and Workrouter read (watch.py, wait.py), the check-in note (checkin.py),
-  the usage scan's kind call (usage-scan.py) and the app rules refresh (app-rules-hook.py);
+  the usage scan's kind call (usage-scan.py), the try of a new model (session-model.py) and the app rules refresh
+  (app-rules-hook.py);
 - the long-running starts: the chat start_screen() runs through a login shell (`/bin/zsh -lc`) unsets both variables right
   before `claude`, also when a fake profile in a temp HOME exports them; the command is run for real with a stub `claude`;
 - a guard: a hook that starts `claude -p` must use kit_env, so a caller added later cannot forget it;
@@ -140,6 +141,10 @@ us = load('usage-scan.py')
 us.CLAUDE = STUB
 clean('usage-scan.py ask_kind()', lambda: us.ask_kind({'title': 'Press job'}, []))
 
+# the one try of a new model (session-model.py)
+sm = load('session-model.py')
+clean('session-model.py ask()', lambda: sm.ask(STUB, 'claude-opus-9'))
+
 # the app rules refresh (app-rules-hook.py)
 ar = load('app-rules-hook.py')
 ar.CLAUDE = STUB
@@ -207,7 +212,7 @@ for fname in sorted(os.listdir(HOOKS)):
               'import kit_env' in src and 'kit_env.clean_env(' in src)
 check('the guard found every caller this test runs',
       set(callers) == {'working-rules-hook.py', 'effort-hook.py', 'name-hook.py', 'same-work.py', 'watch.py', 'wait.py',
-                       'checkin.py', 'usage-scan.py', 'app-rules-hook.py'}, callers)
+                       'checkin.py', 'usage-scan.py', 'app-rules-hook.py', 'session-model.py'}, callers)
 
 # the helper ships, and a hook finds it when a link starts it (claude-wait is a link to wait.py)
 build = open(os.path.join(ROOT, 'build.sh')).read()

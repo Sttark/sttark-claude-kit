@@ -45,6 +45,7 @@ struct MenuFacts {
     var creditsAll = false
     var models: [(id: String, label: String)] = []
     var model = ""
+    var sessionModel = SessionModel.Status()
     /// The levels Auto effort and agents may get (state.effort_range); the full range when not set.
     var effortMin = "low"
     var effortMax = "max"
@@ -92,6 +93,7 @@ struct MenuFacts {
         f.creditsAll = Limit.creditsAll
         f.models = State.models
         f.model = State.model ?? f.models.first(where: { $0.id.contains("sonnet") })?.id ?? f.models.first?.id ?? ""
+        f.sessionModel = SessionModel.status
         (f.effortMin, f.effortMax) = State.effortRange
         if let i = Login.read() { f.loginEnds = i.ends; f.signedIn = i.signedIn }
         f.lastCheck = u.lastCheck == .distantPast ? nil : u.lastCheck
@@ -133,8 +135,9 @@ final class Controller: NSObject, NSMenuDelegate {
         updater.changed = { [weak self] in self?.refreshIcon() }
         updater.busy = { [weak self] in self?.menuOpen == true || NSApp.modalWindow != nil || KitWindow.shared.inUse }
         updater.start()
-        State.refreshModels()
-        Timer.scheduledTimer(withTimeInterval: 24 * 3600, repeats: true) { _ in State.refreshModels() }
+        State.refreshModels { SessionModel.update("--run") }
+        Timer.scheduledTimer(withTimeInterval: 24 * 3600, repeats: true) { _ in State.refreshModels { SessionModel.update("--run") } }
+        Timer.scheduledTimer(withTimeInterval: 60, repeats: true) { _ in SessionModel.update("--check") }
         DispatchQueue.main.asyncAfter(deadline: .now() + 30) { Login.check() }
         DispatchQueue.main.asyncAfter(deadline: .now() + 40) { Server.autoStart() }
         Timer.scheduledTimer(withTimeInterval: 3600, repeats: true) { _ in Server.autoStart() }

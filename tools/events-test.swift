@@ -37,6 +37,9 @@ import Foundation
             at(6) + " agent  cse_01AAAtest1 fork at high (1.9s) medium - A short edit. | Small edit",
             at(6) + " agent  cse_01AAAtest1 fork stopped - start a briefed agent instead | Build the job card",
             at(6) + " agent  f46255ef fork stopped - start a briefed agent instead | Build the die list",
+            at(4) + " model  claude-opus-9-2 for new sessions, was claude-opus-9-1: set",
+            at(3) + " model  claude-opus-9-2 stopped session f46255ef-0000 (There's an issue with the selected model (claude-opus-9-2).): new sessions are back on claude-opus-9-1: set",
+            at(3) + " model  claude-opus-10 is held: price ($9 in, $45 out, not $4 in, $20 out)",
             at(5) + " migrate 3796db69 \"Bin label sizes\" moved to Remote Control as cse_01BBBtest2; closed it in Terminal (window)",
         ]
         for m in stride(from: 50.0, through: 1, by: -7) { lines.append(at(m) + " limit  usage read failed: HTTP Error 429: Too Many Requests; next read in 2 min, using the last read") }
@@ -55,6 +58,10 @@ import Foundation
         check(usage.count == 2 && usage[0].count == 8 && usage[0].level == .warn && usage[1].count == 3,
               "a problem that occurs again is one row a day, with that day's count")
         check(ev.first { $0.kind == .check }?.routine == true, "a reply check that passed is routine")
+        check(ev.contains { $0.text == "New sessions start on Opus 9.2" && $0.kind == .app && !$0.routine }, "a new model for new sessions, by its name")
+        let stopped = ev.first { $0.text == "This session could not start on Opus 9.2, so new sessions are back on Opus 9.1" }
+        check(stopped?.level == .warn && stopped?.name == "Press color", "a model that stopped a session, under the session's name")
+        check(ev.contains { $0.text == "Opus 10 is not used for new sessions: it costs more" }, "a model that costs more")
         check(ev.first?.last ?? .distantPast >= ev.last?.last ?? .distantFuture, "newest first")
         check(!ev.contains { $0.text.contains("cse_") || $0.text.contains("f46255ef") }, "no ids in the sentences")
         let agent = ev.first { $0.text == "Agent \u{201C}Find the color files\u{201D} set to Low effort" }

@@ -252,6 +252,8 @@ try:
                               '"<message>".') and first.rstrip().endswith('Done when the page shows it.'), first)
     check('it prints the id, the title and the link', f'session: {link}' in out and title in out
           and 'https://claude.ai/code/session_' + link[4:] in out, out)
+    check('with no --model it starts on this Mac\'s model for new sessions, and the output says so',
+          "Model: Claude Code's own default, this Mac's model for new sessions." in out, out)
     more = 'Can another part start now? Start a builder for each part that waits for nothing and shares no files with ' \
            'a part that runs.'
     check('its last line, in the lead\'s own session: can another part start now?', out.splitlines()[-1:] == [more], out)
@@ -272,6 +274,13 @@ try:
           and f'builder up     {link} "{title}" runs on the server' in lt, lt[-600:])
 
     # --title, --lead, --model, and no lead
+    with eh.state() as s:
+        s['model_list'] = [{'id': 'claude-sonnet-9', 'line': 'sonnet', 'version': [9, 0], 'created': '2030', 'label': 'Sonnet 9'},
+                           {'id': 'claude-sonnet-8', 'line': 'sonnet', 'version': [8, 0], 'created': '2029', 'label': 'Sonnet 8'}]
+    made = len(posts('/v1/sessions'))
+    code, out, err = out_of(b.builder_main, [OTHER, 'Fix the quote page.', '--model', 'sonnet 77'])
+    check('--model with a model that is not on the list: exit 2, and no session', code == 2 and "not a model on Anthropic's list" in err
+          and len(posts('/v1/sessions')) == made, err)
     code, out, err = out_of(b.builder_main, [OTHER, 'Fix the quote page.', '--title', 'Quote page fix', '--lead', TWIN,
                                             '--model', 'sonnet'])
     qlink = next((k for k, x in TITLES.items() if x == 'Quote page fix'), '')
@@ -279,9 +288,13 @@ try:
         if qlink else ''
     check('a start for another lead (--lead) does not end with that line', code == 0 and 'another part' not in out, out)
     check('--title and --lead go in', code == 0 and f'"Supplier quote" ({TWIN})' in qfirst, (code, err, qfirst[:200]))
-    check('--model is not used, and says so; it is not in the spec', 'model is not used' in err and 'sonnet' not in qfirst
+    check('--model goes to the sessions API as an id, the newest of its line; it is not in the spec',
+          'Model: Sonnet 9 (--model).' in out and 'sonnet' not in qfirst
           and posts('/v1/sessions')[-1]['body'] == {'title': 'Quote page fix', 'events': [], 'environment_id': ENV,
-                                                    'session_context': {'sources': []}, 'tags': []}, (err, qfirst))
+                                                    'session_context': {'sources': [], 'model': 'claude-sonnet-9'}, 'tags': []},
+          (err, out, qfirst))
+    check('--list shows the model it was started with, before its first answer',
+          ', model Sonnet 9, started ' in out_of(b.builder_main, ['--list', OTHER])[1], out_of(b.builder_main, ['--list'])[1])
     long_lead = {'title': 'Reprint the 4 by 6 shipping labels for the press 3 job and check the die line'}
     t = b.default_title(long_lead, REPO, 'Roll count')
     check('a long lead title is cut, so the work always shows',
@@ -390,8 +403,8 @@ try:
         def __getattr__(self, k):
             return getattr(eh.sse(), k)
 
-        def create(self, env, title):
-            code, cse, d = real_create(env, title)
+        def create(self, env, title, model=''):
+            code, cse, d = real_create(env, title, model)
             HOLD[cse] = 'no-mode-asserted'
             return code, cse, d
     b.api = lambda: HoldApi()
@@ -539,7 +552,7 @@ try:
     BSID, QSID = str(uuid.uuid4()), str(uuid.uuid4())
     bpid, qpid = b.child(link)[0], b.child(qlink)[0]
     cc_record(bpid, 'busy', now - 1190, BSID)
-    transcript(BSID, [{'type': 'assistant', 'message': {'role': 'assistant', 'content': [
+    transcript(BSID, [{'type': 'assistant', 'message': {'role': 'assistant', 'model': 'claude-sonnet-8', 'content': [
         {'type': 'text', 'text': 'Opened https://github.com/example/press-board/pull/12'}]}}])
     EVENTS[link] = [
         said(now - 60, 'Opening the pull request for the roll count.'),
@@ -560,8 +573,8 @@ try:
     print('\n    --- claude-builder --status, a builder in a turn with agents ---\n    '
           + out.rstrip().replace('\n', '\n    ') + '\n')
     lines = out.splitlines()
-    check('--status <builder>: exit 0, the builder named first', code == 0 and lines
-          and lines[0] == f'Builder "{title}" ({link}), in press-board:', (code, out, err))
+    check('--status <builder>: exit 0, the builder named first, with the model of its newest answer', code == 0 and lines
+          and lines[0] == f'Builder "{title}" ({link}), in press-board, on Sonnet 8:', (code, out, err))
     check('... in a turn, since its first message after its last turn ended (20 min)',
           f'- In a turn since {eh.hm(now - 1200)} (20 min ago).' in out, out)
     check('... the agents, background commands and Monitors at work, with their names and ages',

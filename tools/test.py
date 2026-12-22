@@ -80,6 +80,7 @@ TESTS = {
     'search-test.swift': Test(4),
     'server-auto-test.swift': Test(4),
     'server-health-test.swift': Test(134),
+    'session-model-test.py': Test(20),
     'skill-trigger-test.py': Test(72),
     'sync-test.swift': Test(11),
     'trust-test.py': Test(25),
