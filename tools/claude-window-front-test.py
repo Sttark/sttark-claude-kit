@@ -333,7 +333,7 @@ def meanwhile(what, name, do, at=()):
 
 def click(what, num, *at):
     """The same click, at once."""
-    return sh('/usr/bin/osascript', '-l', 'JavaScript', '-e', MEANWHILE.replace('if (l.some', 'if (true || l.some'), what, str(num), '0', T + '/x', *[str(x) for x in at])
+    return sh('/usr/bin/osascript', '-l', 'JavaScript', '-e', MEANWHILE.replace('if (l.some', 'if (true || l.some').replace(': 0.3)', ': 0)'), what, str(num), '0', T + '/x', *[str(x) for x in at])
 
 
 # A panel above all windows for 20 s, with its middle at this point, as an app's palette or a notice. A click on it
@@ -344,6 +344,7 @@ function run(a) {
   var h = $.NSScreen.screens.objectAtIndex(0).frame.size.height
   var w = $.NSPanel.alloc.initWithContentRectStyleMaskBackingDefer($.NSMakeRect(Number(a[0]) - 60, h - Number(a[1]) - 30, 120, 60), 128, 2, false)
   w.level = 25
+  w.hidesOnDeactivate = false
   w.orderFrontRegardless
   delay(20)
 }'''
@@ -710,7 +711,6 @@ try:
                     t.join()
             main_chrome()
             until(chromes)
-            print('PROBE ' + log()[n:], flush=True)
             return before, still(), out, log()[n:], w.fronts
         for page in ('about:blank', PAGE):   # the first time, Chrome opens pages of its own, and one more at the next start
             sh('open', '-b', 'com.google.Chrome', page, env={'PATH': '/usr/bin:/bin', 'HOME': HOME})
@@ -731,8 +731,9 @@ try:
 
         cw('go', PAGE, own=True)
         quits()
-        before, s, out, said, fronts = starts(lambda b: click('click', b['numbers'][b['windows'].index('Finder')]))
-        check('the person goes to another app while Chrome starts: they stay there', s.get('app') == 'Finder' and s.get('windows') == ['Finder', 'TextEdit'] and out.endswith('2'), (s, out, said, fronts))
+        did = []
+        before, s, out, said, fronts = starts(lambda b: did.append(click('click', b['numbers'][b['windows'].index('Finder')])))
+        check('the person goes to another app while Chrome starts: they stay there', s.get('app') == 'Finder' and s.get('windows') == ['Finder', 'TextEdit'] and out.endswith('2'), (did, s, out, said, fronts))
         n, k = len(log()), kits()
         cw('cleanup', own=True)
         check('Chrome restored a Claude window with a page: cleanup leaves it to the person', len(k) == 2 and len(kits()) == 1 and [c[1] for c in chromes()].count('order') == 2 and 'left 1 with no session' in log()[n:], (k, chromes(), log()[n:]))

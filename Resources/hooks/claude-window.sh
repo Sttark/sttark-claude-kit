@@ -183,7 +183,7 @@ function app(pid) { return $.NSRunningApplication.runningApplicationWithProcessI
 // window of Chrome, or a click on the Dock. Call look(), follow() and wait() in each turn of a loop: a click is matched
 // with the windows that look() saw. Keys and clicks are read every 10 ms, but not while Chrome is asked something.
 function Person(mode, pid) {
-  var all = [], on = [], old = null, clicks = 0, keys = 0, switching = false, went = 0, acted = 0, other = 0, since = 0, me = this
+  var all = [], on = [], old = null, clicks = 0, keys = 0, switching = false, went = 0, docked = 0, acted = 0, other = 0, since = 0, me = this
   function count(type) { return Number($.CGEventSourceCounterForEventType(0, type)) }   // 1: left clicks so far; 10: keys
   function inside(at, x, y, w, h) { return at.x >= x && at.x < x + w && at.y >= y && at.y < y + h }
   // The Dock's own window covers the whole screen while the Dock shows, so its size says nothing (tested). The Dock is in
@@ -218,7 +218,7 @@ function Person(mode, pid) {
       var p = on.length ? on[0].kCGWindowOwnerPID : 0
       if (!p || p === PID || p === me.pid || !app(p).active) { other = 0; return }
       if (p !== other) { other = p; since = Date.now() }
-      if (Date.now() - acted < 1500 || Date.now() - since > 300) { me.pid = p; went = 0; other = 0 }
+      if (Date.now() - acted < 1500 || Date.now() - since > 300) { me.pid = p; went = docked = 0; other = 0 }
     } catch (e) {}
   }
   this.input = function () {
@@ -231,7 +231,8 @@ function Person(mode, pid) {
       if (n === clicks) return
       clicks = n
       var at = $.CGEventGetLocation($.CGEventCreate($()))
-      if (dock(at)) { if (me.away()) went = Date.now(); return }
+      docked = 0
+      if (dock(at)) { if (me.away()) went = docked = Date.now(); return }
       // The first window at that point. The Dock's covers the whole screen, so it says nothing. A menu, a notice or a panel
       // is above the apps' windows (its layer is not 0): a click on one says nothing about the window under it.
       var under = all.filter(function (o) { var b = o.kCGWindowBounds; return !(o.kCGWindowOwnerName === 'Dock' && o.kCGWindowLayer === 20) && inside(at, b.X, b.Y, b.Width, b.Height) })[0]
@@ -243,7 +244,7 @@ function Person(mode, pid) {
     } catch (e) {}
   }
   this.wait = function () { for (var q = 0; q < 5; q++) { delay(0.01); me.input() } }
-  this.moved = function (ms) { return Date.now() - went < ms }
+  this.moved = function (ms, dock) { return Date.now() - went < ms || Date.now() - docked < (dock || ms) }   // dock: the time for a click on the Dock, when that is another one
   try { clicks = count(1); keys = count(10) } catch (e) {}
   this.look()
 }
@@ -304,7 +305,7 @@ open_window() {  # under the lock: make a window for this session or agent, then
     out=$(jxa "${bpid:-0}" "$chrome_id" <<'JXA' 2>&1
 function run(argv) {
   PID = 0
-  var id = argv[3], person = new Person('other', Number(argv[2]) || 0), t0 = Date.now(), calm = t0, n = 0, ready = false, theirs = false, probe = []
+  var id = argv[3], person = new Person('other', Number(argv[2]) || 0), t0 = Date.now(), calm = t0, n = 0, ready = false, theirs = false
   function pids() {
     var l = $.NSRunningApplication.runningApplicationsWithBundleIdentifier(id), r = []
     for (var k = 0; k < l.count; k++) r.push(Number(l.objectAtIndex(k).processIdentifier))
@@ -331,8 +332,10 @@ function run(argv) {
     if (!PID && !open.running && open.terminationStatus) return 'failed'
     person.follow()
     if (showing(on) && !theirs) {
-      for (var z = 0, zz = []; z < 8; z++) { zz.push(app(PID).active ? 'A' : '-'); delay(0.02) } probe.push(zz.join(''))  // PROBE
-      if (person.moved(5000)) theirs = true   // they went to it, and it takes a while to start: it shows from now on
+      // Chrome makes itself active with its first window, but not again after it was hidden (tested). So when it is active
+      // again and they did something, they went to it, and it shows from now on. A click on the Dock can be for another
+      // app; it counts for 5 s, as Chrome takes a while to start.
+      if (n && app(PID).active && person.moved(700, 5000)) theirs = true
       else {
         if (person.pid) activate(person.pid)
         hideChrome()
@@ -345,13 +348,13 @@ function run(argv) {
     delay(0.01)
     person.input()
   }
-  return [theirs ? 'person' : 'hid', n, person.pid, probe.join('/')].join(' ')
+  return [theirs ? 'person' : 'hid', n, person.pid].join(' ')
 }
 JXA
     )
     case $out in
-      person\ *) log "Chrome wasn't running; started it hidden; the person went to it, so it shows PROBE $out" ;;
-      hid\ *) hidden=1; log "Chrome wasn't running; started it hidden; hid it again ${${=out}[2]} time(s) as it started PROBE $out" ;;
+      person\ *) log "Chrome wasn't running; started it hidden; the person went to it, so it shows" ;;
+      hid\ *) hidden=1; log "Chrome wasn't running; started it hidden; hid it again ${${=out}[2]} time(s) as it started" ;;
       failed) log "Claude window: couldn't start Chrome"; return 1 ;;
       *) log "Chrome wasn't running; started it, but could not keep it hidden: $out" ;;
     esac
