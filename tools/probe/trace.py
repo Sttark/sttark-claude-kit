@@ -7,7 +7,8 @@ def put(a, b):
     assert s.count(a) == 1, (s.count(a), a)
     s = s.replace(a, b)
 put("  this.pid = pid\n", "  this.pid = pid\n  this.dbg = function () { return (went ? 'went ' : '') + (docked ? 'docked ' : '') + (mixed && mixed === did() ? 'mixed ' : '') }\n")
-put("  var old = pids(), open = $.NSTask.alloc.init\n", """  var old = pids(), open = $.NSTask.alloc.init, rows = ['t0 ' + t0], prev = '', turn = t0
+put("  if (!opened) open.launch\n", """  if (!opened) open.launch
+  var rows = ['t0 ' + t0], prev = '', turn = t0
   function trace(on, more) {
     if (Date.now() - turn > 150) rows.push('      ... blind for ' + (Date.now() - turn) + ' ms')
     turn = Date.now()
@@ -26,12 +27,17 @@ else:
   var ans = answers; answers = function () { var q = Date.now(), v = ans(); if (Date.now() - q > 80) rows.push('      answers() took ' + (Date.now() - q) + ' ms'); return v }
   var h0 = hide; hide = function () { var q = Date.now(); h0(); rows.push('      hide took ' + (Date.now() - q) + ' ms') }
   function trace(on, more) {""")
-put("  return [theirs ? 'person' : 'hid', n, person.pid, person.clicked()].join(' ')", "  trace(person.look(), ' END')\n  $(rows.join('\\n')).writeToFileAtomicallyEncodingError('%s' + t0, true, 4, $())\n  return [theirs ? 'person' : 'hid', n, person.pid, person.clicked()].join(' ')" % TRACE)
+put("  return [theirs || opened ? 'person' : 'hid', n, person.pid, person.clicked()].join(' ')", "  trace(person.look(), ' END')\n  $(rows.join('\\n')).writeToFileAtomicallyEncodingError('%s' + t0, true, 4, $())\n  return [theirs || opened ? 'person' : 'hid', n, person.pid, person.clicked()].join(' ')" % TRACE)
 put("  this.dbg = function () { return ", '''  this.raw = function () {
     var at = $.CGEventGetLocation($.CGEventCreate($())), d = all.filter(function (o) { return o.kCGWindowOwnerName === 'Dock' }).map(function (o) { return o.kCGWindowLayer }).join('/')
     var v = $.NSScreen.screens.objectAtIndex(0).visibleFrame
     return ' [clicks ' + clicks + '/' + count(1) + ' at ' + Math.round(at.x) + ',' + Math.round(at.y) + ' dock ' + dock(at) + ' layers ' + d + ' low ' + v.origin.y + ' away ' + me.away() + ']'
   }
   this.dbg = function () { return me.raw() + ' ' + ''')
-put("' n=' + n + ", "' n=' + n + ' PID ' + PID + ' chromes ' + on.filter(function (o) { return /Chrome/.test(o.kCGWindowOwnerName) }).map(function (o) { var q = o.kCGWindowOwnerPID, b = app(q); return q + (b.isNil() ? ' nil' : ' ' + ObjC.unwrap(b.bundleIdentifier) + ' policy ' + b.activationPolicy) }).join(';') + ' old ' + old + ' pids ' + pids() + ")
+put("' n=' + n + ", "' n=' + n + ' PID ' + PID + ' chromes ' + on.filter(function (o) { return /Chrome/.test(o.kCGWindowOwnerName) }).map(function (o) { var q = o.kCGWindowOwnerPID, b = app(q); return q + (b.isNil() ? ' nil' : ' ' + ObjC.unwrap(b.bundleIdentifier) + ' policy ' + b.activationPolicy) }).join(';') + ' opened ' + opened + ' skipped ' + skipped + ' pids ' + pids() + ")
 open(p, 'w').write(s)
+if len(sys.argv) > 2:   # the person opens Chrome between the check and the script
+    s = open(p).read()
+    k = '    out=$(jxa "${bpid:-0}" "$chrome_id"'
+    assert s.count(k) == 1
+    open(p, 'w').write(s.replace(k, '    /usr/bin/open -b com.google.Chrome; sleep 0.1\n' + k))

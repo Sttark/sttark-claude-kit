@@ -366,7 +366,7 @@ open_window() {  # under the lock: make a window for this session or agent, then
     # looks from before the start until 1.5 s after Chrome's first answer and after the last window that came: each one
     # hides Chrome again, and the app that the person is in goes back.
     # -n: a test tool's Chrome may be running, and without -n macOS would only hand the request to that one
-    out=$(jxa "${bpid:-0}" "$chrome_id" <<'JXA' 2>&1
+    out=$(jxa "${bpid:-0}" "$chrome_id" "$skipped" <<'JXA' 2>&1
 function run(argv) {
   PID = 0
   var id = argv[3], person = new Person('other', Number(argv[2]) || 0), t0 = Date.now(), calm = t0, n = 0, ready = false, theirs = false
@@ -375,12 +375,13 @@ function run(argv) {
     for (var k = 0; k < l.count; k++) r.push(Number(l.objectAtIndex(k).processIdentifier))
     return r
   }
-  var old = pids(), open = $.NSTask.alloc.init
-  function mine(pid) { return old.indexOf(pid) < 0 && !app(pid).isNil() && ObjC.unwrap(app(pid).bundleIdentifier) === id }
+  var skipped = (argv[4].match(/[0-9]+(?= \()/g) || []).map(Number), open = $.NSTask.alloc.init
+  function mine(pid) { return skipped.indexOf(pid) < 0 && !app(pid).isNil() && ObjC.unwrap(app(pid).bundleIdentifier) === id }
   open.launchPath = '/usr/bin/open'
   open.arguments = $(['-n', '-g', '-j', '-b', id])
   open.standardError = $.NSFileHandle.fileHandleWithNullDevice
-  open.launch
+  var opened = pids().some(mine)   // they opened Chrome themselves a moment ago, so it is not hidden
+  if (!opened) open.launch
   function answers() {   // Chrome's number of windows, asked for with a short wait, as a Chrome that starts does not answer
     try {
       var e = D.appleEventWithEventClassEventIDTargetDescriptorReturnIDTransactionID(fc('core'), fc('cnte'), D.descriptorWithProcessIdentifier(PID), -1, 0)
@@ -405,17 +406,17 @@ function run(argv) {
       var p = on.map(function (o) { return o.kCGWindowOwnerPID }).filter(mine)[0] || [PID].concat(pids()).filter(mine)[0] || 0
       if (p !== PID) { PID = p; ready = false }
     }
-    if (!PID && !open.running && open.terminationStatus) return 'failed'
+    if (!PID && !opened && !open.running && open.terminationStatus) return 'failed'
     person.follow()
-    var shows = showing(on), v = theirs || !PID ? '' : person.choice(shows)
+    var shows = showing(on), v = theirs || !PID ? '' : !opened ? person.choice(shows) : shows ? 'yes' : ''
     if (v === 'yes') { theirs = true; person.bring() }
     else if (shows && !theirs && !v) hide()
     if (PID && !ready && answers()) { ready = true; calm = Date.now() }
-    if (ready && (theirs || !v && Date.now() - calm > 1500 && !person.moved(700))) break
+    if (ready && (theirs || !v && Date.now() - calm > (opened ? 5000 : 1500) && !person.moved(700))) break
     delay(0.01)
     person.input()
   }
-  return [theirs ? 'person' : 'hid', n, person.pid, person.clicked()].join(' ')
+  return [theirs || opened ? 'person' : 'hid', n, person.pid, person.clicked()].join(' ')
 }
 JXA
     )

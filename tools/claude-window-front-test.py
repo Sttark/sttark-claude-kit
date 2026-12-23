@@ -305,7 +305,7 @@ function run(a) {
   $.NSFileManager.defaultManager.createFileAtPathContentsAttributes(a[3], $(), $())
   while (Date.now() - t0 < 20000) {
     var l = screen()
-    if (what[0] === 'start') { if ($.NSRunningApplication.runningApplicationsWithBundleIdentifier('com.google.Chrome').count) break }
+    if (what[0] === 'start') { if (Number($.NSRunningApplication.runningApplicationsWithBundleIdentifier('com.google.Chrome').count)) break }
     else if (l.some(function (w) { return old.indexOf(w.kCGWindowNumber) < 0 }) && l[0].kCGWindowNumber === old[0]) break
     delay(0.01)
   }

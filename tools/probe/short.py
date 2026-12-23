@@ -7,5 +7,8 @@ a = s.index("        shutil.rmtree(KIT)\n        os.makedirs(KIT)\n        befor
 s = s[:a] + s[b:]
 k = "for ms, name, when in ("
 i = s.index(k); j = s.index("):\n", i)
-s = s[:i] + "for ms, name, when in " + sys.argv[1] + s[j + 1:]
+s = s[:i] + "for ms, name, when in " + sys.argv[1].replace(', 1, 2)', ", 'Google Chrome', 'while it starts')").replace(', 3, 2)', ", 'Finder', 'while it starts')") + s[j + 1:]
+k = "|| what[0] === 'start') did.push(press"
+assert s.count(k) == 1
+s = s.replace(k, "|| what[0] === 'start' && what[1] !== '10') did.push(press")   # 10: no click
 open(p, 'w').write(s)
