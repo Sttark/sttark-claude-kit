@@ -16,7 +16,7 @@ def put(a, b):
     global s
     assert s.count(a) == 1, (s.count(a), a)
     s = s.replace(a, b)
-put("  this.pid = pid\n", "  this.pid = pid\n  this.dbg = function () { return (went ? 'went ' : '') + (docked ? 'docked ' : '') + (acted ? 'acted ' : '') }\n")
+put("  this.pid = pid\n", "  this.pid = pid\n  this.dbg = function () { return (went ? 'went ' : '') + (docked ? 'docked ' : '') + (mixed && mixed === did() ? 'mixed ' : '') }\n")
 put("  var old = pids(), open = $.NSTask.alloc.init\n", """  var old = pids(), open = $.NSTask.alloc.init, rows = ['t0 ' + t0], prev = '', turn = t0
   function trace(on, more) {
     if (Date.now() - turn > 150) rows.push('      ... blind for ' + (Date.now() - turn) + ' ms')
@@ -29,11 +29,9 @@ put("  var old = pids(), open = $.NSTask.alloc.init\n", """  var old = pids(), o
 if OLD:
     put("    person.follow()\n    if (showing(on) && !theirs) {", "    person.follow()\n    trace(on)\n    if (showing(on) && !theirs) {")
 else:
-    put("    var shows = showing(on), now = Date.now(), active = PID && app(PID).active\n", "    var shows = showing(on), now = Date.now(), active = PID && app(PID).active\n    trace(on, mixed ? ' mixed' : '')\n")
-    put("if (person.starting()) mixed = false; else theirs = now }", "var q = Date.now(), st = person.starting(); rows.push('      starting() ' + st + ' in ' + (Date.now() - q) + ' ms; order: ' + order()); if (st) mixed = false; else theirs = now }")
-    put("  function trace(on, more) {", """  function order() { var t = $.NSTask.alloc.init, out = $.NSPipe.pipe; t.launchPath = '/usr/bin/lsappinfo'; t.arguments = $(['visibleProcessList']); t.standardOutput = out; t.launch; return ObjC.unwrap($.NSString.alloc.initWithDataEncoding(out.fileHandleForReading.readDataToEndOfFile, 4)).replace(/ASN:[^"]*"/g, '').replace(/\\s+/g, ' ') }
-  function timed(o, f, name) { var g = o[f]; o[f] = function () { var q = Date.now(), v = g.apply(o, arguments); if (Date.now() - q > 80) rows.push('      ' + name + ' took ' + (Date.now() - q) + ' ms'); return v } }
-  ;['look', 'follow', 'input', 'elsewhere'].forEach(function (f) { timed(person, f, f) })
+    put("    if (v === 'yes') { theirs = true; person.bring() }\n", "    trace(on, ' ' + v)\n    if (v === 'yes') { theirs = true; var qb = Date.now(); person.bring(); rows.push('      bring took ' + (Date.now() - qb) + ' ms') }\n")
+    put("  function trace(on, more) {", """  function timed(o, f, name) { var g = o[f]; o[f] = function () { var q = Date.now(), v = g.apply(o, arguments); if (Date.now() - q > 80) rows.push('      ' + name + ' took ' + (Date.now() - q) + ' ms'); return v } }
+  ;['look', 'follow', 'input', 'choice'].forEach(function (f) { timed(person, f, f) })
   var d0 = delay; delay = function (x) { var q = Date.now(); d0(x); if (Date.now() - q > 80) rows.push('      delay took ' + (Date.now() - q) + ' ms') }
   var ans = answers; answers = function () { var q = Date.now(), v = ans(); if (Date.now() - q > 80) rows.push('      answers() took ' + (Date.now() - q) + ' ms'); return v }
   var h0 = hide; hide = function () { var q = Date.now(); h0(); rows.push('      hide took ' + (Date.now() - q) + ' ms') }
@@ -62,7 +60,8 @@ def icon(name):
     except ValueError:
         return None
 
-CASES = [('finder', 'Finder', ms) for ms in (0, 0, 100, 100, 200)] + [('chrome', 'Google Chrome', ms) for ms in (0, 100, 200, 2200, 2500, 2700, 2900, 3200, 3600)] + [('none', '', 0)]
+CASES = [('chrome', 'Google Chrome', ms) for ms in (0, 100, 200, 400, 700, 1000, 1500, 2000, 2400, 2600, 2800, 3000)] + [('finder', 'Finder', ms) for ms in (100, 400, 1000, 2800)] \
+    + [('new app', 'Calculator', ms) for ms in (100, 700, 2800)] + [('none', '', 0)]
 try:
     db = HOME + '/Library/Application Support/com.apple.TCC/TCC.db'
     cols = 'service,client,client_type,auth_value,auth_reason,auth_version,csreq,policy_id,indirect_object_identifier_type,%s,%s,flags'

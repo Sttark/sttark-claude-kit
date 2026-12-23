@@ -16,4 +16,4 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with: { fetch-depth: 0 }
-      - run: python3 tools/probe/probe.py ${{ matrix.part }} 5 4 ${{ matrix.code }}
+      - run: python3 tools/probe/probe.py ${{ matrix.part }} 5 3 ${{ matrix.code }}
