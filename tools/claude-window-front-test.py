@@ -179,15 +179,20 @@ def still():
     return last[0]
 
 
+# A GitHub runner can stand still for up to a second, for this watcher and for the hide that macOS has to do. That time says
+# nothing about claude-window, so the clock here counts at most 50 ms from one look to the next.
 WATCH = SCREEN + '''function run(a) {
-  var fm = $.NSFileManager.defaultManager, last = 0, out = []
+  var fm = $.NSFileManager.defaultManager, last = 0, out = [], clock = 0, seen = Date.now()
+  function tick() { var now = Date.now(); clock += Math.min(50, now - seen); seen = now }
   fm.createFileAtPathContentsAttributes(a[0] + '.on', $(), $())
   while (!fm.fileExistsAtPath(a[0])) {
     var w = screen()[0], n = w ? w.kCGWindowNumber : 0
-    if (n !== last) { out.push(Date.now() + ' ' + n); last = n }
+    tick()
+    if (n !== last) { out.push(clock + ' ' + n); last = n }
     delay(0.005)
   }
-  out.push(Date.now() + ' 0')
+  tick()
+  out.push(clock + ' 0')
   return out.join('\\n')
 }'''
 
@@ -724,7 +729,7 @@ try:
             main_chrome()
             until(chromes)
             return before, still(), out, log()[n:], w.fronts
-        for page in ('about:blank', PAGE):   # the first time, Chrome opens pages of its own, and one more at the next start
+        for page in ('about:blank', PAGE):   # the first time, Chrome opens pages of its own, so the test's page comes at the next start
             sh('open', '-b', 'com.google.Chrome', page, env={'PATH': '/usr/bin:/bin', 'HOME': HOME})
             until(main_chrome, 60)
             until(chromes, 60)
