@@ -12,6 +12,9 @@ jobs:
       fail-fast: false
       matrix:
         part: [0, 1, 2, 3]
+        code: [new, old]
+        exclude: [{part: 2, code: old}, {part: 3, code: old}]
     steps:
       - uses: actions/checkout@v4
-      - run: python3 tools/probe/probe.py ${{ matrix.part }} 4 2
+        with: { fetch-depth: 0 }
+      - run: python3 tools/probe/probe.py ${{ matrix.part }} 4 2 ${{ matrix.code }}

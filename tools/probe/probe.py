@@ -6,25 +6,30 @@ ROOT = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)),
 __file__ = os.path.join(ROOT, 'tools/claude-window-front-test.py')
 src = open(__file__).read()
 exec(compile(src[:src.index('\ntry:\n')], 'head', 'exec'))
-part, parts, repeats = int(sys.argv[1]), int(sys.argv[2]), int(sys.argv[3])
+part, parts, repeats, OLD = int(sys.argv[1]), int(sys.argv[2]), int(sys.argv[3]), sys.argv[4] == "old"
 TRACE = T + '/trace'
 
 # the hook's copy, with a record of each change it sees; its own logic stays as it is
 p = HOOK + '/claude-window.sh'
-s = open(p).read()
+s = subprocess.run(['git', 'show', 'ccb9c30:Resources/hooks/claude-window.sh'], cwd=ROOT, capture_output=True, text=True).stdout if OLD else open(p).read()
 def put(a, b):
     global s
     assert s.count(a) == 1, (s.count(a), a)
     s = s.replace(a, b)
 put("  this.pid = pid\n", "  this.pid = pid\n  this.dbg = function () { return (went ? 'went ' : '') + (docked ? 'docked ' : '') + (acted ? 'acted ' : '') }\n")
-put("  var old = pids(), open = $.NSTask.alloc.init\n", """  var old = pids(), open = $.NSTask.alloc.init, rows = ['t0 ' + t0], prev = ''
+put("  var old = pids(), open = $.NSTask.alloc.init\n", """  var old = pids(), open = $.NSTask.alloc.init, rows = ['t0 ' + t0], prev = '', turn = t0
   function trace(on, more) {
+    if (Date.now() - turn > 150) rows.push('      ... blind for ' + (Date.now() - turn) + ' ms')
+    turn = Date.now()
     var a = PID ? app(PID) : null, f = on.length ? on[0].kCGWindowOwnerName : '-'
     var x = (PID ? 'pid ' : '') + (a && a.active ? 'ACTIVE ' : '') + (a && a.hidden ? 'hidden ' : '') + (a && a.finishedLaunching ? 'launched ' : '') + (showing(on) ? 'SHOWS ' : '') + 'front=' + f + ' n=' + n + (theirs ? ' THEIRS ' : ' ') + person.dbg() + (ready ? 'ready' : '') + (more || '')
     if (x !== prev) { rows.push((Date.now() - t0) + ' ' + x); prev = x }
   }
 """)
-put("    person.follow()\n    if (showing(on) && !theirs) {", "    person.follow()\n    trace(on)\n    if (showing(on) && !theirs) {")
+put(*[x % y for x in ("    person.follow()\n%s    if (" + ("showing(on) && !theirs) {" if OLD else "!showing(on)) up = 0"),) for y in ("", "    trace(on, !OLDJS && person.dbg().indexOf('docked') >= 0 && person.starts() ? ' starts' : '')\n")])
+s = s.replace('!OLDJS', 'false' if OLD else 'true')
+if OLD:
+    put("  while (Date.now() - t0 < 30000) {", "  var ans = answers; answers = function () { var q = Date.now(), v = ans(); if (Date.now() - q > 120) rows.push('      answers() took ' + (Date.now() - q) + ' ms'); return v }\n  while (Date.now() - t0 < 30000) {")
 put("  return [theirs ? 'person' : 'hid', n, person.pid].join(' ')", "  trace(person.look(), ' END')\n  $(rows.join('\\n')).writeToFileAtomicallyEncodingError('%s', true, 4, $())\n  return [theirs ? 'person' : 'hid', n, person.pid].join(' ')" % TRACE)
 open(p, 'w').write(s)
 
@@ -49,8 +54,8 @@ def icon(name):
     except ValueError:
         return None
 
-CASES = [('none', '', 0)] + [('chrome', 'Google Chrome', ms) for ms in (0, 100, 200, 300, 450, 600, 800, 1000, 1300, 1800)] \
-    + [('finder', 'Finder', ms) for ms in (100, 400)] + [('new app', 'Calculator', ms) for ms in (0, 300)]
+CASES = [('none', '', 0)] + [('chrome', 'Google Chrome', ms) for ms in (0, 100, 200, 400, 700, 1000, 1300, 1600, 2000, 2500)] \
+    + [('finder', 'Finder', ms) for ms in (0, 100, 400, 800)] + [('new app', 'Calculator', ms) for ms in (0, 300, 700)]
 try:
     db = HOME + '/Library/Application Support/com.apple.TCC/TCC.db'
     cols = 'service,client,client_type,auth_value,auth_reason,auth_version,csreq,policy_id,indirect_object_identifier_type,%s,%s,flags'

@@ -247,6 +247,19 @@ function Person(mode, pid) {
   // They went to Chrome in the last ms. dock: the time for a click on the Dock, when that is another one. Ask this after
   // Chrome was seen in front: it reads the input once more, so the click that brought Chrome there is known by then.
   this.moved = function (ms, dock) { me.input(); return Date.now() - went < ms || Date.now() - docked < (dock || ms) }
+  // How long ago they did something, and if a click on the Dock was for an app that starts now: that app takes a while to
+  // come in front, so follow() does not know it yet.
+  this.ago = function () { return Date.now() - acted }
+  this.starts = function () {
+    try {
+      var l = $.NSWorkspace.sharedWorkspace.runningApplications
+      for (var k = 0; docked && k < l.count; k++) {
+        var a = l.objectAtIndex(k)
+        if (Number(a.activationPolicy) === 0 && a.processIdentifier !== PID && !a.launchDate.isNil() && a.launchDate.timeIntervalSince1970 * 1000 > docked - 50) return true
+      }
+    } catch (e) {}
+    return false
+  }
   try { clicks = count(1); keys = count(10) } catch (e) {}
   this.look()
 }
@@ -304,10 +317,10 @@ open_window() {  # under the lock: make a window for this session or agent, then
     # looks from before the start until 1.5 s after Chrome's first answer and after the last window that came: each one
     # hides Chrome again, and the app that the person is in goes back.
     # -n: a test tool's Chrome may be running, and without -n macOS would only hand the request to that one
-    out=$(jxa "${bpid:-0}" "$chrome_id" <<'JXA' 2>&1
+    out=$(jxa "${bpid:-0}" "$chrome_id" "$ae_lib" <<'JXA' 2>&1
 function run(argv) {
   PID = 0
-  var id = argv[3], person = new Person('other', Number(argv[2]) || 0), t0 = Date.now(), calm = t0, n = 0, ready = false, theirs = false
+  var id = argv[3], person = new Person('other', Number(argv[2]) || 0), t0 = Date.now(), calm = t0, n = 0, ready = false, theirs = false, up = 0
   function pids() {
     var l = $.NSRunningApplication.runningApplicationsWithBundleIdentifier(id), r = []
     for (var k = 0; k < l.count; k++) r.push(Number(l.objectAtIndex(k).processIdentifier))
@@ -319,37 +332,45 @@ function run(argv) {
   open.arguments = $(['-n', '-g', '-j', '-b', id])
   open.standardError = $.NSFileHandle.fileHandleWithNullDevice
   open.launch
-  function answers() {   // Chrome's number of windows, asked for with a short wait, as a Chrome that starts does not answer
-    try {
-      var e = D.appleEventWithEventClassEventIDTargetDescriptorReturnIDTransactionID(fc('core'), fc('cnte'), D.descriptorWithProcessIdentifier(PID), -1, 0)
-      e.setParamDescriptorForKeyword(D.nullDescriptor, fc('----'))
-      e.setParamDescriptorForKeyword(D.descriptorWithTypeCode(fc('cwin')), fc('kocl'))
-      var r = e.sendEventWithOptionsTimeoutError(0x3, 0.1, Ref())
-      return !r.isNil() && r.paramDescriptorForKeyword(fc('errn')).isNil()
-    } catch (x) { return false }
+  // Another script asks Chrome for its number of windows until it answers. A question to an app that starts can take more
+  // than a second, whatever its time limit (measured), and a click in that time was not seen here.
+  var ask = $.NSTask.alloc.init, asked = false
+  function answers() {
+    if (!asked) {
+      ask.launchPath = '/usr/bin/osascript'
+      ask.arguments = $(['-l', 'JavaScript', '-e', argv[4] + "\nfunction run(a) { PID = Number(a[0]); for (;;) try { count('cwin'); return } catch (e) { delay(0.05) } }", String(PID)])
+      ask.standardOutput = ask.standardError = $.NSFileHandle.fileHandleWithNullDevice
+      ask.launch
+      asked = true
+    }
+    return !ask.running && ask.terminationStatus === 0
   }
   while (Date.now() - t0 < 30000) {
     var on = person.look()
     if (!PID) PID = on.map(function (o) { return o.kCGWindowOwnerPID }).filter(mine)[0] || pids().filter(mine)[0] || 0
     if (!PID && !open.running && open.terminationStatus) return 'failed'
     person.follow()
-    if (showing(on) && !theirs) {
-      // Chrome makes itself active with its first window, but not again after it was hidden (tested). So when it is active
-      // again and they did something, they went to it, and it shows from now on. A click on the Dock can be for another
-      // app; it counts for 5 s, as Chrome takes a while to start.
-      if (n && app(PID).active && person.moved(700, 5000)) theirs = true
+    if (!showing(on)) up = 0
+    else if (!theirs) {
+      if (!up) up = Date.now()
+      // Chrome makes itself active with its first window, so that says nothing. The person went to it when they did
+      // something for it since the start (a click on the Dock, Command-Tab) and no other app came of that: none starts,
+      // and none came in front in 0.3 s (follow() forgets the click then). Until that is known, nothing is hidden.
+      if (person.moved(700, 30000) && !person.starts() && (app(PID).active || Date.now() - up < 1000)) theirs = app(PID).active && person.ago() > 300
       else {
         if (person.pid) activate(person.pid)
         hideChrome()
         n++
         calm = Date.now()
+        for (var k = 0; k < 4 && showing(person.look()); k++) person.wait()   // a hide takes a moment
       }
     }
     if (PID && !ready && answers()) { ready = true; calm = Date.now() }
-    if (ready && (theirs || Date.now() - calm > 1500)) break
+    if (ready && (theirs || Date.now() - calm > 1500 && !person.moved(700))) break
     delay(0.01)
     person.input()
   }
+  if (asked && ask.running) ask.terminate
   return [theirs ? 'person' : 'hid', n, person.pid].join(' ')
 }
 JXA
