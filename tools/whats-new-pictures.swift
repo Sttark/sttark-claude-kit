@@ -16,6 +16,7 @@
 //   whats-new/archived-stays-archived.png a still: an answer comes for three sessions; the one archived with no wait stays archived
 //   whats-new/check-ins-in-every-session.png a still: a session sets its check-in timer, the timer's prompt, the one-line answer
 //   whats-new/secret-scan.png         a still: a clean push goes out, a push with a GitHub token is stopped, and the allow marker
+//   whats-new/own-writing-style.png a still: the same reply with Simplified Technical English on, and off in the person's style
 //   whats-new/multiple-choice-questions.png a still: two status rows that say on the card, and the card with its options and Not now
 // Each also as <slug>-dark.gif, in the dark tokens, which the app shows in dark mode.
 // Run from the repo root:
@@ -606,6 +607,33 @@ func multipleChoicePicture() -> NSBitmapImageRep {
     }
 }
 
+// MARK: your own writing style
+
+/// A still: the same reply two times, first with the Simplified Technical English switch on, then with it off.
+func ownStylePicture() -> NSBitmapImageRep {
+    func toggle(_ on: Bool, right: CGFloat, midY: CGFloat) {
+        let r = NSRect(x: right - 36, y: midY - 10, width: 36, height: 20)
+        (on ? C.infoMark : C.gray).setFill()
+        NSBezierPath(roundedRect: r, xRadius: 10, yRadius: 10).fill()
+        NSColor.white.setFill()
+        NSBezierPath(ovalIn: NSRect(x: on ? r.maxX - 18 : r.minX + 2, y: r.minY + 2, width: 16, height: 16)).fill()
+    }
+    return frame(236) {
+        let samples = [(true, "Claude's reply", "The roll job is complete. No person waits for it."),
+                       (false, "Claude's reply, in your own style", "The roll job finished this morning, so nobody's waiting on it.")]
+        var y: CGFloat = 12
+        for (on, label, reply) in samples {
+            card(NSRect(x: 16, y: y, width: W - 32, height: 100), radius: 8)
+            text("Simplified Technical English", 28, y + 11, size: 13.5, bold: true)
+            toggle(on, right: W - 28, midY: y + 20)
+            C.line.setFill(); NSRect(x: 17, y: y + 39, width: W - 34, height: 1).fill()
+            text(label, 28, y + 48, size: 12, color: C.steel)
+            text(reply, 28, y + 68, size: 13.5, width: W - 56)
+            y += 112
+        }
+    }
+}
+
 // MARK: check-ins in the session's chat
 
 /// A still: a session's chat in the Claude app. The session started an agent and said so; 15 minutes later the Kit's
@@ -749,5 +777,6 @@ for dark in [false, true] {
     if wanted("archived-stays-archived") { png(archivedWatchPicture(), to: "whats-new/archived-stays-archived" + (dark ? "-dark.png" : ".png")) }
     if wanted("check-ins-in-every-session") { png(chatTimerPicture(), to: "whats-new/check-ins-in-every-session" + (dark ? "-dark.png" : ".png")) }
     if wanted("secret-scan") { png(secretScanPicture(), to: "whats-new/secret-scan" + (dark ? "-dark.png" : ".png")) }
+    if wanted("own-writing-style") { png(ownStylePicture(), to: "whats-new/own-writing-style" + (dark ? "-dark.png" : ".png")) }
     if wanted("multiple-choice-questions") { png(multipleChoicePicture(), to: "whats-new/multiple-choice-questions" + (dark ? "-dark.png" : ".png")) }
 }

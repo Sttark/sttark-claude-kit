@@ -2494,8 +2494,12 @@ struct SettingsPage: View {
                    f.checkinsChat,
                    help: "When a session sends an agent or a long command to the background, the Kit asks it to set a timer in Claude Code. Every 15 minutes, while its turn is idle, the timer puts a check-in in the session's chat, and the session answers in a line or two, with no new work. When its work ends, the session deletes the timer. This works in every session on this Mac. Turn it off to save those turns.") { c?.toggleCheckinsChat() }
             Hairline()
-            toggle("Sttark working rules", "Rules in front of every prompt; a Simplified Technical English check on every reply.",
+            toggle("Sttark working rules", "Rules in front of every prompt, and a check on every reply.",
                    f.workingRules, help: "Also puts the Sttark skills in ~/.claude/skills: rules for agents, repo work, waits, heavy jobs, purchases, message drafts, docs.sttark.com pages, drawings and CAD, UI reviews and supplier work, which Claude loads when that work starts. Off takes them out.") { c?.toggleWorkingRules() }
+            Hairline()
+            toggle("Simplified Technical English", "Claude writes its replies in short, controlled English. Off: in the style your own instructions ask for.",
+                   f.simplifiedEnglish, enabled: f.workingRules,
+                   help: "Part of the Sttark working rules. On: the rules ask for ASD-STE100 Simplified Technical English, and a check of each reply names words that are not in it. Off: write the style you want in your Claude profile instructions or in ~/.claude/CLAUDE.md. With no style there, Claude uses plain, conversational English. The other rules stay on.") { c?.toggleSimplifiedEnglish() }
             Hairline()
             toggle("Multiple choice questions", "When Claude has more than one question for you, it asks them on cards at the end of its turn.",
                    f.multipleChoice, enabled: f.workingRules,

@@ -105,6 +105,24 @@ enum WorkingRules {
     }
 }
 
+/// "Simplified Technical English": a part of the Sttark working rules. On, Claude writes its replies in ASD-STE100 and
+/// each reply is checked for it; off, the person's own instructions set the style. On unless the person turned it off:
+/// the switch leaves an off marker in the Kit's folder, which working-rules-hook.py reads at each prompt and each
+/// check, so a running session follows it from its next prompt.
+enum SimplifiedEnglish {
+    static var marker: URL { supportDir.appendingPathComponent("simplified-english.off") }
+    static var on: Bool { !FileManager.default.fileExists(atPath: marker.path) }
+
+    static func set(_ on: Bool) {
+        if on { try? FileManager.default.removeItem(at: marker) }
+        else {
+            try? FileManager.default.createDirectory(at: supportDir, withIntermediateDirectories: true)
+            FileManager.default.createFile(atPath: marker.path, contents: nil)
+        }
+        note("simplified technical english \(on ? "on" : "off") by you")
+    }
+}
+
 /// "Multiple choice questions": a part of the Sttark working rules. On, a session that has more than one question for
 /// the person asks them all at once on multiple choice cards at the end of its turn, each with "Not now"; off, the
 /// questions stay in the 🔴 rows of its status table. On unless the person turned it off: the switch leaves an

@@ -31,6 +31,7 @@ struct MenuFacts {
     var profileSettingUp = false
     var profileLast: String? = nil
     var workingRules = false
+    var simplifiedEnglish = true
     var multipleChoice = true
     var reach = Reach.Settings(ways: ["email"], email: "name@sttark.com", phone: "", chat: "")
     var checkins = true
@@ -81,6 +82,7 @@ struct MenuFacts {
         f.profileSettingUp = ProfileSync.settingUp
         f.profileLast = ProfileSync.lastResult
         f.workingRules = WorkingRules.on
+        f.simplifiedEnglish = SimplifiedEnglish.on
         f.multipleChoice = MultipleChoice.on
         f.reach = Reach.settings()
         f.checkins = Checkins.on
@@ -492,6 +494,7 @@ final class Controller: NSObject, NSMenuDelegate {
     @objc func toggleFileLinks() { let on = !FileLinks.on; FileLinks.set(on); KitDefaults.chose("fileLinks", on: on) }
     @objc func toggleNames() { let on = !Names.on; Names.set(on); KitDefaults.chose("names", on: on) }
     @objc func toggleWorkingRules() { WorkingRules.set(!WorkingRules.on) }
+    @objc func toggleSimplifiedEnglish() { SimplifiedEnglish.set(!SimplifiedEnglish.on) }
     @objc func toggleMultipleChoice() { MultipleChoice.set(!MultipleChoice.on) }
     @objc func toggleCheckins() { Checkins.set(!Checkins.on) }
     @objc func toggleCheckinsChat() { Checkins.setChat(!Checkins.chatOn) }
