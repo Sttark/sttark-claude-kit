@@ -11,9 +11,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: [0, 1, 2, 3]
+        part: [0, 1, 2, 3, 4]
         code: [new]
     steps:
       - uses: actions/checkout@v4
         with: { fetch-depth: 0 }
-      - run: python3 tools/probe/probe.py ${{ matrix.part }} 4 2 ${{ matrix.code }}
+      - run: python3 tools/probe/probe.py ${{ matrix.part }} 5 4 ${{ matrix.code }}

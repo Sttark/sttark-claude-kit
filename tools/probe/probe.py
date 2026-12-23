@@ -30,15 +30,15 @@ if OLD:
     put("    person.follow()\n    if (showing(on) && !theirs) {", "    person.follow()\n    trace(on)\n    if (showing(on) && !theirs) {")
 else:
     put("    var shows = showing(on), now = Date.now(), active = PID && app(PID).active\n", "    var shows = showing(on), now = Date.now(), active = PID && app(PID).active\n    trace(on, mixed ? ' mixed' : '')\n")
-    put("if (person.starting()) mixed = false; else theirs = now }", "var q = Date.now(), st = person.starting(); rows.push('      starting() ' + st + ' in ' + (Date.now() - q) + ' ms; NSWorkspace: ' + nsw()); if (st) mixed = false; else theirs = now }")
-    put("  function trace(on, more) {", """  function nsw() { var l = $.NSWorkspace.sharedWorkspace.runningApplications, r = []; for (var k = 0; k < l.count; k++) { var a = l.objectAtIndex(k); if (Number(a.activationPolicy) === 0) r.push(ObjC.unwrap(a.localizedName)) } return r.join(',') }
+    put("if (person.starting()) mixed = false; else theirs = now }", "var q = Date.now(), st = person.starting(); rows.push('      starting() ' + st + ' in ' + (Date.now() - q) + ' ms; order: ' + order()); if (st) mixed = false; else theirs = now }")
+    put("  function trace(on, more) {", """  function order() { var t = $.NSTask.alloc.init, out = $.NSPipe.pipe; t.launchPath = '/usr/bin/lsappinfo'; t.arguments = $(['visibleProcessList']); t.standardOutput = out; t.launch; return ObjC.unwrap($.NSString.alloc.initWithDataEncoding(out.fileHandleForReading.readDataToEndOfFile, 4)).replace(/ASN:[^"]*"/g, '').replace(/\\s+/g, ' ') }
   function timed(o, f, name) { var g = o[f]; o[f] = function () { var q = Date.now(), v = g.apply(o, arguments); if (Date.now() - q > 80) rows.push('      ' + name + ' took ' + (Date.now() - q) + ' ms'); return v } }
   ;['look', 'follow', 'input', 'elsewhere'].forEach(function (f) { timed(person, f, f) })
   var d0 = delay; delay = function (x) { var q = Date.now(); d0(x); if (Date.now() - q > 80) rows.push('      delay took ' + (Date.now() - q) + ' ms') }
   var ans = answers; answers = function () { var q = Date.now(), v = ans(); if (Date.now() - q > 80) rows.push('      answers() took ' + (Date.now() - q) + ' ms'); return v }
   var h0 = hide; hide = function () { var q = Date.now(); h0(); rows.push('      hide took ' + (Date.now() - q) + ' ms') }
   function trace(on, more) {""")
-put("  return [theirs ? 'person' : 'hid', n, person.pid].join(' ')", "  trace(person.look(), ' END')\n  $(rows.join('\\n')).writeToFileAtomicallyEncodingError('%s', true, 4, $())\n  return [theirs ? 'person' : 'hid', n, person.pid].join(' ')" % TRACE)
+put("  return [theirs ? 'person' : 'hid', n, person.pid, person.clicked()].join(' ')", "  trace(person.look(), ' END')\n  $(rows.join('\\n')).writeToFileAtomicallyEncodingError('%s', true, 4, $())\n  return [theirs ? 'person' : 'hid', n, person.pid, person.clicked()].join(' ')" % TRACE)
 open(p, 'w').write(s)
 
 CLICK = '''ObjC.import('AppKit'); ObjC.import('CoreGraphics')
@@ -62,8 +62,7 @@ def icon(name):
     except ValueError:
         return None
 
-CASES = [('none', '', 0)] + [('chrome', 'Google Chrome', ms) for ms in (0, 100, 200, 400, 700, 1000, 1300, 1600, 2000, 2500)] \
-    + [('finder', 'Finder', ms) for ms in (0, 100, 400, 800)] + [('new app', 'Calculator', ms) for ms in (0, 300, 700)]
+CASES = [('finder', 'Finder', ms) for ms in (0, 0, 100, 100, 200)] + [('chrome', 'Google Chrome', ms) for ms in (0, 100, 200, 2200, 2500, 2700, 2900, 3200, 3600)] + [('none', '', 0)]
 try:
     db = HOME + '/Library/Application Support/com.apple.TCC/TCC.db'
     cols = 'service,client,client_type,auth_value,auth_reason,auth_version,csreq,policy_id,indirect_object_identifier_type,%s,%s,flags'

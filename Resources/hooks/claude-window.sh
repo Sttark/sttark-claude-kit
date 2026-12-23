@@ -182,7 +182,8 @@ function app(pid) { return $.NSRunningApplication.runningApplicationWithProcessI
 // front. What tells that from Chrome that comes by itself is what they did just before: Command-Tab, a click on a
 // window of Chrome, or a click on the Dock. Call look(), follow() and wait() in each turn of a loop: a click is matched
 // with the windows that look() saw. Keys and clicks are read every 10 ms, but not while Chrome is asked something.
-function Person(mode, pid) {
+// from: the number of clicks that an earlier script saw (its clicked()), so one between the two scripts counts too.
+function Person(mode, pid, from) {
   var all = [], on = [], old = null, clicks = 0, keys = 0, switching = false, went = 0, docked = 0, acted = 0, other = 0, since = 0, under = 0, me = this
   function count(type) { return Number($.CGEventSourceCounterForEventType(0, type)) }   // 1: left clicks so far; 10: keys
   function inside(at, x, y, w, h) { return at.x >= x && at.x < x + w && at.y >= y && at.y < y + h }
@@ -275,7 +276,8 @@ function Person(mode, pid) {
     went = docked = 0
     return true
   }
-  try { clicks = count(1); keys = count(10) } catch (e) {}
+  this.clicked = function () { return clicks }
+  try { clicks = from || count(1); keys = count(10) } catch (e) {}
   this.look()
   under = below()
 }
@@ -320,7 +322,7 @@ lock() {  # one at a time for every step that gives, takes back, makes or closes
 }
 
 open_window() {  # under the lock: make a window for this session or agent, then put back what was in front at once
-  local before bpid why mode out wid note p s hidden=''
+  local before bpid why mode out wid note p s hidden='' clicks=''
   [[ -z ${STTARK_WINDOW_DRY:-} ]] || return 1  # a test that must not bring Chrome forward
   read_front
   before=$front_id bpid=$front_pid why=$front_why
@@ -392,13 +394,13 @@ function run(argv) {
     delay(0.01)
     person.input()
   }
-  return [theirs ? 'person' : 'hid', n, person.pid].join(' ')
+  return [theirs ? 'person' : 'hid', n, person.pid, person.clicked()].join(' ')
 }
 JXA
     )
     case $out in
       person\ *) log "Chrome wasn't running; started it hidden; the person went to it, so it shows" ;;
-      hid\ *) hidden=1; log "Chrome wasn't running; started it hidden; hid it again ${${=out}[2]} time(s) as it started" ;;
+      hid\ *) hidden=1 clicks=${${=out}[4]}; log "Chrome wasn't running; started it hidden; hid it again ${${=out}[2]} time(s) as it started" ;;
       failed) log "Claude window: couldn't start Chrome"; return 1 ;;
       *) log "Chrome wasn't running; started it, but could not keep it hidden: $out" ;;
     esac
@@ -424,11 +426,18 @@ JXA
   mode=other
   [[ -n $bpid && $bpid == "$cpid" ]] && mode=chrome   # the person was in this Chrome itself
   [[ -n $bpid ]] || mode=none
-  out=$(jxa "$mode" "${bpid:-0}" "$hidden" <<'JXA' 2>&1
+  out=$(jxa "$mode" "${bpid:-0}" "$hidden" "$clicks" <<'JXA' 2>&1
 function run(argv) {
   PID = Number(argv[0])
   NAME = argv[1]
-  var mode = argv[2], started = argv[4] === '1'
+  var mode = argv[2], started = argv[4] === '1', moved = 0
+  // When they go to Chrome in the 1.5 s of looks, it stays in front. A Chrome that was started hidden above does not come
+  // to the front by itself any more: when it does after a click on the Dock, the click between the scripts was for it.
+  var person = new Person(mode, mode === 'other' ? Number(argv[3]) : 0, Number(argv[5]))
+  if (started && person.moved(700)) {
+    for (var g = 0; g < 30 && !app(PID).active; g++) delay(0.01)
+    if (app(PID).active) { started = false; moved = 1; person = new Person('chrome', 0) }
+  }
   function first() { return get(prop('ID  ', nth('cwin', null, 1))) }
   function shows(i) { return get(prop('pvis', win(i))) === true }
   // The Chrome window in front: the first in Chrome's order, which is the order on the screen (tested). A window that
@@ -448,8 +457,7 @@ function run(argv) {
   function again(f) {  // an answer that does not come at once is asked for 5 times
     for (var k = 1; ; k++) try { return f() } catch (e) { if (k === 5) throw e; delay(0.05) }
   }
-  var person = new Person(mode, mode === 'other' ? Number(argv[3]) : 0)   // when they go to Chrome in the 1.5 s of looks, it stays in front
-  var w = make('cwin'), wid = null, tab = '', calm = false, moved = 0
+  var w = make('cwin'), wid = null, tab = '', calm = false
   // Chrome puts a window that gets index 3 in the second place, and leaves one that gets index 2 where it is (tested).
   // With index 1 a window goes in front of the other apps' windows too, so only the one window that was in front gets
   // that, and only when the new one did not go down.
