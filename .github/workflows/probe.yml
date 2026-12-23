@@ -5,25 +5,16 @@ on:
 permissions:
   contents: read
 jobs:
-  probe:
-    runs-on: macos-26
-    timeout-minutes: 12
-    strategy:
-      fail-fast: false
-      matrix:
-        part: [0, 1, 2, 3, 4]
-        code: [new]
-    steps:
-      - uses: actions/checkout@v4
-        with: { fetch-depth: 0 }
-      - run: python3 tools/probe/probe.py ${{ matrix.part }} 5 3 ${{ matrix.code }}
   person:
     runs-on: macos-26
     timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
-        turn: [1, 2, 3]
+        turn: [1, 2, 3, 4, 5]
     steps:
       - uses: actions/checkout@v4
-      - run: python3 tools/claude-window-person-test.py
+      - run: |
+          sed -i '' 's/for ms, name, when in ((200/for ms, name, when in 4 * ((200/' tools/claude-window-front-test.py
+          grep -c 'in 4 [*]' tools/claude-window-front-test.py
+          python3 tools/claude-window-person-test.py

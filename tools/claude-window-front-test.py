@@ -389,9 +389,9 @@ function run(a) {
         return [out]
 
 
-def dock_icon():
-    """The middle of Chrome's icon in the Dock, or nothing."""
-    out = sh('/usr/bin/osascript', '-e', 'tell application "System Events" to get {position, size} of UI element "Google Chrome" of list 1 of process "Dock"')
+def dock_icon(name='Google Chrome'):
+    """The middle of an app's icon in the Dock, or nothing."""
+    out = sh('/usr/bin/osascript', '-e', 'tell application "System Events" to get {position, size} of UI element "%s" of list 1 of process "Dock"' % name)
     try:
         x, y, w, h = [int(v) for v in out.split(',')]
         return x + w // 2, y + h // 2
@@ -485,6 +485,11 @@ try:
     cols = 'service,client,client_type,auth_value,auth_reason,auth_version,csreq,policy_id,indirect_object_identifier_type,%s,%s,flags'
     sh('sudo', '-n', '/usr/bin/sqlite3', db, "insert or replace into access (%s) select %s from access where service = 'kTCCServiceAppleEvents' and "
        "indirect_object_identifier = 'com.apple.finder'" % (cols % ('indirect_object_identifier', 'indirect_object_code_identity'), cols % ("'com.google.Chrome'", 'NULL')))
+
+    # Chrome's icon stays in the Dock, so it is there before Chrome runs. This comes first, as the Dock needs a moment to come up.
+    sh('defaults', 'write', 'com.apple.dock', 'persistent-apps', '-array-add', '<dict><key>tile-data</key><dict><key>file-data</key><dict><key>_CFURLString</key>'
+       '<string>/Applications/Google Chrome.app</string><key>_CFURLStringType</key><integer>0</integer></dict></dict></dict>', env=dict(os.environ, HOME=HOME))
+    sh('killall', 'Dock')
 
     with open(T + '/profile/Default/Preferences', 'w') as f:
         json.dump({'browser': {'allow_javascript_apple_events': True}}, f)
@@ -767,22 +772,20 @@ try:
         cw('cleanup', own=True)
         check('Chrome restored a Claude window with a page: cleanup leaves it to the person', len(k) == 2 and len(kits()) == 1 and [c[1] for c in chromes()].count('order') == 2 and 'left 1 with no session' in log()[n:], (k, chromes(), log()[n:]))
 
-        # Chrome's icon stays in the Dock, so it is there before Chrome runs, and the click comes at a known time: before
-        # Chrome's first window, when Chrome also makes itself active, and after that, when claude-window hides Chrome.
+        # Clicks on the Dock at a set time: before Chrome's first window, when Chrome also makes itself active, and after that,
+        # when claude-window hides Chrome.
         quits()
-        home = dict(os.environ, HOME=HOME)
-        sh('defaults', 'write', 'com.apple.dock', 'persistent-apps', '-array-add', '<dict><key>tile-data</key><dict><key>file-data</key><dict><key>_CFURLString</key>'
-           '<string>/Applications/Google Chrome.app</string><key>_CFURLStringType</key><integer>0</integer></dict></dict></dict>', env=home)
-        sh('killall', 'Dock')
-        icon = until(dock_icon)
-        for ms, when in ((200, 'before its first window'), (1500, 'while it starts')):
+        for ms, name, when in ((200, 'Google Chrome', 'before its first window'), (1500, 'Google Chrome', 'while it starts'), (1500, 'Finder', 'while Chrome starts')):
             between()
-            n = len(log())
-            did, out = meanwhile('start %d' % ms, 'TextEdit', lambda: cw('js', '1 + 1', own=True), icon or ())
+            n, icon = len(log()), dock_icon(name)
+            did, out = meanwhile('start %d' % ms, 'TextEdit', lambda: cw('js', '1 + 1', own=True), icon)
             main_chrome()
             s, said = still(), log()[n:]
-            check('the person clicks Chrome in the Dock %s: it shows, and stays in front' % when, s.get('app') == 'Google Chrome' and re.search('the person went to (it|Chrome), so it s', said)
-                  and out.endswith('2'), (icon, did, s, out, said))
+            if name == 'Finder':
+                ok = s.get('windows') == ['Finder', 'TextEdit'] and 'went to it' not in said
+            else:
+                ok = re.search('the person went to (it|Chrome), so it s', said)
+            check('the person clicks %s in the Dock %s: it shows, and stays in front' % (name, when), s.get('app') == name and ok and out.endswith('2'), (icon, did, s, out, said))
             quits()
 finally:
     sh('killall', 'Google Chrome')
