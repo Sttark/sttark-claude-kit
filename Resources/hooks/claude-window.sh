@@ -184,7 +184,7 @@ function app(pid) { return $.NSRunningApplication.runningApplicationWithProcessI
 // with the windows that look() saw. Keys and clicks are read every 10 ms, but not while Chrome is asked something.
 // from: the number of clicks that an earlier script saw (its clicked()), so one between the two scripts counts too.
 function Person(mode, pid, from) {
-  var all = [], on = [], old = null, clicks = 0, keys = 0, switching = false, went = 0, docked = 0, acted = 0, other = 0, since = 0, under = 0, mixed = 0, me = this
+  var all = [], on = [], old = null, clicks = 0, keys = 0, switching = false, went = 0, docked = 0, acted = 0, other = 0, since = 0, nearest = 0, mixed = 0, me = this
   var read = Date.now() - (from ? 1000 : 0), before = 0   // when the input was read last, and the last time that it was before the click on the Dock
   function count(type) { return Number($.CGEventSourceCounterForEventType(0, type)) }   // 1: left clicks so far; 10: keys
   function inside(at, x, y, w, h) { return at.x >= x && at.x < x + w && at.y >= y && at.y < y + h }
@@ -222,7 +222,7 @@ function Person(mode, pid, from) {
       var p = on.length ? on[0].kCGWindowOwnerPID : 0
       if (!p || p === PID || p === me.pid || !app(p).active) { other = 0; return }
       if (p !== other) { other = p; since = Date.now() }
-      if (Date.now() - acted < 1500 || Date.now() - since > 300) { me.pid = under = p; went = docked = 0; other = 0 }
+      if (Date.now() - acted < 1500 || Date.now() - since > 300) { me.pid = nearest = p; went = docked = 0; other = 0 }
     } catch (e) {}
   }
   this.input = function () {
@@ -257,7 +257,7 @@ function Person(mode, pid, from) {
   // or macOS has it on its list with a start after the click. (NSWorkspace's own list does not change while a script runs.)
   function elsewhere() {
     var p = below()
-    return p === under ? 0 : p
+    return p === nearest ? 0 : p
   }
   function windowless() {
     if (!docked) return 0
@@ -290,7 +290,7 @@ function Person(mode, pid, from) {
       if (!p) return 'yes'
     }
     me.pid = p
-    under = below()
+    nearest = below()
     went = docked = 0
     return ''
   }
@@ -310,7 +310,7 @@ function Person(mode, pid, from) {
   this.clicked = function () { return clicks }
   try { clicks = from || count(1); keys = count(10) } catch (e) {}
   this.look()
-  under = below()
+  nearest = below()
 }
 // Hides this Chrome. A window can come up in a Chrome that is "hidden" and stay on the screen, and macOS does nothing for an
 // app that is hidden already: then Chrome is shown first, and hidden when macOS says that it shows (tested).
