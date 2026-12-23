@@ -94,7 +94,7 @@ struct MenuFacts {
         f.paused = State.paused
         f.creditsAll = Limit.creditsAll
         f.models = State.models
-        f.model = State.model ?? f.models.first(where: { $0.id.contains("sonnet") })?.id ?? f.models.first?.id ?? ""
+        f.model = State.model
         f.sessionModel = SessionModel.status
         (f.effortMin, f.effortMax) = State.effortRange
         if let i = Login.read() { f.loginEnds = i.ends; f.signedIn = i.signedIn }

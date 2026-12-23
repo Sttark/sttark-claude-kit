@@ -48,6 +48,7 @@ CLAUDE = os.path.expanduser('~/.local/bin/claude')
 CLAUDE_JSON = os.environ.get('STTARK_CLAUDE_JSON') or os.path.expanduser('~/.claude.json')  # Claude Code's own settings file
 CHAT_CLAUDE = os.environ.get('STTARK_CHAT_CLAUDE', '')  # tests: a stand-in for the Claude Code a chat starts with
 DEFAULT_MODEL = 'sonnet'  # Claude Code's alias for the newest Sonnet, the best judge in the model test
+PICK_LINES = ('sonnet', 'haiku')  # the aliases that `model` in the state can be, besides an older model's id
 LEVELS = ['low', 'medium', 'high', 'xhigh', 'max']
 CHECKPOINTS = (10, 25, 50)  # tool calls into a turn when the level is checked again
 SETTLE = 30  # seconds after a send when a different reported level is just the change still arriving
@@ -326,6 +327,8 @@ def recent(path, prompt='', turns=6, each=600, last_reply=4000):
 
 
 def model():
+    """The model that picks the level: `model` in the state is a line (PICK_LINES), which follows each new model of it, or
+    the id of an older model that the person picked."""
     return peek().get('model') or DEFAULT_MODEL
 
 
@@ -429,10 +432,58 @@ def ranged(level, answer, st=None, sid=None):
 MODEL_ID = re.compile(r'^claude-([a-z]+)-(\d+)(?:-(\d{1,2}))?(?:-\d{8})?$')
 
 
+def picked_at(mid):
+    """When the person picked this model in the menu, from the last "model set to" line in the log. None when there is no
+    such line, or when it names another model."""
+    last = None
+    try:
+        with open(LOG, encoding='utf-8', errors='replace') as f:
+            for line in f:
+                if ' model set to ' in line:
+                    last = re.match(r'(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d) app +model set to (\S+)$', line.rstrip()) or last
+        return time.mktime(time.strptime(last.group(1), '%Y-%m-%d %H:%M:%S')) if last and last.group(2) == mid else None
+    except (OSError, ValueError):
+        return None
+
+
+def follow_line(s, every):
+    """Once on each Mac (`model_lines` in the state): the menu saved the exact id of each pick before it had the lines
+    (PICK_LINES), so a pick of the newest model did not move to the next one. An id that was the newest of its line when
+    the person picked it becomes the line. An id with a newer one on the list at that time was picked on purpose and
+    stays. With no time in the log, the newest id now becomes the line, and so does claude-sonnet-5-5, the newest Sonnet
+    until days before the lines came. Changes `s`, the state under its lock; returns the log line, or ''."""
+    if s.get('model_lines'):
+        return ''
+    mid = s.get('model') or ''
+    m = MODEL_ID.match(mid)
+    line = m.group(1) if m else ''
+    if line in PICK_LINES and not any(x['line'] == line for x in every):
+        return ''  # a list that can't tell: the next one does
+    s['model_lines'] = True
+    if line not in PICK_LINES:
+        return ''
+    at = picked_at(mid)
+    newer = [x for x in every if x['line'] == line and x['version'] > version_of(m)]
+    if at is not None:
+        then = time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(at))
+        newer = [x for x in newer if x['created'] <= then]
+    when = 'when it was picked' if at is not None else 'now, and the log has no time of the pick'
+    if newer and not (at is None and mid == 'claude-sonnet-5-5'):
+        return f'app    model stays {mid}: a newer {line.capitalize()} was on the list {when}'
+    s['model'] = line
+    why = f'was the newest {line.capitalize()} {when}' if not newer else 'was the newest Sonnet until days before this move, and the log has no time of the pick'
+    return f'app    model set to {line}: {mid} {why}'
+
+
+def version_of(m):
+    """[5, 6] from a MODEL_ID match."""
+    return [int(m.group(2)), int(m.group(3) or 0)]
+
+
 def list_models():
     """The models the API offers, newest first, saved to the state: the two newest Haiku and two newest Sonnet for
     "Model that picks the level" (`models`), and every model by its plain name for "Model for new sessions"
-    (`model_list`, session-model.py). New ones show up here without an update."""
+    (`model_list`, session-model.py). New ones show up here without an update. Then follow_line(), once."""
     import urllib.request
     h = sse().headers()
     h['anthropic-beta'] = 'oauth-2025-04-20'
@@ -442,7 +493,7 @@ def list_models():
         m = MODEL_ID.match(x['id'])
         if not m:
             continue
-        line, version = m.group(1), [int(m.group(2)), int(m.group(3) or 0)]
+        line, version = m.group(1), version_of(m)
         label = '%s %s' % (line.capitalize(), '.'.join(v for v in m.groups()[1:] if v))
         every.append({'id': x['id'], 'line': line, 'version': version, 'created': x.get('created_at') or '', 'label': label})
         if line in ('haiku', 'sonnet'):
@@ -457,6 +508,9 @@ def list_models():
         s['models'] = out
         s['model_list'] = every
         s['models_at'] = time.time()
+        moved = follow_line(s, every)
+    if moved:
+        log(moved)
     print(json.dumps(out))
 
 

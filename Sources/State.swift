@@ -142,12 +142,28 @@ enum State {
         }
     }
 
-    /// The model picked in the menu; nil means the newest Sonnet.
-    static var model: String? { read()["model"] as? String }
+    /// The model that picks the level: "sonnet" or "haiku", which follows each new model of that line, or the id of an
+    /// older model, which stays. Claude Code takes each as it is (`claude --model`). No pick means the newest Sonnet.
+    static var model: String { read()["model"] as? String ?? "sonnet" }
 
     static func setModel(_ id: String) {
         change { $0["model"] = id }
         note("model set to \(id)")
+    }
+
+    /// The menu of models that pick the level: the two lines, each with its newest version now, then the older models by
+    /// name. The newest of a line has no entry by its own name, because a pick of it follows the line. A saved id that is
+    /// not in the menu (an older model that left the list) keeps an entry, so the menu always shows the pick.
+    static func modelMenu(_ models: [(id: String, label: String)], pick: String) -> (lines: [(id: String, label: String)], older: [(id: String, label: String)]) {
+        var lines: [(id: String, label: String)] = [], older: [(id: String, label: String)] = []
+        for (line, name) in [("sonnet", "Sonnet"), ("haiku", "Haiku")] {
+            let mine = models.filter { $0.id.hasPrefix("claude-\(line)-") }   // newest first, as the hook lists them
+            let notes = [mine.first?.label.replacingOccurrences(of: name + " ", with: ""), line == "sonnet" ? "recommended" : nil].compactMap { $0 }
+            lines.append((line, "Newest \(name)" + (notes.isEmpty ? "" : " (\(notes.joined(separator: ", ")))")))
+            older += mine.dropFirst()
+        }
+        if !(lines + older).contains(where: { $0.id == pick }) { older.append((pick, SessionModel.names(pick))) }
+        return (lines, older)
     }
 
     /// The levels Auto effort and agents may get, lowest first ("low" … "max"): state.effort_range {"min", "max"}. No key,
