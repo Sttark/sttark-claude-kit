@@ -25,9 +25,11 @@ it was stopped or failed. A call that started no agent leaves the list
 (close_ended_agents()).
 
 Hands off when the app's "Auto effort" is off, when a session is set to Manual
-in the app, or when the person changes a session's effort themselves (the hook
-sees a level it didn't send and sets that session to Manual). A session reopening
-in a new process starts from its new level instead.
+in the app, or when the person changes a session's effort themselves. That needs
+proof (by_hand()): a change on the server that the Kit did not send, or the
+person's own /effort in the session. A level that differs with no proof is not
+the person's: the session stays on Auto, and the hook sets its own level again.
+A session reopening in a new process starts from its new level.
 
 Only sessions with a claude.ai session id (Remote Control) can be changed.
 Every decision is logged to ~/Library/Logs/sttark-claude-kit.log.
@@ -253,10 +255,30 @@ def session_process():
     return f'{pid} {out[:24].strip()}', m.group(1) if m else ''
 
 
+def process_start(proc):
+    """When a session_process() started, as a Unix time; 0 when it can't be read."""
+    try:
+        return time.mktime(time.strptime((proc or '').split(' ', 1)[1], '%a %b %d %H:%M:%S %Y'))
+    except (IndexError, ValueError):
+        return 0
+
+
+def level_at_start(sid, x, launched):
+    """The level a session that reopened runs at, on its first prompt (a prompt's hook gets no level from Claude Code).
+    A copy that this Mac's server starts takes the level in the session's record on the server, whatever its own
+    --effort says. Each copy of the session writes its level there with no change id, so after a copy of the Kit's own
+    it is that copy's level. A change there that the Kit does not know can be the person's pick: by_hand() decides on
+    it, and here the level is the one the copy was `launched` with."""
+    if not in_server_copy():
+        return launched
+    level, rid = server_level(live(sid))
+    return level if level in LEVELS and (not rid or rid in known_ids(x)) else launched
+
+
 def reopened(sid, x, proc, level):
     """Inside the state lock. A session that reopens (after a restart, or when the server brings back an idle
-    one) runs in a new process at the level it was started with, not the one last sent. That level becomes the
-    starting point, so it isn't mistaken for the person changing it."""
+    one) runs in a new process at a level of its own (level_at_start()), not the one last sent. That level becomes
+    the starting point."""
     if not proc or x.get('proc') == proc:
         return
     if x.get('proc'):
@@ -642,32 +664,78 @@ def chat_status(sid):
     return st if st in ('active', 'archived') else ''
 
 
+def server_level(d):
+    """(level, id of the latest change) in a session as the server sees it (live()); '' for what it does not have."""
+    meta = (d or {}).get('external_metadata') or {}
+    return meta.get('effort_level') or '', meta.get('effort_request_id') or ''
+
+
+def known_ids(x):
+    """The ids of the changes the Kit sent to a session or saw on the server before."""
+    return set(x.get('ids') or []) | {x.get('seen_id'), x.get('sent_id')} - {None, ''}
+
+
+TYPED_EFFORT = re.compile(r'<local-command-stdout>Set (?:effort level to (\w+)|model to .* with \W?(\w+)\W? effort)')
+
+
+def typed_effort(path):
+    """The last level the person set in the session itself, with /effort or in the picker of /model: (level, when), or
+    ('', 0). Claude Code writes its answer to the command in the session's record, as a line of its own: a user line
+    in a terminal, a system line (local_command) in the server's copy. /effort auto names no level, so it is none."""
+    data = tail_bytes(path, ENDS_TAIL) if path else b''
+    end = len(data)
+    while True:
+        i = data.rfind(b'<local-command-stdout>Set ', 0, end)
+        if i < 0:
+            return '', 0
+        end = data.rfind(b'\n', 0, i) + 1
+        stop = data.find(b'\n', i)
+        try:
+            d = json.loads(data[end:stop if stop >= 0 else len(data)])
+        except ValueError:
+            continue
+        text = (d.get('message') or {}).get('content') if d.get('type') == 'user' else d.get('content')
+        m = TYPED_EFFORT.match(text) if isinstance(text, str) else None  # a list: a tool's answer that quotes one
+        if m and (m.group(1) or m.group(2)) in LEVELS:
+            return m.group(1) or m.group(2), iso_time(d.get('timestamp'))
+
+
 def by_hand(sid, why, d=None):
-    """Whether the person picked this session's level in the Claude app; if so the session goes to Manual and
-    the level is returned, else ''. The server knows the moment they pick it; the session's own steps only show
-    it once the step running then finishes, which can take minutes.
-    The server keeps the id of the latest change. A pick is an id the kit has never sent or seen, to a level
-    other than the one the kit set. The first look only notes the id: a change from before then (the kit's own
-    from before it saved ids, or a level a reopened session left behind) isn't the person's.
-    Every id is kept, not just the latest: a server read taken just before one of the kit's own sends still
-    shows the kit's previous change, and by the time it's compared the state already holds the new one."""
-    meta = ((live(sid) if d is None else d) or {}).get('external_metadata') or {}
-    level, rid = meta.get('effort_level') or '', meta.get('effort_request_id') or ''
-    if not (level and rid):
+    """Whether the person picked this session's level themselves; if so the session goes to Manual and the level is
+    returned, else ''. This is the only place that decides it, and it needs one of two proofs, for a level other than
+    the one the kit set. A level that only differs proves nothing: a copy of the session can start at another one.
+    1. A change on the server with an id the kit has never sent or seen: a pick in the Claude app. The server knows
+    the moment they pick it; the session's own steps only show it once the step running then finishes, which can take
+    minutes. The first look only notes the id: a change from before then (the kit's own from before it saved ids, or
+    a level a reopened session left behind) isn't the person's. Every id is kept, not just the latest: a server read
+    taken just before one of the kit's own sends still shows the kit's previous change, and by the time it's compared
+    the state already holds the new one.
+    2. The person's own /effort in the session (typed_effort()), since the session's process started, the kit's last
+    change and the last one seen (`effort_at`). It needs no record on the server.
+    `d`: the session as the server sees it, when it was read already."""
+    level, rid = server_level(live(sid) if d is None else d)
+    typed, typed_at = typed_effort((peek().get('sessions', {}).get(sid) or {}).get('transcript'))
+    if not (level and rid) and not typed:
         return ''
     with state() as s:
         x = s['sessions'].setdefault(sid, {})
-        known = set(x.get('ids') or []) | {x.get('seen_id'), x.get('sent_id')}
-        hand = ('seen_id' in x and rid not in known
-                and level != (x.get('sent') or x.get('level')) and not x.get('manual'))
-        x['seen_id'] = rid
-        if rid not in known:
-            x['ids'] = ((x.get('ids') or []) + [rid])[-IDS:]
+        pick, how = '', ''
+        if level and rid:
+            known = known_ids(x)
+            if 'seen_id' in x and rid not in known:
+                pick, how = level, 'in the Claude app'
+            x['seen_id'] = rid
+            if rid not in known:
+                x['ids'] = ((x.get('ids') or []) + [rid])[-IDS:]
+        if typed and typed_at > max(x.get('effort_at', 0), x.get('sent_at', 0), process_start(x.get('proc'))):
+            pick, how = typed, 'with /effort'
+            x['effort_at'] = typed_at
+        hand = pick and pick != (x.get('sent') or x.get('level')) and not x.get('manual')
         if hand:
             x['manual'] = True
-            x['level'] = level
-            log(f'manual {sid} set to {level} by hand; leaving this session alone | {why}')
-    return level if hand else ''
+            x['level'] = pick
+            log(f'manual {sid} set to {pick} by hand, {how}; leaving this session alone | {why}')
+    return pick if hand else ''
 
 
 def fetch_title(sid):
@@ -3533,8 +3601,9 @@ def on_prompt(data, sid):
     x = st.get('sessions', {}).get(sid, {})
     proc, launched = session_process()
     if proc and x.get('proc') != proc:
+        start = level_at_start(sid, x, launched)
         with state() as s:
-            reopened(sid, s['sessions'].setdefault(sid, {}), proc, os.environ.get('CLAUDE_EFFORT') or launched)
+            reopened(sid, s['sessions'].setdefault(sid, {}), proc, start)
             st = s
         x = dict(st['sessions'][sid])
     title_later(sid, x)
@@ -3548,10 +3617,10 @@ def on_prompt(data, sid):
         return
     if by_hand(sid, snippet):
         return
-    current = os.environ.get('CLAUDE_EFFORT') or x.get('level', '')
+    current = x.get('level', '')
     typed = typed_waits(sid)  # a prompt the Kit typed into its own copy has no answer yet: no change goes out now
     if typed and typed.get('level') and plain(typed.get('needle') or '-') in plain(prompt) \
-            and (os.environ.get('CLAUDE_EFFORT') or launched) == typed['level']:
+            and launched == typed['level']:
         remember(sid, level=typed['level'], reason=typed.get('reason') or '')
         log(f'keep   {sid} {typed["level"]} - the level the Kit selected when it typed this prompt in | {snippet}')
         return
@@ -3592,6 +3661,35 @@ def on_prompt(data, sid):
         log(f'error  {sid} send {level} failed {status} {text[:120]} | {snippet}')
 
 
+def not_its_level(sid, x, level_now):
+    """A step ran at `level_now`, not at the level the hook set (`x`: the session's record). When the person picked it, by_hand() sets Manual. With
+    no proof of that the session stays on Auto, and its own level goes out again: one time for each such difference in
+    a process, as a level that stays (a model that does not have the one sent, a skill with a level of its own) would
+    get a change at each step. While the server can't be read, or no change can go out (typed_waits()), nothing is
+    decided: the next step looks again. True when this step is done: Manual now, or a change went out."""
+    want = x['sent']
+    mark = [level_now, want, x.get('proc')]
+    if x.get('put_back') == mark or typed_waits(sid):
+        return False
+    d = live(sid)
+    if by_hand(sid, 'seen at a step', d):
+        return True
+    if not d:
+        return False
+    with state() as s:  # steps run in parallel: one of them sends it
+        x = s['sessions'].setdefault(sid, {})
+        if s.get('paused') or x.get('manual') or x.get('sent') != want or x.get('put_back') == mark:
+            return True
+        x['put_back'] = mark
+    status, text, rid = send(sid, want)
+    if 200 <= status < 300:
+        remember(sid, level=want, sent=want, sent_at=time.time(), sent_id=rid, seen_id=rid)
+        log(f'change {sid} {level_now}->{want} - nobody set {level_now} by hand, so it is back at the level the Kit selected')
+    else:
+        log(f'error  {sid} send {want} failed {status} {text[:120]}')
+    return True
+
+
 def on_tool(data, sid):
     if data.get('agent_id'):  # a subagent's own steps: a running subagent keeps its level, so its pick is at start
         return
@@ -3600,19 +3698,21 @@ def on_tool(data, sid):
     with state() as s:
         x = s['sessions'].setdefault(sid, {})
         x['at'] = time.time()
-        reopened(sid, x, proc, level_now or os.environ.get('CLAUDE_EFFORT') or launched)
-        # A level the hook didn't send, well after its last send: the person set it. Hands off.
-        if (level_now and x.get('sent') and level_now != x['sent'] and not x.get('manual')
-                and time.time() - x.get('sent_at', 0) > SETTLE):
-            x['manual'] = True
-            log(f'manual {sid} set to {level_now} by hand; leaving this session alone')
+        reopened(sid, x, proc, level_now or launched)
+        # not the level the hook set, and its last send had the time to arrive
+        differs = bool(level_now and x.get('sent') and level_now != x['sent']
+                       and time.time() - x.get('sent_at', 0) > SETTLE)
         if level_now:
             x['level'] = level_now
+            if level_now == x.get('sent'):
+                x.pop('put_back', None)
         seen = dict(x)
         if s.get('paused') or x.get('manual'):
             title_later(sid, seen)
             return
     title_later(sid, seen)
+    if differs and not_its_level(sid, seen, level_now):
+        return
     turn = turn_so_far(data.get('transcript_path', ''))
     if not turn:
         return
