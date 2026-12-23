@@ -166,7 +166,8 @@ def keyboard():
 
 
 def still():
-    """look(), when two looks one after the other are the same."""
+    """look(), when two looks one after the other are the same, and the window with the keyboard. For a moment after a
+    window comes in front, no window has the keyboard: that is not still yet."""
     last = [None]
 
     def same():
@@ -174,8 +175,12 @@ def still():
         ok = 'app' in s and s == last[0]
         last[0] = s
         return ok
+
+    def typed():
+        last[0]['keyboard'] = keyboard()
+        return 'error' not in last[0]['keyboard']
     until(same, 20)
-    last[0]['keyboard'] = keyboard()
+    until(typed, 5)
     return last[0]
 
 
