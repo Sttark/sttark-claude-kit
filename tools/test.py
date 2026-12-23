@@ -60,6 +60,7 @@ TESTS = {
     'kit-env-test.py': Test(15),
     'lead-settings-test.py': Test(36),
     'lead-settings-test.swift': Test(5),
+    'level-model-test.py': Test(8),
     'limit-429-test.py': Test(1),
     'limit-backoff-test.py': Test(6),
     'limit-menu-test.swift': Test(5),

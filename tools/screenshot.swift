@@ -249,8 +249,11 @@ import SwiftUI
             Shot.redraw(w)
             Shot.capture(w, to: folder + "/window-settings.png")
             ShotWindow.key = false
+            // the level-model-follows note's picture: the Effort box's Auto effort and Model that picks the level
+            Shot.crop(folder + "/window-settings.png", NSRect(x: 245, y: 64, width: 440, height: 170),
+                      to: "whats-new/level-model-follows" + (look ? "-dark" : "") + ".png")
             // the effort-range note's picture: the Effort box, with Levels Claude can pick narrowed to Medium to Extra
-            Shot.crop(folder + "/window-settings.png", NSRect(x: 245, y: 64, width: 440, height: 262),
+            Shot.crop(folder + "/window-settings.png", NSRect(x: 245, y: 72, width: 440, height: 280),
                       to: "whats-new/effort-range" + (look ? "-dark" : "") + ".png")
             // the messages-from-other-sessions note's picture: the Sessions box's Bypass switch and the switch below it
             Shot.crop(folder + "/window-settings.png", NSRect(x: 700, y: 297, width: 440, height: 130),
@@ -830,8 +833,9 @@ enum Sample {
         f.reach = Reach.Settings(ways: ["chat"], email: "name@sttark.com", phone: "", chat: "https://chat.googleapis.com/v1/spaces/sample")
         f.whatsNew = 3
         f.whatsNewUnseen = 3
-        f.models = [("claude-sonnet-5-5", "Sonnet 5.5"), ("claude-haiku-5-5", "Haiku 5.5")]
-        f.model = "claude-sonnet-5-5"
+        f.models = [("claude-haiku-5-5", "Haiku 5.5"), ("claude-haiku-4-5", "Haiku 4.5"),
+                    ("claude-sonnet-5-6", "Sonnet 5.6"), ("claude-sonnet-5-5", "Sonnet 5.5")]
+        f.model = "sonnet"
         f.sessionModel = SessionModel.Status(line: "New sessions start on Opus 5.6. A session that runs keeps its model.",
                                              models: [("claude-opus-5-6", "Opus 5.6"), ("claude-sonnet-5-6", "Sonnet 5.6"), ("claude-haiku-5-5", "Haiku 5.5")])
         (f.effortMin, f.effortMax) = ("medium", "xhigh")   // Levels Claude can pick, narrowed as the sample state has it

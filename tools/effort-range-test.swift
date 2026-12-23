@@ -1,6 +1,7 @@
 // Tests Levels Claude can pick (State.effortRange, State.setEffortRange) on a temporary Kit folder and log, never the
 // real ones: state.effort_range {"min", "max"} as the effort hook reads it, the full range as no key, a bad key read as
-// the full range, an end picked past the other end, and the log line. Then a session's own range (sessions[cse].effort_range,
+// the full range, an end picked past the other end, and the log line. Model that picks the level (State.model, setModel,
+// modelMenu): no key as the newest Sonnet, a line saved by its name, and what the menu lists. Then a session's own range (sessions[cse].effort_range,
 // State.sessionEffortRange, State.setSessionEffortRange): saved with who and when, read back on the row, Same as Settings,
 // a bad value, its `range` log line, the phone's result values (KitActions.Values) and its Events page line.
 // Run from the repo root:
@@ -28,6 +29,20 @@ import Foundation
         check("it reads back", State.effortRange == ("medium", "xhigh"))
         State.setEffortRange("low", "max")
         check("the full range removes the key", State.read()["effort_range"] == nil && State.read()["model"] as? String == "m")
+        State.change { $0.removeValue(forKey: "model") }
+        check("no model key: the newest Sonnet", State.model == "sonnet")
+        State.setModel("haiku")
+        check("a picked line is saved as Claude Code's name for it", State.read()["model"] as? String == "haiku" && State.model == "haiku")
+        func menu(_ ids: [(id: String, label: String)], _ pick: String) -> [[String]] {
+            let m = State.modelMenu(ids, pick: pick)
+            return [m.lines.map { "\($0.id): \($0.label)" }, m.older.map { "\($0.id): \($0.label)" }]
+        }
+        let four = [("claude-haiku-9-1", "Haiku 9.1"), ("claude-haiku-9", "Haiku 9"), ("claude-sonnet-9-2", "Sonnet 9.2"), ("claude-sonnet-9-1", "Sonnet 9.1")]
+        let lines = ["sonnet: Newest Sonnet (9.2, recommended)", "haiku: Newest Haiku (9.1)"]
+        check("the menu: each line with its version, then only the older models", menu(four, "sonnet") == [lines, ["claude-sonnet-9-1: Sonnet 9.1", "claude-haiku-9: Haiku 9"]])
+        check("an older model picked by name adds nothing", menu(four, "claude-haiku-9") == menu(four, "sonnet"))
+        check("a picked model that left the list keeps its entry", menu(four, "claude-sonnet-9")[1].last == "claude-sonnet-9: Sonnet 9")
+        check("no list yet: the two lines", menu([], "sonnet") == [["sonnet: Newest Sonnet (recommended)", "haiku: Newest Haiku"], []])
         State.setEffortRange("low", "huge")
         check("a level the Kit doesn't know is not saved", State.read()["effort_range"] == nil)
 

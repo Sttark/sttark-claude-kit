@@ -2325,13 +2325,14 @@ struct SettingsPage: View {
             toggle("Auto effort", f.paused ? "Off: every session keeps the level it has." : "Claude picks each session's effort for each task.",
                    !f.paused) { c?.togglePaused() }
             Hairline()
-            SettingRow(title: "Model that picks the level", desc: "Haiku is faster and cheaper; Sonnet is slower and smarter.") {
-                if f.models.isEmpty { Text("Not listed yet").foregroundColor(K.steel) } else {
-                    Picker("Model", selection: Binding(get: { f.model }, set: { State.setModel($0); model.changed() })) {
-                        ForEach(f.models, id: \.id) { m in Text(m.label).tag(m.id) }
-                    }
-                    .labelsHidden().pickerStyle(.menu).frame(width: 150)
+            MenuRow(title: "Model that picks the level", desc: "Haiku is faster and cheaper; Sonnet is slower and smarter.") {
+                let menu = State.modelMenu(f.models, pick: f.model)
+                Picker("Model", selection: Binding(get: { f.model }, set: { State.setModel($0); model.changed() })) {
+                    ForEach(menu.lines, id: \.id) { Text($0.label).tag($0.id) }
+                    if !menu.older.isEmpty { Divider() }
+                    ForEach(menu.older, id: \.id) { Text($0.label).tag($0.id) }
                 }
+                .labelsHidden().pickerStyle(.menu).fixedSize()
             }
             Hairline()
             levelRange
@@ -2358,11 +2359,8 @@ struct SettingsPage: View {
             }
             .labelsHidden().pickerStyle(.menu).fixedSize()
         }
-        // as a SettingRow, with the two menus on a line of their own under the words: beside them the words had no room
-        return VStack(alignment: .leading, spacing: 2) {
-            Text("Levels Claude can pick").font(K.font(13))
-            Text("Auto effort and agents pick only levels in this range, except in a session with its own levels, and its builders. A level you pick yourself can be any level.")
-                .font(K.font(12)).foregroundColor(K.steel).fixedSize(horizontal: false, vertical: true)
+        return MenuRow(title: "Levels Claude can pick",
+                       desc: "Auto effort and agents pick only levels in this range, except in a session with its own levels, and its builders. A level you pick yourself can be any level.") {
             HStack(spacing: 8) {
                 Text("From").foregroundColor(K.steel).lineLimit(1).fixedSize()
                 menu("From", now.min) { pick(from: $0) }
@@ -2373,12 +2371,7 @@ struct SettingsPage: View {
                 Spacer()
             }
             .font(K.font(13))
-            .controlSize(K.control)
-            .padding(.top, 6)
         }
-        .padding(.horizontal, K.z(12))
-        .padding(.vertical, K.z(9))
-        .fixedSize(horizontal: false, vertical: true)
     }
 
     @ViewBuilder var usage: some View {
@@ -2522,14 +2515,11 @@ struct SettingsPage: View {
         }
     }
 
-    /// Model for new sessions. The menu is on a line of its own under the words, as Levels Claude can pick: the line
-    /// that says why a newer model is not used needs the width.
+    /// Model for new sessions. Its line also says why a newer model is not used.
     var sessionModel: some View {
         let s = f.sessionModel
         func name(_ id: String) -> String { id == SessionModel.newest ? "the newest Opus" : s.models.first { $0.id == id }?.label ?? id }
-        return VStack(alignment: .leading, spacing: 2) {
-            Text("Model for new sessions").font(K.font(13))
-            Text(s.line).font(K.font(12)).foregroundColor(s.warn ? K.warnText : K.steel).fixedSize(horizontal: false, vertical: true)
+        return MenuRow(title: "Model for new sessions", desc: s.line, warn: s.warn) {
             Picker("Model for new sessions", selection: Binding(get: { s.pick }, set: { id in
                 SessionModel.pick(id, name: name(id)) { model.changed() }
                 model.changed()
@@ -2541,11 +2531,8 @@ struct SettingsPage: View {
                 Text("Leave it to Claude Code").tag(SessionModel.leave)
                 if s.pick == SessionModel.own { Text("Your own: \(s.own)").tag(SessionModel.own) }
             }
-            .labelsHidden().pickerStyle(.menu).fixedSize().controlSize(K.control).disabled(SessionModel.trying != nil)
-            .padding(.top, 5)
+            .labelsHidden().pickerStyle(.menu).fixedSize().disabled(SessionModel.trying != nil)
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.horizontal, K.z(12)).padding(.vertical, K.z(9))
         .help("For a session that starts with no model of its own: on this Mac's server, as a builder, or in a terminal. A model picked in the Claude app or with /model stays, and so does the model of a session that runs. The Kit moves to a new Opus by itself after it checked that it does not cost more and that Claude Code on this Mac can run it.")
     }
 
@@ -2674,6 +2661,25 @@ struct SettingRow<Control: View>: View {
         .frame(minHeight: K.z(44))
         // the height its words need at its width, whatever height the box offers: offered less, a row of two lines
         // kept only the least height and its words ran over its padding
+        .fixedSize(horizontal: false, vertical: true)
+    }
+}
+
+/// A SettingRow with its menu on a line of its own under the words: beside a wide menu the words have no room.
+struct MenuRow<Control: View>: View {
+    let title: String
+    let desc: String
+    var warn = false
+    @ViewBuilder var control: Control
+    var body: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(title).font(K.font(13))
+            Text(desc).font(K.font(12)).foregroundColor(warn ? K.warnText : K.steel).fixedSize(horizontal: false, vertical: true)
+            control.controlSize(K.control).padding(.top, 6)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, K.z(12))
+        .padding(.vertical, K.z(9))
         .fixedSize(horizontal: false, vertical: true)
     }
 }
