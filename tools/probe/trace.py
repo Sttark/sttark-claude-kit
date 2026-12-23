@@ -27,4 +27,11 @@ else:
   var h0 = hide; hide = function () { var q = Date.now(); h0(); rows.push('      hide took ' + (Date.now() - q) + ' ms') }
   function trace(on, more) {""")
 put("  return [theirs ? 'person' : 'hid', n, person.pid, person.clicked()].join(' ')", "  trace(person.look(), ' END')\n  $(rows.join('\\n')).writeToFileAtomicallyEncodingError('%s' + t0, true, 4, $())\n  return [theirs ? 'person' : 'hid', n, person.pid, person.clicked()].join(' ')" % TRACE)
+put("  this.dbg = function () { return ", '''  this.raw = function () {
+    var at = $.CGEventGetLocation($.CGEventCreate($())), d = all.filter(function (o) { return o.kCGWindowOwnerName === 'Dock' }).map(function (o) { return o.kCGWindowLayer }).join('/')
+    var v = $.NSScreen.screens.objectAtIndex(0).visibleFrame
+    return ' [clicks ' + clicks + '/' + count(1) + ' at ' + Math.round(at.x) + ',' + Math.round(at.y) + ' dock ' + dock(at) + ' layers ' + d + ' low ' + v.origin.y + ' away ' + me.away() + ']'
+  }
+  this.dbg = function () { return me.raw() + ' ' + ''')
+put("' n=' + n + ", "' n=' + n + ' PID ' + PID + ' chromes ' + on.filter(function (o) { return /Chrome/.test(o.kCGWindowOwnerName) }).map(function (o) { var q = o.kCGWindowOwnerPID, b = app(q); return q + (b.isNil() ? ' nil' : ' ' + ObjC.unwrap(b.bundleIdentifier) + ' policy ' + b.activationPolicy) }).join(';') + ' old ' + old + ' pids ' + pids() + ")
 open(p, 'w').write(s)

@@ -15,8 +15,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: |
-          sed -i '' 's/for ms, name, when in ((200/for ms, name, when in 4 * ((200/' tools/claude-window-front-test.py
-          grep -c 'in 4 [*]' tools/claude-window-front-test.py
+          python3 tools/probe/short.py "5 * [(200, 'Google Chrome', 'before its first window')]"
           mkdir /tmp/traces
           python3 tools/probe/trace.py Resources/hooks/claude-window.sh
           python3 tools/claude-window-person-test.py || R=1
