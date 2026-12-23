@@ -60,7 +60,7 @@ def icon(name):
     except ValueError:
         return None
 
-CASES = [('chrome', 'Google Chrome', ms) for ms in (0, 100, 200, 400, 700, 1000, 1500, 2000, 2400, 2600, 2800, 3000)] + [('finder', 'Finder', ms) for ms in (100, 400, 1000, 2800)] \
+CASES = [('chrome', 'Google Chrome', ms) for ms in (0, 100, 200, 300, 400, 500, 700, 1000, 1500, 2000, 2400, 2600, 2800, 3000)] + [('finder', 'Finder', ms) for ms in (400, 2000)] \
     + [('new app', 'Calculator', ms) for ms in (100, 700, 2800)] + [('none', '', 0)]
 try:
     db = HOME + '/Library/Application Support/com.apple.TCC/TCC.db'

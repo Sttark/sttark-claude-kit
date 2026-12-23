@@ -17,3 +17,13 @@ jobs:
       - uses: actions/checkout@v4
         with: { fetch-depth: 0 }
       - run: python3 tools/probe/probe.py ${{ matrix.part }} 5 3 ${{ matrix.code }}
+  person:
+    runs-on: macos-26
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        turn: [1, 2, 3]
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 tools/claude-window-person-test.py

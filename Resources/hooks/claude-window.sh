@@ -185,6 +185,7 @@ function app(pid) { return $.NSRunningApplication.runningApplicationWithProcessI
 // from: the number of clicks that an earlier script saw (its clicked()), so one between the two scripts counts too.
 function Person(mode, pid, from) {
   var all = [], on = [], old = null, clicks = 0, keys = 0, switching = false, went = 0, docked = 0, acted = 0, other = 0, since = 0, under = 0, mixed = 0, me = this
+  var read = Date.now() - (from ? 1000 : 0), before = 0   // when the input was read last, and the last time that it was before the click on the Dock
   function count(type) { return Number($.CGEventSourceCounterForEventType(0, type)) }   // 1: left clicks so far; 10: keys
   function inside(at, x, y, w, h) { return at.x >= x && at.x < x + w && at.y >= y && at.y < y + h }
   // The Dock's own window covers the whole screen while the Dock shows, so its size says nothing (tested). The Dock is in
@@ -226,7 +227,8 @@ function Person(mode, pid, from) {
   }
   this.input = function () {
     try {
-      var cmd = (Number($.CGEventSourceFlagsState(0)) & 0x100000) !== 0, n = count(1), k = count(10)
+      var cmd = (Number($.CGEventSourceFlagsState(0)) & 0x100000) !== 0, n = count(1), k = count(10), last = read
+      read = Date.now()
       if (n !== clicks || k !== keys || cmd) acted = Date.now()
       keys = k
       switching = cmd && (switching || $.CGEventSourceKeyState(0, 48))   // Command is down, and Tab was pressed with it
@@ -235,7 +237,7 @@ function Person(mode, pid, from) {
       clicks = n
       var at = $.CGEventGetLocation($.CGEventCreate($()))
       docked = 0
-      if (dock(at)) { if (me.away()) went = docked = Date.now(); return }
+      if (dock(at)) { if (me.away()) { went = docked = Date.now(); before = last } return }
       // The first window at that point. The Dock's covers the whole screen, so it says nothing. A menu, a notice or a panel
       // is above the apps' windows (its layer is not 0): a click on one says nothing about the window under it.
       var under = all.filter(function (o) { var b = o.kCGWindowBounds; return !(o.kCGWindowOwnerName === 'Dock' && o.kCGWindowLayer === 20) && inside(at, b.X, b.Y, b.Width, b.Height) })[0]
@@ -255,12 +257,10 @@ function Person(mode, pid, from) {
   // or macOS has it on its list with a start after the click. (NSWorkspace's own list does not change while a script runs.)
   function elsewhere() {
     var p = below()
-    if (!p || p === under) return false
-    me.pid = under = p
-    return true
+    return p === under ? 0 : p
   }
   function windowless() {
-    if (!docked) return false
+    if (!docked) return 0
     try {
       var t = $.NSTask.alloc.init, out = $.NSPipe.pipe
       t.launchPath = '/usr/bin/lsappinfo'
@@ -268,12 +268,12 @@ function Person(mode, pid, from) {
       t.standardOutput = out
       t.launch
       var l = ObjC.unwrap($.NSString.alloc.initWithDataEncoding(out.fileHandleForReading.readDataToEndOfFile, 4)).match(/pid"? *= *[0-9]+/g) || []
-      return l.some(function (x) {
-        var id = Number(x.match(/[0-9]+/)[0]), a = app(id)
-        return id !== PID && !a.isNil() && Number(a.activationPolicy) === 0
-          && (me.pid && id !== me.pid && a.active || !a.launchDate.isNil() && a.launchDate.timeIntervalSince1970 * 1000 > docked - 500)
-      })
-    } catch (e) { return false }
+      return l.map(function (x) { return Number(x.match(/[0-9]+/)[0]) }).filter(function (p) {
+        var a = app(p)
+        return p !== PID && !a.isNil() && Number(a.activationPolicy) === 0
+          && (me.pid && p !== me.pid && a.active || !a.launchDate.isNil() && a.launchDate.timeIntervalSince1970 * 1000 > before)
+      })[0] || 0
+    } catch (e) { return 0 }
   }
   // Did they go to Chrome? 'yes', '' (no), or 'wait' (not known yet: then nothing is hidden or put back). Chrome also comes
   // to the front by itself, when it starts and when a window is made, so that alone says nothing. What they did does, and
@@ -281,18 +281,23 @@ function Person(mode, pid, from) {
   // so then Chrome does not have to show.
   this.choice = function (here) {
     if (!me.moved(700, 30000)) return ''
-    if (!elsewhere()) {
+    var p = elsewhere()
+    if (!p) {
       if (Date.now() - did() < 300) return 'wait'
       if (!here && mixed !== did()) return ''
-      if (!windowless()) return 'yes'
+      p = windowless()
+      if (!p) return 'yes'
     }
+    me.pid = p
+    under = below()
     went = docked = 0
     return ''
   }
   this.put = function (f) { var d = did(); f(); me.input(); if (did() !== d) mixed = did() }   // f hides Chrome, or puts their app back
-  // Chrome is theirs: it comes to the front until it stays there, as the app that went back a moment before can still come up
+  // Chrome is theirs: it comes to the front until it stays there for 1 s, or until they do something else. The app that went
+  // back a moment before can still come up in that time (0.8 s later in a test).
   this.bring = function () {
-    for (var t = Date.now(), front = 0; did() && Date.now() - t < 2000 && !(front && Date.now() - front > 300); me.wait()) {
+    for (var t = Date.now(), front = 0, d = did(); did() === d && Date.now() - t < 3000 && !(front && Date.now() - front > 1000); me.wait()) {
       me.look()
       me.follow()
       if (app(PID).active && on.length && on[0].kCGWindowOwnerPID === PID) { front = front || Date.now(); continue }
