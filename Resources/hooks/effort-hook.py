@@ -3662,11 +3662,12 @@ def on_prompt(data, sid):
 
 
 def not_its_level(sid, x, level_now):
-    """A step ran at `level_now`, not at the level the hook set (`x`: the session's record). When the person picked it, by_hand() sets Manual. With
-    no proof of that the session stays on Auto, and its own level goes out again: one time for each such difference in
-    a process, as a level that stays (a model that does not have the one sent, a skill with a level of its own) would
-    get a change at each step. While the server can't be read, or no change can go out (typed_waits()), nothing is
-    decided: the next step looks again. True when this step is done: Manual now, or a change went out."""
+    """A step ran at `level_now`, not at the level the hook set (`x`: the session's record). When the person picked it,
+    by_hand() sets Manual. With no proof of that the session stays on Auto, and the hook's level goes out again: one
+    time for each such difference in a process, as a level that stays (a model that does not have the one sent, a
+    skill with a level of its own) would get a change at each step. While the server can't be read, or no change can
+    go out (typed_waits()), nothing is decided: the next step looks again. True when this step is done: Manual now, or
+    a change went out."""
     want = x['sent']
     mark = [level_now, want, x.get('proc')]
     if x.get('put_back') == mark or typed_waits(sid):
