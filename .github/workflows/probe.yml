@@ -12,8 +12,7 @@ jobs:
       fail-fast: false
       matrix:
         part: [0, 1, 2, 3]
-        code: [new, old]
-        exclude: [{part: 2, code: old}, {part: 3, code: old}]
+        code: [new]
     steps:
       - uses: actions/checkout@v4
         with: { fetch-depth: 0 }

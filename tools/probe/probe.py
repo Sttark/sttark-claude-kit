@@ -22,14 +22,22 @@ put("  var old = pids(), open = $.NSTask.alloc.init\n", """  var old = pids(), o
     if (Date.now() - turn > 150) rows.push('      ... blind for ' + (Date.now() - turn) + ' ms')
     turn = Date.now()
     var a = PID ? app(PID) : null, f = on.length ? on[0].kCGWindowOwnerName : '-'
-    var x = (PID ? 'pid ' : '') + (a && a.active ? 'ACTIVE ' : '') + (a && a.hidden ? 'hidden ' : '') + (a && a.finishedLaunching ? 'launched ' : '') + (showing(on) ? 'SHOWS ' : '') + 'front=' + f + ' n=' + n + (theirs ? ' THEIRS ' : ' ') + person.dbg() + (ready ? 'ready' : '') + (more || '')
+    var x = (PID ? 'pid ' : '') + (a && a.active ? 'ACTIVE ' : '') + (a && a.hidden ? 'hidden ' : '') + (a && a.finishedLaunching ? 'launched ' : '') + (showing(on) ? 'SHOWS ' : '') + 'front=' + on.map(function (o) { return o.kCGWindowOwnerName }).filter(function (v, i, l) { return l.indexOf(v) === i }).join('>') + ' n=' + n + (theirs ? ' THEIRS ' : ' ') + person.dbg() + (ready ? 'ready' : '') + (more || '')
     if (x !== prev) { rows.push((Date.now() - t0) + ' ' + x); prev = x }
   }
 """)
-put(*[x % y for x in ("    person.follow()\n%s    if (" + ("showing(on) && !theirs) {" if OLD else "!showing(on)) up = 0"),) for y in ("", "    trace(on, !OLDJS && person.dbg().indexOf('docked') >= 0 && person.starts() ? ' starts' : '')\n")])
-s = s.replace('!OLDJS', 'false' if OLD else 'true')
 if OLD:
-    put("  while (Date.now() - t0 < 30000) {", "  var ans = answers; answers = function () { var q = Date.now(), v = ans(); if (Date.now() - q > 120) rows.push('      answers() took ' + (Date.now() - q) + ' ms'); return v }\n  while (Date.now() - t0 < 30000) {")
+    put("    person.follow()\n    if (showing(on) && !theirs) {", "    person.follow()\n    trace(on)\n    if (showing(on) && !theirs) {")
+else:
+    put("    var shows = showing(on), now = Date.now(), active = PID && app(PID).active\n", "    var shows = showing(on), now = Date.now(), active = PID && app(PID).active\n    trace(on, mixed ? ' mixed' : '')\n")
+    put("if (person.starting()) mixed = false; else theirs = now }", "var q = Date.now(), st = person.starting(); rows.push('      starting() ' + st + ' in ' + (Date.now() - q) + ' ms; NSWorkspace: ' + nsw()); if (st) mixed = false; else theirs = now }")
+    put("  function trace(on, more) {", """  function nsw() { var l = $.NSWorkspace.sharedWorkspace.runningApplications, r = []; for (var k = 0; k < l.count; k++) { var a = l.objectAtIndex(k); if (Number(a.activationPolicy) === 0) r.push(ObjC.unwrap(a.localizedName)) } return r.join(',') }
+  function timed(o, f, name) { var g = o[f]; o[f] = function () { var q = Date.now(), v = g.apply(o, arguments); if (Date.now() - q > 80) rows.push('      ' + name + ' took ' + (Date.now() - q) + ' ms'); return v } }
+  ;['look', 'follow', 'input', 'elsewhere'].forEach(function (f) { timed(person, f, f) })
+  var d0 = delay; delay = function (x) { var q = Date.now(); d0(x); if (Date.now() - q > 80) rows.push('      delay took ' + (Date.now() - q) + ' ms') }
+  var ans = answers; answers = function () { var q = Date.now(), v = ans(); if (Date.now() - q > 80) rows.push('      answers() took ' + (Date.now() - q) + ' ms'); return v }
+  var h0 = hide; hide = function () { var q = Date.now(); h0(); rows.push('      hide took ' + (Date.now() - q) + ' ms') }
+  function trace(on, more) {""")
 put("  return [theirs ? 'person' : 'hid', n, person.pid].join(' ')", "  trace(person.look(), ' END')\n  $(rows.join('\\n')).writeToFileAtomicallyEncodingError('%s', true, 4, $())\n  return [theirs ? 'person' : 'hid', n, person.pid].join(' ')" % TRACE)
 open(p, 'w').write(s)
 
