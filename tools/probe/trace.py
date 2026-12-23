@@ -1,0 +1,30 @@
+import sys
+p = sys.argv[1]
+s = open(p).read()
+OLD, TRACE = False, '/tmp/traces/'
+def put(a, b):
+    global s
+    assert s.count(a) == 1, (s.count(a), a)
+    s = s.replace(a, b)
+put("  this.pid = pid\n", "  this.pid = pid\n  this.dbg = function () { return (went ? 'went ' : '') + (docked ? 'docked ' : '') + (mixed && mixed === did() ? 'mixed ' : '') }\n")
+put("  var old = pids(), open = $.NSTask.alloc.init\n", """  var old = pids(), open = $.NSTask.alloc.init, rows = ['t0 ' + t0], prev = '', turn = t0
+  function trace(on, more) {
+    if (Date.now() - turn > 150) rows.push('      ... blind for ' + (Date.now() - turn) + ' ms')
+    turn = Date.now()
+    var a = PID ? app(PID) : null, f = on.length ? on[0].kCGWindowOwnerName : '-'
+    var x = (PID ? 'pid ' : '') + (a && a.active ? 'ACTIVE ' : '') + (a && a.hidden ? 'hidden ' : '') + (a && a.finishedLaunching ? 'launched ' : '') + (showing(on) ? 'SHOWS ' : '') + 'front=' + on.map(function (o) { return o.kCGWindowOwnerName }).filter(function (v, i, l) { return l.indexOf(v) === i }).join('>') + ' n=' + n + (theirs ? ' THEIRS ' : ' ') + person.dbg() + (ready ? 'ready' : '') + (more || '')
+    if (x !== prev) { rows.push((Date.now() - t0) + ' ' + x); prev = x }
+  }
+""")
+if OLD:
+    put("    person.follow()\n    if (showing(on) && !theirs) {", "    person.follow()\n    trace(on)\n    if (showing(on) && !theirs) {")
+else:
+    put("    if (v === 'yes') { theirs = true; person.bring() }\n", "    trace(on, ' ' + v)\n    if (v === 'yes') { theirs = true; var qb = Date.now(); person.bring(); rows.push('      bring took ' + (Date.now() - qb) + ' ms') }\n")
+    put("  function trace(on, more) {", """  function timed(o, f, name) { var g = o[f]; o[f] = function () { var q = Date.now(), v = g.apply(o, arguments); if (Date.now() - q > 80) rows.push('      ' + name + ' took ' + (Date.now() - q) + ' ms'); return v } }
+  ;['look', 'follow', 'input', 'choice'].forEach(function (f) { timed(person, f, f) })
+  var d0 = delay; delay = function (x) { var q = Date.now(); d0(x); if (Date.now() - q > 80) rows.push('      delay took ' + (Date.now() - q) + ' ms') }
+  var ans = answers; answers = function () { var q = Date.now(), v = ans(); if (Date.now() - q > 80) rows.push('      answers() took ' + (Date.now() - q) + ' ms'); return v }
+  var h0 = hide; hide = function () { var q = Date.now(); h0(); rows.push('      hide took ' + (Date.now() - q) + ' ms') }
+  function trace(on, more) {""")
+put("  return [theirs ? 'person' : 'hid', n, person.pid, person.clicked()].join(' ')", "  trace(person.look(), ' END')\n  $(rows.join('\\n')).writeToFileAtomicallyEncodingError('%s' + t0, true, 4, $())\n  return [theirs ? 'person' : 'hid', n, person.pid, person.clicked()].join(' ')" % TRACE)
+open(p, 'w').write(s)

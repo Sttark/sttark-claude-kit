@@ -486,9 +486,11 @@ try:
     sh('sudo', '-n', '/usr/bin/sqlite3', db, "insert or replace into access (%s) select %s from access where service = 'kTCCServiceAppleEvents' and "
        "indirect_object_identifier = 'com.apple.finder'" % (cols % ('indirect_object_identifier', 'indirect_object_code_identity'), cols % ("'com.google.Chrome'", 'NULL')))
 
-    # Chrome's icon stays in the Dock, so it is there before Chrome runs. This comes first, as the Dock needs a moment to come up.
+    # Chrome's icon stays in the Dock, so it is there before Chrome runs, and no recent apps, which move the icons as apps
+    # start and quit. This comes first, as the Dock needs a moment to come up.
     sh('defaults', 'write', 'com.apple.dock', 'persistent-apps', '-array-add', '<dict><key>tile-data</key><dict><key>file-data</key><dict><key>_CFURLString</key>'
        '<string>/Applications/Google Chrome.app</string><key>_CFURLStringType</key><integer>0</integer></dict></dict></dict>', env=dict(os.environ, HOME=HOME))
+    sh('defaults', 'write', 'com.apple.dock', 'show-recents', '-bool', 'false', env=dict(os.environ, HOME=HOME))
     sh('killall', 'Dock')
 
     with open(T + '/profile/Default/Preferences', 'w') as f:
@@ -786,6 +788,8 @@ try:
             else:
                 ok = re.search('the person went to (it|Chrome), so it s', said)
             check('the person clicks %s in the Dock %s: it shows, and stays in front' % (name, when), s.get('app') == name and ok and out.endswith('2'), (icon, did, s, out, said))
+            for i in kits():
+                close(i)
             quits()
 finally:
     sh('killall', 'Google Chrome')
