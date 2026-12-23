@@ -695,6 +695,11 @@ try:
         with open(base + '/Google Chrome Initial Preferences', 'w') as f:
             json.dump({'distribution': {'skip_first_run_ui': True, 'suppress_first_run_default_browser_prompt': True, 'make_chrome_default': False, 'import_bookmarks': False},
                        'browser': {'allow_javascript_apple_events': True, 'show_home_button': False}, 'session': {'restore_on_startup': 1}, 'sync_promo': {'show_on_first_run_allowed': False}}, f)
+        # Chrome opens its What's New tab once for each version, at the second start, and that tab can come in front of the
+        # test's page. Chrome keeps the last version that it showed it for here, so a high one keeps the tab away.
+        with open(base + '/Local State', 'w') as f:
+            json.dump({'browser': {'last_whats_new_version': 9999}}, f)
+
         def main_chrome():
             global PID
             rows = [l.split(None, 1) for l in sh('ps', '-axww', '-o', 'pid=,args=').splitlines()]
@@ -726,6 +731,8 @@ try:
             if page != PAGE:
                 quits()
         check('the runner has its own Chrome with a window', until(lambda: [c for c in chromes() if c[1] == 'order'], 60), (look(), chromes()))
+        tabs = read("return JSON.stringify(get(prop('ID  ', every('cwin'))).map(function (i) { return get(prop('URL ', every('CrTb', W(i)))) }))")
+        check("and Chrome opened no What's New tab", PAGE in tabs and 'whats-new' not in tabs, tabs)
         quits()
         shutil.rmtree(KIT)
         os.makedirs(KIT)
