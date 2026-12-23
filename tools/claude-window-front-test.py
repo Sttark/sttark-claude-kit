@@ -179,15 +179,20 @@ def still():
     return last[0]
 
 
+# A GitHub runner can stand still for up to a second, for this watcher and for the hide that macOS has to do. That time says
+# nothing about claude-window, so the clock here counts at most 50 ms from one look to the next.
 WATCH = SCREEN + '''function run(a) {
-  var fm = $.NSFileManager.defaultManager, last = 0, out = []
+  var fm = $.NSFileManager.defaultManager, last = 0, out = [], clock = 0, seen = Date.now()
+  function tick() { var now = Date.now(); clock += Math.min(50, now - seen); seen = now }
   fm.createFileAtPathContentsAttributes(a[0] + '.on', $(), $())
   while (!fm.fileExistsAtPath(a[0])) {
     var w = screen()[0], n = w ? w.kCGWindowNumber : 0
-    if (n !== last) { out.push(Date.now() + ' ' + n); last = n }
+    tick()
+    if (n !== last) { out.push(clock + ' ' + n); last = n }
     delay(0.005)
   }
-  out.push(Date.now() + ' 0')
+  tick()
+  out.push(clock + ' 0')
   return out.join('\\n')
 }'''
 
@@ -695,6 +700,11 @@ try:
         with open(base + '/Google Chrome Initial Preferences', 'w') as f:
             json.dump({'distribution': {'skip_first_run_ui': True, 'suppress_first_run_default_browser_prompt': True, 'make_chrome_default': False, 'import_bookmarks': False},
                        'browser': {'allow_javascript_apple_events': True, 'show_home_button': False}, 'session': {'restore_on_startup': 1}, 'sync_promo': {'show_on_first_run_allowed': False}}, f)
+        # Chrome opens its What's New tab once for each version, at the second start, and that tab can come in front of the
+        # test's page. Chrome keeps the last version that it showed it for here, so a high one keeps the tab away.
+        with open(base + '/Local State', 'w') as f:
+            json.dump({'browser': {'last_whats_new_version': 9999}}, f)
+
         def main_chrome():
             global PID
             rows = [l.split(None, 1) for l in sh('ps', '-axww', '-o', 'pid=,args=').splitlines()]
@@ -719,13 +729,15 @@ try:
             main_chrome()
             until(chromes)
             return before, still(), out, log()[n:], w.fronts
-        for page in ('about:blank', PAGE):   # the first time, Chrome opens pages of its own, and one more at the next start
+        for page in ('about:blank', PAGE):   # the first time, Chrome opens pages of its own, so the test's page comes at the next start
             sh('open', '-b', 'com.google.Chrome', page, env={'PATH': '/usr/bin:/bin', 'HOME': HOME})
             until(main_chrome, 60)
             until(chromes, 60)
             if page != PAGE:
                 quits()
         check('the runner has its own Chrome with a window', until(lambda: [c for c in chromes() if c[1] == 'order'], 60), (look(), chromes()))
+        tabs = read("return JSON.stringify(get(prop('ID  ', every('cwin'))).map(function (i) { return get(prop('URL ', every('CrTb', W(i)))) }))")
+        check("and Chrome opened no What's New tab", PAGE in tabs and 'whats-new' not in tabs, tabs)
         quits()
         shutil.rmtree(KIT)
         os.makedirs(KIT)
