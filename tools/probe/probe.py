@@ -1,0 +1,120 @@
+#!/usr/bin/env python3
+"""PROBE (temporary): what claude-window sees when the person clicks the Dock at a set time while it starts Chrome.
+probe.py <part> <parts> <repeats>"""
+import os, sys
+ROOT = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), '../..'))
+__file__ = os.path.join(ROOT, 'tools/claude-window-front-test.py')
+src = open(__file__).read()
+exec(compile(src[:src.index('\ntry:\n')], 'head', 'exec'))
+part, parts, repeats = int(sys.argv[1]), int(sys.argv[2]), int(sys.argv[3])
+TRACE = T + '/trace'
+
+# the hook's copy, with a record of each change it sees; its own logic stays as it is
+p = HOOK + '/claude-window.sh'
+s = open(p).read()
+def put(a, b):
+    global s
+    assert s.count(a) == 1, (s.count(a), a)
+    s = s.replace(a, b)
+put("  this.pid = pid\n", "  this.pid = pid\n  this.dbg = function () { return (went ? 'went ' : '') + (docked ? 'docked ' : '') + (acted ? 'acted ' : '') }\n")
+put("  var old = pids(), open = $.NSTask.alloc.init\n", """  var old = pids(), open = $.NSTask.alloc.init, rows = ['t0 ' + t0], prev = ''
+  function trace(on, more) {
+    var a = PID ? app(PID) : null, f = on.length ? on[0].kCGWindowOwnerName : '-'
+    var x = (PID ? 'pid ' : '') + (a && a.active ? 'ACTIVE ' : '') + (a && a.hidden ? 'hidden ' : '') + (a && a.finishedLaunching ? 'launched ' : '') + (showing(on) ? 'SHOWS ' : '') + 'front=' + f + ' n=' + n + (theirs ? ' THEIRS ' : ' ') + person.dbg() + (ready ? 'ready' : '') + (more || '')
+    if (x !== prev) { rows.push((Date.now() - t0) + ' ' + x); prev = x }
+  }
+""")
+put("    person.follow()\n    if (showing(on) && !theirs) {", "    person.follow()\n    trace(on)\n    if (showing(on) && !theirs) {")
+put("  return [theirs ? 'person' : 'hid', n, person.pid].join(' ')", "  trace(person.look(), ' END')\n  $(rows.join('\\n')).writeToFileAtomicallyEncodingError('%s', true, 4, $())\n  return [theirs ? 'person' : 'hid', n, person.pid].join(' ')" % TRACE)
+open(p, 'w').write(s)
+
+CLICK = '''ObjC.import('AppKit'); ObjC.import('CoreGraphics')
+function run(a) {
+  var ms = Number(a[0]), x = Number(a[1]), y = Number(a[2]), end = Date.now() + 25000
+  function up() { return $.NSRunningApplication.runningApplicationsWithBundleIdentifier('com.google.Chrome').count > 0 }
+  $.NSFileManager.defaultManager.createFileAtPathContentsAttributes(a[3], $(), $())
+  while (!up() && Date.now() < end) delay(0.005)
+  var t = Date.now()
+  delay(ms / 1000)
+  var c = Date.now()
+  ;[5, 1, 2].forEach(function (k) { $.CGEventPost(0, $.CGEventCreateMouseEvent($(), k, $.CGPointMake(x, y), 0)); delay(0.05) })
+  return t + ' ' + c
+}'''
+
+def icon(name):
+    out = sh('/usr/bin/osascript', '-e', 'tell application "System Events" to get {position, size} of UI element "%s" of list 1 of process "Dock"' % name)
+    try:
+        x, y, w, h = [int(v) for v in out.split(',')]
+        return x + w // 2, y + h // 2
+    except ValueError:
+        return None
+
+CASES = [('none', '', 0)] + [('chrome', 'Google Chrome', ms) for ms in (0, 100, 200, 300, 450, 600, 800, 1000, 1300, 1800)] \
+    + [('finder', 'Finder', ms) for ms in (100, 400)] + [('new app', 'Calculator', ms) for ms in (0, 300)]
+try:
+    db = HOME + '/Library/Application Support/com.apple.TCC/TCC.db'
+    cols = 'service,client,client_type,auth_value,auth_reason,auth_version,csreq,policy_id,indirect_object_identifier_type,%s,%s,flags'
+    sh('sudo', '-n', '/usr/bin/sqlite3', db, "insert or replace into access (%s) select %s from access where service = 'kTCCServiceAppleEvents' and "
+       "indirect_object_identifier = 'com.apple.finder'" % (cols % ('indirect_object_identifier', 'indirect_object_code_identity'), cols % ("'com.google.Chrome'", 'NULL')))
+    for app_ in ('/Applications/Google Chrome.app', '/System/Applications/Calculator.app'):
+        sh('defaults', 'write', 'com.apple.dock', 'persistent-apps', '-array-add', '<dict><key>tile-data</key><dict><key>file-data</key><dict><key>_CFURLString</key><string>%s</string><key>_CFURLStringType</key><integer>0</integer></dict></dict></dict>' % app_, env=dict(os.environ, HOME=HOME))
+    sh('defaults', 'write', 'com.apple.dock', 'show-recents', '-bool', 'false', env=dict(os.environ, HOME=HOME))
+    sh('killall', 'Dock')
+    with open(T + '/notes.txt', 'w') as f:
+        f.write('The notes of a press job.\n')
+    sh('open', T + '/A folder')
+    sh('open', '-a', 'TextEdit', T + '/notes.txt')
+    a = src.index("        sh('sudo', '-n', 'xattr'")
+    b = src.index("        chrome.kill()")
+    c = src.index("        base = HOME + ")
+    d = src.index("        def starts(do=None):")
+    import textwrap
+    exec(textwrap.dedent(src[a:b] + src[c:d]))
+    for page in ('about:blank', PAGE):
+        sh('open', '-b', 'com.google.Chrome', page, env={'PATH': '/usr/bin:/bin', 'HOME': HOME})
+        until(main_chrome, 60)
+        until(chromes, 60)
+        if page != PAGE:
+            quits()
+    print('chromes', until(lambda: [c for c in chromes() if c[1] == 'order'], 60), flush=True)
+    quits()
+    until(lambda: icon('Google Chrome') and icon('Calculator'), 20)
+    where = {n: icon(n) for n in ('Finder', 'Google Chrome', 'Calculator')}
+    print('dock', where, flush=True)
+    jobs = [c for k in range(repeats) for i, c in enumerate(CASES) if i % parts == part]
+    for name, target, ms in jobs:
+        shutil.rmtree(KIT, ignore_errors=True)
+        os.makedirs(KIT)
+        for f in (TRACE, T + '/ready'):
+            if os.path.exists(f):
+                os.remove(f)
+        between()
+        still()
+        c = None
+        if target:
+            c = subprocess.Popen(['/usr/bin/osascript', '-l', 'JavaScript', '-e', CLICK, str(ms), str(where[target][0]), str(where[target][1]), T + '/ready'], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+            until(lambda: os.path.exists(T + '/ready'))
+        n = len(log())
+        out = cw('js', '1 + 1', own=True)
+        said = c.communicate(timeout=40)[0].strip() if c else ''
+        time.sleep(1)
+        PID = main_chrome()
+        s = still()
+        rows = open(TRACE).read().split('\n') if os.path.exists(TRACE) else ['t0 0']
+        t0 = int(rows[0].split()[1])
+        try:
+            when = 'pid seen at %d, click at %d' % tuple(int(v) - t0 for v in said.split())
+        except (ValueError, TypeError):
+            when = said
+        went = s.get('app')
+        good = {'none': 'TextEdit', 'chrome': 'Google Chrome', 'finder': 'Finder', 'new app': 'Calculator'}[name]
+        print('\n#### %s %s ms: %s  (app %s, windows %s)  %s\n%s\n  log: %s' % (name, ms, 'GOOD' if went == good else 'LOST' if name == 'chrome' else 'WRONG', went, s.get('windows'), when,
+              '\n'.join('   ' + r for r in rows[1:]), log()[n:].strip().replace('\n', '\n       ')), flush=True)
+        sh('killall', 'Calculator')
+        for i in kits():
+            close(i)
+        quits()
+finally:
+    sh('killall', 'Google Chrome')
+    sh('killall', 'TextEdit')
+    shutil.rmtree(T, ignore_errors=True)

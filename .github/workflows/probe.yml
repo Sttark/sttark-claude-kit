@@ -1,0 +1,17 @@
+name: Probe (temporary)
+on:
+  push:
+    branches: [dock-click-at-start]
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: macos-26
+    timeout-minutes: 12
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [0, 1, 2, 3]
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 tools/probe/probe.py ${{ matrix.part }} 4 2
