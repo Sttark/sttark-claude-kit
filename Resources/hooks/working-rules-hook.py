@@ -27,6 +27,13 @@ the turn ends with "Type `q` to answer the N open questions.", and a prompt that
 question again on a card, one at a time. Off adds nothing: the questions stay in the 🔴
 rows. No model call.
 
+The "Simplified Technical English" switch (under Sttark working rules; on unless simplified-english.off is in the Kit's
+folder, which the app writes) is for a person who wants their own writing style. Off, the last rule (STE_RULE) becomes
+OWN_RULE: the person's own instructions (CLAUDE.md, their Claude profile) set the style. The reply check then notes only
+a reply that asks for a go: it drops what it finds on words, and a note on words saved before. The switch is read at each prompt
+and each check, so a running session follows it from its next prompt. The Kit's own texts (the check-in notes, the What's new notes)
+stay in STE.
+
 Stop (--check, runs in the background): the last rule says replies are written in ASD-STE100 Simplified
 Technical English. A rule in the context is a request; this is the check. When Claude finishes a reply, the
 reply's prose goes to a quick side call (Haiku, with hooks off) that names the words and sentences that
@@ -62,6 +69,7 @@ LOG = os.environ.get('STTARK_KIT_LOG') or os.path.expanduser('~/Library/Logs/stt
 KIT_DIR = os.environ.get('STTARK_KIT_DIR') or os.path.expanduser('~/Library/Application Support/SttarkClaudeKit')
 NOTES = os.path.join(KIT_DIR, 'working-notes.json')  # misses per session
 MC_OFF_FILE = os.path.join(KIT_DIR, 'multiple-choice.off')  # the "Multiple choice questions" switch is off
+STE_OFF_FILE = os.path.join(KIT_DIR, 'simplified-english.off')  # the "Simplified Technical English" switch is off
 MANAGER_MAX = 25    # tool calls a turn may make in the chat with no agent before the manager check notes it
 AGENT_TOOLS = ('Agent', 'Task', 'SendMessage', 'Workflow')  # starting or steering an agent
 NEW_AGENT_TOOLS = ('Agent', 'Task', 'Workflow')  # starting an agent
@@ -127,6 +135,11 @@ change, not a memory.
 - Write replies in ASD-STE100 Simplified Technical English. Replace each word that is not in the STE \
 dictionary. A draft in a person's voice keeps their words, not STE."""
 
+# The last rule, and what takes its place while the "Simplified Technical English" switch is off (STE_OFF_FILE).
+STE_RULE = '- Write replies in ' + RULES.rsplit('\n- Write replies in ', 1)[1]
+OWN_RULE = ('- Write replies in the style that the person\'s own instructions ask for. When they give none, use plain, '
+            'natural, conversational English. A draft in a person\'s voice keeps their words.')
+
 CHECK = """You check a reply for ASD-STE100 Simplified Technical English. The rules that matter:
 - Only approved words, each with its one approved meaning. Common words that are not approved: caveat, utilize, \
 leverage, ensure, in order to, prior to, robust, seamless, facilitate, implement (as "do"), perform (use "do"), \
@@ -152,6 +165,8 @@ unless the deploy needs a database migration or downtime. Lean toward OK here to
 Answer with the single word OK, or a list of at most 8 items, one per line, each "word or phrase: the approved \
 word to use" or "sentence too long: its first five words...". When the ending asks for a go, add one line \
 that is exactly: ASKS FOR A GO. Nothing else."""
+STE_NOTE = 'Your last reply had words that are not STE: %s. Use the approved words from now on.'
+STE_NOTED = re.compile(re.escape(STE_NOTE).replace('%s', '.*?') + r'\s*', re.S)  # finds it in a saved note
 GO = 'Your last reply asked for a go it did not need. Do not ask for a go: do the work, then report.'
 
 # "Multiple choice questions" (the switch under Sttark working rules; on unless MC_OFF_FILE is in the Kit's folder): the
@@ -338,6 +353,10 @@ def person(data):
     if any(k == cse or (isinstance(x, dict) and x.get('cse') == cse) for k, x in builders.items()):
         return 'a builder'
     return ''
+
+
+def ste_on():
+    return not os.path.exists(STE_OFF_FILE)
 
 
 def mc_on():
@@ -578,10 +597,13 @@ def check(data):
     items = [l for l in lines if l.upper().rstrip('.') not in ('ASKS FOR A GO', 'OK')][:8]
     if (not items and not asks) or len(answer) > 1200:  # not the list asked for: let the reply through
         return log('%s error unreadable answer %r (%.1fs)' % (sid, answer[:80], secs))
+    if not ste_on():  # the person's own style: only the go counts
+        items = []
+        if not asks:
+            return log('%s ok, own style (%.1fs)' % (sid, secs))
     note = []
     if items:
-        note.append('Your last reply had words that are not STE: ' + '; '.join(items)
-                    + '. Use the approved words from now on.')
+        note.append(STE_NOTE % '; '.join(items))
     if asks:
         note.append(GO)
     if full:
@@ -591,15 +613,18 @@ def check(data):
 
 
 def pending(data):
-    """The saved misses for this session, cleared as they are read."""
+    """The saved misses for this session, cleared as they are read. A miss on words that are not STE, saved before the
+    person turned "Simplified Technical English" off, is dropped."""
     full = data.get('session_id') or ''
-    return notes(lambda a: a.pop(full, [])) if full else []
+    missed = notes(lambda a: a.pop(full, [])) if full else []
+    return missed if ste_on() else [m for m in (STE_NOTED.sub('', n).strip() for n in missed) if m]
 
 
 def parts():
     """LEAD and RULES in pieces of at most SIZE characters, cut between rules (each rule is one line that starts
     "- "); every piece after the first starts with MORE, so the session knows it goes on from the one before."""
-    rules = ['- ' + r for r in RULES.strip('\n').split('\n- ')]
+    text = RULES if ste_on() else RULES.replace(STE_RULE, OWN_RULE)
+    rules = ['- ' + r for r in text.strip('\n').split('\n- ')]
     rules[0] = rules[0][2:]
     out, cur = [], LEAD
     for r in rules:

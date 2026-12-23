@@ -5,7 +5,9 @@ it shows only the first 2,000, and every rule after them is lost. build.sh runs 
 need more parts than install-hooks.py adds, or a part over SIZE, does not build.
 Also tests the "Multiple choice questions" part: the rule it adds after the rules while it is on (none with its off
 marker), only in a session a person talks to (not a claude -p run, not a builder), and the q ask that a prompt of
-only q gets. Also tests the Sttark skills (Resources/skills/<name>/SKILL.md): each has its name, a description that says when to
+only q gets. Also tests the "Simplified Technical English" switch: with its off marker, the last rule gives the style to the
+person's own instructions, and the reply check notes only a go it did not need (with a stand-in for the model).
+Also tests the Sttark skills (Resources/skills/<name>/SKILL.md): each has its name, a description that says when to
 load it, the Kit's mark and no person's name, and SKILL.md names each of its other files (references/, scripts/);
 and install-hooks.py, on a temporary home folder, puts them in ~/.claude/skills with their subfolders, brings back
 the Kit's text after a change on the Mac, removes one the Kit dropped, never touches a folder without the mark, and
@@ -200,6 +202,46 @@ check('the note from the last reply\'s check goes once, after the last part and 
 longest = pieces[-1] + '\n' + w.MC_ON + '\n\n' + w.Q_ASK + '\n\nFrom the check of your last reply: ' + ' '.join([w.MC_NOTE % 9 + ' ' + w.MC_NOTE_Q % 9] * 3)
 check('the last part stays under 10,000 characters with the multiple choice rule and three notes (%d)' % len(longest),
       len(longest) < 10000)
+
+# "Simplified Technical English": on, the last rule and the check of each reply; off, the person's own instructions set
+# the style, and the reply check notes only a reply that asks for a go. The other rules never change.
+STE_OFF = os.path.join(tmp, 'simplified-english.off')
+check('style on (no off marker): the last rule is Simplified Technical English', pieces[-1].endswith(w.STE_RULE)
+      and rules[-1] == w.STE_RULE.replace('\n', ' '), rules[-1])
+check('no em-dash or person\'s name in the own style rule', '\u2014' not in w.OWN_RULE and not PEOPLE.search(w.OWN_RULE))
+transcript = os.path.join(tmp, 'reply.jsonl')
+with open(transcript, 'w') as f:
+    for kind, words in (('user', 'How is the roll job?'),
+                        ('assistant', 'The roll job was finished this morning, and nobody is waiting for it now.')):
+        f.write(json.dumps({'type': kind, 'message': {'content': [{'type': 'text', 'text': words}]}}) + '\n')
+
+
+def checked(answer, before=()):
+    """What the next prompt gets after one reply check whose model answers `answer`: the notes."""
+    real, w.ask = w.ask, lambda text, sid=None, transcript=None: answer
+    w.notes(lambda a: a.__setitem__('sid-ste', list(before)))
+    try:
+        w.check({'session_id': 'sid-ste', 'transcript_path': transcript})
+    finally:
+        w.ask = real
+    return w.pending({'session_id': 'sid-ste'})
+
+
+MISS = 'waiting: wait'
+check('style on: the check notes the words and the go',
+      checked(MISS + '\nASKS FOR A GO') == [w.STE_NOTE % MISS + ' ' + w.GO])
+open(STE_OFF, 'w').close()
+off = [json.loads(o)['hookSpecificOutput']['additionalContext'] for o in (run(str(i)) for i in range(1, w.PARTS + 1)) if o]
+off_rules = [l for p in off for l in p.split('\n') if l.startswith('- ')]
+check('style off: only the last rule changes, to the person\'s own style, from the next prompt',
+      off_rules == rules[:-1] + [w.OWN_RULE, w.MC_ON] and 'Simplified Technical English' not in ' '.join(off), off_rules[-2:])
+check('style off: the check never notes words', checked(MISS) == [] and checked('OK') == [])
+check('style off: a reply that asks for a go still gets that note, without the words',
+      checked('ASKS FOR A GO') == [w.GO] and checked(MISS + '\nASKS FOR A GO') == [w.GO])
+check('style off: a note on words saved before is dropped, and the other notes stay',
+      checked('OK', [w.STE_NOTE % MISS, w.STE_NOTE % MISS + ' ' + w.GO, w.MC_NOTE_Q % 1]) == [w.GO, w.MC_NOTE_Q % 1])
+os.remove(STE_OFF)
+check('style on again: the rule is back', said(str(len(pieces))).startswith(pieces[-1]))
 
 # "Multiple choice questions": the rule after the rules while the switch is on, only in a session a person talks to.
 check('the 🔴 row fits both settings: its options, or "on the card" when a card asks it, and the picture link',
