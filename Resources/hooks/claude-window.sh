@@ -268,9 +268,10 @@ function Person(mode, pid, from) {
       t.standardOutput = out
       t.launch
       var l = ObjC.unwrap($.NSString.alloc.initWithDataEncoding(out.fileHandleForReading.readDataToEndOfFile, 4)).match(/pid"? *= *[0-9]+/g) || []
+      var chrome = ObjC.unwrap(app(PID).bundleIdentifier)   // a second Chrome is not another app
       return l.map(function (x) { return Number(x.match(/[0-9]+/)[0]) }).filter(function (p) {
         var a = app(p)
-        return p !== PID && !a.isNil() && Number(a.activationPolicy) === 0
+        return !a.isNil() && ObjC.unwrap(a.bundleIdentifier) !== chrome && Number(a.activationPolicy) === 0
           && (me.pid && p !== me.pid && a.active || !a.launchDate.isNil() && a.launchDate.timeIntervalSince1970 * 1000 > before)
       })[0] || 0
     } catch (e) { return 0 }
@@ -400,7 +401,10 @@ function run(argv) {
   }
   while (Date.now() - t0 < 30000) {
     var on = person.look()
-    if (!PID) PID = on.map(function (o) { return o.kCGWindowOwnerPID }).filter(mine)[0] || pids().filter(mine)[0] || 0
+    if (!PID || !showing(on)) {   // a click on Chrome in the Dock now can start one more Chrome: one of the two quits at once, the other one has the windows
+      var p = on.map(function (o) { return o.kCGWindowOwnerPID }).filter(mine)[0] || [PID].concat(pids()).filter(mine)[0] || 0
+      if (p !== PID) { PID = p; ready = false }
+    }
     if (!PID && !open.running && open.terminationStatus) return 'failed'
     person.follow()
     var shows = showing(on), v = theirs || !PID ? '' : person.choice(shows)
@@ -423,7 +427,9 @@ JXA
     esac
     chrome_running
     read_front   # the start took some seconds: the person can be in another app now
-    if [[ -z $hidden || ( -n $front_pid && $front_pid != "$cpid" ) ]]; then bpid=$front_pid before=$front_id why=$front_why
+    if [[ -z $hidden || ( -n $front_pid && $front_pid != "$cpid" ) ]]; then
+      [[ $front_pid == "${${=out}[3]}" ]] || clicks=''   # they went to another app after the script: a click was for that one
+      bpid=$front_pid before=$front_id why=$front_why
     elif [[ ${${=out}[3]} != "${bpid:-0}" ]]; then bpid=${${=out}[3]} before=""; fi   # the app that the script saw
   fi
   # Making a window brings it to the front (tested: a plain window, a minimized one and Chrome's --new-window all
