@@ -17,7 +17,8 @@ a window is taken, used, given back, moved and closed; and a Claude window that 
 The second half runs as claude-window-person-test.py, on a runner of its own: the person goes to Chrome while
 claude-window still looks (they stay there) or to another app (that one goes back in front), or Chrome comes in front by
 itself (it does not stay); a window has no record (a blank one closes, one with a page is left to the person); and Chrome
-does not run (it starts hidden, and its restored windows stay hidden, but not when the person goes to it).
+does not run (it starts hidden, and its restored windows stay hidden, but not when the person goes to it, also before
+its first window).
 Prints each case; exits 1 if any fails.
 Run: python3 tools/test.py claude-window-front-test (on a runner)"""
 import base64, functools, http.server, json, os, pwd, re, shutil, socket, struct, subprocess, sys, tempfile, threading, time
@@ -296,16 +297,19 @@ def chrome_front(i):
 # The person, or Chrome, does something while claude-window looks: as soon as a new window is on the screen and TextEdit
 # is in front again, and 0.3 s later. click: a click on the window with this number; at: a click at this point; tab:
 # Command-Tab; self: Chrome comes to the front by itself, also some time after a click ("click self 0.2").
+# start 200: a click at this point 200 ms after the process of a Chrome that did not run is there; it says if Chrome had a
+# window by then.
 MEANWHILE = SCREEN + '''ObjC.import('AppKit')
 function run(a) {
   var what = a[0].split(' '), num = Number(a[1]), pid = Number(a[2]), old = screen().map(function (w) { return w.kCGWindowNumber }), t0 = Date.now()
   $.NSFileManager.defaultManager.createFileAtPathContentsAttributes(a[3], $(), $())
   while (Date.now() - t0 < 20000) {
     var l = screen()
-    if (l.some(function (w) { return old.indexOf(w.kCGWindowNumber) < 0 }) && l[0].kCGWindowNumber === old[0]) break
+    if (what[0] === 'start') { if (Number($.NSRunningApplication.runningApplicationsWithBundleIdentifier('com.google.Chrome').count)) break }
+    else if (l.some(function (w) { return old.indexOf(w.kCGWindowNumber) < 0 }) && l[0].kCGWindowNumber === old[0]) break
     delay(0.01)
   }
-  delay(what[0] !== 'self' && what.indexOf('self') > 0 ? 0.1 : 0.3)   // two steps must fit in the time that claude-window looks
+  delay(what[0] === 'start' ? what[1] / 1000 : what[0] !== 'self' && what.indexOf('self') > 0 ? 0.1 : 0.3)   // two steps must fit in the time that claude-window looks
   function key(code, down, flags) { var e = $.CGEventCreateKeyboardEvent($(), code, down); $.CGEventSetFlags(e, flags); $.CGEventPost(0, e); delay(0.06) }
   function press(x, y) { [5, 1, 2].forEach(function (t) { $.CGEventPost(0, $.CGEventCreateMouseEvent($(), t, $.CGPointMake(x, y), 0)); delay(0.05) }); return 'clicked ' + x + ' ' + y }
   function click() {
@@ -318,7 +322,8 @@ function run(a) {
   var did = []
   if (what[0] === 'tab') { key(55, true, 0x100000); key(48, true, 0x100000); key(48, false, 0x100000); key(55, false, 0); did.push('tab') }
   if (what[0] === 'click') { for (var c = click(), i = 0; c === 'no free point' && i < 40; i++) { delay(0.05); c = click() } did.push(c) }   // another window can cover it for a moment
-  if (what[0] === 'at') did.push(press(Number(a[4]), Number(a[5])))
+  if (what[0] === 'start') did.push(screen().some(function (w) { return w.kCGWindowOwnerName === 'Google Chrome' }) ? 'Chrome had a window' : 'Chrome had no window yet')
+  if (what[0] === 'at' || what[0] === 'start') did.push(press(Number(a[4]), Number(a[5])))
   if (what.indexOf('self') >= 0) {
     for (var k = 0; k < 100 && num && screen()[0].kCGWindowNumber !== num; k++) delay(0.01)   // the app that was clicked is in front
     delay(Number(what[what.length - 1]) || 0)
@@ -384,9 +389,9 @@ function run(a) {
         return [out]
 
 
-def dock_icon():
-    """The middle of Chrome's icon in the Dock, or nothing."""
-    out = sh('/usr/bin/osascript', '-e', 'tell application "System Events" to get {position, size} of UI element "Google Chrome" of list 1 of process "Dock"')
+def dock_icon(name='Google Chrome'):
+    """The middle of an app's icon in the Dock, or nothing."""
+    out = sh('/usr/bin/osascript', '-e', 'tell application "System Events" to get {position, size} of UI element "%s" of list 1 of process "Dock"' % name)
     try:
         x, y, w, h = [int(v) for v in out.split(',')]
         return x + w // 2, y + h // 2
@@ -480,6 +485,13 @@ try:
     cols = 'service,client,client_type,auth_value,auth_reason,auth_version,csreq,policy_id,indirect_object_identifier_type,%s,%s,flags'
     sh('sudo', '-n', '/usr/bin/sqlite3', db, "insert or replace into access (%s) select %s from access where service = 'kTCCServiceAppleEvents' and "
        "indirect_object_identifier = 'com.apple.finder'" % (cols % ('indirect_object_identifier', 'indirect_object_code_identity'), cols % ("'com.google.Chrome'", 'NULL')))
+
+    # Chrome's icon stays in the Dock, so it is there before Chrome runs, and no recent apps, which move the icons as apps
+    # start and quit. This comes first, as the Dock needs a moment to come up.
+    sh('defaults', 'write', 'com.apple.dock', 'persistent-apps', '-array-add', '<dict><key>tile-data</key><dict><key>file-data</key><dict><key>_CFURLString</key>'
+       '<string>/Applications/Google Chrome.app</string><key>_CFURLStringType</key><integer>0</integer></dict></dict></dict>', env=dict(os.environ, HOME=HOME))
+    sh('defaults', 'write', 'com.apple.dock', 'show-recents', '-bool', 'false', env=dict(os.environ, HOME=HOME))
+    sh('killall', 'Dock')
 
     with open(T + '/profile/Default/Preferences', 'w') as f:
         json.dump({'browser': {'allow_javascript_apple_events': True}}, f)
@@ -762,15 +774,23 @@ try:
         cw('cleanup', own=True)
         check('Chrome restored a Claude window with a page: cleanup leaves it to the person', len(k) == 2 and len(kits()) == 1 and [c[1] for c in chromes()].count('order') == 2 and 'left 1 with no session' in log()[n:], (k, chromes(), log()[n:]))
 
+        # Clicks on the Dock at a set time: before Chrome's first window, when Chrome also makes itself active, and after that,
+        # when claude-window hides Chrome.
         quits()
-        did = []
-
-        def to_dock(b):
-            until(dock_icon, 20)
-            x, y = dock_icon()
-            did.append((x, y, click('at', 0, x, y)))
-        before, s, out, said, fronts = starts(to_dock)
-        check('the person clicks Chrome in the Dock while it starts: it shows, and stays in front', s.get('app') == 'Google Chrome' and 'the person went to it, so it shows' in said and out.endswith('2'), (did, s, out, said, fronts))
+        for ms, name, when in ((200, 'Google Chrome', 'before its first window'), (1500, 'Google Chrome', 'while it starts'), (1500, 'Finder', 'while Chrome starts')):
+            between()
+            n, icon = len(log()), dock_icon(name)
+            did, out = meanwhile('start %d' % ms, 'TextEdit', lambda: cw('js', '1 + 1', own=True), icon)
+            main_chrome()
+            s, said = still(), log()[n:]
+            if name == 'Finder':
+                ok = s.get('windows') == ['Finder', 'TextEdit'] and 'went to it' not in said
+            else:
+                ok = re.search('the person went to (it|Chrome), so it s', said)
+            check('the person clicks %s in the Dock %s: it shows, and stays in front' % (name, when), s.get('app') == name and ok and out.endswith('2'), (icon, did, s, out, said))
+            for i in kits():
+                close(i)
+            quits()
 finally:
     sh('killall', 'Google Chrome')
     sh('killall', 'TextEdit')

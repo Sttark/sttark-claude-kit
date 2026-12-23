@@ -182,8 +182,10 @@ function app(pid) { return $.NSRunningApplication.runningApplicationWithProcessI
 // front. What tells that from Chrome that comes by itself is what they did just before: Command-Tab, a click on a
 // window of Chrome, or a click on the Dock. Call look(), follow() and wait() in each turn of a loop: a click is matched
 // with the windows that look() saw. Keys and clicks are read every 10 ms, but not while Chrome is asked something.
-function Person(mode, pid) {
-  var all = [], on = [], old = null, clicks = 0, keys = 0, switching = false, went = 0, docked = 0, acted = 0, other = 0, since = 0, me = this
+// from: the number of clicks that an earlier script saw (its clicked()), so one between the two scripts counts too.
+function Person(mode, pid, from) {
+  var all = [], on = [], old = null, clicks = 0, keys = 0, switching = false, went = 0, docked = 0, acted = 0, other = 0, since = 0, nearest = 0, mixed = 0, me = this
+  var read = Date.now() - (from ? 1000 : 0), before = 0   // when the input was read last, and the last time that it was before the click on the Dock
   function count(type) { return Number($.CGEventSourceCounterForEventType(0, type)) }   // 1: left clicks so far; 10: keys
   function inside(at, x, y, w, h) { return at.x >= x && at.x < x + w && at.y >= y && at.y < y + h }
   // The Dock's own window covers the whole screen while the Dock shows, so its size says nothing (tested). The Dock is in
@@ -203,6 +205,8 @@ function Person(mode, pid) {
       return inside(at, r.x, r.y, r.w, r.h) && at.y >= r.y + 30 && (at.x < r.x + e.left || at.x >= r.x + r.w - e.right || at.y >= r.y + r.h - e.low)
     })
   }
+  // The first window that is not Chrome's: the app they are in, also when Chrome covers it.
+  function below() { return (on.filter(function (o) { return o.kCGWindowOwnerPID !== PID })[0] || {}).kCGWindowOwnerPID || 0 }
   this.pid = pid
   this.away = function () { return mode !== 'chrome' || me.pid !== 0 }   // the person is not in this Chrome
   this.look = function () {
@@ -218,12 +222,13 @@ function Person(mode, pid) {
       var p = on.length ? on[0].kCGWindowOwnerPID : 0
       if (!p || p === PID || p === me.pid || !app(p).active) { other = 0; return }
       if (p !== other) { other = p; since = Date.now() }
-      if (Date.now() - acted < 1500 || Date.now() - since > 300) { me.pid = p; went = docked = 0; other = 0 }
+      if (Date.now() - acted < 1500 || Date.now() - since > 300) { me.pid = nearest = p; went = docked = 0; other = 0 }
     } catch (e) {}
   }
   this.input = function () {
     try {
-      var cmd = (Number($.CGEventSourceFlagsState(0)) & 0x100000) !== 0, n = count(1), k = count(10)
+      var cmd = (Number($.CGEventSourceFlagsState(0)) & 0x100000) !== 0, n = count(1), k = count(10), last = read
+      read = Date.now()
       if (n !== clicks || k !== keys || cmd) acted = Date.now()
       keys = k
       switching = cmd && (switching || $.CGEventSourceKeyState(0, 48))   // Command is down, and Tab was pressed with it
@@ -232,7 +237,7 @@ function Person(mode, pid) {
       clicks = n
       var at = $.CGEventGetLocation($.CGEventCreate($()))
       docked = 0
-      if (dock(at)) { if (me.away()) went = docked = Date.now(); return }
+      if (dock(at)) { if (me.away()) { went = docked = Date.now(); before = last } return }
       // The first window at that point. The Dock's covers the whole screen, so it says nothing. A menu, a notice or a panel
       // is above the apps' windows (its layer is not 0): a click on one says nothing about the window under it.
       var under = all.filter(function (o) { var b = o.kCGWindowBounds; return !(o.kCGWindowOwnerName === 'Dock' && o.kCGWindowLayer === 20) && inside(at, b.X, b.Y, b.Width, b.Height) })[0]
@@ -247,8 +252,65 @@ function Person(mode, pid) {
   // They went to Chrome in the last ms. dock: the time for a click on the Dock, when that is another one. Ask this after
   // Chrome was seen in front: it reads the input once more, so the click that brought Chrome there is known by then.
   this.moved = function (ms, dock) { me.input(); return Date.now() - went < ms || Date.now() - docked < (dock || ms) }
-  try { clicks = count(1); keys = count(10) } catch (e) {}
+  function did() { return Math.max(went, docked) }
+  // What they did was for another app. One with a window has the first window under Chrome's by now. One without is active,
+  // or macOS has it on its list with a start after the click. (NSWorkspace's own list does not change while a script runs.)
+  function elsewhere() {
+    var p = below()
+    return p === nearest ? 0 : p
+  }
+  function windowless() {
+    if (!docked) return 0
+    try {
+      var t = $.NSTask.alloc.init, out = $.NSPipe.pipe
+      t.launchPath = '/usr/bin/lsappinfo'
+      t.arguments = $(['list'])
+      t.standardOutput = out
+      t.launch
+      var l = ObjC.unwrap($.NSString.alloc.initWithDataEncoding(out.fileHandleForReading.readDataToEndOfFile, 4)).match(/pid"? *= *[0-9]+/g) || []
+      var chrome = ObjC.unwrap(app(PID).bundleIdentifier)   // a second Chrome is not another app
+      return l.map(function (x) { return Number(x.match(/[0-9]+/)[0]) }).filter(function (p) {
+        var a = app(p)
+        return !a.isNil() && ObjC.unwrap(a.bundleIdentifier) !== chrome && Number(a.activationPolicy) === 0
+          && (me.pid && p !== me.pid && a.active || !a.launchDate.isNil() && a.launchDate.timeIntervalSince1970 * 1000 > before)
+      })[0] || 0
+    } catch (e) { return 0 }
+  }
+  // Did they go to Chrome? 'yes', '' (no), or 'wait' (not known yet: then nothing is hidden or put back). Chrome also comes
+  // to the front by itself, when it starts and when a window is made, so that alone says nothing. What they did does, and
+  // no other app came up 0.3 s after it. here: Chrome shows now. When they did it while put() ran, that can have undone it,
+  // so then Chrome does not have to show.
+  this.choice = function (here) {
+    if (!me.moved(700, 30000)) return ''
+    var p = elsewhere()
+    if (!p) {
+      if (Date.now() - did() < 300) return 'wait'
+      if (!here && mixed !== did()) return ''
+      p = windowless()
+      if (!p) return 'yes'
+    }
+    me.pid = p
+    nearest = below()
+    went = docked = 0
+    return ''
+  }
+  this.put = function (f) { var d = did(); f(); me.input(); if (did() !== d) mixed = did() }   // f hides Chrome, or puts their app back
+  // Chrome is theirs: it comes to the front until it stays there for 1 s, or until they do something else. The app that went
+  // back a moment before can still come up in that time (0.8 s later in a test).
+  this.bring = function () {
+    for (var t = Date.now(), front = 0, d = did(); did() === d && Date.now() - t < 3000 && !(front && Date.now() - front > 1000); me.wait()) {
+      me.look()
+      me.follow()
+      if (app(PID).active && on.length && on[0].kCGWindowOwnerPID === PID) { front = front || Date.now(); continue }
+      front = 0
+      if (app(PID).hidden) app(PID).unhide
+      activate(PID)
+    }
+  }
+  this.clicked = function () { return clicks }
+  try { clicks = from || count(1); keys = count(10) } catch (e) {}
   this.look()
+  nearest = below()
 }
 // Hides this Chrome. A window can come up in a Chrome that is "hidden" and stay on the screen, and macOS does nothing for an
 // app that is hidden already: then Chrome is shown first, and hidden when macOS says that it shows (tested).
@@ -291,7 +353,7 @@ lock() {  # one at a time for every step that gives, takes back, makes or closes
 }
 
 open_window() {  # under the lock: make a window for this session or agent, then put back what was in front at once
-  local before bpid why mode out wid note p s hidden=''
+  local before bpid why mode out wid note p s hidden='' clicks=''
   [[ -z ${STTARK_WINDOW_DRY:-} ]] || return 1  # a test that must not bring Chrome forward
   read_front
   before=$front_id bpid=$front_pid why=$front_why
@@ -304,7 +366,7 @@ open_window() {  # under the lock: make a window for this session or agent, then
     # looks from before the start until 1.5 s after Chrome's first answer and after the last window that came: each one
     # hides Chrome again, and the app that the person is in goes back.
     # -n: a test tool's Chrome may be running, and without -n macOS would only hand the request to that one
-    out=$(jxa "${bpid:-0}" "$chrome_id" <<'JXA' 2>&1
+    out=$(jxa "${bpid:-0}" "$chrome_id" "$skipped" <<'JXA' 2>&1
 function run(argv) {
   PID = 0
   var id = argv[3], person = new Person('other', Number(argv[2]) || 0), t0 = Date.now(), calm = t0, n = 0, ready = false, theirs = false
@@ -313,12 +375,13 @@ function run(argv) {
     for (var k = 0; k < l.count; k++) r.push(Number(l.objectAtIndex(k).processIdentifier))
     return r
   }
-  var old = pids(), open = $.NSTask.alloc.init
-  function mine(pid) { return old.indexOf(pid) < 0 && !app(pid).isNil() && ObjC.unwrap(app(pid).bundleIdentifier) === id }
+  var skipped = (argv[4].match(/[0-9]+(?= \()/g) || []).map(Number), open = $.NSTask.alloc.init
+  function mine(pid) { return skipped.indexOf(pid) < 0 && !app(pid).isNil() && ObjC.unwrap(app(pid).bundleIdentifier) === id }
   open.launchPath = '/usr/bin/open'
   open.arguments = $(['-n', '-g', '-j', '-b', id])
   open.standardError = $.NSFileHandle.fileHandleWithNullDevice
-  open.launch
+  var opened = pids().some(mine)   // they opened Chrome themselves a moment ago, so it is not hidden
+  if (!opened) open.launch
   function answers() {   // Chrome's number of windows, asked for with a short wait, as a Chrome that starts does not answer
     try {
       var e = D.appleEventWithEventClassEventIDTargetDescriptorReturnIDTransactionID(fc('core'), fc('cnte'), D.descriptorWithProcessIdentifier(PID), -1, 0)
@@ -328,41 +391,46 @@ function run(argv) {
       return !r.isNil() && r.paramDescriptorForKeyword(fc('errn')).isNil()
     } catch (x) { return false }
   }
+  function hide() {
+    person.put(function () {
+      if (person.pid) activate(person.pid)
+      hideChrome()
+      for (var k = 0; k < 4 && showing(person.look()); k++) person.wait()   // a hide takes a moment
+    })
+    n++
+    calm = Date.now()
+  }
   while (Date.now() - t0 < 30000) {
     var on = person.look()
-    if (!PID) PID = on.map(function (o) { return o.kCGWindowOwnerPID }).filter(mine)[0] || pids().filter(mine)[0] || 0
-    if (!PID && !open.running && open.terminationStatus) return 'failed'
-    person.follow()
-    if (showing(on) && !theirs) {
-      // Chrome makes itself active with its first window, but not again after it was hidden (tested). So when it is active
-      // again and they did something, they went to it, and it shows from now on. A click on the Dock can be for another
-      // app; it counts for 5 s, as Chrome takes a while to start.
-      if (n && app(PID).active && person.moved(700, 5000)) theirs = true
-      else {
-        if (person.pid) activate(person.pid)
-        hideChrome()
-        n++
-        calm = Date.now()
-      }
+    if (!PID || !showing(on)) {   // a click on Chrome in the Dock now can start one more Chrome: one of the two quits at once, the other one has the windows
+      var p = on.map(function (o) { return o.kCGWindowOwnerPID }).filter(mine)[0] || [PID].concat(pids()).filter(mine)[0] || 0
+      if (p !== PID) { PID = p; ready = false }
     }
+    if (!PID && !opened && !open.running && open.terminationStatus) return 'failed'
+    person.follow()
+    var shows = showing(on), v = theirs || !PID ? '' : !opened ? person.choice(shows) : shows ? 'yes' : ''
+    if (v === 'yes') { theirs = true; person.bring() }
+    else if (shows && !theirs && !v) hide()
     if (PID && !ready && answers()) { ready = true; calm = Date.now() }
-    if (ready && (theirs || Date.now() - calm > 1500)) break
+    if (ready && (theirs || !v && Date.now() - calm > (opened ? 5000 : 1500) && !person.moved(700))) break
     delay(0.01)
     person.input()
   }
-  return [theirs ? 'person' : 'hid', n, person.pid].join(' ')
+  return [theirs || opened ? 'person' : 'hid', n, person.pid, person.clicked()].join(' ')
 }
 JXA
     )
     case $out in
       person\ *) log "Chrome wasn't running; started it hidden; the person went to it, so it shows" ;;
-      hid\ *) hidden=1; log "Chrome wasn't running; started it hidden; hid it again ${${=out}[2]} time(s) as it started" ;;
+      hid\ *) hidden=1 clicks=${${=out}[4]}; log "Chrome wasn't running; started it hidden; hid it again ${${=out}[2]} time(s) as it started" ;;
       failed) log "Claude window: couldn't start Chrome"; return 1 ;;
       *) log "Chrome wasn't running; started it, but could not keep it hidden: $out" ;;
     esac
     chrome_running
     read_front   # the start took some seconds: the person can be in another app now
-    if [[ -z $hidden || ( -n $front_pid && $front_pid != "$cpid" ) ]]; then bpid=$front_pid before=$front_id why=$front_why
+    if [[ -z $hidden || ( -n $front_pid && $front_pid != "$cpid" ) ]]; then
+      [[ $front_pid == "${${=out}[3]}" ]] || clicks=''   # they went to another app after the script: a click was for that one
+      bpid=$front_pid before=$front_id why=$front_why
     elif [[ ${${=out}[3]} != "${bpid:-0}" ]]; then bpid=${${=out}[3]} before=""; fi   # the app that the script saw
   fi
   # Making a window brings it to the front (tested: a plain window, a minimized one and Chrome's --new-window all
@@ -382,11 +450,12 @@ JXA
   mode=other
   [[ -n $bpid && $bpid == "$cpid" ]] && mode=chrome   # the person was in this Chrome itself
   [[ -n $bpid ]] || mode=none
-  out=$(jxa "$mode" "${bpid:-0}" "$hidden" <<'JXA' 2>&1
+  out=$(jxa "$mode" "${bpid:-0}" "$hidden" "$clicks" <<'JXA' 2>&1
 function run(argv) {
   PID = Number(argv[0])
   NAME = argv[1]
-  var mode = argv[2], started = argv[4] === '1'
+  var mode = argv[2], started = argv[4] === '1', moved = 0
+  var person = new Person(mode, mode === 'other' ? Number(argv[3]) : 0, Number(argv[5]))   // when they go to Chrome in the 1.5 s of looks, it stays in front
   function first() { return get(prop('ID  ', nth('cwin', null, 1))) }
   function shows(i) { return get(prop('pvis', win(i))) === true }
   // The Chrome window in front: the first in Chrome's order, which is the order on the screen (tested). A window that
@@ -406,8 +475,7 @@ function run(argv) {
   function again(f) {  // an answer that does not come at once is asked for 5 times
     for (var k = 1; ; k++) try { return f() } catch (e) { if (k === 5) throw e; delay(0.05) }
   }
-  var person = new Person(mode, mode === 'other' ? Number(argv[3]) : 0)   // when they go to Chrome in the 1.5 s of looks, it stays in front
-  var w = make('cwin'), wid = null, tab = '', calm = false, moved = 0
+  var w = make('cwin'), wid = null, tab = '', calm = false
   // Chrome puts a window that gets index 3 in the second place, and leaves one that gets index 2 where it is (tested).
   // With index 1 a window goes in front of the other apps' windows too, so only the one window that was in front gets
   // that, and only when the new one did not go down.
@@ -417,11 +485,11 @@ function run(argv) {
     if (own === null) return
     try { if (first() === wid) { set(prop('pidx', win(own)), D.descriptorWithInt32(1)); nup++ } } catch (e) {}
   }
-  function hide() { hideChrome(); nhid++ }
-  function back() { if (person.pid) { activate(person.pid); napp++ } }
+  function hide() { person.put(hideChrome); nhid++ }
+  function back() { if (person.pid) { person.put(function () { activate(person.pid) }); napp++ } }
   function active() { try { return get(prop('pisf', null)) === true } catch (e) { return false } }
   // First the steps that need nothing more from Chrome: when Chrome is slow or gives an error, the person has their app.
-  if (hid) { app(PID).hide; nhid++ }
+  if (hid) { person.put(function () { app(PID).hide }); nhid++ }
   back()
   if (hid) {   // a hide before the new window is up does not hold, so once more when it is
     for (var h = 0; h < 10 && !showing(person.look()); h++) delay(0.01)
@@ -452,14 +520,20 @@ function run(argv) {
     var c = person.away() && active(), n = was !== 'none' && front === wid
     var s = (c ? 'C' : '-') + (n ? 'W' : '-')
     if (s !== state) { seen.push(((Date.now() - t0) / 1000).toFixed(2) + ':' + s); state = s }
-    if ((person.away() ? c || up : n) && calm && person.moved(700)) { moved = 1; break }
+    var v = person.away() ? person.choice(c || up) : n && calm && person.moved(700) ? 'yes' : ''
+    if (v === 'yes') {
+      moved = 1
+      if (person.away()) { if (front === wid) down(); person.bring() }
+      break
+    }
+    if (v) { person.wait(); continue }
     if (up) hide()
     if (c) back()
     if (n) down()
     if (c || n) last = Date.now() - t0
     if (!c && !n && !up) calm = true
     person.wait()
-  } while (Date.now() - t0 < 1500)
+  } while (Date.now() - t0 < 1500 || v)
   var stuck = !moved && person.away() && active()   // Chrome came in front after the last look
   if (stuck && person.moved(700)) { moved = 1; stuck = false }
   if (stuck) back()
