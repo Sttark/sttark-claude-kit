@@ -54,6 +54,7 @@ TESTS = {
     'effort-range-test.swift': Test(3),
     'events-test.swift': Test(13),
     'git-pre-push-test.py': Test(17),
+    'hand-pick-test.py': Test(5),
     'handover-test.py': Test(80),
     'inbox-blocks-test.swift': Test(4),
     'keep-test.py': Test(11),
