@@ -493,7 +493,7 @@ function run(kit: Kit, view: View, ui: Ui, root: HTMLElement) {
       case 'remove':
         ui.confirm = el.dataset.mac ?? null;
         drawAll();
-        root.querySelector<HTMLElement>(`#rm-${CSS.escape(ui.confirm ?? '')} .btn.ghost`)?.focus();
+        root.querySelector<HTMLElement>(`#rm-${CSS.escape(ui.confirm ?? '')} [data-act=remove-no]`)?.focus();
         return;
       case 'remove-no':
         ui.confirm = null;

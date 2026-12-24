@@ -30,7 +30,15 @@
    - Links in text are ink and underlined, green on hover.
    - An app's own meaning colors (HVAC: blue cooling and humidity, red
      heating) stay few and have a legend. Never green for a data meaning.
-   - No gradients, no large shadows: shadows only for things that float. */
+   - No gradients, no large shadows: shadows only for things that float.
+
+   SHAPE RULES, the same in every app: round means "press this".
+   - A button of any kind has half-circle ends (--pill); an icon-only button
+     is a circle. So have the bar's controls, segments and filter chips.
+   - Cards, panels and dialogs: --radius-card. Menus, notes, small boxes and
+     fields: --radius-field. A box to write a message in: --radius-write.
+   - What is inside a card never sticks out of its corners.
+   - The bar, tables and maps stay square. */
 
 /* ---------- Founders Grotesk: the two licensed weights ---------- */
 
@@ -105,13 +113,20 @@
   --font: 'Founders Grotesk', 'Helvetica Neue', Arial, sans-serif;
   --font-mono: ui-monospace, 'SF Mono', Menlo, Consolas, monospace;
   /* Shape */
-  --radius: 6px;
+  --pill: 999px; /* buttons, segments, filter chips: half-circle ends */
+  --radius-card: 16px; /* cards, panels, dialogs */
+  --radius-field: 12px; /* fields, menus, notes, small boxes */
+  --radius-write: 22px; /* a box to write a message in (a comment, a chat) */
+  --radius: 6px; /* small marks inside those: a key, a code, a thumbnail */
   --content-width: 1000px;
 
   /* Derived from the tokens above (no new colors): the faint wash under a
      hovered row or button, and the ground of code and quiet panels. */
   --hover-wash: color-mix(in srgb, var(--ink) 4%, var(--card));
   --code-wash: color-mix(in srgb, var(--ink) 5%, var(--card));
+  /* The fill of a Quiet button. See-through, so it works on card and paper. */
+  --quiet: color-mix(in srgb, var(--ink) 8%, transparent);
+  --quiet-hover: color-mix(in srgb, var(--ink) 14%, transparent);
 }
 
 /* A small script in each app's head applies the stored light / auto / dark
@@ -256,7 +271,7 @@ textarea {
   gap: 8px;
   padding: 0 12px;
   border: 1px solid rgba(255, 255, 255, 0.3);
-  border-radius: var(--radius);
+  border-radius: var(--pill);
   background: transparent;
   color: var(--on-chrome);
   font: 400 14px var(--font);
@@ -302,7 +317,7 @@ textarea {
   gap: 6px;
   padding: 0 14px;
   border: 1px solid var(--green);
-  border-radius: var(--radius);
+  border-radius: var(--pill);
   background: var(--green);
   color: #fff;
   font: 600 15px var(--font);
@@ -321,11 +336,11 @@ textarea {
    dialog shows its own main action (a green .btn that is not hidden, folded
    away or in a closed dialog), the bar's action steps down to an outline,
    like Search beside it. */
-body:has(.btn:not(.ghost, .danger, [hidden], [hidden] *, details:not([open]) *, dialog:not([open]) *, .topbar *)) .topbar .new-link {
+body:has(.btn:not(.ghost, .quiet, .danger, [hidden], [hidden] *, details:not([open]) *, dialog:not([open]) *, .topbar *)) .topbar .new-link {
   border-color: rgba(255, 255, 255, 0.3);
   background: transparent;
 }
-body:has(.btn:not(.ghost, .danger, [hidden], [hidden] *, details:not([open]) *, dialog:not([open]) *, .topbar *)) .topbar .new-link:hover {
+body:has(.btn:not(.ghost, .quiet, .danger, [hidden], [hidden] *, details:not([open]) *, dialog:not([open]) *, .topbar *)) .topbar .new-link:hover {
   border-color: rgba(255, 255, 255, 0.6);
   background: transparent;
 }
@@ -341,8 +356,7 @@ body:has(.btn:not(.ghost, .danger, [hidden], [hidden] *, details:not([open]) *, 
 .theme-toggle {
   display: flex;
   border: 1px solid rgba(255, 255, 255, 0.3);
-  border-radius: var(--radius);
-  overflow: hidden;
+  border-radius: var(--pill);
 }
 .theme-toggle button {
   appearance: none;
@@ -356,6 +370,17 @@ body:has(.btn:not(.ghost, .danger, [hidden], [hidden] *, details:not([open]) *, 
 }
 .theme-toggle button + button {
   border-left: 1px solid rgba(255, 255, 255, 0.3);
+}
+/* The end parts follow the switch's round ends, their focus ring too. */
+.theme-toggle button:first-child {
+  border-radius: var(--pill) 0 0 var(--pill);
+}
+.theme-toggle button:last-child {
+  border-radius: 0 var(--pill) var(--pill) 0;
+}
+.theme-toggle button:focus-visible {
+  position: relative;
+  z-index: 1;
 }
 .theme-toggle button:hover {
   color: #fff;
@@ -379,7 +404,7 @@ body:has(.btn:not(.ghost, .danger, [hidden], [hidden] *, details:not([open]) *, 
   min-width: 44px;
   padding: 0 10px;
   border: 1px solid rgba(255, 255, 255, 0.3);
-  border-radius: var(--radius);
+  border-radius: var(--pill);
   background: transparent;
   color: #fff;
   font: 400 14px var(--font);
@@ -489,9 +514,12 @@ body:has(.btn:not(.ghost, .danger, [hidden], [hidden] *, details:not([open]) *, 
 /* ---------- buttons ---------- */
 
 /* Main: green fill, white text, the one thing the screen is for. Other:
-   ink outline (.ghost). Destructive: the --danger fill (.danger).
-   Disabled: any of them at 55%. Founders Grotesk Semibold 15px, 6px
-   corners, 40px tall on a desktop and 44px on a phone. */
+   ink outline (.ghost), for what does something. Quiet: a soft fill
+   (.quiet), for what opens, closes or steps back (More, Close, Cancel,
+   Menu). Destructive: the --danger fill (.danger). Disabled: any of them at
+   55%. Founders Grotesk Semibold 15px, half-circle ends, 40px tall on a
+   desktop and 44px on a phone. With an icon alone (.icon, beside its kind)
+   it is a circle, with an aria-label that says what it does. */
 .btn {
   display: inline-flex;
   align-items: center;
@@ -500,7 +528,7 @@ body:has(.btn:not(.ghost, .danger, [hidden], [hidden] *, details:not([open]) *, 
   min-height: 40px;
   padding: 0 16px;
   border: 1px solid var(--green);
-  border-radius: var(--radius);
+  border-radius: var(--pill);
   background: var(--green);
   color: #fff;
   font: 600 15px/1.2 var(--font);
@@ -524,6 +552,15 @@ body:has(.btn:not(.ghost, .danger, [hidden], [hidden] *, details:not([open]) *, 
   background: var(--hover-wash);
   border-color: var(--ink);
 }
+.btn.quiet {
+  border-color: transparent;
+  background: var(--quiet);
+  color: var(--ink);
+}
+.btn.quiet:hover {
+  border-color: transparent;
+  background: var(--quiet-hover);
+}
 .btn.danger {
   border-color: var(--danger);
   background: var(--danger);
@@ -538,9 +575,31 @@ body:has(.btn:not(.ghost, .danger, [hidden], [hidden] *, details:not([open]) *, 
   opacity: 0.55;
   cursor: default;
 }
+.btn.icon {
+  flex: none;
+  width: 40px;
+  padding: 0;
+}
+.btn.icon svg {
+  width: 20px;
+  height: 20px;
+}
+/* A split button (.split around the action and its arrow): round outer
+   ends, and one straight line between the two parts. */
+.split > .btn:has(+ .btn:not([hidden])) {
+  border-top-right-radius: 0;
+  border-bottom-right-radius: 0;
+}
+.split > .btn:not([hidden]) + .btn {
+  border-top-left-radius: 0;
+  border-bottom-left-radius: 0;
+}
 @media (max-width: 760px) {
   .btn {
     min-height: 44px;
+  }
+  .btn.icon {
+    width: 44px;
   }
 }
 

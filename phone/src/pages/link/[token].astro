@@ -65,7 +65,7 @@ const site = siteName();
         <p class="lede">On your phone, open <b>{site}</b>.</p>
         <div class="qr"><Fragment set:html={qrSvg(home, `QR code for ${site}`)} /></div>
         <p class="hint">Point your phone's camera at the code to open it, then add it to your Home Screen. {page.macName} sends its sessions there now.</p>
-        <a class="btn ghost" href={href('/')}>Go to Sessions</a>
+        <a class="btn quiet" href={href('/')}>Go to Sessions</a>
       </>
     )}
     {page.kind === 'linked' && !page.mine && (
@@ -84,7 +84,7 @@ const site = siteName();
       <>
         <h1 class="page-title">You have 20 Macs linked</h1>
         <p class="lede">Remove a Mac you no longer use on the Macs page, then reload this page.</p>
-        <a class="btn ghost" href={href('/macs')}>Go to Macs</a>
+        <a class="btn quiet" href={href('/macs')}>Go to Macs</a>
       </>
     )}
     {page.kind === 'expired' && (
