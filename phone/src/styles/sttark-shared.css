@@ -34,7 +34,8 @@
 
    SHAPE RULES, the same in every app: round means "press this".
    - A button of any kind has half-circle ends (--pill); an icon-only button
-     is a circle. So have the bar's controls, segments and filter chips.
+     is a circle, drawn at 36 px in a 44 px press area. So have the bar's
+     controls, segments and filter chips.
    - Cards, panels and dialogs: --radius-card. Menus, notes, small boxes and
      fields: --radius-field. A box to write a message in: --radius-write.
    - What is inside a card never sticks out of its corners.
@@ -270,15 +271,17 @@ textarea {
   align-items: center;
   gap: 8px;
   padding: 0 12px;
-  border: 1px solid rgba(255, 255, 255, 0.3);
+  --btn-fill: transparent;
+  --btn-line: rgba(255, 255, 255, 0.3);
+  border: 1px solid var(--btn-line);
   border-radius: var(--pill);
-  background: transparent;
+  background: var(--btn-fill);
   color: var(--on-chrome);
   font: 400 14px var(--font);
   cursor: pointer;
 }
 .search-open:hover {
-  border-color: rgba(255, 255, 255, 0.6);
+  --btn-line: rgba(255, 255, 255, 0.6);
   color: #fff;
 }
 .search-open svg {
@@ -316,17 +319,19 @@ textarea {
   align-items: center;
   gap: 6px;
   padding: 0 14px;
-  border: 1px solid var(--green);
+  --btn-fill: var(--green);
+  --btn-line: var(--green);
+  border: 1px solid var(--btn-line);
   border-radius: var(--pill);
-  background: var(--green);
+  background: var(--btn-fill);
   color: #fff;
   font: 600 15px var(--font);
   text-decoration: none;
   white-space: nowrap;
 }
 .topbar .new-link:hover {
-  background: var(--green-hover);
-  border-color: var(--green-hover);
+  --btn-fill: var(--green-hover);
+  --btn-line: var(--green-hover);
 }
 .topbar .new-link svg {
   width: 16px;
@@ -337,12 +342,12 @@ textarea {
    away or in a closed dialog), the bar's action steps down to an outline,
    like Search beside it. */
 body:has(.btn:not(.ghost, .quiet, .danger, [hidden], [hidden] *, details:not([open]) *, dialog:not([open]) *, .topbar *)) .topbar .new-link {
-  border-color: rgba(255, 255, 255, 0.3);
-  background: transparent;
+  --btn-fill: transparent;
+  --btn-line: rgba(255, 255, 255, 0.3);
 }
 body:has(.btn:not(.ghost, .quiet, .danger, [hidden], [hidden] *, details:not([open]) *, dialog:not([open]) *, .topbar *)) .topbar .new-link:hover {
-  border-color: rgba(255, 255, 255, 0.6);
-  background: transparent;
+  --btn-fill: transparent;
+  --btn-line: rgba(255, 255, 255, 0.6);
 }
 
 .topbar .who {
@@ -401,11 +406,11 @@ body:has(.btn:not(.ghost, .quiet, .danger, [hidden], [hidden] *, details:not([op
   justify-content: center;
   gap: 6px;
   margin-left: auto;
-  min-width: 44px;
-  padding: 0 10px;
-  border: 1px solid rgba(255, 255, 255, 0.3);
+  --btn-fill: transparent;
+  --btn-line: rgba(255, 255, 255, 0.3);
+  border: 1px solid var(--btn-line);
   border-radius: var(--pill);
-  background: transparent;
+  background: var(--btn-fill);
   color: #fff;
   font: 400 14px var(--font);
   cursor: pointer;
@@ -447,15 +452,25 @@ body:has(.btn:not(.ghost, .quiet, .danger, [hidden], [hidden] *, details:not([op
     min-height: 44px;
     min-width: 44px;
   }
+  /* Icons alone here, so circles as .btn.icon is (see buttons below): drawn
+     at 36px in a 44px press area. */
   .search-open,
   .topbar .new-link,
   .menu-btn {
-    min-height: 44px;
-    min-width: 44px;
+    flex: none;
     justify-content: center;
+    width: 44px;
+    min-height: 44px;
+    margin: -4px;
+    padding: 0;
+    border: 4px solid transparent;
+    background-clip: padding-box;
+    box-shadow: inset 0 0 0 1px var(--btn-line);
   }
-  .search-open {
-    padding: 0 12px;
+  .search-open:focus-visible,
+  .topbar .new-link:focus-visible,
+  .menu-btn:focus-visible {
+    outline-offset: -2px;
   }
   .search-open .search-word,
   .search-open kbd,
@@ -463,9 +478,7 @@ body:has(.btn:not(.ghost, .quiet, .danger, [hidden], [hidden] *, details:not([op
   .menu-btn .menu-word {
     display: none;
   }
-  .topbar .new-link {
-    padding: 0;
-  }
+  .search-open svg,
   .topbar .new-link svg {
     width: 20px;
     height: 20px;
@@ -475,7 +488,6 @@ body:has(.btn:not(.ghost, .quiet, .danger, [hidden], [hidden] *, details:not([op
   }
   .menu-btn {
     display: inline-flex;
-    margin-left: 0;
   }
   .topbar-more {
     display: none;
@@ -518,8 +530,20 @@ body:has(.btn:not(.ghost, .quiet, .danger, [hidden], [hidden] *, details:not([op
    (.quiet), for what opens, closes or steps back (More, Close, Cancel,
    Menu). Destructive: the --danger fill (.danger). Disabled: any of them at
    55%. Founders Grotesk Semibold 15px, half-circle ends, 40px tall on a
-   desktop and 44px on a phone. With an icon alone (.icon, beside its kind)
-   it is a circle, with an aria-label that says what it does. */
+   desktop and 44px on a phone. A kind sets its fill and its line
+   (--btn-fill, --btn-line), and what draws the button uses them.
+
+   With an icon alone (.icon, beside its kind) it is a circle, with an
+   aria-label that says what it does. The circle is drawn at 36px in a press
+   area of 44 by 44px, on a desktop and on a phone. The button's own box is
+   the press area: a clear 4px border around the circle, which the fill, the
+   line (an inset shadow) and the focus ring leave out. The margin gives
+   those 4px back, so a row lays it out as the 36px circle: with a gap of
+   8px, two circles are 8px apart and their press areas touch.
+
+   An icon that is a part of another control keeps that control's size: the
+   arrow of a split button (.split), and the - and + of a number (.stepper
+   around them and the number), 44px circles as tall as the field. */
 .btn {
   display: inline-flex;
   align-items: center;
@@ -527,48 +551,48 @@ body:has(.btn:not(.ghost, .quiet, .danger, [hidden], [hidden] *, details:not([op
   gap: 8px;
   min-height: 40px;
   padding: 0 16px;
-  border: 1px solid var(--green);
+  --btn-fill: var(--green);
+  --btn-line: var(--green);
+  border: 1px solid var(--btn-line);
   border-radius: var(--pill);
-  background: var(--green);
+  background: var(--btn-fill);
   color: #fff;
   font: 600 15px/1.2 var(--font);
   text-decoration: none;
   cursor: pointer;
 }
 .btn:hover {
-  background: var(--green-hover);
-  border-color: var(--green-hover);
+  --btn-fill: var(--green-hover);
+  --btn-line: var(--green-hover);
 }
 .btn svg {
   width: 16px;
   height: 16px;
 }
 .btn.ghost {
-  border-color: var(--ink);
-  background: transparent;
+  --btn-fill: transparent;
+  --btn-line: var(--ink);
   color: var(--ink);
 }
 .btn.ghost:hover {
-  background: var(--hover-wash);
-  border-color: var(--ink);
+  --btn-fill: var(--hover-wash);
 }
 .btn.quiet {
-  border-color: transparent;
-  background: var(--quiet);
+  --btn-fill: var(--quiet);
+  --btn-line: transparent;
   color: var(--ink);
 }
 .btn.quiet:hover {
-  border-color: transparent;
-  background: var(--quiet-hover);
+  --btn-fill: var(--quiet-hover);
 }
 .btn.danger {
-  border-color: var(--danger);
-  background: var(--danger);
+  --btn-fill: var(--danger);
+  --btn-line: var(--danger);
   color: #fff;
 }
 .btn.danger:hover {
-  background: color-mix(in srgb, var(--danger) 85%, #000);
-  border-color: color-mix(in srgb, var(--danger) 85%, #000);
+  --btn-fill: color-mix(in srgb, var(--danger) 85%, #000);
+  --btn-line: color-mix(in srgb, var(--danger) 85%, #000);
 }
 .btn:disabled,
 .btn[aria-disabled='true'] {
@@ -577,8 +601,21 @@ body:has(.btn:not(.ghost, .quiet, .danger, [hidden], [hidden] *, details:not([op
 }
 .btn.icon {
   flex: none;
-  width: 40px;
+  width: 44px;
   padding: 0;
+}
+.btn.icon:where(:not(.split > .btn)) {
+  height: 44px; /* never an oval in a row that stretches its items */
+  min-height: 44px;
+}
+.btn.icon:where(:not(.split > .btn, .stepper > .btn)) {
+  margin: -4px;
+  border: 4px solid transparent;
+  background-clip: padding-box;
+  box-shadow: inset 0 0 0 1px var(--btn-line);
+}
+.btn.icon:where(:not(.split > .btn, .stepper > .btn)):focus-visible {
+  outline-offset: -2px;
 }
 .btn.icon svg {
   width: 20px;
@@ -597,9 +634,6 @@ body:has(.btn:not(.ghost, .quiet, .danger, [hidden], [hidden] *, details:not([op
 @media (max-width: 760px) {
   .btn {
     min-height: 44px;
-  }
-  .btn.icon {
-    width: 44px;
   }
 }
 
