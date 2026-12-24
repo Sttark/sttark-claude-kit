@@ -114,7 +114,7 @@ const crumbs = (href: string, label: string) => `<nav class="crumbs" aria-label=
 const openLink = (url: string, cls: string, words: boolean) =>
   words
     ? `<a class="${cls}" href="${esc(url)}" target="_blank" rel="noopener" data-k="open">${ic('arrow-up-right')}Open in Claude</a>`
-    : `<a class="open-btn" href="${esc(url)}" target="_blank" rel="noopener" aria-label="Open in Claude">${ic('arrow-up-right')}</a>`;
+    : `<a class="btn quiet icon" href="${esc(url)}" target="_blank" rel="noopener" aria-label="Open in Claude">${ic('arrow-up-right')}</a>`;
 
 // ---------- small parts ----------
 
@@ -402,7 +402,7 @@ function searchList(k: Kit, ui: Ui): string {
   const q = ui.q.trim();
   // a live Mac with archived sessions whose list the server has not sent yet: the page asked for it
   const waiting = k.macs.filter((m) => isLive(m) && !k.archived[m.id] && (k.snaps[m.id]?.archived_count ?? 0) > 0);
-  const note = waiting.length ? `<p class="quiet">Getting the archived sessions from ${esc(waiting.map((m) => m.name).join(' and '))}...</p>` : '';
+  const note = waiting.length ? `<p class="gray-line">Getting the archived sessions from ${esc(waiting.map((m) => m.name).join(' and '))}...</p>` : '';
   if (!f.rows.length && !f.archived.length) {
     return note + emptyHtml('search', `No session matches “${q}”`, 'Search looks at each session’s name, folder, waits, agents, last check-in and messages, archived sessions too.');
   }
@@ -469,7 +469,7 @@ function pageSessions(k: Kit, ui: Ui): Drawn {
   // the top bar's Search: one search over every session, archived ones too
   const field = find
     ? `<div class="search-row" role="search"><div class="search-field">${ic('search')}<input id="sq" type="search" name="q" placeholder="Search sessions" aria-label="Search sessions" value="${esc(ui.q)}" autocomplete="off" data-form-type="other" data-1p-ignore data-lpignore="true"></div>` +
-      `<button type="button" class="close-search" data-act="close-search" aria-label="Close search">${ic('x')}</button></div>`
+      `<button type="button" class="btn quiet icon" data-act="close-search" aria-label="Close search">${ic('x')}</button></div>`
     : '';
   return { title: 'Sessions', tab: 'sessions', status: 200, html: `<h1 class="vh">Sessions</h1>${field}<div id="list">${sessionsList(k, ui)}</div>${k.macs.length ? stripHtml(k) : ''}` };
 }
@@ -836,7 +836,7 @@ function archivedList(k: Kit): string {
   // A live Mac that has archived sessions but whose list the server does
   // not have yet: the server asks it when this tab opens.
   const waiting = k.macs.filter((m) => isLive(m) && !k.archived[m.id] && (k.snaps[m.id]?.archived_count ?? 0) > 0);
-  const note = waiting.length ? `<p class="quiet">Getting the list from ${esc(waiting.map((m) => m.name).join(' and '))}...</p>` : '';
+  const note = waiting.length ? `<p class="gray-line">Getting the list from ${esc(waiting.map((m) => m.name).join(' and '))}...</p>` : '';
   // A session that waits on someone else is under Sessions, archived or not,
   // so it is never in this list; the top bar's Search finds both.
   if (!list.length) return note + (waiting.length ? '' : emptyHtml('archive', 'No archived sessions', 'Sessions you archive in the Claude app show here.'));
@@ -1074,11 +1074,11 @@ function macUsage(k: Kit, ui: Ui, u: UsageView, mac: MacInfo, list: UsageList | 
   const head = many ? `<h3 class="bys-mac">${esc(mac.name)}</h3>` : '';
   const live = isLive(mac);
   if (!list) {
-    if (!live) return `${head}<p class="quiet">No list from ${esc(mac.name)} for this period. It comes when this Mac is back.</p>`;
+    if (!live) return `${head}<p class="gray-line">No list from ${esc(mac.name)} for this period. It comes when this Mac is back.</p>`;
     const waited = ui.usageAsked ? k.now - ui.usageAsked >= USAGE_WAIT_S : false;
     return (
       head +
-      `<p class="quiet">${
+      `<p class="gray-line">${
         waited
           ? `${esc(mac.name)} did not send the list. A Kit from before this list does not send it; the Kit updates by itself within an hour.`
           : `Getting the list from ${esc(mac.name)}...`
@@ -1087,8 +1087,8 @@ function macUsage(k: Kit, ui: Ui, u: UsageView, mac: MacInfo, list: UsageList | 
   }
   const tz = tzOf(k, mac.id);
   let html = head;
-  if (!live) html += `<p class="quiet">As of ${esc(whenFull(list.at, k.now, tz))}. ${esc(mac.name)} is away.</p>`;
-  if (!list.rows.length) return `${html}<p class="quiet">No use in this period.</p>`;
+  if (!live) html += `<p class="gray-line">As of ${esc(whenFull(list.at, k.now, tz))}. ${esc(mac.name)} is away.</p>`;
+  if (!list.rows.length) return `${html}<p class="gray-line">No use in this period.</p>`;
   const t = list.total;
   html += `<p class="bys-tot">${t.sessions} ${t.sessions === 1 ? 'session' : 'sessions'} · ${tokensWords(t.tokens)} tokens · agents did <b>${pct0(t.agent_share)}</b> · worth ${usd(t.usd)} at API prices</p>`;
   html += humanLine(ui, mac, list, live);
@@ -1101,10 +1101,10 @@ function macUsage(k: Kit, ui: Ui, u: UsageView, mac: MacInfo, list: UsageList | 
   if (restN > 0) {
     html +=
       `<div class="bys-more"><span>${restN} more ${restN === 1 ? 'session' : 'sessions'} · ${pct1(restShare)} of your use</span>` +
-      (rest.length ? `<button type="button" class="btn ghost" data-act="usage-all" data-k="usage-all">Show all</button>` : '') +
+      (rest.length ? `<button type="button" class="btn quiet" data-act="usage-all" data-k="usage-all">Show all</button>` : '') +
       `</div>`;
   } else if (u.all && list.rows.length > USAGE_SHOWN) {
-    html += `<div class="bys-more"><span>All ${list.rows.reduce((a, r) => a + sessionsIn(r), 0)} sessions</span><button type="button" class="btn ghost" data-act="usage-all" data-k="usage-all">Show the top ${USAGE_SHOWN}</button></div>`;
+    html += `<div class="bys-more"><span>All ${list.rows.reduce((a, r) => a + sessionsIn(r), 0)} sessions</span><button type="button" class="btn quiet" data-act="usage-all" data-k="usage-all">Show the top ${USAGE_SHOWN}</button></div>`;
   }
   return html;
 }
@@ -1126,7 +1126,7 @@ export function bySession(k: Kit, ui: Ui, u: UsageView = DEFAULT_USAGE): string 
   html +=
     `<p class="bys-note">${ic('info')}<span>Each bar is the session’s share of <b>your use</b> in this period. ` +
     `It is not a percent of your limit: Anthropic gives only the total percent.</span></p>`;
-  if (!period) return `${html}<p class="quiet">Pick the first and last day, then Show.</p></section>`;
+  if (!period) return `${html}<p class="gray-line">Pick the first and last day, then Show.</p></section>`;
   html += `<p class="bys-key"><span><i class="own"></i>The session</span><span><i class="ag"></i>Its agents</span></p>`;
   const many = k.macs.length > 1;
   for (const mac of k.macs) html += macUsage(k, ui, u, mac, lists[mac.id], many);
@@ -1273,7 +1273,7 @@ function pageMenu(k: Kit, ui: Ui): Drawn {
             `<div class="mac-acts"${open ? ' hidden' : ''}><button type="button" class="btn danger-line" data-act="remove" data-mac="${esc(m.id)}" data-k="remove:${esc(m.id)}" aria-expanded="${open}" aria-controls="rm-${esc(m.id)}">Remove</button></div>` +
             `<div class="confirm" id="rm-${esc(m.id)}"${open ? '' : ' hidden'}>Remove ${esc(m.name)}? Its sessions stop showing on your phone. To link it again, use the Kit on that Mac.` +
             `<div class="btn-row"><form method="post" action="${esc(L(k, `/macs/${enc(m.id)}/remove`))}"><button type="submit" class="btn danger">Remove</button></form>` +
-            `<button type="button" class="btn ghost" data-act="remove-no">Cancel</button></div></div></div>`
+            `<button type="button" class="btn quiet" data-act="remove-no">Cancel</button></div></div></div>`
           );
         })
         .join('')

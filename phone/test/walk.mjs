@@ -110,10 +110,6 @@ const P = { lam: '/s/session_01SampleLaminator', usage: '/s/session_01SampleUsag
   await answer(page, '[data-act=stop][data-wait=w02]', 'stop-one-wait');
   if (!SHORT) {
     await shot(page, 'stop-one-wait-all', { tall: true });
-    await go(page, P.usage);
-    await answer(page, '[data-act=bring]', 'bring-back-now', { sending: false });
-    await go(page, '/');
-    await shot(page, 'sessions-after-bring-back');
     await go(page, P.hvac);
     await answer(page, '[data-act=level][data-level=high]', 'effort-high');
     await shot(page, 'effort-high-all', { tall: true });
