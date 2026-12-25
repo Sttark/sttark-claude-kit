@@ -104,7 +104,7 @@ eh.chat_status = lambda sid: chats[sid]['status']
 eh.chat_events = lambda sid, pages=5: []
 eh.send = lambda sid, level: WAKES.append(sid) or (200, 'ok', 'rid')
 eh.api = api
-eh.archived = lambda chats: None
+eh.archived = lambda *a, **k: None
 eh.open_tasks = lambda: {}
 eh.app_process = lambda: APPNOW['p']
 eh.stood_down = lambda name: name in SEEN_DOWN

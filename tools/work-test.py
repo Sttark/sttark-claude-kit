@@ -236,7 +236,7 @@ eh.all_chats = lambda pages=5: (chats, False)
 eh.chat_status = lambda sid: next((c.get('status') for c in chats if c['id'] == sid), '')  # its own read says the same
 eh.chat_events = lambda sid, pages=5: []
 eh.send = lambda sid, level: (200, 'ok', 'rid')
-eh.archived = lambda chats: None
+eh.archived = lambda *a, **k: None
 eh.app_process = lambda: None  # no Claude app runs: keep() reads what archived a session only when one does (quit-archive-test.py)
 eh.open_tasks = lambda: {}
 server_line = []

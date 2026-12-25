@@ -50,7 +50,7 @@ eh.api = lambda *a, **k: (_ for _ in ()).throw(AssertionError('the test called t
 eh.chat_events = lambda sid, pages=5: []
 eh.send = lambda sid, level: (sent.append(sid) or (200, 'ok', 'rid'))
 eh.move = lambda c, seq, why='': (moved.append(c['id']) or None)
-eh.archived = lambda chats: None
+eh.archived = lambda *a, **k: None
 eh.app_process = lambda: None  # no Claude app runs: keep() reads what archived a session only when one does (quit-archive-test.py)
 
 
@@ -508,7 +508,7 @@ eh.app_list()
 check("the Claude app's list (app_list): a page with no list of sessions leaves it as it was, and the next read waits",
       eh.peek().get('app_list') == shown and eh.peek().get('app_list_wait', {}).get('fails') == 1, eh.peek().get('app_list_wait'))
 wrote = []
-eh.archived = lambda chats: wrote.append(chats)
+eh.archived = lambda chats, *a, **k: wrote.append(chats) or []
 pages({'error': {'type': 'overloaded_error'}})
 check('the Archived page (--archived): a page with no list of sessions writes nothing', eh.archived_now() == 1 and wrote == [], wrote)
 pages(page(2, first=[mine]))

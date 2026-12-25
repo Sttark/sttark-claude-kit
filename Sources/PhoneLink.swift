@@ -637,7 +637,7 @@ enum PhoneLink {
             takes = Set(p["takes"] as? [String] ?? [])
             feed?.stop()
             let takes = takes
-            let f = Phone.Feed(build: { Phone.snapshot(builders: takes.contains("builders")) }, send: { send($0) })
+            let f = Phone.Feed(build: { Phone.snapshot(builders: takes.contains("builders"), archivedMax: Phone.archivedMax(takes)) }, send: { send($0) })
             feed = f
             f.start()
             publish()
@@ -765,8 +765,8 @@ enum PhoneLink {
             return
         }
         guard let s = socket, s.welcomed else { return }
-        if let h = held, let list = Phone.archived(), let d = Phone.archivedDelta(from: h, to: list) {
-            s.send("archived_delta", d)
+        if let h = held, let list = Phone.archived(max: Phone.archivedMax(takes)), list.rev != h.rev {
+            for m in Phone.archivedMessages(from: h, to: list) { s.send(m.event, m.payload) }
             held = list
         }
         s.send("snapshot", p)
@@ -777,12 +777,9 @@ enum PhoneLink {
     /// want_archived: the changes from the list the server has (`have`), else the whole list.
     private static func sendArchived(have: String?) {
         guard let s = socket, s.welcomed else { return }
-        let list = Phone.archived() ?? Phone.ArchivedList()
-        if let h = held, let have, have == h.rev, let d = Phone.archivedDelta(from: h, to: list) {
-            s.send("archived_delta", d)
-        } else {
-            s.send("archived", Phone.archivedPayload(list))
-        }
+        let list = Phone.archived(max: Phone.archivedMax(takes)) ?? Phone.ArchivedList()
+        let old = held.flatMap { $0.rev == have && $0.rev != list.rev ? $0 : nil }
+        for m in Phone.archivedMessages(from: old, to: list) { s.send(m.event, m.payload) }
         held = list
     }
 

@@ -264,6 +264,48 @@ import Foundation
         let noList = Phone.snapshot(mac: mac)
         built.append(("snapshot.no-archived", noList))
         check("no archived.json yet: no rev, a count of 0", isNull(noList["archived_rev"]) && int(noList["archived_count"]) == 0)
+
+        // ---- a long archived list: all of it, in parts, and the newest 200 for a server that does not take more ----
+        do {
+            let schema = obj(obj((try? JSONSerialization.jsonObject(with: Data(contentsOf: URL(fileURLWithPath: "phone/schema/archived.v1.json")))) as? [String: Any])["$defs"])
+            check("the most that goes up is the schema's own number", Phone.maxArchived == int(obj(schema["items"])["maxItems"]) && Phone.maxArchived == int(obj(schema["ids"])["maxItems"])
+                  && Phone.maxArchived == int(obj(schema["count"])["maximum"]))
+            let many = Phone.maxArchived
+            Sample.manyArchived(dir: dir, kit: kit, count: many)
+            let began = Date()
+            guard let all = Phone.archived() else { check("a long archived.json is read", false); finish(dir); return }
+            let took = Int(-began.timeIntervalSinceNow * 1000)
+            check("archived: all \(many) sessions, the most that go up, with the oldest last (read in \(took) ms)", all.items.count == many && all.items.last?.title.hasSuffix(" 0001") == true)
+            let again = Date()
+            for _ in 0..<10 { _ = Phone.archived() }
+            let quick = Int(-again.timeIntervalSinceNow * 100)
+            check("archived: the same file is not read again for each snapshot (\(quick) ms each)", quick <= max(5, took / 4))
+            let long = Phone.snapshot(now: Date(timeIntervalSince1970: Double(now)), mac: mac)
+            built.append(("snapshot.long-archived", long))
+            check("the snapshot names the long list", long["archived_rev"] as? String == all.rev && int(long["archived_count"]) == many)
+            let cap = Phone.archivedMax([])
+            let first = Phone.archived(max: cap)!, oldServer = Phone.snapshot(mac: mac, archivedMax: cap)
+            check("a server that does not take long_archived gets the newest 200, and a snapshot that names those",
+                  cap == 200 && Phone.archivedMax(["builders", "long_archived"]) == Phone.maxArchived && first.items == Array(all.items.prefix(200))
+                  && oldServer["archived_rev"] as? String == first.rev && int(oldServer["archived_count"]) == 200)
+            let parts = Phone.archivedMessages(from: nil, to: all)
+            for (i, m) in parts.enumerated() { built.append(("\(m.event == "archived" ? "archived" : "archived-delta").part\(i + 1)", m.payload)) }
+            let sizes = parts.map { Phone.json(["event": $0.event, "success": true, "payload": $0.payload]).count }
+            check("a list too long for one message goes in parts, archived and then archived_delta, each under 1 MiB (\(sizes))",
+                  parts.count > 1 && parts.map(\.event) == ["archived"] + parts.dropFirst().map { _ in "archived_delta" } && sizes.allSatisfy { $0 < 1 << 20 }
+                  && sizes.reduce(0, +) > 1 << 20)
+            var held: [String] = [], at = parts[0].payload["rev"] as? String, follows = true
+            for (i, m) in parts.enumerated() {
+                if i > 0 { follows = follows && m.payload["base"] as? String == at && list(m.payload["remove"]).isEmpty; at = m.payload["rev"] as? String }
+                held += list(m.payload[i == 0 ? "items" : "add"]).map { $0["cse"] as? String ?? "" }
+            }
+            check("the parts follow each other, and end in the list that the snapshot names", follows && at == all.rev && held == all.items.map(\.cse))
+            let change = Phone.archivedMessages(from: first, to: all).first
+            check("the server gets a longer list as one change when it holds the newest 200 and the rest fits in a message",
+                  Phone.archivedMessages(from: Phone.ArchivedList(items: Array(all.items.prefix(many - 5))), to: all).map(\.event) == ["archived_delta"])
+            check("a change too long for a message: the whole list again, in parts", change?.event == "archived")
+            check("nothing changed: no message", Phone.archivedMessages(from: all, to: all).isEmpty)
+        }
         Sample.archived(dir: dir, kit: kit, version: 1)
 
         // ---- labels, names and the account ----
@@ -1293,6 +1335,21 @@ enum Sample {
         // as effort-hook.py writes it: a new file, then a rename, so the Kit's watch on its folder sees it
         try! JSONSerialization.data(withJSONObject: file).write(to: kit.appendingPathComponent("archived.json"), options: .atomic)
     }
+
+    /// archived.json with this many sessions, an hour apart, the newest first; the number in a name counts from the oldest.
+    /// The names are long, so 3,000 of them do not fit in one message.
+    static func manyArchived(dir: URL, kit: URL, count: Int) {
+        let tp = dir.appendingPathComponent("PATHMARK-archived/many.jsonl")
+        Sample.transcript(tp, cse: "cse_01PhoneMany")
+        let items: [[String: Any]] = (1...count).reversed().map { i in
+            let n = String(format: "%04d", i)
+            return ["cse": "cse_01PhoneArchived" + n, "folder": "/Users/sample/PATHMARK/label-stock", "transcript": tp.path,
+                    "title": "Count the label stock on the shelves beside the press, compare it with the last order, and write the list of what to buy, count " + n,
+                    "archived_at": 1_780_000_000 + i * 3600, "url": "https://claude.ai/code/session_01PhoneArchived" + n, "doing": "DOINGMARK what it was doing"]
+        }
+        let file: [String: Any] = ["at": Date().timeIntervalSince1970, "rev": "0000stale0000rev", "items": items]
+        try! JSONSerialization.data(withJSONObject: file).write(to: kit.appendingPathComponent("archived.json"), options: .atomic)
+    }
 }
 
 /// End to end: the Kit's link (PhoneLink) against a local copy of the server, as a Mac, and as a phone page on /live.
@@ -1455,6 +1512,7 @@ enum E2E {
             var req = URLRequest(url: URL(string: "ws://127.0.0.1:\(E2E.port)/live")!)
             req.setValue(E2E.origin, forHTTPHeaderField: "Origin")
             task = URLSession.shared.webSocketTask(with: req)
+            task.maximumMessageSize = 1 << 24   // a long archived list, as a browser takes it
             task.resume()
             receive()
         }
@@ -1641,6 +1699,19 @@ enum E2E {
         check("a change of the archived list goes up as archived_delta, and the phone's list follows", wait(15) {
             page.payloads("archived").last { $0["mac"] as? String == mac }?["rev"] as? String == v2
         })
+        // a long list: every session to a server that takes it, the newest 200 to one from before long_archived
+        let most = Phone.archivedMax(PhoneLink.takes)
+        Sample.manyArchived(dir: dir, kit: kit, count: 3000)
+        let longList = Phone.archived(max: most)
+        check("a list of 3,000 goes up, and the phone gets \(min(3000, most)) of them" + (most == 200 ? " (from before long lists)" : ", the oldest too"), wait(20) {
+            let l = page.payloads("archived").last { $0["mac"] as? String == mac }
+            return l?["rev"] as? String == longList?.rev && (l?["items"] as? [Any])?.count == min(3000, most)
+        })
+        check("the snapshot names the same list, and the server refused nothing", wait(10) { page.lastSnapshot(mac)?["archived_rev"] as? String == longList?.rev }
+              && page.lastSnapshot(mac)?["archived_count"] as? Int == min(3000, most)
+              && !((try? String(contentsOf: dir.appendingPathComponent("log"), encoding: .utf8)) ?? "").contains("the server refused a message"))
+        Sample.archived(dir: dir, kit: kit, version: 2)
+        check("a short list again: the phone follows", wait(15) { page.payloads("archived").last { $0["mac"] as? String == mac }?["rev"] as? String == v2 })
 
         // ---- the usage list: only while a phone shows the Usage tab, for the period it shows ----
         // a fresh scan result with builders, so the Kit answers from it; a server from before usage_blocks gets each session
