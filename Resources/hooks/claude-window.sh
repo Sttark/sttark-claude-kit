@@ -442,7 +442,8 @@ JXA
   # guess at "the person's own window" once raised a window that another program had made behind it. Going down also
   # gives the keyboard back to the window that was in front when Chrome is the app in front (read through
   # Accessibility in a test). One look is not enough, because Chrome can come forward after the first look, so the
-  # script then looks every 50 ms until 1.5 s after the window was made, and puts back again each time Chrome or the
+  # script then looks every 50 ms until 1.5 s after it asked for the window, and at least 0.8 s after Chrome gave it (a
+  # slow Mac: the looks were over before Chrome came in front), and puts back again each time Chrome or the
   # new window is in front. The log says until when one of them was in front, how often each went back, and what each
   # look saw. Making two windows in one go was measured too: each one more adds about 0.1 s in front (71 ms for one,
   # 169 for two, 326 for four), so one window is made at a time.
@@ -455,7 +456,7 @@ function run(argv) {
   PID = Number(argv[0])
   NAME = argv[1]
   var mode = argv[2], started = argv[4] === '1', moved = 0
-  var person = new Person(mode, mode === 'other' ? Number(argv[3]) : 0, Number(argv[5]))   // when they go to Chrome in the 1.5 s of looks, it stays in front
+  var person = new Person(mode, mode === 'other' ? Number(argv[3]) : 0, Number(argv[5]))   // when they go to Chrome during the looks, it stays in front
   function first() { return get(prop('ID  ', nth('cwin', null, 1))) }
   function shows(i) { return get(prop('pvis', win(i))) === true }
   // The Chrome window in front: the first in Chrome's order, which is the order on the screen (tested). A window that
@@ -512,6 +513,7 @@ function run(argv) {
     throw e
   }
   place(wid, ours)
+  var until = Math.max(t0 + 1500, Date.now() + 800)
   do {   // one look at least, also when Chrome took longer than that to answer
     var up = hid && showing(person.look()), front = null
     if (!hid) person.look()
@@ -533,11 +535,11 @@ function run(argv) {
     if (c || n) last = Date.now() - t0
     if (!c && !n && !up) calm = true
     person.wait()
-  } while (Date.now() - t0 < 1500 || v)
+  } while (Date.now() < until || v)
   var stuck = !moved && person.away() && active()   // Chrome came in front after the last look
   if (stuck && person.moved(700)) { moved = 1; stuck = false }
   if (stuck) back()
-  return ['opened', wid, tab, (last / 1000).toFixed(2), napp, nwin, seen.join(','), was, nup, nhid, moved, stuck ? 1 : 0, person.pid].join(' ') + (why ? ' ' + why : '')
+  return ['opened', wid, tab, (last / 1000).toFixed(2), napp, nwin, seen.join(','), was, nup, nhid, moved, stuck ? 1 : 0, person.pid, ((until - t0) / 1000).toFixed(1)].join(' ') + (why ? ' ' + why : '')
 }
 JXA
   )
@@ -558,11 +560,11 @@ JXA
     own)    note+="; put the new window behind the Chrome window that was in front $p[6] time(s)" ;;
     kit)    note+="; put the new window behind the Claude window that was in front $p[6] time(s)" ;;
     none)   note+="; no Chrome window showed before" ;;
-    unread) note+="; the front Chrome window could not be read, so none was raised (${p[14,-1]})" ;;
+    unread) note+="; the front Chrome window could not be read, so none was raised (${p[15,-1]})" ;;
   esac
   (( p[9] )) && note+="; raised that window $p[9] time(s), as the new one did not go down"
   (( p[10] )) && note+="; Chrome was hidden before, so it was hidden again $p[10] time(s)"
-  note+="; looked until 1.5 s:"
+  note+="; looked until $p[14] s:"
   for s in ${(s:,:)p[7]}; do
     case ${s#*:} in
       CW) note+=" at ${s%%:*} s Chrome and the new window were in front," ;;
