@@ -51,6 +51,7 @@ TESTS = {
     'defaults-test.swift': Test(15),
     'desktop-default-test.py': Test(4),
     'effort-range-test.py': Test(38),
+    'empty-session-test.py': Test(3),
     'effort-range-test.swift': Test(3),
     'events-test.swift': Test(13),
     'git-pre-push-test.py': Test(17),

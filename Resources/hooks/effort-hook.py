@@ -1740,6 +1740,7 @@ KEEP_FEWER = 2  # a read of the list looks incomplete when the last complete rea
 KEEP_SETTLE = 600  # seconds a count that low must last before it is the count of a complete read (chats were deleted)
 KEEP_ASK = 120  # seconds before keep() reads again a session that the list calls archived and its own read does not
 KEEP_FORGET = 86400  # seconds a chat's wakes are remembered while the list does not show it
+KEEP_EMPTY = 30  # seconds after the server made its own first session before the Kit archives it, so its copy is connected
 KEEP_QUITS = 10  # times the Claude app ended that keep() remembers (app_quits())
 QUIT_CLOCK = 2  # seconds that this Mac's clock and the one of Claude's server may differ
 QUIT_AFTER = 30  # seconds that the Claude app takes at most to quit, from its line in its log until its copies ended
@@ -3248,6 +3249,83 @@ def from_app(sid, g, in_app, alone, status, short, app, quits, rows, now, dry):
     in_app.pop(sid)
 
 
+def kit_server(pid):
+    """Whether process `pid` is the Kit's own Remote Control server: its environment has the mark that the Kit's
+    LaunchAgent sets, or the STY of the server's screen (Server.isCopy in Sources/Server.swift). A `claude rc` that a
+    person starts has neither."""
+    out = subprocess.run(['ps', '-wwE', '-o', 'command=', '-p', str(pid)], capture_output=True, encoding='utf-8',
+                         errors='replace').stdout
+    return bool(re.search(r' (STTARK_KIT_SERVER=com\.sttark\.claude-rc|STY=\d+\.claude-rc)(\s|$)', out))
+
+
+def may_be_empty(c, now):
+    """Whether the list of sessions allows that `c` is the session that the server makes for itself as it starts, with
+    nothing in it: Claude Code made it (not the Claude app, not a builder), no tokens used, no message since."""
+    made, cfg = iso_time(c.get('created_at')), c.get('config') or {}
+    used = ((c.get('external_metadata') or {}).get('context_usage') or {}).get('used_tokens')
+    return (c.get('status') == 'active' and cfg.get('origin') == 'claude_code_cli' and not used
+            and 0 < made <= now - KEEP_EMPTY and iso_time(c.get('last_event_at')) - made < 5)
+
+
+def is_empty(sid):
+    """Whether session `sid` has nothing in it and no one has it open, from a read of the session and all its events.
+    False when that can't be told, and when it was archived before: then the person put it back in the list."""
+    d = live(sid)
+    if d.get('status') != 'active' or d.get('worker_status') != 'idle' or d.get('client_presence') or d.get('foreground_active'):
+        return False
+    cursor = ''
+    for _ in range(5):
+        r = api('GET', f'https://api.anthropic.com/v1/code/sessions/{sid}/events?limit=100' + (f'&cursor={cursor}' if cursor else ''))
+        if not isinstance(r.get('data'), list):
+            return False
+        for e in r['data']:
+            p = e.get('payload')
+            p = p if isinstance(p, dict) else json.loads(p or '{}')
+            if e.get('event_type') in ('user', 'assistant', 'result') or (p.get('request') or {}).get('subtype') == 'end_session':
+                return False
+        cursor = r.get('next_cursor')
+        if not cursor:
+            return True
+    return False
+
+
+def archive_empty(chats, running, envs, tried, now, dry=False):
+    """Archive the empty session that the Kit's server makes for itself. `claude rc` makes one session as it starts, "so
+    you have somewhere to type", when the one it made before is archived. The Kit starts the server again for each new
+    Claude Code, so an empty session named after the Mac came into the person's list each time.
+    Not with `--no-create-session-in-dir`: with it Claude Code archives every session of the server when the server
+    stops, so each start again would take all the person's sessions out of the list.
+    `envs`: the server's environments as saved by an earlier check, so a new Mac learns its own from this session
+    before it goes. `tried`: {id: when} of those looked at and left, looked at again after KEEP_RETRY."""
+    rows = []
+    for c in chats:
+        sid, title = c['id'], c.get('title') or ''
+        if sid not in running or c.get('environment_id') not in envs or not may_be_empty(c, now) \
+                or now - tried.get(sid, 0) < KEEP_RETRY:
+            continue
+        rows = rows or ps_rows()
+        parent = {pid: up for pid, up, _ in rows}
+        if not any(kit_server(parent[p]) for p, kind in copies(sid, '', rows).items() if kind == 'server'):
+            continue
+        tried[sid] = now
+        try:
+            if not is_empty(sid):
+                continue
+            if dry:
+                print(f'would archive {sid} "{title}": the server made it as it started, and it is empty')
+                continue
+            code, d = sse().archive(sid)
+        except Exception as e:
+            log(f'keep   {sid} "{title}" can\'t be read or archived, though it looks empty: {e!r}'[:300])
+            continue
+        if 200 <= code < 300 or code == 409:
+            log(f'keep   {sid} "{title}" the server made it as it started, and it is empty, so the Kit archived it')
+        else:
+            log(f'keep   {sid} "{title}" is empty, but the Kit could not archive it: HTTP {code} {json.dumps(d)[:120]}')
+    for sid in [s for s, at in tried.items() if now - at > KEEP_FORGET]:
+        tried.pop(sid)
+
+
 def keep(dry=False, server_down=False):
     """Every 15 seconds, from the app: keep every chat on this Mac running unless it's archived, in one copy.
     A Mac restart ends every chat, and the server only starts a chat again when something reaches it. Each stopped
@@ -3271,7 +3349,8 @@ def keep(dry=False, server_down=False):
     archived it (quit_archive()). The quit's archive is undone, and one copy that answers runs the chat again
     (put_back(), quit_back()). The person's own archive always wins, also when it can't be told.
     The server's environment (the place the Claude app lists for this Mac) is learned from the chats it runs,
-    and remembered for after a restart.
+    and remembered for after a restart. The empty chat that the server makes for itself as it starts is archived
+    once that is saved (archive_empty()).
     `server_down`: the Kit's own server is not connected (it starts, waits on a question, or fails), which the app
     knows from its screen. A `claude rc` process is there, but a wake can't reach it, and after two wakes every chat
     on it was started on its own, so each ran twice once the server came back. Its chats wait for it instead."""
@@ -3556,10 +3635,13 @@ def keep(dry=False, server_down=False):
         if sid in running or status.get(sid) == 'archived' or (
                 status.get(sid) != 'active' and now - w.get('at', 0) > KEEP_FORGET):
             woke.pop(sid)
+    empty = k.get('empty') or {}
+    if not server_down:
+        archive_empty(chats, running, k.get('envs') or [], empty, now, dry)
     if not dry:
         with state() as s:
             s['keep'] = {'envs': sorted(envs), 'woke': woke, 'alone': alone, 'list': listed, 'app': app, 'quits': quits,
-                         **({'in_app': in_app} if in_app else {}),
+                         **({'in_app': in_app} if in_app else {}), **({'empty': empty} if empty else {}),
                          **({'held': True} if held else {}), **({'short': short} if short else {})}
         lock.close()  # the Archived page's list, from the same read, after keep.lock is free: its first scan can take a while
         if short == 'fewer':  # a list with chats missing would take archived sessions off the page: it stays as it was
