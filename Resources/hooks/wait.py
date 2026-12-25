@@ -1079,10 +1079,9 @@ def unarchive(cse, by='window'):
     nothing."""
     e = load('effort-hook')
     try:
-        listing = json.load(open(e.ARCHIVED))
+        items = json.load(open(e.ARCHIVED)).get('items') or []
     except (OSError, ValueError):
-        listing = {}
-    items = listing.get('items') or []
+        items = []
     item = next((x for x in items if x.get('cse') == cse), None)
     if not item:  # an archived session that waits on someone else: archived.json leaves it out; its wait knows it
         wt = next((x for x in (peek().get('waits') or {}).values() if x.get('cse') == cse and x.get('transcript')), None)
@@ -1098,8 +1097,6 @@ def unarchive(cse, by='window'):
         except Exception:
             return {}
 
-    def drop():
-        e.write_archived([x for x in items if x.get('cse') != cse], force=True)
     d = status()
     title = (item or {}).get('title') or (d.get('title') or '').strip() or 'Session ' + cse[-6:]
     if not d.get('status'):  # unknown: never start one that may be running (bring_back ends the copy of an active session first)
@@ -1109,12 +1106,12 @@ def unarchive(cse, by='window'):
     if d.get('status') != 'archived':
         print('It is not archived now. It is in your list.')
         log('%s "%s" not brought back from the archive (%s): it is not archived now' % (cse, title, by))
-        drop()
+        e.leave_archived(cse)
         return 3
     if not item or not os.path.exists(item.get('transcript') or ''):
         print('Its conversation is not on this Mac, so this Mac cannot bring it back.')
         log('%s "%s" not brought back from the archive (%s): its conversation is not on this Mac' % (cse, title, by))
-        drop()
+        e.leave_archived(cse)
         return 2
     w = {'id': cse[-6:], 'cse': cse, 'transcript': item['transcript'], 'cwd': item.get('folder') or '', 'title': title}
     if DRY:
@@ -1130,7 +1127,7 @@ def unarchive(cse, by='window'):
         return 1
     if not started:
         print('Its conversation is not on this Mac, so this Mac cannot bring it back.')
-        drop()
+        e.leave_archived(cse)
         return 2
     try:  # a builder the person brought back: its lead's builder again, never archived by the Kit itself (builder.py)
         load('builder').unarchived(cse, by)
@@ -1152,7 +1149,7 @@ def unarchive(cse, by='window'):
         log('%s "%s" started from the archive (%s), but it was not back after %d s' % (cse, title, by, BACK_WAIT))
         return 1
     log('%s "%s" brought back from the archive (%s)' % (cse, title, by) + (' on a new link %s' % new if new else ''))
-    drop()
+    e.leave_archived(cse)
     try:
         e.app_list()  # the Sessions page lists it at once
     except Exception:

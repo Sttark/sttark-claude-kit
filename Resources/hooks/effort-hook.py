@@ -2500,12 +2500,7 @@ def adopt(old, new, title, transcript, why, alone=None):
     if not first:
         return entry
     try:  # the Archived page drops the old link at once
-        with open(ARCHIVED) as f:
-            items = json.load(f).get('items') or []
-        if any(x.get('cse') == old for x in items):
-            write_archived([x for x in items if x.get('cse') != old], force=True)
-    except FileNotFoundError:
-        pass
+        leave_archived(old)
     except Exception as e:
         log(f'error  {old} could not take the old link off the Archived page: {e!r}'[:200])
     try:
@@ -2549,6 +2544,11 @@ def move(c, seq, why='it was archived, then unarchived'):
 
 ARCHIVED = os.path.join(os.path.dirname(STATE), 'archived.json')  # the window's Archived page, and the phone's
 ARCHIVED_LINKS = os.path.join(os.path.dirname(STATE), 'archived-links.json')  # each conversation's links and folder, by file time and size
+ARCHIVED_KNOWN = os.path.join(os.path.dirname(STATE), 'archived-known.json')  # every archived session of the account (read_into())
+DEEP_EVERY = 600   # seconds between reads of the account's whole list of sessions
+DEEP_PAGES = 100   # pages of 100 that such a read takes at most: a safety stop
+DEEP_SOON = 60     # seconds between such reads at least, when a session is missing from a short one
+ASK_FOR = 60       # seconds that a read may take in all to read the missing sessions one by one
 CLAUDE_DIR = os.environ.get('STTARK_CLAUDE_DIR') or os.path.expanduser('~/.claude')
 LINKS_EVERY = 600  # seconds between scans of ~/.claude/projects for a conversation the Kit has no record of
 LINK_RE = re.compile(rb'"bridgeSessionId": ?"((?:cse|session)_[A-Za-z0-9]+)"')
@@ -2599,8 +2599,9 @@ def file_facts(path, cache, links=True):
 def scan_links(cache, since):
     """Fills in the links of every conversation changed since `since` (grep, 200 files a call); the rest are kept."""
     todo, every = [], glob.glob(os.path.join(CLAUDE_DIR, 'projects', '*', '*.jsonl'))
-    for p in set(cache) - set(every):  # deleted conversations
-        cache.pop(p)
+    for p in set(cache) - set(every):  # deleted conversations; file_facts() also keeps the server's own copies here, a folder down
+        if not os.path.exists(p):
+            cache.pop(p)
     for p in every:
         try:
             st = os.stat(p)
@@ -2621,31 +2622,137 @@ def scan_links(cache, since):
                 cache[p][2].append(found.group(0).decode())
 
 
-def archived(chats):
+@contextmanager
+def archived_lock(wait):
+    """One writer at a time of archived-known.json and archived.json. Gives True, or False when another one still holds
+    it after `wait` seconds. No read from Claude runs in it."""
+    os.makedirs(os.path.dirname(ARCHIVED), exist_ok=True)
+    with open(os.path.join(os.path.dirname(ARCHIVED), 'archived.lock'), 'w') as f:
+        end, got = time.time() + wait, False
+        while not got:
+            try:
+                fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                got = True
+            except OSError:
+                if time.time() >= end:
+                    break
+                time.sleep(0.1)
+        yield got
+
+
+def read_known():
+    """archived-known.json: {chats: {cse: {title, last, created, run, doing}}, deep, tried, missing}. `chats`: every
+    session of the account that is archived, as the server last showed it, with what the Archived page needs of it. `deep`: when
+    the last whole read of the account's list started. `tried`: when keep() last started one. `missing`: {cse: when
+    keep() started one because its short read did not have that session}."""
+    try:
+        with open(ARCHIVED_KNOWN) as f:
+            d = json.load(f)
+    except (OSError, ValueError):
+        d = {}
+    d = d if isinstance(d, dict) else {}
+    return dict(d, **{k: d[k] if isinstance(d.get(k), dict) else {} for k in ('chats', 'missing')})
+
+
+def known_chat(c):
+    """What the Archived page needs of a session in the server's list."""
+    summary = (c.get('external_metadata') or {}).get('post_turn_summary') or {}
+    return {'title': (c.get('title') or '').strip(), 'last': iso_time(c.get('last_event_at')), 'created': iso_time(c.get('created_at')),
+            'run': scheduled_run(c),
+            'doing': re.sub(r'\s+', ' ', summary.get('recent_action') or summary.get('status_detail') or '').strip()[:300]}
+
+
+def read_into(known, chats, more):
+    """Puts a read of the account's list (`chats`, newest first; `more`: the account has more than these) into the
+    known archived sessions, and gives the ones it should have shown and did not. A session leaves only when the read
+    shows it with another status. One that the read does not show stays: it can be older than the read goes, or have
+    moved between two pages, or the read was not whole. It is `missing` when the read goes back past its last event;
+    then a read of that one session tells (archived_now())."""
+    for c in chats:
+        if c.get('id') and c.get('status') == 'archived':
+            known[c['id']] = known_chat(c)
+        else:
+            known.pop(c.get('id'), None)
+    back_to = -1  # a whole read goes back to the first session
+    if more:
+        back_to = (iso_time(chats[-1].get('last_event_at')) if chats else 0) or float('inf')
+    there = {c.get('id') for c in chats}
+    return [cse for cse, k in known.items() if cse not in there and k.get('last', 0) > back_to]
+
+
+def archived(chats, more=False, gone=(), deep=0):
     """The archived sessions this Mac can bring back, newest first, for the Kit window's Archived page and the phone:
     archived.json {at, rev, items: [{cse, title, folder, transcript, archived_at, url, doing}]}; folder and transcript
     are full paths and stay on the Mac (the phone gets the folder's own name only), and rev is a hash of the items as
-    the phone sees them (phone/DESIGN.md, section 13). `doing` is for the window only. From the account's list of
-    sessions (`chats`: keep() passes the one all_chats() just read; --archived reads the archived ones). Listed only when: archived, not a scheduled run, no open Kit wait (those show under Waiting on someone
-    else), and its conversation is on this Mac: the transcript the Kit recorded for it (its hooks, a wait, a session
-    it runs on its own), else a conversation whose bridge-session line names its link. A conversation that moved to
-    a newer link shows once, under that link. archived_at is last_event_at: the server gives no archive time.
-    Written when the items change, and once a minute so the page can say how fresh it is."""
-    now, s = time.time(), peek()
-    by_id = {c.get('id'): c for c in chats}
-    by_id.update({x.get('id'): x for x in (s.get('app_list') or {}).get('sessions') or [] if x.get('id') not in by_id})
+    the phone sees them (phone/DESIGN.md, section 13). `doing` is for the window only. From every archived session of
+    the account that the Kit knows (archived-known.json), after this read of its list of sessions goes into it
+    (`chats`, `more`: read_into()): keep() passes its short read of every 15 seconds, and archived_now() a whole one
+    (`deep`: when it started) and the sessions a read of their own shows are not archived any more (`gone`). So an
+    older session than the short read goes back to stays in the list, and a failed or short read takes none off it.
+    Listed only when: archived, not a scheduled run, no open Kit wait (those show under Waiting on someone else), and
+    its conversation is on this Mac: the transcript the Kit recorded for it (its hooks, a wait, a session it runs on
+    its own), else a conversation whose bridge-session line names its link. A conversation that moved to a newer link
+    shows once, under that link. archived_at is last_event_at: the server gives no archive time.
+    Written when the items change, and once a minute so the page can say how fresh it is. Returns the sessions that
+    are missing from the read; after a short one, deep_later() has a whole one look for them."""
+    with archived_lock(60 if deep else 0) as mine:
+        if not mine:  # the other writer has as new a list; keep() comes again in 15 seconds
+            return []
+        now, s, store = time.time(), peek(), read_known()
+        was, known = json.dumps(store, sort_keys=True), store['chats']
+        missing = [] if gone else read_into(known, chats, more)  # with `gone`, this read is in it already
+        for cse in gone:
+            known.pop(cse, None)
+        if deep:
+            store['deep'] = deep
+        start = not deep and deep_due(store, missing, now)
+        if start:
+            store['tried'] = now
+        if json.dumps(store, sort_keys=True) != was:
+            write_json(ARCHIVED_KNOWN, store)
+        list_archived(known, chats, s, now, store.get('deep') or 0)
+    if start:
+        deep_later()
+    return missing
+
+
+def deep_due(store, missing, now):
+    """Whether keep() starts a whole read of the account's list now: every DEEP_EVERY seconds, and DEEP_SOON seconds
+    after the last one when its short read misses a session (a deleted one, mostly), once in DEEP_EVERY for each."""
+    seen = store['missing'] = {cse: at for cse, at in store['missing'].items() if now - at < DEEP_EVERY}
+    wait = now - (store.get('tried') or 0)
+    new = [cse for cse in missing if cse not in seen]
+    if wait >= DEEP_EVERY or (new and wait >= DEEP_SOON):
+        seen.update(dict.fromkeys(new, now))
+        return True
+    return False
+
+
+def deep_later():
+    """Reads the account's whole list in a process of its own (--archived), so keep()'s check takes no longer."""
+    subprocess.Popen([sys.executable, os.path.abspath(__file__), '--archived'], stdin=subprocess.DEVNULL,
+                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+
+
+def list_archived(known, chats, s, now, deep):
+    """Writes archived.json from the known archived sessions (archived())."""
+    listed = s.get('app_list') or {}
+    shown = {x.get('id') for x in listed.get('sessions') or []}
+    there = {c.get('id') for c in chats} | shown | set(known)  # every session the account is known to have
+    # one that only an older read had as archived, and the Claude app lists now: it was brought back
+    back = shown - {c.get('id') for c in chats} if listed.get('at', 0) > deep else set()
     waits = {w.get('cse') for w in (s.get('waits') or {}).values() if w.get('stage') != 'back'}
-    arch = [c for c in chats if c.get('id') and c.get('status') == 'archived' and not scheduled_run(c) and c['id'] not in waits]
-    known = {}
+    arch = {cse: k for cse, k in known.items() if not k.get('run') and cse not in waits and cse not in back}
+    recorded = {}
     for w in (s.get('waits') or {}).values():
         if w.get('cse') and w.get('transcript'):
-            known[w['cse']] = w['transcript']
+            recorded[w['cse']] = w['transcript']
     for cse, a in ((s.get('keep') or {}).get('alone') or {}).items():
         if a.get('transcript'):
-            known[cse] = a['transcript']
+            recorded[cse] = a['transcript']
     for cse, x in (s.get('sessions') or {}).items():
         if x.get('transcript'):
-            known[cse] = x['transcript']
+            recorded[cse] = x['transcript']
     try:
         with open(ARCHIVED_LINKS) as f:
             saved = json.load(f)
@@ -2653,31 +2760,30 @@ def archived(chats):
         saved = {}
     cache = saved.get('files') or {}
     before = json.dumps(cache, sort_keys=True)
-    found = {c['id']: known[c['id']] for c in arch if c['id'] in known and os.path.exists(known[c['id']])}
-    scanned = any(c['id'] not in found for c in arch) and now - saved.get('scanned', 0) > LINKS_EVERY
+    found = {cse: recorded[cse] for cse in arch if cse in recorded and os.path.exists(recorded[cse])}
+    since = min((k.get('created', 0) for k in arch.values()), default=now) - 86400
+    # again at once when it knows an older session than the last scan went back to: that one's conversation was not read
+    scanned = any(cse not in found for cse in arch) and (now - saved.get('scanned', 0) > LINKS_EVERY or since < saved.get('since', now))
     if scanned:
-        scan_links(cache, min((iso_time(c.get('created_at')) for c in arch), default=now) - 86400)
-        saved['scanned'] = now
+        scan_links(cache, since)
+        saved.update(scanned=now, since=since)
     newest = {}
     for p, c in cache.items():
         for link in set(c[2] or []):
             if link not in found and (link not in newest or c[0] > cache[newest[link]][0]) and os.path.exists(p):
                 newest[link] = p
     items = []
-    for c in arch:
-        tp = found.get(c['id']) or newest.get(c['id'])
+    for cse, k in arch.items():
+        tp = found.get(cse) or newest.get(cse)
         f = tp and file_facts(tp, cache)
         if not f:
             continue  # its conversation isn't on this Mac: this Mac can't bring it back
-        if f[2] and f[2][-1] != c['id'] and f[2][-1] in by_id:
+        if f[2] and f[2][-1] != cse and f[2][-1] in there:
             continue  # the conversation runs on a newer link now, which shows in its own place
-        meta = c.get('external_metadata') or {}
-        summary = meta.get('post_turn_summary') or {}
-        cid = c['id'].split('_', 1)[1]
-        items.append({'cse': c['id'], 'title': (c.get('title') or '').strip() or 'Session ' + cid[-6:], 'folder': f[3] or '',
-                      'transcript': tp, 'archived_at': iso_time(c.get('last_event_at')), 'url': 'https://claude.ai/code/session_' + cid,
-                      'doing': re.sub(r'\s+', ' ', summary.get('recent_action') or summary.get('status_detail') or '').strip()[:300]})
-    items.sort(key=lambda x: x['archived_at'], reverse=True)
+        cid = cse.split('_', 1)[1]
+        items.append({'cse': cse, 'title': k.get('title') or 'Session ' + cid[-6:], 'folder': f[3] or '', 'transcript': tp,
+                      'archived_at': k.get('last', 0), 'url': 'https://claude.ai/code/session_' + cid, 'doing': k.get('doing') or ''})
+    items.sort(key=lambda x: (x['archived_at'], x['cse']), reverse=True)
     if scanned or json.dumps(cache, sort_keys=True) != before:
         saved['files'] = cache
         write_json(ARCHIVED_LINKS, saved)
@@ -2713,22 +2819,61 @@ def write_archived(items, now=None, force=False):
     write_json(ARCHIVED, {'at': now, 'rev': archived_rev(items), 'items': items})
 
 
+def leave_archived(cse):
+    """Takes one session off the Archived page at once: it was brought back, or runs on a new link. It does so also
+    when another writer holds the lock for long: what that one writes is right again at the next read."""
+    with archived_lock(10):
+        store = read_known()
+        if store['chats'].pop(cse, None):
+            write_json(ARCHIVED_KNOWN, store)
+        try:
+            with open(ARCHIVED) as f:
+                items = json.load(f).get('items') or []
+        except (OSError, ValueError):
+            return
+        if any(x.get('cse') == cse for x in items):
+            write_archived([x for x in items if x.get('cse') != cse], force=True)
+
+
+def still_archived(cse):
+    """Whether a session is archived, from a read of that one session: False when it has another status or the server
+    has it no more (404), None when the read fails."""
+    import urllib.error
+    try:
+        st = sse().session(cse).get('status')
+    except urllib.error.HTTPError as e:
+        return False if e.code == 404 else None
+    except Exception:
+        return None
+    return st == 'archived' if st else None
+
+
 def archived_now():
-    """effort-hook.py --archived: on a Mac with no server (keep() writes the list where one runs), every 10 minutes
-    and when the Archived page opens. It asks only for the archived sessions (statuses=archived, up to 5 pages of 100).
-    A read that fails (list_chats()) writes nothing: the list stays as it was.
+    """effort-hook.py --archived: the Archived page's list from a read of the account's whole list of sessions. keep()
+    starts it every 10 minutes, and when its short read misses a session (deep_due()). On a Mac with no server the app
+    does, every 10 minutes and when the page opens. A known archived session that the whole read does not have is read by
+    itself: it leaves the list when it is deleted or not archived now, and stays when that read fails.
+    A read of the list that fails (list_chats()) writes nothing: the page's list stays as it was.
     STTARK_ARCHIVED_TEST: a JSON file {"sessions": [...]} in place of Claude's list."""
-    test = os.environ.get('STTARK_ARCHIVED_TEST')
+    test, at, more = os.environ.get('STTARK_ARCHIVED_TEST'), time.time(), False
     try:
         if test:
             with open(test) as f:
                 chats = json.load(f).get('sessions') or []
         else:
-            chats = list_chats('statuses=archived')[0]
+            chats, more = all_chats(DEEP_PAGES)
     except Exception as e:
         log(f'error  archived sessions: can\'t list sessions: {e!r}'[:200])
         return 1
-    archived(chats)
+    missing, gone, end = archived(chats, more, deep=at), [], time.time() + ASK_FOR
+    for cse in missing:
+        there = False if test else still_archived(cse)
+        if there is None or time.time() > end:  # Claude does not answer, or there are many: the next read goes on
+            break
+        if not there:
+            gone.append(cse)
+    if gone:
+        archived(chats, more, gone, deep=at)
     return 0
 
 
@@ -3647,7 +3792,7 @@ def keep(dry=False, server_down=False):
         if short == 'fewer':  # a list with chats missing would take archived sessions off the page: it stays as it was
             return
         try:
-            archived(chats)
+            archived(chats, more)
         except Exception as e:
             log(f'error  archived sessions: {e!r}'[:200])
 
@@ -4427,7 +4572,7 @@ def main():
     if sys.argv[1:] == ['--list']:  # the short list only, every 10 seconds while the Kit window or menu is open
         app_list()
         return
-    if sys.argv[1:] == ['--archived']:  # the Archived page's list, on a Mac with no server
+    if sys.argv[1:] == ['--archived']:  # the Archived page's list, from the account's whole list of sessions
         sys.exit(archived_now())
     if sys.argv[1:] == ['--halt-copies']:  # the Mac shuts down, restarts or logs out
         sys.exit(halt_copies())

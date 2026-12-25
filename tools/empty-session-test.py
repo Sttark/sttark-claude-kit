@@ -72,7 +72,7 @@ eh.live = lambda sid: read
 eh.api = page
 eh.sse = lambda: types.SimpleNamespace(archive=archive)
 eh.send = lambda sid, level: (200, 'ok', 'rid')
-eh.archived = lambda chats: None
+eh.archived = lambda *a, **k: None
 eh.app_process = lambda: None
 real_mark, eh.kit_server = eh.kit_server, lambda pid: pid == SERVER and ours[0]
 stopped, ours = set(), [True]

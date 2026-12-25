@@ -1,8 +1,9 @@
 import Foundation
 
 /// The window's Archived page: the person's archived sessions that this Mac can bring back, newest first.
-/// effort-hook.py writes the list to archived.json: keep() from the session list it reads every 15 seconds while the
-/// server runs, and `effort-hook.py --archived` on a Mac with no server (every 10 minutes, and when the page opens).
+/// effort-hook.py writes the list to archived.json: keep() every 15 seconds while the server runs, from every archived
+/// session the Kit knows, and `effort-hook.py --archived` from the account's whole list of sessions (keep() starts it
+/// every 10 minutes; on a Mac with no server the app does, also when the page opens).
 /// The phone reads the same file, so both show the same list. Unarchive is KitActions.unarchive.
 enum Archived {
     struct Item: Identifiable {

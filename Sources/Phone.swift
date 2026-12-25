@@ -56,8 +56,9 @@ enum Phone {
 
     /// The `snapshot` payload (phone/schema/snapshot.v1.json), from the Kit's state now. `now` is its `at`. `builders`:
     /// the server takes which lead a builder shows under (`welcome`, `takes`: `underLeads`); one from before that refuses
-    /// a snapshot with a field it does not know, so it gets none of it.
-    static func snapshot(now: Date = Date(), mac: Mac = .current, builders: Bool = false) -> [String: Any] {
+    /// a snapshot with a field it does not know, so it gets none of it. `archivedMax`: the most archived sessions that the
+    /// server takes (`archivedMax(_:)`).
+    static func snapshot(now: Date = Date(), mac: Mac = .current, builders: Bool = false, archivedMax: Int = maxArchived) -> [String: Any] {
         let state = State.read()
         let snap = Inbox.snapshot()
         var rows: [Sent] = []
@@ -71,7 +72,7 @@ enum Phone {
         }
         if builders { rows = underLeads(rows, in: snap, state: state) }
         let usage = Usage.read()
-        let list = archived(state)
+        let list = archived(state, max: archivedMax)
         let kit = cut(mac.kit, 20), zone = cut(mac.tz, 64)
         return [
             "v": 1,
@@ -339,22 +340,40 @@ enum Phone {
             }
         }
 
-        var items: [Item] = []
+        let items: [Item]
 
         /// A hash of the items as the phone sees them, so a snapshot's archived_rev names this exact list. Made here,
         /// from what goes up, so it always matches the list sent, whatever the file's own rev covers.
-        var rev: String { Phone.hash(Phone.json(items.sorted { $0.cse < $1.cse }.map(\.json))) }
+        let rev: String
+
+        init(items: [Item] = []) {
+            self.items = items
+            rev = Phone.hash(Phone.json(items.sorted { $0.cse < $1.cse }.map(\.json)))
+        }
     }
+
+    /// The most archived sessions that go up. Only a safety stop, and one number with the server's and the schema's
+    /// (phone/DESIGN.md, section 13; tools/phone-test.swift compares them).
+    static let maxArchived = 5000
+
+    /// The most that this server takes (`welcome`, `takes`): one from before `long_archived` refuses a list, and a whole
+    /// snapshot whose archived_count is, over 200.
+    static func archivedMax(_ takes: Set<String>) -> Int { takes.contains("long_archived") ? maxArchived : 200 }
 
     /// The list from archived.json (effort-hook.py writes it), less a session that has a Kit wait now (it shows under
     /// Waiting on someone else), that the Claude app lists again (it was brought back), or whose conversation is not on
-    /// this Mac. Newest first, at most 200. Nil when there is no archived.json yet.
-    static func archived(_ state: [String: Any]? = nil) -> ArchivedList? {
-        guard let d = try? Data(contentsOf: supportDir.appendingPathComponent("archived.json")),
-              let j = (try? JSONSerialization.jsonObject(with: d)) as? [String: Any] else { return nil }
+    /// this Mac. Newest first, at most `max`. Nil when there is no archived.json yet. Each snapshot needs it, and a long
+    /// one takes a tenth of a second to read, so the last one stays while the file (written again at least each minute),
+    /// the waits and the Claude app's list are the same.
+    static func archived(_ state: [String: Any]? = nil, max: Int = maxArchived) -> ArchivedList? {
+        let file = supportDir.appendingPathComponent("archived.json")
+        guard let a = try? FileManager.default.attributesOfItem(atPath: file.path) else { return nil }
         let s = state ?? State.read()
         let waiting = Set(Waits.list(s).map(\.cse))
         let listed = Set(State.appList(s)?.items.keys.map { $0 } ?? [])
+        let from = ArchivedFrom(file: file.path, id: a[.systemFileNumber] as? Int, at: a[.modificationDate] as? Date, waiting: waiting, listed: listed, max: max)
+        if let last = lastArchived, last.from == from { return last.list }
+        guard let d = try? Data(contentsOf: file), let j = (try? JSONSerialization.jsonObject(with: d)) as? [String: Any] else { return nil }
         var seen = Set<String>(), found: [(Int, ArchivedList.Item)] = []
         for (i, x) in (j["items"] as? [[String: Any]] ?? []).enumerated() {
             guard let cse = id(x["cse"] as? String), !waiting.contains(cse), !listed.contains(cse), !seen.contains(cse),
@@ -367,8 +386,14 @@ enum Phone {
                                                archivedAt: at, url: link(x["url"] as? String ?? "", cse: cse))))
         }
         found.sort { ($0.1.archivedAt ?? 0, -$0.0) > ($1.1.archivedAt ?? 0, -$1.0) }
-        return ArchivedList(items: found.prefix(200).map(\.1))
+        let list = ArchivedList(items: found.prefix(max).map(\.1))
+        lastArchived = (from, list)
+        return list
     }
+
+    /// What a list was made from: the file as effort-hook.py last wrote it, and the sessions that are not in the list now.
+    private struct ArchivedFrom: Equatable { let file: String, id: Int?, at: Date?, waiting: Set<String>, listed: Set<String>, max: Int }
+    private static var lastArchived: (from: ArchivedFrom, list: ArchivedList)?
 
     /// The `archived` payload: the whole list, which the Kit sends only after the server's want_archived.
     static func archivedPayload(_ list: ArchivedList) -> [String: Any] {
@@ -384,6 +409,31 @@ enum Phone {
         return ["v": 1, "base": base, "rev": rev,
                 "add": new.items.filter { before[$0.cse] != $0 }.map(\.json),
                 "remove": old.items.map(\.cse).filter { !after.contains($0) }]
+    }
+
+    /// The most bytes of a list that one message holds: the server takes 1 MiB for a whole message.
+    static let archivedPart = 700_000
+
+    /// The messages that bring the server from the list it holds (`old`; nil: none that the Kit knows) to the list now:
+    /// one archived_delta, or the whole list. A whole list that is too long for one message goes in parts: `archived`
+    /// with the newest sessions, then an archived_delta from each part to the next. None when nothing changed.
+    static func archivedMessages(from old: ArchivedList?, to new: ArchivedList, part: Int = archivedPart) -> [(event: String, payload: [String: Any])] {
+        if let old {
+            guard let d = archivedDelta(from: old, to: new) else { return [] }
+            if json(d).count <= part { return [("archived_delta", d)] }
+        }
+        var ends: [Int] = [], size = 0
+        for (i, x) in new.items.enumerated() {
+            let n = json(x.json).count + 1
+            if size > 0, size + n > part { ends.append(i); size = 0 }
+            size += n
+        }
+        var sent: ArchivedList?
+        return (ends + [new.items.count]).map { end in
+            let list = end == new.items.count ? new : ArchivedList(items: Array(new.items.prefix(end)))
+            defer { sent = list }
+            return sent.flatMap { archivedDelta(from: $0, to: list) }.map { ("archived_delta", $0) } ?? ("archived", archivedPayload(list))
+        }
     }
 
     // MARK: usage by session
