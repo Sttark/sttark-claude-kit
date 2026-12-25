@@ -177,6 +177,11 @@ export function saveArchived(id: string, rev: string, items: ArchivedItem[], now
     .run(id, rev, now, JSON.stringify(items));
 }
 
+/** The rev of the last archived list a Mac sent, without reading the list. */
+export function archivedRev(id: string): string | null {
+  return (db().prepare('SELECT hash FROM archived WHERE mac_id = ?').get(id) as { hash: string } | undefined)?.hash ?? null;
+}
+
 export function archivedOf(id: string): { rev: string; items: ArchivedItem[]; receivedAt: number } | null {
   const row = db().prepare('SELECT hash, data, received_at FROM archived WHERE mac_id = ?').get(id) as { hash: string; data: string; received_at: number } | undefined;
   if (!row) return null;

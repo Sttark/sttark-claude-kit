@@ -18,6 +18,8 @@ import {
   agentsListed,
   alertsOn,
   alsoBuilders,
+  archivedComing,
+  archivedCut,
   archivedOf,
   awayMacs,
   findArchived,
@@ -393,6 +395,12 @@ function archivedRow(k: Kit, a: PlacedArchived, search: boolean): string {
   );
 }
 
+/** Under a long archived list: the rows that do not show yet. The page shows
+ *  more by itself as the person scrolls near it (scripts/app.ts). */
+function moreHtml(n: number): string {
+  return n > 0 ? `<div class="rows-more"><span>${n} more ${n === 1 ? 'session' : 'sessions'}</span><button type="button" class="btn quiet" data-act="more-rows" data-k="more-rows">Show more</button></div>` : '';
+}
+
 /** What the search found: the sessions in their groups (a Mac that is away:
  *  its last list, in gray), then Archived, every Mac's archived sessions,
  *  newest first; each group with its count. A row opens the session's page,
@@ -400,17 +408,20 @@ function archivedRow(k: Kit, a: PlacedArchived, search: boolean): string {
 function searchList(k: Kit, ui: Ui): string {
   const f = searchAll(k, ui.q);
   const q = ui.q.trim();
-  // a live Mac with archived sessions whose list the server has not sent yet: the page asked for it
-  const waiting = k.macs.filter((m) => isLive(m) && !k.archived[m.id] && (k.snaps[m.id]?.archived_count ?? 0) > 0);
+  const waiting = archivedComing(k);
   const note = waiting.length ? `<p class="gray-line">Getting the archived sessions from ${esc(waiting.map((m) => m.name).join(' and '))}...</p>` : '';
   if (!f.rows.length && !f.archived.length) {
-    return note + emptyHtml('search', `No session matches “${q}”`, 'Search looks at each session’s name, folder, waits, agents, last check-in and messages, archived sessions too.');
+    // not yet: a list on its way can have it
+    if (waiting.length) return note;
+    const cut = archivedCut(k).map((m) => `the newest ${k.archived[m.id].length} from ${m.name}`);
+    return emptyHtml('search', `No session matches “${q}”`, `Search looks at each session’s name, folder, waits, agents, last check-in and messages, archived sessions too${cut.length ? ` (${cut.join(' and ')})` : ''}.`);
   }
   let html = note + groupsHtml(k, f.rows, 'search', ui, 'mixed');
   if (f.archived.length) {
     html +=
       `<section class="grp" aria-label="Archived"><h2 class="grp-h">${ic('archive')}Archived <span class="n">${f.archived.length}</span><span class="col">Archived</span></h2>` +
-      `<ul class="rows">${f.archived.map((a) => archivedRow(k, a, true)).join('')}</ul></section>`;
+      `<ul class="rows">${f.archived.slice(0, ui.rows).map((a) => archivedRow(k, a, true)).join('')}</ul></section>` +
+      moreHtml(f.archived.length - ui.rows);
   }
   return html;
 }
@@ -830,41 +841,45 @@ function rangeHtml(ui: Ui, row: Row, snap: Snapshot, ro: boolean): string {
 
 // ---------- Archived ----------
 
-function archivedList(k: Kit): string {
+function archivedList(k: Kit, ui: Ui): string {
   if (!k.macs.length) return noMacHtml('Your archived sessions show here, so you can find an old session and bring it back.');
   const list = archivedOf(k);
-  // A live Mac that has archived sessions but whose list the server does
-  // not have yet: the server asks it when this tab opens.
-  const waiting = k.macs.filter((m) => isLive(m) && !k.archived[m.id] && (k.snaps[m.id]?.archived_count ?? 0) > 0);
+  const waiting = archivedComing(k);
   const note = waiting.length ? `<p class="gray-line">Getting the list from ${esc(waiting.map((m) => m.name).join(' and '))}...</p>` : '';
   // A session that waits on someone else is under Sessions, archived or not,
   // so it is never in this list; the top bar's Search finds both.
   if (!list.length) return note + (waiting.length ? '' : emptyHtml('archive', 'No archived sessions', 'Sessions you archive in the Claude app show here.'));
-  const days: { key: string; label: string; rows: typeof list }[] = [];
-  for (const a of list) {
+  // The days down to the last row that shows, each with its count of all.
+  const days = new Map<string, { label: string; n: number; rows: typeof list }>();
+  for (const [i, a] of list.entries()) {
     const t = a.item.archived_at;
     const key = t ? dayKey(t, a.tz) : 'none';
-    let d = days.find((x) => x.key === key);
-    if (!d) days.push((d = { key, label: t ? dayLabel(t, k.now, a.tz) : 'Earlier', rows: [] }));
-    d.rows.push(a);
+    let d = days.get(key);
+    if (!d) {
+      if (i >= ui.rows) break;
+      days.set(key, (d = { label: t ? dayLabel(t, k.now, a.tz) : 'Earlier', n: 0, rows: [] }));
+    }
+    d.n++;
+    if (i < ui.rows) d.rows.push(a);
   }
   return (
     note +
-    days
+    [...days.values()]
       .map(
         (d) =>
-          `<section class="grp" aria-label="${esc(d.label)}"><h2 class="grp-h">${esc(d.label)} <span class="n">${d.rows.length}</span><span class="col">Archived</span></h2><ul class="rows">` +
+          `<section class="grp" aria-label="${esc(d.label)}"><h2 class="grp-h">${esc(d.label)} <span class="n">${d.n}</span><span class="col">Archived</span></h2><ul class="rows">` +
           d.rows.map((a) => archivedRow(k, a, false)).join('') +
           `</ul></section>`,
       )
-      .join('')
+      .join('') +
+    moreHtml(list.length - ui.rows)
   );
 }
 
 /** Archived: the list, by day. The top bar's Search finds archived sessions
  *  with every other session, so this tab has no search of its own. */
-function pageArchived(k: Kit): Drawn {
-  return { title: 'Archived', tab: 'archived', status: 200, html: `<h1 class="vh">Archived</h1><div id="list">${archivedList(k)}</div>` };
+function pageArchived(k: Kit, ui: Ui): Drawn {
+  return { title: 'Archived', tab: 'archived', status: 200, html: `<h1 class="vh">Archived</h1><div id="list">${archivedList(k, ui)}</div>` };
 }
 
 function pageArchivedItem(k: Kit, cse: string, ui: Ui, from = 'archived'): Drawn {
@@ -1300,7 +1315,7 @@ export function draw(view: View, k: Kit, ui: Ui): Drawn {
     case 'session':
       return pageSession(k, view.cse, view.from, ui);
     case 'archived':
-      return pageArchived(k);
+      return pageArchived(k, ui);
     case 'archived-item':
       return pageArchivedItem(k, view.cse, ui, view.from);
     case 'usage':

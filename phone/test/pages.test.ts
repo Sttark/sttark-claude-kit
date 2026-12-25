@@ -5,12 +5,12 @@
 import { describe, it, expect, beforeEach } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { agentTime, draw, resultHtml, type View } from '../src/view/render.ts';
-import { emptyUi, followedRange, periodOf, rangeWith, usageQuery, usageView, type Kit, type MacInfo, type Snapshot, type UsageView } from '../src/view/model.ts';
+import { FIRST_ROWS, MAX_ARCHIVED, changeArchived, emptyUi, followedRange, moreRows, periodOf, rangeWith, usageQuery, usageView, type Kit, type MacInfo, type Snapshot, type UsageView } from '../src/view/model.ts';
 import { ago, span, until, when } from '../src/view/time.ts';
 import { db, resetDbForTests } from '../src/lib/db.ts';
 import { loadKit, kitJson } from '../src/lib/state.ts';
 import { macState, removeOwnMac } from '../src/lib/macs.ts';
-import { seed, sample } from './sample.mjs';
+import { manyArchived, seed, sample } from './sample.mjs';
 
 const fixture = (f: string) => JSON.parse(readFileSync(new URL(`../fixtures/${f}`, import.meta.url), 'utf8'));
 const PRO = 'mac_7Hq2Lx9Kp4';
@@ -704,6 +704,48 @@ describe('Archived, Usage, a Mac, Menu', () => {
     // a q in its address does nothing here: the whole list
     expect(h).toContain('South E building model');
   });
+  it('finds the oldest of a long archived list, and draws only the rows near the person', () => {
+    const items = manyArchived(3000, AT);
+    const k = kit({ archived: { [PRO]: items } }, one().macs);
+    const count = (h: string) => h.match(/<a class="row" href="\/archived\//g)?.length ?? 0;
+    const find = (q: string, rows = FIRST_ROWS) => html({ page: 'sessions' }, k, { ...emptyUi(), q, find: true, rows });
+    expect(find(items.at(-1)!.title)).toContain(`href="/archived/${items.at(-1)!.cse}?from=search"`);
+    // the group counts all that it found; Show more has the rest
+    expect(find('laminator maintenance')).toContain('Archived <span class="n">375</span>');
+    expect(count(find('laminator maintenance'))).toBe(FIRST_ROWS);
+    expect(find('laminator maintenance')).toContain('275 more sessions');
+    expect(count(find('laminator maintenance', moreRows(moreRows(FIRST_ROWS))))).toBe(375);
+    // the Archived tab: the same, and each day that shows has its whole count
+    const tab = (rows: number) => html({ page: 'archived' }, k, { ...emptyUi(), rows });
+    expect(count(tab(FIRST_ROWS))).toBe(FIRST_ROWS);
+    expect(tab(FIRST_ROWS)).toContain('2900 more sessions');
+    expect(tab(FIRST_ROWS).match(/<span class="n">16<\/span>/g)!.length).toBeGreaterThan(4);
+    expect(tab(3000)).not.toContain('data-act="more-rows"');
+    expect(count(tab(3000))).toBe(3000);
+    // a key looks at every session, and stays quick (the browser's part: test/archived-speed.mjs)
+    find('l');
+    const t = performance.now();
+    for (const q of ['la', 'lam', 'lami', 'lamin', 'lamina']) find(q);
+    expect((performance.now() - t) / 5).toBeLessThan(50);
+  });
+  it('says no more than the search looks at', () => {
+    const none = (over: Partial<Kit>, macs = one().macs) => html({ page: 'sessions' }, kit(over, macs), { ...emptyUi(), q: 'zzz', find: true });
+    expect(none({})).toContain('archived sessions too.');
+    // a Kit from before long lists sends its newest 200; a list at the limit is the newest too
+    expect(none({ archived: { [PRO]: manyArchived(200) } })).toContain('archived sessions too (the newest 200 from MacBook Pro).');
+    expect(none({ archived: { [PRO]: manyArchived(MAX_ARCHIVED) } })).toContain('(the newest 5000 from MacBook Pro)');
+    expect(none({ archived: { [PRO]: manyArchived(383) } })).toContain('archived sessions too.');
+    // a list on its way: nothing is said of a match before it is here
+    const coming = none({ archived: {}, archivedRevs: { [MINI]: 'a1b2c3d4' } }, kit().macs);
+    expect(coming).toContain('Getting the archived sessions from MacBook Pro and Mac mini...');
+    expect(coming).not.toContain('No session matches');
+  });
+  it('follows a change of an archived list, newest first', () => {
+    const items = manyArchived(300, AT);
+    const got = changeArchived(items, { add: [{ ...items[200], title: 'A new name' }, { ...items[0], cse: 'cse_new', archived_at: AT }], remove: [items[299].cse] });
+    expect(got).toHaveLength(300);
+    expect([got[0].cse, got[201].title]).toEqual(['cse_new', 'A new name']);
+  });
   it('offers Unarchive for an archived session', () => {
     const h = html({ page: 'archived-item', cse: 'session_01SampleDoorPi' });
     expect(h).toContain('Unarchive</button>');
@@ -1168,13 +1210,17 @@ describe('the data from the database', () => {
   it('reads the person’s Macs, snapshots, archived list and the session’s changes', async () => {
     const now = Math.floor(Date.now() / 1000);
     await seed(':memory:', 'avery.stone@sttark.com', now);
-    const k = loadKit({ email: 'avery.stone@sttark.com' }, { session: 'session_01SampleHvacUpdates', now, usage: '7d' });
+    const k = loadKit({ email: 'avery.stone@sttark.com' }, { session: 'session_01SampleHvacUpdates', now, usage: '7d', archived: 'all' });
     expect(k.macs.map((m) => [m.name, m.state])).toEqual([
       ['MacBook Pro', 'live'],
       ['Mac mini', 'asleep'],
     ]);
     expect(k.snaps[PRO].rows.length).toBe(sample(now).snaps[PRO].rows.length);
     expect(k.archived[PRO].length).toBe(7);
+    // the page of one session has only that one, and any other page none, with the rev of the list on the server
+    const of = (archived?: string) => loadKit({ email: 'avery.stone@sttark.com' }, { archived });
+    expect(of('session_01SampleDoorPi').archived[PRO].map((i) => i.title)).toEqual(['Door Pi cutover']);
+    expect([of().archived, Object.keys(of().archivedRevs!)]).toEqual([{}, [PRO]]);
     expect(k.records[0].words).toBe('Turned Auto on from the phone.');
     expect(k.usage![PRO].rows.length).toBe(18);
     expect(k.usage![MINI].rows[0].title).toBe('Nozzle check page');

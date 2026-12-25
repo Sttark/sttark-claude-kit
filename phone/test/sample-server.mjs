@@ -27,8 +27,8 @@ import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import { readFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
-import { MACS, SAMPLE_LINK, seed } from './sample.mjs';
-import { FakeMac, loadKey, macConnect, publicKeyOf, where } from '../tools/fake-mac.mjs';
+import { MACS, SAMPLE_LINK, manyArchived, seed } from './sample.mjs';
+import { FakeMac, loadKey, macConnect, publicKeyOf, revOf, where } from '../tools/fake-mac.mjs';
 
 const UPGRADE = Symbol.for('sttark.kit.upgrade');
 const SHUTDOWN = Symbol.for('sttark.kit.shutdown');
@@ -83,7 +83,7 @@ function macRunner(at, key, mac) {
 }
 
 /** Starts the built app, its sockets and the fake Macs on `port`. */
-export async function start({ port = 4352, email = 'avery.stone@sttark.com', macs = 'two', answerMs = 600 } = {}) {
+export async function start({ port = 4352, email = 'avery.stone@sttark.com', macs = 'two', answerMs = 600, archived = 0 } = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'kit-sample-'));
   const file = join(dir, 'kit.db');
   const now = () => Math.floor(Date.now() / 1000);
@@ -136,6 +136,12 @@ export async function start({ port = 4352, email = 'avery.stone@sttark.com', mac
     pro: new FakeMac({ name: 'MacBook Pro', snapshot: 'fixtures/snapshot.macbook-pro.json', delay: answerMs / 1000 }),
     mini: new FakeMac({ name: 'Mac mini', snapshot: 'fixtures/snapshot.mac-mini-away.json', delay: answerMs / 1000 }),
   };
+  // A long archived list (test/archived-speed.mjs): the server's copy, and the Mac's own.
+  if (archived) {
+    const items = manyArchived(archived);
+    fakes.pro.archived = items;
+    db().prepare('UPDATE archived SET hash = ?, data = ? WHERE mac_id = ?').run(revOf(items), JSON.stringify(items), MACS.pro);
+  }
   const runners = { pro: macRunner(at, keys.pro, fakes.pro), mini: macRunner(at, keys.mini, fakes.mini) };
   runners.pro.live();
   for (let i = 0; i < 100 && !runners.pro.connected(); i++) await sleep(50);

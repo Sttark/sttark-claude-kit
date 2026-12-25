@@ -316,7 +316,12 @@ export type Kit = {
   email: string;
   macs: MacInfo[];
   snaps: Record<string, Snapshot>;
+  /** Each Mac's archived list, on the pages that show it; the page of one
+   *  archived session has only that one. */
   archived: Record<string, ArchivedItem[]>;
+  /** The rev of each Mac's archived list on the server, also when the page
+   *  does not hold the list; of the list the page holds, when it does. */
+  archivedRevs?: Record<string, string>;
   /** Usage: each Mac's Usage by session list, for the period the tab shows
    *  (a list for another period is not drawn). */
   usage?: Record<string, UsageList>;
@@ -353,12 +358,20 @@ export type Ui = {
    *  on Usage the leads whose builders are open (usageFold). The phone keeps
    *  them (FOLDS_COOKIE), so each stays open until the person closes it. */
   folds: string[];
+  /** Archived, and the archived sessions a search found: how many rows show.
+   *  The page adds more as the person scrolls (moreRows). */
+  rows: number;
 };
+/** The archived rows a page shows at first: a list can hold thousands, and a
+ *  phone draws all of them slowly. */
+export const FIRST_ROWS = 100;
+/** The rows after the next step down the list: few steps, also in a long one. */
+export const moreRows = (n: number) => n * 2 + FIRST_ROWS;
 
 export type Reason = 'ok' | 'gone' | 'not_now' | 'not_here' | 'bad' | 'offline' | 'timeout' | 'denied';
 export type Result = { scope: string; sec: 'top' | 'waits' | 'effort' | 'range' | 'limit' | 'alerts'; reason: Reason; words: string };
 
-export const emptyUi = (): Ui => ({ notes: [], sending: null, result: null, confirm: null, q: '', find: false, notices: null, agentsOpen: false, folds: [] });
+export const emptyUi = (): Ui => ({ notes: [], sending: null, result: null, confirm: null, q: '', find: false, notices: null, agentsOpen: false, folds: [], rows: FIRST_ROWS });
 
 /** The sessions whose agents are open on the lists (Ui.folds) are in a
  *  cookie that the page's script writes, so the server draws each list as it
@@ -466,8 +479,16 @@ export function searchText(p: Placed, lead: Placed | null = null): string {
   for (const a of row.agents ?? []) parts.push(a.task);
   return fold(parts.filter(Boolean).join('\n'));
 }
-/** What an archived session is found by, folded. */
-export const archivedText = (a: PlacedArchived) => fold([a.item.title, a.item.folder, a.mac.name].filter(Boolean).join('\n'));
+/** What an archived session is found by, folded: made once for each session
+ *  the page holds, since each key looks at all of them. */
+export function archivedText(a: PlacedArchived): string {
+  const had = texts.get(a.item);
+  if (had?.mac === a.mac.name) return had.text;
+  const text = fold([a.item.title, a.item.folder, a.mac.name].filter(Boolean).join('\n'));
+  texts.set(a.item, { mac: a.mac.name, text });
+  return text;
+}
+const texts = new WeakMap<ArchivedItem, { mac: string; text: string }>();
 const matches = (text: string, words: string[]) => words.every((w) => text.includes(w));
 
 /** What a search found: the rows that match (a lead's name finds its
@@ -480,6 +501,29 @@ export function searchAll(k: Kit, q: string): { rows: Placed[]; archived: Placed
   const lead = leadsIn(all);
   const rows = all.filter((p) => matches(searchText(p, lead(p)), words));
   return { rows, archived: archivedOf(k).filter((a) => matches(archivedText(a), words)) };
+}
+
+// ---------- archived lists ----------
+
+/** The most archived sessions one Mac's list holds: a safety stop, far over
+ *  what a Mac has. The same number is in schema/archived.v1.json and on the
+ *  Mac (Phone.maxArchived). */
+export const MAX_ARCHIVED = 5000;
+/** The most that a Kit from before long_archived sends (hub.ts, TAKES). */
+const OLD_MAX_ARCHIVED = 200;
+/** The Macs whose list is only their newest archived sessions: the search
+ *  does not know their older ones. */
+export const archivedCut = (k: Kit) => k.macs.filter((m) => [OLD_MAX_ARCHIVED, MAX_ARCHIVED].includes(k.archived[m.id]?.length ?? 0));
+/** The Macs whose list is still on its way to the page: the server has it,
+ *  or asks the live Mac for it. */
+export const archivedComing = (k: Kit) => k.macs.filter((m) => !k.archived[m.id] && (k.archivedRevs?.[m.id] || (m.state === 'live' && (k.snaps[m.id]?.archived_count ?? 0) > 0)));
+
+export const newestFirst = (items: ArchivedItem[]) =>
+  items.map((it, i) => ({ it, i })).sort((a, b) => (b.it.archived_at ?? -Infinity) - (a.it.archived_at ?? -Infinity) || a.i - b.i).map((x) => x.it);
+/** A Mac's list after an archived_delta, on the server and on the page. */
+export function changeArchived(items: ArchivedItem[], d: { add: ArchivedItem[]; remove: string[] }): ArchivedItem[] {
+  const drop = new Set([...d.remove, ...d.add.map((i) => i.cse)]);
+  return newestFirst([...d.add, ...items.filter((i) => !drop.has(i.cse))]).slice(0, MAX_ARCHIVED);
 }
 
 export type PlacedArchived = { item: ArchivedItem; mac: MacInfo; tz: string };

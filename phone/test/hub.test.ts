@@ -14,6 +14,8 @@ import snapshot from '../fixtures/snapshot.macbook-pro.json';
 import archived from '../fixtures/archived.json';
 import delta from '../fixtures/archived-delta.json';
 import usageFixture from '../fixtures/usage.macbook-pro.json';
+import { MAX_ARCHIVED } from '../src/view/model.ts';
+import { manyArchived } from './sample.mjs';
 
 const ADA = 'ada.anvil@sttark.com';
 const BIX = 'bix.dowel@sttark.com';
@@ -67,7 +69,7 @@ describe('a Mac signs in', () => {
     const k = linkedMac(ADA);
     const c = await mac(k);
     // takes: what a Kit from before builders under their lead ignores, and a new one waits for
-    expect(c.welcome).toEqual({ phones: 0, watching: false, takes: ['builders', 'usage_blocks'] });
+    expect(c.welcome).toEqual({ phones: 0, watching: false, takes: ['builders', 'usage_blocks', 'long_archived'] });
     const c2 = await mac(linkedMac(ADA, 'Mac mini'), { raw: true });
     expect(c2.welcome.phones).toBe(0);
     expect(getMac(k.mac)!.lastSeen).toBeGreaterThan(0);
@@ -441,6 +443,64 @@ describe('archived lists', () => {
     const p2 = await phoneOf(ADA);
     p2.send({ event: 'open_archived', success: true, payload: {} });
     expect((await p2.next('archived')).payload.rev).toBe(delta.rev);
+  });
+
+  const rev = (n: number) => n.toString(16).padStart(16, '0');
+  const list = (r: number, items: unknown[]) => ({ event: 'archived', success: true, payload: { v: 1, rev: rev(r), items } });
+  const change = (from: number, to: number, add: unknown[], remove: string[] = []) => ({ event: 'archived_delta', success: true, payload: { v: 1, base: rev(from), rev: rev(to), add, remove } });
+
+  it('takes a list and a change of over 200, up to the limit, in parts when it is long for one message', async () => {
+    const k = linkedMac(ADA);
+    const c = await mac(k);
+    const items = manyArchived(MAX_ARCHIVED);
+    c.send(snap({ archived_rev: rev(3), archived_count: items.length }));
+    const p = await phoneOf(ADA);
+    await p.next('snapshot'); // archived_count of over 200 is no bad message
+    p.send({ event: 'open_archived', success: true, payload: {} });
+    await c.next('want_archived');
+    // the longest list, with long names: over the 1 MiB one message can have
+    const long = items.map((i) => ({ ...i, title: i.title.padEnd(160, ' é') }));
+    expect(JSON.stringify(long).length).toBeGreaterThan(1 << 20);
+    c.send(list(1, long.slice(0, 1500)));
+    c.send(change(1, 2, long.slice(1500, 3000)));
+    c.send(change(2, 3, long.slice(3000)));
+    for (const r of [1, 2]) expect((await p.next('archived')).payload.rev).toBe(rev(r));
+    const all = (await p.next('archived')).payload;
+    expect(all.rev).toBe(rev(3));
+    expect(all.items.map((i: any) => i.cse)).toEqual(items.map((i) => i.cse));
+    // 300 leave and 300 come, in one change
+    c.send(change(3, 4, manyArchived(300).map((i, n) => ({ ...i, cse: `cse_new${n}` })), items.slice(-300).map((i) => i.cse)));
+    expect((await p.next('archived')).payload.items).toHaveLength(MAX_ARCHIVED);
+    expect(archivedOf(k.mac)!.items.some((i) => i.cse === items.at(-1)!.cse)).toBe(false);
+    expect(c.seen.filter((m: any) => m.event === 'error')).toEqual([]);
+  });
+
+  it('sends a page only what it does not hold: no list it has, then each change', async () => {
+    const k = linkedMac(ADA);
+    const c = await mac(k);
+    const items = manyArchived(300);
+    c.send(snap({ archived_rev: rev(1), archived_count: 300 }));
+    c.send(list(1, items));
+    const has = await phoneOf(ADA);
+    const old = await phoneOf(ADA);
+    const behind = await phoneOf(ADA);
+    await has.next('snapshot');
+    has.send({ event: 'open_archived', success: true, payload: { have: [{ mac: k.mac, rev: rev(1) }] } });
+    old.send({ event: 'open_archived', success: true, payload: {} });
+    behind.send({ event: 'open_archived', success: true, payload: { have: [{ mac: k.mac, rev: rev(9) }] } });
+    expect((await old.next('archived')).payload.items).toHaveLength(300);
+    expect((await behind.next('archived')).payload.rev).toBe(rev(1));
+    c.send(change(1, 2, [{ ...items[5], title: 'A new name' }], [items[299].cse]));
+    for (const p of [has, behind]) {
+      const d = (await p.next('archived_delta')).payload;
+      expect(d).toMatchObject({ mac: k.mac, base: rev(1), rev: rev(2), remove: [items[299].cse] });
+      expect(d.add.map((i: any) => i.title)).toEqual(['A new name']);
+    }
+    expect((await old.next('archived')).payload.items).toHaveLength(299); // a page from before the changes
+    expect(has.seen.some((m: any) => m.event === 'archived')).toBe(false);
+    // the Mac's whole list again (its Kit started again): whole for every page
+    c.send(list(3, items.slice(1)));
+    expect((await has.next('archived')).payload.items).toHaveLength(299);
   });
 });
 

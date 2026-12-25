@@ -13,10 +13,11 @@
 //
 // /live: a signed-in phone page (the sign-in cookie, Origin APP_ORIGIN). It
 // gets the person's Macs, each Mac's last snapshot, each new one at once,
-// and the archived lists and Usage by session lists it asks for. Its actions go to the Mac with who
-// asked, never kept for later: a Mac that is not live answers offline at
-// once, and no answer in 20 seconds is timeout. Each outcome is one record
-// (lib/records.ts) with before and after.
+// and the archived lists (then only their changes) and Usage by session
+// lists it asks for. Its actions go to the Mac with who asked, never kept
+// for later: a Mac that is not live answers offline at once, and no answer
+// in 20 seconds is timeout. Each outcome is one record (lib/records.ts)
+// with before and after.
 //
 // Web Push: welcome tells a Mac how many of its person's phones can get a
 // push, and phones each change after; a Mac's remind goes to the sender
@@ -39,9 +40,10 @@ import { onRoster } from './roster.ts';
 import { devUser, sessionFromCookieHeader, sessionStillValid } from './session.ts';
 import { onUpgrade } from './upgrade.ts';
 import {
-  type ArchivedItem, type MacRow, archivedOf, clearBye, getMac, heard, lastSnapshot, macView, macsOf, personName,
+  type ArchivedItem, type MacRow, archivedOf, archivedRev, clearBye, getMac, heard, lastSnapshot, macView, macsOf, personName,
   removeMac, saveArchived, saveSnapshot, saveUsage, setBye, setConnected, usageOf,
 } from './macs.ts';
+import { changeArchived, newestFirst } from '../view/model.ts';
 
 /** Timings, here so the tests can make them short. */
 export const settings = {
@@ -93,8 +95,10 @@ type MacSock = Sock & {
   authTimer?: ReturnType<typeof setTimeout>; wantAt: number; usageAt: Map<string, number>; watching: boolean | null; phones: number | null; bye: boolean;
   closing: number | null;
 };
-/** usage: the period the page's Usage tab shows, or null. */
-type PhoneSock = Sock & { kind: 'phone'; email: string; name: string; session: string | null; visible: boolean; archived: boolean; usage: string | null };
+/** archived: the archived lists the page holds, each Mac's rev, once it asked
+ *  for them (null before); deltas: it takes a change of one as
+ *  archived_delta. usage: the period the page's Usage tab shows, or null. */
+type PhoneSock = Sock & { kind: 'phone'; email: string; name: string; session: string | null; visible: boolean; archived: Map<string, string> | null; deltas: boolean; usage: string | null };
 type Asked = {
   id: string; macId: string; macName: string; email: string; name: string; phone: PhoneSock | null; phoneId: string;
   act: string; args: any; cse: string | null; title: string | null;
@@ -118,6 +122,12 @@ const H: HubState = ((globalThis as Record<symbol, unknown>)[STATE] ??= {
 } satisfies HubState) as HubState;
 
 const wss = new WebSocketServer({ noServer: true, maxPayload: MAX_MAC_MESSAGE, perMessageDeflate: false, clientTracking: false });
+/** The phone pages' sockets: a long message (an archived list) goes out
+ *  compressed, for a phone on a slow network. */
+const phoneWss = new WebSocketServer({
+  noServer: true, maxPayload: MAX_MAC_MESSAGE, clientTracking: false,
+  perMessageDeflate: { threshold: 16 << 10, serverNoContextTakeover: true, clientNoContextTakeover: true },
+});
 
 // ---------- sending ----------
 
@@ -203,9 +213,6 @@ function updatePhones(email: string): void {
 
 // ---------- archived lists ----------
 
-const newestFirst = (items: ArchivedItem[]) =>
-  items.map((it, i) => ({ it, i })).sort((a, b) => (b.it.archived_at ?? -Infinity) - (a.it.archived_at ?? -Infinity) || a.i - b.i).map((x) => x.it);
-
 function askArchived(m: MacSock, have: string | null): void {
   if (Date.now() - m.wantAt < settings.wantEveryMs) return;
   m.wantAt = Date.now();
@@ -217,19 +224,24 @@ function archivedMessage(macId: string): Message | null {
   return a ? { event: 'archived', success: true, payload: { mac: macId, rev: a.rev, items: a.items } } : null;
 }
 
-/** A phone opened Archived: each Mac's list from the server's copy, and a
- *  want_archived to each live Mac whose copy is older than its snapshot's
- *  archived_rev. */
-function openArchived(p: PhoneSock): void {
-  p.archived = true;
+/** A phone opened Archived: each Mac's list from the server's copy, less
+ *  the ones the page holds already (`have`, from the page as it was drawn or
+ *  an earlier connection), and a want_archived to each live Mac whose copy
+ *  is older than its snapshot's archived_rev. */
+function openArchived(p: PhoneSock, have?: { mac: string; rev: string }[]): void {
+  p.archived = new Map((have ?? []).map((x) => [x.mac, x.rev]));
+  p.deltas = !!have;
   for (const mac of macsOf(p.email)) {
-    const msg = archivedMessage(mac.id);
-    if (msg) send(p.ws, 'server_to_phone', msg);
+    const rev = archivedRev(mac.id);
+    if (rev && p.archived.get(mac.id) !== rev) showArchived(p, archivedMessage(mac.id));
     const live = H.macs.get(mac.id);
     const want = lastSnapshot(mac.id)?.archived_rev ?? null;
-    const have = archivedOf(mac.id)?.rev ?? null;
-    if (live && want && want !== have) askArchived(live, have);
+    if (live && want && want !== rev) askArchived(live, rev);
   }
+}
+
+function showArchived(p: PhoneSock, msg: Message | null): void {
+  if (msg && send(p.ws, 'server_to_phone', msg)) p.archived?.set(msg.payload.mac, msg.payload.rev);
 }
 
 // ---------- Usage by session lists ----------
@@ -311,8 +323,9 @@ function acceptMac(req: IncomingMessage, socket: Duplex, head: Buffer): void {
 
 /** What this server takes beyond the first version of the messages, in
  *  welcome (schema/messages.v1.json, takes): a server refuses a snapshot with
- *  a field it does not know, so a Kit sends these only to one that names them. */
-const TAKES = ['builders', 'usage_blocks'];
+ *  a field it does not know, or with more archived sessions than it takes, so
+ *  a Kit sends these only to one that names them. */
+const TAKES = ['builders', 'usage_blocks', 'long_archived'];
 
 function onAuth(m: MacSock, value: unknown): void {
   const c = checkMessage('mac_to_server', value);
@@ -396,25 +409,30 @@ function onSnapshot(m: MacSock, snap: any): void {
   toPhones(m.email, { event: 'snapshot', success: true, payload: { mac: m.id, snapshot: snap } });
   if (renamed) showMacs(m.email);
   // An Archived tab is open: keep its list current.
-  const have = archivedOf(m.id)?.rev ?? null;
+  const have = archivedRev(m.id);
   if (snap.archived_rev && snap.archived_rev !== have && phonesOf(m.email).some((p) => p.archived)) askArchived(m, have);
 }
 
-function sendArchived(m: MacSock): void {
-  const msg = archivedMessage(m.id);
-  if (msg) toPhones(m.email, msg, (p) => p.archived);
+/** A Mac's list changed: each page that asked for the lists gets the change
+ *  when it holds the list the change starts from, else the whole list. */
+function sendArchived(m: MacSock, d?: ArchivedDelta): void {
+  let whole: Message | null = null;
+  for (const p of phonesOf(m.email)) {
+    if (!p.archived) continue;
+    if (d && p.deltas && p.archived.get(m.id) === d.base) showArchived(p, { event: 'archived_delta', success: true, payload: { mac: m.id, base: d.base, rev: d.rev, add: d.add, remove: d.remove } });
+    else showArchived(p, (whole ??= archivedMessage(m.id)));
+  }
 }
 
-function onArchivedDelta(m: MacSock, d: { base: string; rev: string; add: ArchivedItem[]; remove: string[] }): void {
+type ArchivedDelta = { base: string; rev: string; add: ArchivedItem[]; remove: string[] };
+function onArchivedDelta(m: MacSock, d: ArchivedDelta): void {
   const have = archivedOf(m.id);
   if (!have || have.rev !== d.base) {
     // Not the list the delta starts from: ask for the whole list again.
     return askArchived(m, have?.rev ?? null);
   }
-  const drop = new Set([...d.remove, ...d.add.map((i) => i.cse)]);
-  const items = newestFirst([...d.add, ...have.items.filter((i) => !drop.has(i.cse))]).slice(0, 200);
-  saveArchived(m.id, d.rev, items);
-  sendArchived(m);
+  saveArchived(m.id, d.rev, changeArchived(have.items, d));
+  sendArchived(m, d);
 }
 
 function onMacClose(m: MacSock): void {
@@ -566,8 +584,8 @@ function acceptPhone(req: IncomingMessage, socket: Duplex, head: Buffer): void {
   const who = s ? { email: s.email, name: s.name, session: s.id } : dev ? { ...dev, session: null } : null;
   if (!who) return refuse(socket, 401, 'Unauthorized');
   if (phonesOf(who.email).length >= MAX_PHONE_SOCKETS) return refuse(socket, 429, 'Too Many Requests');
-  wss.handleUpgrade(req, socket, head, (ws) => {
-    const p: PhoneSock = { kind: 'phone', ws, ...who, visible: false, archived: false, usage: null, lastFrame: Date.now(), lastPing: Date.now(), bucket: bucket(20, 2) };
+  phoneWss.handleUpgrade(req, socket, head, (ws) => {
+    const p: PhoneSock = { kind: 'phone', ws, ...who, visible: false, archived: null, deltas: false, usage: null, lastFrame: Date.now(), lastPing: Date.now(), bucket: bucket(20, 2) };
     H.phones.add(p);
     ws.on('message', (data, isBinary) => onPhoneMessage(p, data, isBinary));
     ws.on('ping', () => frame(p));
@@ -600,7 +618,7 @@ function onPhoneMessage(p: PhoneSock, data: RawData, isBinary: boolean): void {
       p.visible = payload.visible;
       return updateWatching(p.email);
     case 'open_archived':
-      return openArchived(p);
+      return openArchived(p, payload.have);
     case 'open_usage':
       return openUsage(p, payload.period);
     case 'action':

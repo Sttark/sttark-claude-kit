@@ -44,16 +44,19 @@ The clickable prototype the owner chose is the picture for every page's
 layout, words and behavior. Each page is drawn twice by the same code
 (`src/view/render.ts`):
 
-1. **On the server**, from the last snapshot and archived list each Mac
-   sent (the database, `src/lib/state.ts`), so a page shows at once with no
-   script.
+1. **On the server**, from the last snapshot each Mac sent (the database,
+   `src/lib/state.ts`), so a page shows at once with no script. The archived
+   lists are long, so only the Archived tab and an open search get them
+   whole, and an archived session's page gets that one session.
 2. **In the browser** (`src/scripts/app.ts`): the page opens `/live`, sends
-   `hello` (and `open_archived` on Archived), and draws itself again, in
-   place, from each `macs`, `snapshot`, `archived` and `record` message. It
+   `hello` (and `open_archived` on Archived and with the search, with the
+   lists it holds), and draws itself again, in place, from each `macs`,
+   `snapshot`, `archived`, `archived_delta` and `record` message. It
    draws only the list under a search field while someone is in a field,
    so nothing moves under their hand. After 4 seconds without the server it
    says "Not connected" over the page, and connects again (1, 2, 4 ... 30
-   seconds; at once when the page shows again).
+   seconds; at once when the page shows again). A long archived list draws
+   100 rows at first, and more as the person scrolls near its end.
 
 **Agents.** A session's agents (`rows[].agents`) show as the Mac window
 shows them under its row: one step in, behind a thin line, one line each. A
@@ -139,6 +142,7 @@ npm run check:pages:changed   # the shared page check on the pages you changed
 npm run fake-mac -- --approve   # with npm run dev: a made-up Mac links, connects and answers
 npm run build && npm run sample   # the built app, sample data, the real sockets and the fake Mac
 npm run build && npm run walk -- --out <folder>   # every page and state, screenshots
+npm run build && node test/archived-speed.mjs     # the search and the Archived tab with 3,000 archived sessions, timed at a phone's speed
 npm run build && node test/notices-walk.mjs --out <folder>   # the manifest, the service worker, Menu > Notices, one push
 ```
 
@@ -338,10 +342,13 @@ allow.
   `APP_ORIGIN`; a local run takes `localhost` and `127.0.0.1` as one). It
   gets the person's Macs and each one's last snapshot, then each change.
   While one of the person's pages is visible, their Macs get `watching:
-  true`. `open_archived` gets the server's copy of each archived list, and
-  a live Mac whose copy is older (its snapshot's `archived_rev`) gets
-  `want_archived`; an `archived_delta` from a list the server does not
-  hold gets `want_archived` again. `open_usage {period}` (the Usage tab:
+  true`. `open_archived` gets the server's copy of each archived list that
+  the page does not hold (`have`), and a live Mac whose copy is older (its
+  snapshot's `archived_rev`) gets `want_archived`; an `archived_delta` from
+  a list the server does not hold gets `want_archived` again. Each change
+  goes to a page that holds the list before it as `archived_delta`, else as
+  the whole list. A list holds at most 5,000 sessions (`DESIGN.md`,
+  section 13). `open_usage {period}` (the Usage tab:
   when it opens, shows again, changes its period, and every minute) gets the
   server's copy of each Mac's Usage by session list for that period (for a
   Mac that is away, its last one), and each live Mac gets `want_usage` (at
@@ -532,7 +539,8 @@ Neue. A deploy runs `npm run fonts` before `npm run build`.
   bye and unlink, the page's cookie and Origin, watching, an action and its
   record, one person acting on another's Mac (denied), offline, timeout and
   a late answer, the eight actions only, archived want and delta with a
-  missing base, Usage by session lists (asked once for a period in the gap,
+  missing base, an archived list and a change of over 200 up to the limit and
+  in parts, only the changes to a page that holds a list, Usage by session lists (asked once for a period in the gap,
   kept, sent only to the pages on that period, a Mac that is away gives its
   last one, a Mac that connects is asked, only the newest range of days
   kept, a list with a field the contract does not know refused); and every
@@ -574,7 +582,9 @@ Neue. A deploy runs `npm run fonts` before `npm run build`.
   under their lead (the counts, no session lost, an idle lead with no
   controls, the lead's page and a builder's, also waits, search, a Kit
   before them; the blocks themselves in `test/blocks.test.ts`), a Mac
-  that is away, Mac names only with several Macs, search, every answer,
+  that is away, Mac names only with several Macs, search (also the oldest of
+  3,000 archived sessions, the rows that show at first, and what the empty
+  search says), every answer,
   `BASE_PATH` in every link, a Mac's state from the database, and Remove.
   Usage by session: under the limits, biggest share first, the note, the
   totals and the legend, no folder or path and no green, the top 15 and Show
