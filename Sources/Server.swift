@@ -128,6 +128,8 @@ enum Server {
     /// server's folder, as the Kit needs (sessions start in it, and keep() keeps up to 30 running of the 32 a server
     /// takes in this mode). An older Claude Code has no `--spawn` and stops at an option it doesn't know, so the flag
     /// goes in only when `claude remote-control --help` names it, checked at each start with the copy that runs.
+    /// Never `--no-create-session-in-dir`: a server started with it archives all its sessions when it stops, and the Kit
+    /// stops it for each new Claude Code. keep() archives the empty session that the server makes (archive_empty()).
     /// Pure, so tools/server-auto-test.swift tests it.
     static func command(folder: String, claude: String, screenrc: String, screen: String) -> String {
         let spawn = "\\$('\(claude)' remote-control --help 2>/dev/null | /usr/bin/grep -q -- --spawn && echo --spawn same-dir)"
