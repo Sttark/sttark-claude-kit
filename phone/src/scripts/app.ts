@@ -12,7 +12,7 @@
 // It knows nothing of how the socket is served: only the messages.
 import { draw, drawList, type View } from '../view/render.ts';
 import {
-  FOLDS_COOKIE, NO_SERVER_WORDS, emptyUi, findArchived, findRow, foldsOut, followedRange, needsCount, noticesOf, periodOf, rangeWith, usageFold, usageQuery,
+  FIRST_ROWS, FOLDS_COOKIE, NO_SERVER_WORDS, changeArchived, emptyUi, findArchived, findRow, foldsOut, followedRange, moreRows, needsCount, noticesOf, periodOf, rangeWith, usageFold, usageQuery,
   type Kit, type Level, type MacInfo, type Notices, type Reason, type Result, type Ui, type UsagePick, type UsageView,
 } from '../view/model.ts';
 import { dayKey } from '../view/time.ts';
@@ -71,6 +71,9 @@ function run(kit: Kit, view: View, ui: Ui, root: HTMLElement) {
 
   let queued = false;
   let held = false;
+  /** The page, and the list under a search field, as last drawn. */
+  let drawn = '';
+  let drawnList = '';
   /** The Needs you count on the app icon (a Home Screen app, once notices
    *  are allowed; a browser tab ignores it). */
   let badgeWas = -1;
@@ -101,7 +104,10 @@ function run(kit: Kit, view: View, ui: Ui, root: HTMLElement) {
     kit.now = now();
     const focusKey = (document.activeElement as HTMLElement | null)?.closest<HTMLElement>('[data-k]')?.dataset.k;
     const d = draw(view, kit, ui);
-    root.innerHTML = d.html;
+    // Archived is long and seldom changes: the same page is not drawn again.
+    if (view.page !== 'archived' || d.html !== drawn) root.innerHTML = d.html;
+    drawn = d.html;
+    drawnList = '';
     document.title = `${d.title} · Claude Kit · Sttark`;
     for (const t of document.querySelectorAll<HTMLAnchorElement>('.tabbar a[data-tab]')) {
       if (t.dataset.tab === d.tab) t.setAttribute('aria-current', 'page');
@@ -122,7 +128,25 @@ function run(kit: Kit, view: View, ui: Ui, root: HTMLElement) {
     kit.now = now();
     const list = root.querySelector('#list');
     const html = drawList(view, kit, ui);
-    if (list && html !== null) list.innerHTML = html;
+    if (list && html !== null && html !== drawnList) list.innerHTML = drawnList = html;
+  }
+  /** More rows of a long archived list, as the person comes near its end (or
+   *  presses Show more). The count is kept in the history, so a way back to
+   *  the page finds the same place. */
+  function showMore() {
+    ui.rows = moreRows(ui.rows);
+    history.replaceState({ ...history.state, rows: ui.rows }, '');
+    if (view.page === 'sessions') drawListOnly();
+    else drawAll();
+  }
+  function nearEnd() {
+    const more = root.querySelector('.rows-more');
+    if (more && more.getBoundingClientRect().top < innerHeight * 3) showMore();
+  }
+  addEventListener('scroll', nearEnd, { passive: true });
+  if ((view.page === 'archived' || view.page === 'sessions') && history.state?.rows > ui.rows) {
+    ui.rows = history.state.rows;
+    drawAll();
   }
   root.addEventListener('focusout', () => setTimeout(() => held && redraw(), 0));
   // Times in words ("22 min") move on by themselves.
@@ -202,14 +226,16 @@ function run(kit: Kit, view: View, ui: Ui, root: HTMLElement) {
 
   /** The archived lists, on Archived, an archived session's page, and Sessions
    *  while its search shows (the search finds archived sessions too): the
-   *  server sends its copy, asks each Mac for a newer one, and sends each
-   *  change after. Once for each connection. */
+   *  server sends its copy of each list that the page does not hold, asks
+   *  each Mac for a newer one, and sends each change after. Once for each
+   *  connection. */
   let archivedAsked = false;
   function askArchived() {
     if (archivedAsked || !open) return;
     if (view.page !== 'archived' && view.page !== 'archived-item' && !(view.page === 'sessions' && (ui.find || ui.q))) return;
     archivedAsked = true;
-    sendMsg('open_archived', {});
+    const have = Object.keys(kit.archived).flatMap((mac) => (kit.archivedRevs?.[mac] ? [{ mac, rev: kit.archivedRevs[mac] }] : []));
+    sendMsg('open_archived', { have });
   }
 
   // ---------- Usage by session ----------
@@ -260,6 +286,12 @@ function run(kit: Kit, view: View, ui: Ui, root: HTMLElement) {
       case 'archived':
         if (!p.mac) return;
         kit.archived[p.mac] = p.items ?? [];
+        kit.archivedRevs = { ...kit.archivedRevs, [p.mac]: p.rev };
+        break;
+      case 'archived_delta':
+        if (!kit.archived[p.mac] || kit.archivedRevs?.[p.mac] !== p.base) return;
+        kit.archived[p.mac] = changeArchived(kit.archived[p.mac], p);
+        kit.archivedRevs = { ...kit.archivedRevs, [p.mac]: p.rev };
         break;
       case 'usage':
         if (!p.mac || !p.list) return;
@@ -368,16 +400,18 @@ function run(kit: Kit, view: View, ui: Ui, root: HTMLElement) {
     const input = ev.target as HTMLInputElement;
     if (input.id !== 'sq') return;
     ui.q = input.value;
+    ui.rows = FIRST_ROWS;
     drawListOnly();
     const url = new URL(location.href);
     if (ui.q) url.searchParams.set('q', ui.q);
     else url.searchParams.delete('q');
-    history.replaceState(history.state, '', url);
+    history.replaceState({ ...history.state, rows: ui.rows }, '', url);
   });
 
   const setQuery = (q: string, find: boolean) => {
     ui.q = q;
     ui.find = find;
+    ui.rows = FIRST_ROWS;
     const url = new URL(location.href);
     url.searchParams.delete('q');
     url.searchParams.delete('find');
@@ -475,6 +509,9 @@ function run(kit: Kit, view: View, ui: Ui, root: HTMLElement) {
         const tz = first ? kit.snaps[first.id].mac.tz : 'America/New_York';
         return setUsage({ pick, from: shown?.from ?? dayKey(now() - 6 * 86400, tz), to: shown?.to ?? dayKey(now(), tz), all: false });
       }
+      case 'more-rows':
+        showMore();
+        return;
       case 'usage-all':
         setUsage({ ...usageNow(), all: !usageNow().all });
         return;

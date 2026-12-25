@@ -357,7 +357,9 @@ The phone and the Mac window both list archived sessions, so a person can find a
 
 **Which sessions are listed.** A session is listed only when it is archived, is not a run of a scheduled task, its conversation is on this Mac, and it has no open Kit wait. A session with an open wait shows under "Waiting on someone else", so a session is never in two lists.
 
-**What goes up, and when.** The snapshot carries only `archived_rev` and `archived_count`. The Kit makes the rev itself from the items it sends (after it drops a session that has a wait, or that the Claude app lists again), so the rev always names the list sent, whatever `archived.json`'s own rev covers. The full list goes up only when the server asks with `want_archived {have}`, which it sends when a phone opens the Archived tab, or the search on Sessions, and its copy is older than the Mac's `archived_rev`. After that, the Mac sends changes as `archived_delta {base, rev, add, remove}` (`remove` is a list of `cse`). When the server does not have `base`, it asks for the full list again. Each item sent:
+**What goes up, and when.** The snapshot carries only `archived_rev` and `archived_count`. The Kit makes the rev itself from the items it sends (after it drops a session that has a wait, or that the Claude app lists again), so the rev always names the list sent, whatever `archived.json`'s own rev covers. The full list goes up only when the server asks with `want_archived {have}`, which it sends when a phone opens the Archived tab, or the search on Sessions, and its copy is older than the Mac's `archived_rev`. After that, the Mac sends changes as `archived_delta {base, rev, add, remove}` (`remove` is a list of `cse`). When the server does not have `base`, it asks for the full list again.
+
+**How long a list can be.** A list holds every archived session of the Mac, at most 5,000. That one limit is only a safety stop, and it is one number in three places that the tests compare: `schema/archived.v1.json`, `MAX_ARCHIVED` in `src/view/model.ts` (the server and the pages) and `Phone.maxArchived` on the Mac. An item is about 190 bytes, and can be over 600, so a long list does not fit in the 1 MiB that one message can have. Then it goes up in parts: `archived` with the newest sessions, then an `archived_delta` from each part to the next, until the rev is the snapshot's. A server from before this took 200 and refuses a whole snapshot whose `archived_count` is over that. So the server names `long_archived` in `welcome` (`takes`), and a Mac sends its newest 200 to a server that does not. Each item sent:
 
 | Field | What it is |
 |---|---|
@@ -378,7 +380,7 @@ Results:
 
 **On the server.** Table `archived`: one row per Mac with its `rev` and list, replaced at each update, deleted with the Mac.
 
-**On the phone.** The Archived tab sends `open_archived`, and so does Sessions while its search shows (section 15); the server answers with `archived {mac, rev, items}` from its copy and asks the Mac for a newer one if needed. The tab has no search of its own: the top bar's search finds archived sessions with every other session. Rows show the name and when archived, with the ↗ button. A tap on a row opens its page with **Unarchive** and **Open in Claude**.
+**On the phone.** The Archived tab sends `open_archived`, and so does Sessions while its search shows (section 15); the server answers with `archived {mac, rev, items}` from its copy and asks the Mac for a newer one if needed. `open_archived` says which lists the page holds (`have`, each Mac's rev): the server sends no list that the page has, and then only the changes, as `archived_delta`. A page has the lists from its HTML on the Archived tab and in an open search, the one session on the page of an archived session, and none on any other page. A long list goes to the page compressed, on the socket as in the HTML. The tab draws the 100 newest rows, each day with its full count, and more as the person scrolls near the end (or presses **Show more**); the way back to the tab keeps the place. The tab has no search of its own: the top bar's search finds archived sessions with every other session. Rows show the name and when archived, with the ↗ button. A tap on a row opens its page with **Unarchive** and **Open in Claude**.
 
 ## 14. Usage by session
 
@@ -414,9 +416,9 @@ The window and the phone have one search each, over every session, so a person f
 
 **What it finds.** Each word typed must be in what the device knows of a session, in any order, with case and accents ignored: its name, its lead's name when the lead goes up, the words on its row, its folder's own name (`rows[].folder`), its Mac's name, what each wait is for, why then and from whom, what each of its agents does (`rows[].agents[].task`), its last check-in and its kept messages; for an archived session, its name, its folder and its Mac's name. The window matches the same fields from the Mac's own data, except its agents' tasks, plus an archived session's summary of its last turn (`doing`, which stays on the Mac). Prompts and replies are never searched: the Kit keeps none for this, and none goes up.
 
-**What it shows.** The groups of Sessions, with the same blocks, each with its count, then **Archived**, every Mac's archived sessions, newest first, each with the day and time. A Mac that is away has its rows in their groups too, in gray, as of its last list. A builder whose lead does not match is a row of its own, with its whole title. A row opens the session's page (`?from=search`), whose way back returns to the search with its words (the page's script goes back in the history when the page before is Sessions). Nothing matches: "No session matches" and what the search looks at.
+**What it shows.** The groups of Sessions, with the same blocks, each with its count, then **Archived**, every Mac's archived sessions, newest first, each with the day and time. A Mac that is away has its rows in their groups too, in gray, as of its last list. A builder whose lead does not match is a row of its own, with its whole title. Of the archived sessions found, the 100 newest show at first and more on scroll, as on the Archived tab; the count is of all. A row opens the session's page (`?from=search`), whose way back returns to the search with its words (the page's script goes back in the history when the page before is Sessions). Nothing matches: "No session matches" and what the search looks at. It never says more than that: while a Mac's archived list is on its way, the page says so and not that nothing matches, and for a list that holds only the newest sessions (a Kit from before `long_archived`, or a list at the limit) it says how many it looks at.
 
-**The data.** The rows are in each snapshot already. The archived lists come with `open_archived`, which the Sessions page sends once a connection while its search shows, as the Archived tab does; the server then sends each change. The phone searches its own copy as each key is typed: no message per key.
+**The data.** The rows are in each snapshot already. The archived lists come with `open_archived`, which the Sessions page sends once a connection while its search shows, as the Archived tab does; the server then sends each change. The phone searches its own copy as each key is typed: no message per key. With 3,000 archived sessions, a key and the Archived tab stay quick on a phone (`test/archived-speed.mjs` measures both).
 
 ## Appendix: the two sockets
 
@@ -426,10 +428,10 @@ Every message is `{event, success, payload}`. Linking comes before `/mac`, over 
 |---|---|---|---|
 | `/mac` | server | `challenge` | `nonce` |
 | `/mac` | Mac | `auth` | `mac`, `sig`, `kit` |
-| `/mac` | server | `welcome` | `phones` (how many can get a push), `watching`, `takes` (what this server takes beyond the first version of the messages, today `builders`: `rows[].under`, `rows[].idle_builders` and the rows of idle leads; and `usage_blocks`: a `usage` whose rows are blocks, with `rows[].own_share`, `rows[].builders` and `rows[].builders_more`, section 14) |
+| `/mac` | server | `welcome` | `phones` (how many can get a push), `watching`, `takes` (what this server takes beyond the first version of the messages, today `builders`: `rows[].under`, `rows[].idle_builders` and the rows of idle leads; and `usage_blocks`: a `usage` whose rows are blocks, with `rows[].own_share`, `rows[].builders` and `rows[].builders_more`, section 14; and `long_archived`: an archived list of over 200 sessions, section 13) |
 | `/mac` | Mac | `snapshot` | as in section 3 |
 | `/mac` | server | `want_archived` | `have` (the rev the server holds, or null) |
-| `/mac` | Mac | `archived` | `rev`, `items` (section 13) |
+| `/mac` | Mac | `archived` | `rev`, `items` (section 13); a long list goes on in `archived_delta` |
 | `/mac` | Mac | `archived_delta` | `base`, `rev`, `add`, `remove` |
 | `/mac` | server | `want_usage` | `period` (`today`, `7d`, `30d`, or `first..last`) |
 | `/mac` | Mac | `usage` | `v`, `period`, `from`, `to`, `at`, `total`, `rows`, `more`, from a Kit with the human work estimate `factors` and the `human_hours` fields, and to a server that takes `usage_blocks` each lead's `own_share`, `builders` and `builders_more` (section 14) |
@@ -444,8 +446,9 @@ Every message is `{event, success, payload}`. Linking comes before `/mac`, over 
 | `/live` | phone | `hello`, `visible` | `visible` |
 | `/live` | server | `macs` | each Mac: id, name, state, last seen |
 | `/live` | server | `snapshot` | `mac`, the snapshot |
-| `/live` | phone | `open_archived` | |
+| `/live` | phone | `open_archived` | `have` (the `mac` and `rev` of each list the page holds) |
 | `/live` | server | `archived` | `mac`, `rev`, `items` |
+| `/live` | server | `archived_delta` | `mac`, `base`, `rev`, `add`, `remove` (to a page that holds `base`) |
 | `/live` | phone | `open_usage` | `period` |
 | `/live` | server | `usage` | `mac`, `list` (a Mac's `usage`, new or the server's copy) |
 | `/live` | phone | `action` | `id`, `mac`, `act`, `args`, `basis` |

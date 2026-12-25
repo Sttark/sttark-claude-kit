@@ -10,6 +10,7 @@
 //   node test/sample.mjs <database file> [email]
 //
 // Also imported by test/sample-server.mjs.
+import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 
@@ -38,6 +39,17 @@ export function shift(value, delta) {
     return out;
   }
   return value;
+}
+
+/** n made-up archived sessions, newest first, for a Mac with a long list
+ *  (test/archived-speed.mjs, and the tests of a list over 200). */
+export function manyArchived(n, now = Math.floor(Date.now() / 1000)) {
+  const jobs = ['Press job ticket for the matte labels', 'Laminator maintenance plan', 'Quote for shipping boxes', 'Waste report totals by shift', 'Die cabinet list', 'Café menu labels, second proof', 'Check the unwind brake on press', 'Order page sign-in fix'];
+  const folders = ['src', 'labels', 'order-page', 'maintenance', 'quotes', 'waste-report'];
+  return Array.from({ length: n }, (_, i) => {
+    const id = `01Sample${createHash('sha256').update(`archived ${i}`).digest('base64url').replace(/[-_]/g, 'x').slice(0, 16)}`;
+    return { cse: `cse_${id}`, title: `${jobs[i % jobs.length]} ${String(n - i).padStart(4, '0')}`, folder: folders[i % folders.length], archived_at: now - 3600 - i * 5400, url: `https://claude.ai/code/session_${id}` };
+  });
 }
 
 /** The sample as /live sends it, with the fixture's moment at `now`. */

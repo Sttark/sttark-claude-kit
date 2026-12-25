@@ -1851,7 +1851,8 @@ main > div > h1.page-title,
 .stale .bys-bar {
   opacity: 0.55;
 }
-.bys-more {
+.bys-more,
+.rows-more {
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -1862,7 +1863,8 @@ main > div > h1.page-title,
   font-size: 14px;
   line-height: 18px;
 }
-.bys-more .btn {
+.bys-more .btn,
+.rows-more .btn {
   flex: none;
   min-height: 44px;
 }

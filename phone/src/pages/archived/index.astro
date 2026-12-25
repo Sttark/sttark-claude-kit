@@ -6,7 +6,7 @@ import Base from '../../layouts/Base.astro';
 import { loadKit } from '../../lib/state.ts';
 import { draw, type View } from '../../view/render.ts';
 import { emptyUi } from '../../view/model.ts';
-const kit = loadKit(Astro.locals.user!);
+const kit = loadKit(Astro.locals.user!, { archived: 'all' });
 const view: View = { page: 'archived' };
 const drawn = draw(view, kit, emptyUi());
 ---

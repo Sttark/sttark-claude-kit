@@ -121,7 +121,7 @@
             "watching": { "type": "boolean", "description": "A phone page of the person is visible now." },
             "takes": {
               "type": "array", "maxItems": 20,
-              "description": "Optional: what this server takes beyond the first version of the messages, as an old server refuses a whole message with a field it does not know. builders: rows[].under, rows[].idle_builders and the rows of idle leads in a snapshot. usage_blocks: a usage list whose rows are blocks, a lead with its builders (rows[].own_share, rows[].builders, rows[].builders_more). The Mac sends those only after a welcome that names it, and does nothing for a name it does not know. A server from before it sends none.",
+              "description": "Optional: what this server takes beyond the first version of the messages, as an old server refuses a whole message with a field it does not know. builders: rows[].under, rows[].idle_builders and the rows of idle leads in a snapshot. usage_blocks: a usage list whose rows are blocks, a lead with its builders (rows[].own_share, rows[].builders, rows[].builders_more). long_archived: an archived list, a change of it and archived_count of more than 200 sessions, and a list in parts (archived, then archived_delta from each part to the next). The Mac sends those only after a welcome that names it, and does nothing for a name it does not know. A server from before it sends none.",
               "items": { "type": "string", "minLength": 1, "maxLength": 40, "pattern": "^[a-z_]+$" }
             }
           }
@@ -312,8 +312,19 @@
     },
     "phone_to_server.open_archived": {
       "type": "object", "additionalProperties": false, "required": ["event", "success", "payload"],
-      "description": "The Archived tab opened, or the search on Sessions, which finds archived sessions too. The server answers with archived from its copy and sends want_archived to each Mac whose copy is old.",
-      "properties": { "event": { "const": "open_archived" }, "success": { "const": true }, "payload": { "$ref": "#/$defs/empty" } }
+      "description": "The Archived tab opened, or the search on Sessions, which finds archived sessions too. The server answers with archived from its copy and sends want_archived to each Mac whose copy is old. have, optional: the lists that the page holds already; the server sends such a Mac's list only when its copy is newer, and each change after as archived_delta. A page that sends no have gets whole lists.",
+      "properties": { "event": { "const": "open_archived" }, "success": { "const": true }, "payload": {
+          "type": "object", "additionalProperties": false,
+          "properties": {
+            "have": {
+              "type": "array", "maxItems": 50,
+              "items": {
+                "type": "object", "additionalProperties": false, "required": ["mac", "rev"],
+                "properties": { "mac": { "$ref": "#/$defs/id" }, "rev": { "$ref": "archived.v1.json#/$defs/rev" } }
+              }
+            }
+          }
+        } }
     },
     "phone_to_server.open_usage": {
       "type": "object", "additionalProperties": false, "required": ["event", "success", "payload"],
@@ -347,6 +358,7 @@
         { "$ref": "#/$defs/server_to_phone.macs" },
         { "$ref": "#/$defs/server_to_phone.snapshot" },
         { "$ref": "#/$defs/server_to_phone.archived" },
+        { "$ref": "#/$defs/server_to_phone.archived_delta" },
         { "$ref": "#/$defs/server_to_phone.usage" },
         { "$ref": "#/$defs/server_to_phone.action_result" },
         { "$ref": "#/$defs/server_to_phone.record" },
@@ -399,7 +411,24 @@
           "properties": {
             "mac": { "$ref": "#/$defs/id" },
             "rev": { "$ref": "archived.v1.json#/$defs/rev" },
-            "items": { "type": "array", "maxItems": 200, "items": { "$ref": "archived.v1.json#/$defs/item" } }
+            "items": { "$ref": "archived.v1.json#/$defs/items" }
+          }
+        }
+      }
+    },
+    "server_to_phone.archived_delta": {
+      "type": "object", "additionalProperties": false, "required": ["event", "success", "payload"],
+      "description": "The changes of a Mac's archived list since rev base, to a page whose open_archived had have and that holds base. Any other page gets the whole list.",
+      "properties": {
+        "event": { "const": "archived_delta" }, "success": { "const": true },
+        "payload": {
+          "type": "object", "additionalProperties": false, "required": ["mac", "base", "rev", "add", "remove"],
+          "properties": {
+            "mac": { "$ref": "#/$defs/id" },
+            "base": { "$ref": "archived.v1.json#/$defs/rev" },
+            "rev": { "$ref": "archived.v1.json#/$defs/rev" },
+            "add": { "$ref": "archived.v1.json#/$defs/items" },
+            "remove": { "$ref": "archived.v1.json#/$defs/ids" }
           }
         }
       }

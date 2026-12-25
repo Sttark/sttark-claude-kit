@@ -75,6 +75,7 @@ channels:
       macs: { $ref: '#/components/messages/server_to_phone.macs' }
       phone_snapshot: { $ref: '#/components/messages/server_to_phone.snapshot' }
       phone_archived: { $ref: '#/components/messages/server_to_phone.archived' }
+      phone_archived_delta: { $ref: '#/components/messages/server_to_phone.archived_delta' }
       phone_usage: { $ref: '#/components/messages/server_to_phone.usage' }
       action_result: { $ref: '#/components/messages/server_to_phone.action_result' }
       record: { $ref: '#/components/messages/server_to_phone.record' }
@@ -126,6 +127,7 @@ operations:
       - $ref: '#/channels/live/messages/macs'
       - $ref: '#/channels/live/messages/phone_snapshot'
       - $ref: '#/channels/live/messages/phone_archived'
+      - $ref: '#/channels/live/messages/phone_archived_delta'
       - $ref: '#/channels/live/messages/phone_usage'
       - $ref: '#/channels/live/messages/action_result'
       - $ref: '#/channels/live/messages/record'
@@ -175,7 +177,7 @@ components:
       payload: { $ref: './schema/messages.v1.json#/$defs/mac_to_server.snapshot' }
     mac_to_server.archived:
       name: archived
-      summary: The full archived list, only after want_archived.
+      summary: The full archived list, only after want_archived. One too long for a message goes on in archived_delta.
       payload: { $ref: './schema/messages.v1.json#/$defs/mac_to_server.archived' }
     mac_to_server.archived_delta:
       name: archived_delta
@@ -211,7 +213,7 @@ components:
       payload: { $ref: './schema/messages.v1.json#/$defs/phone_to_server.visible' }
     phone_to_server.open_archived:
       name: open_archived
-      summary: The Archived tab opened, or the search on Sessions, which finds archived sessions too.
+      summary: The Archived tab opened, or the search on Sessions, which finds archived sessions too. have names the lists the page holds.
       payload: { $ref: './schema/messages.v1.json#/$defs/phone_to_server.open_archived' }
     phone_to_server.open_usage:
       name: open_usage
@@ -233,6 +235,10 @@ components:
       name: archived
       summary: A Mac's archived list from the server's copy.
       payload: { $ref: './schema/messages.v1.json#/$defs/server_to_phone.archived' }
+    server_to_phone.archived_delta:
+      name: archived_delta
+      summary: The changes of a Mac's archived list, to a page that holds the list with rev base.
+      payload: { $ref: './schema/messages.v1.json#/$defs/server_to_phone.archived_delta' }
     server_to_phone.usage:
       name: usage
       summary: A Mac's Usage by session list for a period, new or from the server's copy (as of its time for a Mac that is away).

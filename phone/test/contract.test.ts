@@ -6,6 +6,7 @@ import { readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { checkLink, checkMessage, EVENTS, type Direction } from '../src/lib/contract.ts';
+import { MAX_ARCHIVED } from '../src/view/model.ts';
 
 const fixtures = fileURLToPath(new URL('../fixtures/', import.meta.url));
 const read = (...p: string[]) => JSON.parse(readFileSync(join(fixtures, ...p), 'utf8'));
@@ -209,6 +210,11 @@ describe('contract', () => {
     expect(checkMessage('phone_to_server', null).ok).toBe(false);
     expect([...EVENTS.mac_to_server].sort()).toEqual(['archived', 'archived_delta', 'auth', 'bye', 'remind', 'result', 'snapshot', 'unlink', 'usage']);
     expect([...EVENTS.phone_to_server].sort()).toEqual(['action', 'hello', 'open_archived', 'open_usage', 'visible']);
+  });
+
+  it('has one limit for an archived list, the same in the schema and the code', () => {
+    const defs = JSON.parse(readFileSync(new URL('../schema/archived.v1.json', import.meta.url), 'utf8')).$defs;
+    expect([defs.items.maxItems, defs.ids.maxItems, defs.count.maximum]).toEqual([MAX_ARCHIVED, MAX_ARCHIVED, MAX_ARCHIVED]);
   });
 
   it('the link refusals and answers have their shape', () => {

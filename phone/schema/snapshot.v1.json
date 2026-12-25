@@ -81,7 +81,7 @@
       "pattern": "^[0-9a-f]{8,64}$",
       "description": "The version of this Mac's archived list (a hash of its items as the phone sees them). The list itself goes up only when the server asks with want_archived. Null when the Mac has no list yet."
     },
-    "archived_count": { "type": "integer", "minimum": 0, "maximum": 200 }
+    "archived_count": { "$ref": "archived.v1.json#/$defs/count" }
   },
   "$defs": {
     "time": { "type": "number", "minimum": 1700000000, "maximum": 4102444800, "description": "Unix seconds." },

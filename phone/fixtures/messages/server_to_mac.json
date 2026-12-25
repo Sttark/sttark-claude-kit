@@ -22,7 +22,8 @@
       "watching": false,
       "takes": [
         "builders",
-        "usage_blocks"
+        "usage_blocks",
+        "long_archived"
       ]
     }
   },
