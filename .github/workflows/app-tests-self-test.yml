@@ -6,6 +6,9 @@
 # and browser-on-runner. Each has one check and two Playwright tests in two
 # shards. It ends in the same summary job as the caller at the top of
 # app-tests.yml.
+#
+# The merge runs it once more, for the skip: when main has the git tree that the
+# pull request tested, only the two setup jobs and the summary run.
 name: app tests self-test
 
 on:
@@ -14,6 +17,14 @@ on:
       - .github/workflows/app-tests.yml
       - .github/workflows/app-tests-self-test.yml
       - .github/app-tests-fixture/**
+      - .github/actions/tested/**
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/app-tests.yml
+      - .github/workflows/app-tests-self-test.yml
+      - .github/app-tests-fixture/**
+      - .github/actions/tested/**
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -21,6 +32,8 @@ concurrency:
 
 permissions:
   contents: read
+  actions: read
+  pull-requests: read
 
 jobs:
   image:

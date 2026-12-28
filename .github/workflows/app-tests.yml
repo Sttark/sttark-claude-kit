@@ -27,12 +27,21 @@
 # that fails uploads its playwright-report and test-results folders. No job
 # tries a failed test again: make the test wait on its real condition.
 #
+# Code that passed its tests is not tested again. On a push to main that
+# merged a pull request, "setup" looks for that pull request's run of the same
+# workflow (.github/actions/tested, which says how it knows). When that run
+# passed with the same inputs on the same git tree, the unit, checks and
+# browser jobs do not run, and the caller's check passes. When main moved after
+# that run, the trees are different and every job runs. So a check that must
+# run on main each time goes in the caller, next to the tests job.
+#
 # Anything one shard needs of its own (its own server, port or data folder)
 # goes in the app's Playwright config, from the shard Playwright gives it.
 # An environment variable for the tests goes in front of the command, as in
 # browser-command: PWTEST_SHARD_WEIGHTS=35:75:98:90 npm run test:e2e --
 #
-# In the app's repo, .github/workflows/checks.yml:
+# In the app's repo, .github/workflows/checks.yml (the two read permissions
+# are for the look at the pull request's run; without them every test runs):
 #
 #   name: checks
 #   on:
@@ -42,6 +51,10 @@
 #   concurrency:
 #     group: ${{ github.workflow }}-${{ github.ref }}
 #     cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+#   permissions:
+#     contents: read
+#     actions: read
+#     pull-requests: read
 #   jobs:
 #     tests:
 #       uses: Sttark/sttark-claude-kit/.github/workflows/app-tests.yml@main
@@ -149,8 +162,9 @@ on:
         description: The read-only deploy key for Sttark/sttark-docs, for a check that reads it over git
         required: false
 
-permissions:
-  contents: read
+# No permissions for the whole file: "setup" has those of the caller, as a job
+# here that asks for more than the caller gives stops the caller's workflow.
+# "setup" runs no code of the app. The jobs that do can only read the code.
 
 env:
   npm_config_audit: 'false'
@@ -166,6 +180,8 @@ jobs:
       playwright: ${{ steps.read.outputs.playwright }}
       shards: ${{ steps.read.outputs.shards }}
       unit-shards: ${{ steps.read.outputs.unit-shards }}
+      # 'true': the merged pull request passed these tests on this code
+      tested: ${{ steps.tested.outputs.tested }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -204,11 +220,22 @@ jobs:
           echo "shards=[$(seq -s, 1 "$SHARDS")]" | tee -a "$GITHUB_OUTPUT"
           [[ "$UNIT_SHARDS" =~ ^[1-9][0-9]*$ ]] || { echo "::error::unit-shards must be 1 or more, not $UNIT_SHARDS"; exit 1; }
           echo "unit-shards=[$(seq -s, 1 "$UNIT_SHARDS")]" | tee -a "$GITHUB_OUTPUT"
+      - name: Did the pull request pass these tests on this code
+        id: tested
+        uses: Sttark/sttark-claude-kit/.github/actions/tested@main
+        with:
+          tests: ${{ toJSON(inputs) }}
+      # The record that a push looks for: its name has the git tree.
+      - name: ${{ steps.tested.outputs.mark }}
+        if: github.event_name == 'pull_request'
+        run: echo "When this run passes, a push with this tree does not run these tests again."
 
   unit:
     name: ${{ inputs.unit-shards > 1 && format('unit {0}/{1}', matrix.shard, inputs.unit-shards) || 'unit' }}
     needs: setup
-    if: inputs.unit != ''
+    if: inputs.unit != '' && needs.setup.outputs.tested != 'true'
+    permissions:
+      contents: read
     runs-on: ubuntu-latest
     timeout-minutes: 15
     strategy:
@@ -249,7 +276,9 @@ jobs:
 
   checks:
     needs: setup
-    if: inputs.checks != ''
+    if: inputs.checks != '' && needs.setup.outputs.tested != 'true'
+    permissions:
+      contents: read
     runs-on: ubuntu-latest
     timeout-minutes: 15
     defaults:
@@ -285,7 +314,9 @@ jobs:
   browser:
     name: browser ${{ matrix.shard }}/${{ inputs.shards }}
     needs: setup
-    if: inputs.browser
+    if: inputs.browser && needs.setup.outputs.tested != 'true'
+    permissions:
+      contents: read
     # On the runner itself, a fixed version, so that a new runner image never
     # changes the tests.
     runs-on: ${{ inputs.browser-on-runner && 'ubuntu-24.04' || 'ubuntu-latest' }}
