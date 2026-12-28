@@ -209,10 +209,11 @@ lock() {  # one at a time for every step that gives, takes back, makes or closes
   zsystem flock -t ${1:-60} "$tabs/.lock"
 }
 
-# Keeps the person where they are while Chrome starts or a window is made. One process of its own reads the screen, the
-# keys and the clicks every 5 ms, from before the first step until after the last one, and it alone puts an app back in
-# front and hides Chrome. It asks Chrome nothing, so a slow Chrome never stops it: the scripts that talk to Chrome wait for
-# answers, and they cannot see a press of Command-Tab in that time, or in which order things came.
+# Keeps the person where they are while Chrome starts or a window is made, from before the first step until after the last
+# one. Two processes of its own do it: the reader writes each click and Command-Tab with its time, and the other one reads
+# the screen, and it alone puts an app back in front and hides Chrome. They ask Chrome nothing, so a slow Chrome never stops
+# them: the scripts that talk to Chrome wait for answers, and they cannot see a press of Command-Tab in that time, or in
+# which order things came.
 #
 # The rule: the last thing that the person did says where they are, however long ago it was.
 #   - A click on a window: they are in that app.
@@ -221,12 +222,12 @@ lock() {  # one at a time for every step that gives, takes back, makes or closes
 #   - Nothing: Chrome, or an app that this process itself put in front, came by itself. The app that they are in goes back.
 # Another app that comes up with no click or key for it (a swipe, Spotlight) is the place too, after 0.3 s.
 #
-# Files in the folder $keep: "state", for the scripts (person(), below); "hold", while the new window has no place yet and
+# Files in the folder $keep: "js", the script of both; "acts", what the reader writes; "state", for the scripts (person(), below); "hold", while the new window has no place yet and
 # Chrome must not be hidden; "stop", when the steps are done; "end", the last answer, for the log.
 keep_person() {
   local k
   keep=$(mktemp -d "${TMPDIR:-/tmp}/claude-window-keep.XXXXXX") || return 1
-  { print -r -- "$ae_lib"; cat <<'JXA' } | osascript -l JavaScript - "$keep" "${cpid:-0}" "$chrome_id" "$skipped" >/dev/null 2>&1 &   # it holds no output of a caller that waits for it
+  { print -r -- "$ae_lib"; cat <<'JXA' } > "$keep/js"
 ObjC.import('AppKit')
 ObjC.import('CoreGraphics')
 ObjC.bindFunction('getppid', ['int', []])
@@ -251,6 +252,7 @@ function hidden(p) { return app(p).hidden === true }
 function hide(p) { app(p).hide }
 function unhide(p) { app(p).unhide }
 function exists(path) { return $.NSFileManager.defaultManager.fileExistsAtPath(path) }
+function load(path) { var s = $.NSString.stringWithContentsOfFileEncodingError(path, 4, $()); return s.isNil() ? '' : ObjC.unwrap(s) }
 function save(path, s) { $(s).writeToFileAtomicallyEncodingError(path, true, 4, $()) }
 function parent() { return $.getppid() }
 function running(id) {   // the process ids of the apps with this bundle ID
@@ -285,72 +287,112 @@ function start(on) {   // the process id of the app in front, 0 when it cannot b
   var a = $.NSWorkspace.sharedWorkspace.frontmostApplication
   return a.isNil() ? 0 : Number(a.processIdentifier)
 }
+// The reader, a process of its own: it writes each click and Command-Tab in the file "acts", in the order in which they come, with
+// the time of its last look before it (so nothing that the act did is older than that). It does no more than that, so it looks about every 5 ms. The other process lists the windows, and on a busy Mac one
+// such turn can take longer than a key is down.
+function reader(dir) {
+  var said = '', n = clicked(), tab = false, from = null, last = Date.now()
+  function say(s) { said += last + ' ' + s + '\n'; save(dir + '/acts', said) }
+  say('from ' + n)
+  return function () {
+    var t = Date.now(), cmd = command(), down = cmd && tabKey(), c = clicked()
+    if (t - last > 50) say('slow ' + (t - last))   // for the log: a key that was down for less can be missed
+    if (down && !tab) say('tab')
+    tab = down
+    if (c !== n || from) {
+      var p = mouse()
+      if (c !== n) { n = c; from = p; say(['click', c, p.x, p.y, cmd ? 1 : 0].join(' ')) }
+      if (Math.abs(p.x - from.x) > 5 || Math.abs(p.y - from.y) > 5) { from = null; say('drag') }
+      else if (!button()) { from = null; say('up') }
+    }
+    last = t
+  }
+}
 function run(argv) {
-  PID = Number(argv[1])
-  var dir = argv[0], id = argv[2], skipped = (argv[3].match(/[0-9]+(?= \()/g) || []).map(Number), shell = parent(), t0 = Date.now(), now = t0, last = t0
+  var dir = argv[0], shell = parent(), t0 = Date.now(), now = t0
   function there(name) { return exists(dir + '/' + name) }
-  var all = windows(), on = [], shots = [], aimed = [], fixed = PID !== 0, steps = []
+  function needed() { return there('') && parent() === shell && now - t0 < 300000 }   // 5 minutes at most
+  if (argv.length === 1) {
+    for (var read = reader(dir); needed(); now = Date.now()) { try { read() } catch (e) {} delay(0.001) }   // macOS makes it about 5 ms, and 0.005 up to 25 ms (measured)
+    return
+  }
+  PID = Number(argv[1])
+  var id = argv[2], skipped = (argv[3].match(/[0-9]+(?= \()/g) || []).map(Number), last = t0
+  while (!there('acts')) { if (Date.now() - t0 > 3000) return; delay(0.005) }
+  var all = [], on = [], shots = [], fixed = PID !== 0, steps = []
   function look() {
     all = windows()
     on = all.filter(function (o) { return o.kCGWindowLayer === 0 })
-    aimed = shots.length ? shots[0].all : all   // what was there 0.25 s before the last look, so before any click since then
-    shots.push({at: now, all: all})
-    while (shots.length > 1 && now - shots[1].at >= 250) shots.shift()
+    shots.push({at: now, all: all, up: on.length && active(on[0].kCGWindowOwnerPID) ? on[0].kCGWindowOwnerPID : 0})
+    while (shots.length > 1 && last - shots[1].at >= 1000) shots.shift()
     if (fixed) return
     // Chrome starts: a click on it in the Dock now can start one more. One of the two quits at once, the other one has the windows
     var l = running(id).filter(function (p) { return skipped.indexOf(p) < 0 })
     PID = on.map(function (o) { return o.kCGWindowOwnerPID }).concat(PID, l).filter(function (p) { return l.indexOf(p) >= 0 })[0] || 0
   }
+  function shot(t) { for (var k = shots.length - 1; k > 0 && shots[k].at > t; k--); return shots[k].all }   // the windows as they were at that time
   look()
   function step(s) { if (steps.length < 60) steps.push(((now - t0) / 1000).toFixed(2) + ' ' + s) }
-  function below() { return (on.filter(function (o) { return o.kCGWindowOwnerPID !== PID })[0] || {}).kCGWindowOwnerPID || 0 }   // the first app under Chrome
+  function under(all) { return (all.filter(function (o) { return o.kCGWindowLayer === 0 && o.kCGWindowOwnerPID !== PID })[0] || {}).kCGWindowOwnerPID || 0 }   // the first app under Chrome
+  function below() { return under(all) }
   // home: the app that they are in, CHROME, or 0 (not known). first: the same, at the start. low: below(), when home was set.
   var opened = !fixed && PID !== 0, home = opened ? CHROME : start(on), hid = !opened && (!fixed || hidden(PID))
   if (PID && home === PID) home = CHROME
   var first = home, low = below(), seen = true   // opened: they opened Chrome themselves a moment ago. seen: home was in front since they went there
   var going = null, press = null, hint = false, at = 0, win = 0   // at: the last time that they did something; win: the Chrome window that they clicked last
-  var clicks = clicked(), tab = false, other = 0, since = 0
+  var acts = 0, clicks = 0, other = 0, since = 0   // acts: how many are read; clicks: the number of clicks, as the reader knows it
   var put = {}, puts = 0, putAt = 0, came = 0, hides = 0, hidAt = 0, shown = 0, shows = 0, said = '', stopped = 0, wrong = false
   function late(p) { return put[p] === true }   // it was put in front, and that can still take effect (0.8 s later in a test), so it says nothing about the person
-  function settled() { return going ? going.chrome > 0 && now - going.chrome > 300 : home === CHROME }   // they are in Chrome
+  function settled() { return going ? going.chrome > 0 && (going.covered || now - going.chrome > 300) : home === CHROME }   // they are in Chrome
   function arrive(p, how) {
     if (p !== home) step(how + ' ' + (p === CHROME ? 'Chrome' : named(p)))
     home = p; going = null; hint = false; other = 0; low = below(); seen = false
   }
-  function go(how) { going = {left: home, chrome: 0, was: active(PID) && (how === 'Command-Tab' || last - came > 250), held: how === 'Command-Tab'}; press = null; at = now; low = below(); step(how) }
+  // was: Chrome was active when they did it, so that it is active says nothing about where they go
+  function go(how, t) {
+    var tab = how === 'Command-Tab'
+    going = {left: home, chrome: 0, covered: false, was: came > 0 && t - came > (tab ? 0 : 250), held: tab}
+    press = null; at = t; low = under(shot(t))
+    step(how)
+    if (!tab) shots.forEach(function (s) { if (going && s.at > t && s.up && s.up !== PID && s.up !== going.left && !late(s.up)) arrive(s.up, 'then to') })   // it came up before this act was read
+  }
 
-  // What they do. A click is on the window that was there before it, as the click itself changes the order.
-  function read(before) {
-    var cmd = command(), t = cmd && tabKey(), n = clicked()
-    if (t && !tab) go('Command-Tab')
-    tab = t
-    if (going && going.held && !cmd) going.held = false   // macOS goes to the app when Command is up
-    if (n === clicks && !press) return
-    var p = mouse(), down = button()
-    if (n !== clicks) {
-      clicks = n
-      press = null
-      if (dock(p, before)) return go('a click on the Dock')
-      var w = top(p, before) || top(p, all)
-      // Chrome came over their app by itself less than 0.25 s before: nobody can aim at it so soon, so they clicked what was there
-      if (w && w.kCGWindowOwnerPID === PID && home !== CHROME && !going) {
-        var o = top(p, aimed)
-        if (o && o.kCGWindowOwnerPID !== PID) w = o
+  // What they did since the last turn, each act with its time.
+  function read() {
+    load(dir + '/acts').split('\n').slice(acts, -1).forEach(function (l) {
+      acts++
+      var a = l.split(' '), t = Number(a[0]), n = a.slice(2).map(Number)
+      if (a[1] === 'from') clicks = n[0]
+      else if (a[1] === 'slow') step('the keys were not read for ' + (n[0] / 1000).toFixed(2) + ' s')
+      else if (a[1] === 'tab') go('Command-Tab', t)
+      else if (a[1] === 'click') { clicks = n[0]; press = null; click({x: n[1], y: n[2]}, n[3] === 1, t) }
+      else if (press && a[1] === 'drag') go('a drag', t)
+      else if (press && a[1] === 'up') {
+        if (press.to === CHROME) win = press.win
+        arrive(press.to, 'a click on')
+        at = t
+        press = null
       }
-      // A menu, a notice or a panel is above the apps' windows (its layer is not 0): a click there says nothing about the window
-      // under it. When an app comes up after it, that is where they went.
-      if (!w || w.kCGWindowLayer !== 0 || !(w.kCGWindowOwnerPID === PID || regular(w.kCGWindowOwnerPID))) { hint = true; at = now; return step('a click on ' + (w ? w.kCGWindowOwnerName + ' (layer ' + w.kCGWindowLayer + ')' : 'no window')) }
-      if (cmd) return go('a click with Command')   // it can leave the app that they are in, in front
-      press = {to: w.kCGWindowOwnerPID === PID ? CHROME : w.kCGWindowOwnerPID, win: w.kCGWindowNumber, x: p.x, y: p.y}
-      if (press.to === home && !going && home !== CHROME) { press = null; return }
-      at = now
+    })
+    if (going && going.held && !command()) going.held = false   // macOS goes to the app when Command is up
+  }
+  // A click is on the window that was there before it, as the click itself changes the order.
+  function click(p, cmd, t) {
+    var before = shot(t), w = top(p, before) || top(p, all)
+    if (dock(p, before)) return go('a click on the Dock', t)
+    // Chrome came over their app by itself less than 0.25 s before: nobody can aim at it so soon, so they clicked what was there
+    if (w && w.kCGWindowOwnerPID === PID && home !== CHROME && !going) {
+      var o = top(p, shot(t - 250))
+      if (o && o.kCGWindowOwnerPID !== PID) w = o
     }
-    if (Math.abs(p.x - press.x) > 5 || Math.abs(p.y - press.y) > 5) { if (!down) go('a drag'); return }
-    if (down) return
-    if (press.to === CHROME) win = press.win
-    arrive(press.to, 'a click on')
-    at = now
-    press = null
+    // A menu, a notice or a panel is above the apps' windows (its layer is not 0): a click there says nothing about the window
+    // under it. When an app comes up after it, that is where they went.
+    if (!w || w.kCGWindowLayer !== 0 || !(w.kCGWindowOwnerPID === PID || regular(w.kCGWindowOwnerPID))) { hint = true; at = t; return step('a click on ' + (w ? w.kCGWindowOwnerName + ' (layer ' + w.kCGWindowLayer + ')' : 'no window')) }
+    if (cmd) return go('a click with Command', t)   // it can leave the app that they are in, in front
+    var to = w.kCGWindowOwnerPID === PID ? CHROME : w.kCGWindowOwnerPID
+    if (to === home && !going && home !== CHROME) return
+    press = {to: to, win: w.kCGWindowNumber}
+    at = t
   }
   // Where they are, from the order of the windows: b came up over the app that they were in, also when Chrome is over both.
   function follow() {
@@ -358,9 +400,10 @@ function run(argv) {
     if (b && b === home) { low = b; seen = seen || up }
     if (going) {
       var c = active(PID)
-      if (going.held) return
+      if (going.held) { going.was = c; return }
       if (!c) going.was = false
       else if (!going.was && !going.chrome) going.chrome = now
+      if (!c && going.chrome && up && late(b)) going.covered = true   // Chrome came up for them, and an "activate" from before covered it
       if (b && b !== going.left && !late(b) && (up || b !== low && regular(b))) arrive(b, 'then to')
       return
     }
@@ -370,6 +413,7 @@ function run(argv) {
   }
   // What came in front by itself goes, and the app that they are in is in front again.
   function keep() {
+    if (clicked() !== clicks || command()) return   // a click that the reader did not write yet, or a Command-Tab that can come
     var chrome = settled(), held = press || other || going && !chrome, f = on.length ? on[0].kCGWindowOwnerPID : 0, b = below()
     function send(p, gap) {
       if (now - putAt < gap) return
@@ -395,14 +439,14 @@ function run(argv) {
       else { hide(PID); hidAt = now; hides++; step('hid Chrome') }
     }
   }
-  while (there('') && parent() === shell && now - t0 < 300000) {
+  while (needed()) {
     last = now
     now = Date.now()
+    if (now - last > 300) step('stood still for ' + ((now - last) / 1000).toFixed(2) + ' s')
     try {
-      var before = all
       look()
       came = active(PID) ? came || now : 0
-      read(before)
+      read()
       follow()
       keep()
     } catch (e) { if (!wrong) step('error: ' + e.message); wrong = true }
@@ -411,12 +455,15 @@ function run(argv) {
     if (s !== said) { save(dir + '/state', s); said = s }
     if (!stopped && there('stop')) stopped = now
     if (stopped && (now - stopped > 5000 || !busy && now - Math.max(putAt, hidAt, shown) > 300 && now - at > 1000)) break
-    delay(0.001)   // macOS makes it about 5 ms, and 0.005 up to 25 ms (measured)
+    delay(0.001)
   }
   var end = settled() || going && active(PID) ? CHROME : home
   save(dir + '/end', [first > 0 ? named(first) : first, end > 0 ? named(end) : end, puts, hides, shown, end > 0 && active(PID) ? 1 : 0].join('\t') + '\n' + steps.join(', '))
 }
 JXA
+  # they hold no output of a caller that waits for it
+  osascript -l JavaScript - "$keep" < "$keep/js" >/dev/null 2>&1 &
+  osascript -l JavaScript - "$keep" "${cpid:-0}" "$chrome_id" "$skipped" < "$keep/js" >/dev/null 2>&1 &
   for k in {1..250}; do [[ -f $keep/state ]] && return 0; kill -0 $! 2>/dev/null || break; sleep 0.02; done
   rm -rf "$keep"
   return 1
