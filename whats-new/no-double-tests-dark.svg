@@ -1,0 +1,25 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="880" height="560" viewBox="0 0 440 280">
+<rect width="440" height="280" fill="#121417"/>
+<rect x="16" y="16" width="408" height="248" rx="6" fill="#1a1d21" stroke="#2b2f34"/>
+<text x="32" y="42" font-family='Helvetica Neue, Arial, sans-serif' font-size="14" fill="#e6e8ea" font-weight="600">Code that passed its tests is not tested again</text>
+<text x="32" y="72" font-family='Helvetica Neue, Arial, sans-serif' font-size="12" fill="#e6e8ea" font-weight="600">Pull request</text>
+<rect x="32" y="82" width="216" height="30" rx="3" fill="#16222d" stroke="#5aa9e0" stroke-width="0.75"/>
+<text x="140" y="101" font-family='Helvetica Neue, Arial, sans-serif' font-size="12" fill="#5aa9e0" text-anchor="middle">The tests run</text>
+<rect x="264" y="82" width="72" height="30" rx="3" fill="#17271e" stroke="#3cc46a" stroke-width="0.75"/>
+<text x="300" y="101" font-family='Helvetica Neue, Arial, sans-serif' font-size="12" fill="#3cc46a" text-anchor="middle" font-weight="600">Passed</text>
+<line x1="300" y1="113" x2="300" y2="147" stroke="#9aa3ad" stroke-width="1"/>
+<path d="M296,146 L300,152 L304,146 z" fill="#9aa3ad"/>
+<text x="290" y="135" font-family='Helvetica Neue, Arial, sans-serif' font-size="11" fill="#9aa3ad" text-anchor="end">The merge gives the same code</text>
+<text x="32" y="146" font-family='Helvetica Neue, Arial, sans-serif' font-size="12" fill="#e6e8ea" font-weight="600">Main</text>
+<rect x="32" y="156" width="216" height="30" rx="3" fill="none" stroke="#9aa3ad" stroke-width="0.75" stroke-dasharray="3 3"/>
+<text x="140" y="175" font-family='Helvetica Neue, Arial, sans-serif' font-size="12" fill="#9aa3ad" text-anchor="middle">No second run</text>
+<rect x="264" y="156" width="72" height="30" rx="3" fill="#16222d" stroke="#5aa9e0" stroke-width="0.75"/>
+<text x="300" y="175" font-family='Helvetica Neue, Arial, sans-serif' font-size="12" fill="#5aa9e0" text-anchor="middle">Build</text>
+<line x1="336" y1="171" x2="345" y2="171" stroke="#9aa3ad" stroke-width="1"/>
+<path d="M344,167 L350,171 L344,175 z" fill="#9aa3ad"/>
+<rect x="352" y="156" width="56" height="30" rx="3" fill="#17271e" stroke="#3cc46a" stroke-width="0.75"/>
+<text x="380" y="175" font-family='Helvetica Neue, Arial, sans-serif' font-size="12" fill="#3cc46a" text-anchor="middle" font-weight="600">Live</text>
+<line x1="32" y1="212" x2="408" y2="212" stroke="#2b2f34" stroke-width="1"/>
+<text x="32" y="236" font-family='Helvetica Neue, Arial, sans-serif' font-size="12" fill="#9aa3ad">When main changed in between, the code is different,</text>
+<text x="32" y="251" font-family='Helvetica Neue, Arial, sans-serif' font-size="12" fill="#9aa3ad">and the tests run again.</text>
+</svg>

@@ -23,6 +23,7 @@ description: Sttark rules for work in a git repo, and for comments on plans and 
 - Run only the tests for the part you changed, and the page check on the changed pages. CI runs the full set.
 - No AGENTS.md tells agents to repeat a CI check.
 - PR CI stays under about 3 minutes of wall time. Jobs run side by side (unit tests, browser test shards, checks). Browser tests run in the Playwright image, and CI installs nothing with apt. A Sttark app calls the Kit's shared workflow, `app-tests.yml`.
+- **No double tests:** code that passed its tests is not tested again. After a merge, CI skips the tests when the git tree is the one that the pull request tested, and a release or a deploy uses that result. `app-tests.yml` does this by itself. A CI workflow of your own does it from its first version, with the Kit's action `Sttark/sttark-claude-kit/.github/actions/tested`, whose `action.yml` says how.
 - No retry hides an unstable test: make the test wait on its real condition. When you find a slow or unstable CI, fix it, or report it to the person.
 
 ## Merge and deploy
