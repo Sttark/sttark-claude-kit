@@ -12,7 +12,8 @@ swiftc -O -swift-version 5 ${UPDATE_SWIFT:-Sources/Update.swift} tools/update-te
 
 cat > $ALL/gh <<'G'
 #!/bin/zsh
-# GitHub as the files in $GHDIR say: latest (a version), runs.json; the commit c<n> has n commits up to it
+# GitHub as the files in $GHDIR say: latest (a version), runs.json; the commit c<n> has n commits up to it. asked: it was read
+: > $GHDIR/asked
 case "$*" in
   *releases/latest*) [[ -f $GHDIR/latest ]] || { echo "gh: Not Found (HTTP 404)" >&2; exit 1; }
     echo "{\"tag_name\":\"v$(<$GHDIR/latest)\",\"published_at\":\"$(date -u -r $GHDIR/latest +%Y-%m-%dT%H:%M:%SZ)\"}";;
@@ -121,7 +122,8 @@ ask_none() {
 }
 ask_later() {
   app ask-later same; run_is 2 in_progress ""; start
-  (sleep 3; echo 1.2 > $R/gh/latest; sleep 3; feed new) &   # GitHub gives the app its older answer for 3 seconds more
+  # the release comes after the app found nothing and the command looked on GitHub; GitHub gives the app its older answer for 3 seconds more
+  (until_true 60 '[[ -f $R/gh/asked ]]'; echo 1.2 > $R/gh/latest; sleep 3; feed new) &
   ask 1.2
   ok "a version that comes later: waits for it, then installs it" '[[ $X == 0 && $O == "1.2 runs on this Mac, "*" seconds after its release (before: 1.1)." ]]'
   left "a version that comes later"
