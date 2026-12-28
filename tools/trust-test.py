@@ -263,6 +263,10 @@ try:
     check('question: keep() reads the question in the copy\'s screen',
           q == 'Quick safety check: Is this a project you created or one you trust?', a)
     check('question: it tells no one before ASK_WAIT', not told, told)
+    real_text, eh.screen_text = eh.screen_text, lambda s: ''
+    eh.watch_question(sid, a, cid, name, 'Trust test B', eh.ps_rows(), now + 60)
+    eh.screen_text = real_text
+    check('question: a screen that cannot be read changes nothing', (a.get('ask') or {}).get('since') == now, a)
     eh.watch_question(sid, a, cid, name, 'Trust test B', eh.ps_rows(), now + eh.ASK_WAIT + 1)
     eh.watch_question(sid, a, cid, name, 'Trust test B', eh.ps_rows(), now + eh.ASK_WAIT + 30)
     check('question: after ASK_WAIT it tells the person once, with the question and the screen',

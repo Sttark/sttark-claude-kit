@@ -2311,17 +2311,21 @@ def stood_down(name):
 
 def screen_question(name):
     """The question that the chat in screen `name` (any copy of it) shows with a choice to pick, such as Claude Code's
-    "Allow external CLAUDE.md file imports?" or "Quick safety check", or '' when it shows none: a menu whose first
-    choice reads "❯ 1." or a line "Enter to confirm", in its last 30 lines. Its words are the last line before the menu
-    with a "?", up to it, else "a question"."""
+    "Allow external CLAUDE.md file imports?" or "Quick safety check", '' when it shows none, or None when a screen gave
+    no answer (a busy Mac): a menu whose first choice reads "❯ 1." or a line "Enter to confirm", in its last 30 lines.
+    Its words are the last line before the menu with a "?", up to it, else "a question"."""
+    none = ''
     for sid in screen_ids(name):
-        tail = [l.strip() for l in screen_text(sid).splitlines() if l.strip()][-30:]
+        text = screen_text(sid)
+        if not text:
+            none = None
+        tail = [l.strip() for l in text.splitlines() if l.strip()][-30:]
         menu = next((i for i, l in enumerate(tail) if re.match(r'^[❯>]\s*1\.\s', l)), None)
         if menu is None and not any('enter to confirm' in l.lower() for l in tail):
             continue
         q = next((l for l in reversed(tail[:menu] if menu is not None else tail) if '?' in l), '')
         return one_line_text(q[:q.rfind('?') + 1], 160).replace('"', "'") or 'a question'
-    return ''
+    return none
 
 
 def one_line_text(s, n):
@@ -2340,8 +2344,11 @@ def watch_question(sid, a, cid, name, title, rows, now):
     """keep(), for a Kit copy that runs, in the first ASK_WINDOW after its start: when its screen shows a question
     (screen_question()) and the copy has no Remote Control link yet (copy_linked()), nobody can answer it, and the
     Claude app shows "Can't reach your computer". After ASK_WAIT with the same question, the Kit logs it and tells the
-    person once, through Reach me by (notify.py send()). Kept on the session in keep.alone as `ask`."""
+    person once, through Reach me by (notify.py send()). Kept on the session in keep.alone as `ask`. A screen that
+    cannot be read says nothing: the time goes on, and the next check reads it again."""
     q = '' if copy_linked(cid, rows) else screen_question(name)
+    if q is None:
+        return
     ask = a.get('ask') or {}
     if not q:
         if ask.get('told'):
