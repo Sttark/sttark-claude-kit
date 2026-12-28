@@ -505,6 +505,11 @@ NO_WAY = stub('no-way', 'lsappinfo', 'exit 0\n')
 stub('no-way', 'osascript', '[[ "$*" == *frontmostApplication* ]] && { print -u2 "no window server"; exit 1 }\nexec /usr/bin/osascript "$@"\n')
 # Chrome gives an error to the first two reads after it made the window
 SLOW = stub('slow', 'osascript', """sed "s/var w = make('cwin'),/var g0 = get, bad = 2; var w = make('cwin'); get = function (s) { if (bad-- > 0) throw new Error('slow'); return g0(s) }; var/" | /usr/bin/osascript "$@"\n""")
+# The person goes to the Finder after claude-window read the app in front, and before the script that makes the window
+GAP = stub('gap', 'osascript', '''s=$(cat)
+[[ $s == *"var w = make('cwin')"* ]] && { /usr/bin/open -a Finder; sleep 0.7 }
+print -r -- "$s" | /usr/bin/osascript "$@"
+''')
 # Chrome never answers after it made the window
 DEAF = stub('deaf', 'osascript', """sed "s/var w = make('cwin'),/var w = make('cwin'); get = function (s) { throw new Error('no answer') }; var/" | /usr/bin/osascript "$@"\n""")
 # Chrome does not say if it is the app in front
@@ -772,6 +777,13 @@ try:
         s = still()
         check('the person goes to another app, and the app that they left comes back by itself: they stay in the other one', s.get('app') == 'Finder' and s['windows'][0] == 'Finder'
               and 'undone' in did[0] and 'the person went to another app' in log()[n:], (did, s, log()[n:]))
+
+        between()
+        n = len(log())
+        cw('js', '1', agent='c-gap', path=GAP)
+        s = still()
+        check('the person goes to another app just before the window is made: they stay there', s.get('app') == 'Finder' and s['windows'][0] == 'Finder'
+              and 'the person went to another app' in log()[n:], (s, log()[n:]))
 
         # --- a Claude window with no record and a page in it ---
         def unowned(agent, *step):

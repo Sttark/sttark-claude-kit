@@ -252,8 +252,9 @@ function Person(mode, pid, from) {
   function below() { return (on.filter(function (o) { return o.kCGWindowOwnerPID !== PID })[0] || {}).kCGWindowOwnerPID || 0 }
   this.pid = pid
   this.away = function () { return mode !== 'chrome' || me.pid !== 0 }   // the person is not in this Chrome
+  function windows() { try { return ObjC.deepUnwrap(ObjC.castRefToObject($.CGWindowListCopyWindowInfo(17, 0))).filter(function (o) { return o.kCGWindowAlpha > 0 }) } catch (e) { return [] } }
   this.look = function () {
-    try { all = ObjC.deepUnwrap(ObjC.castRefToObject($.CGWindowListCopyWindowInfo(17, 0))).filter(function (o) { return o.kCGWindowAlpha > 0 }) } catch (e) { all = [] }
+    all = windows()
     on = all.filter(function (o) { return o.kCGWindowLayer === 0 })
     if (old === null) old = on.map(function (o) { return o.kCGWindowNumber })
     return on
@@ -304,7 +305,11 @@ function Person(mode, pid, from) {
       if (dock(at)) { if (me.away()) { went = docked = Date.now(); before = last } return }
       // The first window at that point. The Dock's covers the whole screen, so it says nothing. A menu, a notice or a panel
       // is above the apps' windows (its layer is not 0): a click on one says nothing about the window under it.
-      var under = all.filter(function (o) { var b = o.kCGWindowBounds; return !(o.kCGWindowOwnerName === 'Dock' && o.kCGWindowLayer === 20) && inside(at, b.X, b.Y, b.Width, b.Height) })[0]
+      function first(l) { return l.filter(function (o) { var b = o.kCGWindowBounds; return !(o.kCGWindowOwnerName === 'Dock' && o.kCGWindowLayer === 20) && inside(at, b.X, b.Y, b.Width, b.Height) })[0] }
+      // look() saw the windows up to 0.15 s ago. A window of Chrome that was there then and is hidden now came up for a moment
+      // only: what they clicked is the window that is there now.
+      var under = first(all), now = under && under.kCGWindowOwnerPID === PID ? first(windows()) : under
+      if (now) under = now
       if (!under || under.kCGWindowLayer !== 0) return
       went = 0
       if (under.kCGWindowOwnerPID !== PID) {   // they go to that app, or stay in it
@@ -378,13 +383,22 @@ function Person(mode, pid, from) {
     }
   }
   this.counted = function () { return clicks + ',' + tabs }
+  this.look()
+  // They can go to another app, or to Chrome, before this script begins. Nothing came to the front by itself yet, so what is
+  // in front now is where they are, and what they did before was for that.
+  try {
+    var ahead = on.length ? on[0].kCGWindowOwnerPID : 0
+    if (mode !== 'none' && ahead && ahead !== pid && app(ahead).active) {
+      if (ahead !== PID) { me.pid = ahead; from = '' }
+      else if (!from) { mode = 'chrome'; me.pid = 0 }
+    }
+  } catch (e) {}
   try {
     var then = from ? from.split(',').map(Number) : [count(1), tabbed()]
     clicks = then[0]
     tabs = then[1]
     keys = count(10)
   } catch (e) {}
-  this.look()
   nearest = below()
 }
 // Hides this Chrome. A window can come up in a Chrome that is "hidden" and stay on the screen, and macOS does nothing for an
@@ -593,8 +607,10 @@ function run(argv) {
   function hide() { person.put(hideChrome); nhid++ }
   function back() { if (person.pid) { person.put(function () { activate(person.pid) }); napp++ } }
   function active() { try { return get(prop('pisf', null)) === true } catch (e) { return false } }
-  // First the steps that need nothing more from Chrome: when Chrome is slow or gives an error, the person has their app.
-  back()
+  // First the steps that need nothing more from Chrome: when Chrome is slow or gives an error, the person has their app. That
+  // is the app that they went to while Chrome made the window, if they did.
+  person.look()
+  if (!person.away() || !person.choice(true)) back()
   // A hidden Chrome is hidden again after the new window went down: its windows keep that order for when they show again,
   // and a window that gets a place while Chrome is hidden brings them all back on the screen (tested).
   function hideAgain() {
