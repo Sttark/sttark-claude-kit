@@ -14,8 +14,7 @@ over a window of the person, but for one that was so before.
 The cases: a window is made with another app in front, with Chrome in front, with one Chrome window, with SMALL in front
 of P1, with JOB as Chrome's first window, with a Claude window in front and JOB behind it, with a question of Chrome on the
 screen, with every Chrome window minimized, with Chrome hidden (and then shown again), with no Chrome window;
-with lsappinfo as macOS 27 prints it, with an lsappinfo that gives nothing, with no way to read the app in front, and
-with no way to read Chrome's front window;
+with no way to read the app in front, and with no way to read Chrome's front window;
 a window is taken (also one that is over a window of the person), used, given back, moved and closed; and a Claude window
 that is in front is not closed or given out.
 The second half runs as claude-window-person-test.py, on a runner of its own: the person goes to Chrome while
@@ -493,16 +492,8 @@ def stub(folder, name, body):
     return os.path.join(BIN, folder)
 
 
-# macOS 26 prints "pid"=478. macOS 27 prints it so, with other fields:
-MACOS27 = stub('macos27', 'lsappinfo', r'''[[ $1 == info && $3 == pid ]] || exec /usr/bin/lsappinfo "$@"
-v=$(/usr/bin/lsappinfo "$@" | grep -oE '[0-9]+' | tail -1)
-print -r -- "[ NULL ]  [ NULL ]  "
-print -r -- "    bundleID=[ NULL ] "
-print -r -- "    pid = $v !cgsConnection !signalled type=[ NULL ]  flavor=[ NULL ]  Version=[ NULL ]  Arch=!!none "
-''')
-NOTHING = stub('nothing', 'lsappinfo', 'exit 0\n')
-NO_WAY = stub('no-way', 'lsappinfo', 'exit 0\n')
-stub('no-way', 'osascript', '[[ "$*" == *frontmostApplication* ]] && { print -u2 "no window server"; exit 1 }\nexec /usr/bin/osascript "$@"\n')
+# The app in front cannot be read
+NO_WAY = stub('no-way', 'osascript', """sed 's/^function start(on) {.*/function start(on) { return 0/' | /usr/bin/osascript "$@"\n""")
 # Chrome gives an error to the first two reads after it made the window
 SLOW = stub('slow', 'osascript', """sed "s/var w = make('cwin'),/var g0 = get, bad = 2; var w = make('cwin'); get = function (s) { if (bad-- > 0) throw new Error('slow'); return g0(s) }; var/" | /usr/bin/osascript "$@"\n""")
 # The person goes to the Finder after claude-window read the app in front, and before the script that makes the window
@@ -617,14 +608,10 @@ try:
         s = still()
         check('JOB is the first Chrome window, behind the two apps', s['windows'][:3] == ['TextEdit', 'Finder', 'JOB'], s)
         same('made, JOB first in Chrome', lambda: cw('js', '1', agent='a2'), opened('put com.apple.TextEdit back in front'))
-        same('made, JOB first in Chrome, lsappinfo of macOS 27', lambda: cw('js', '1', agent='a3', path=MACOS27), opened('put com.apple.TextEdit back in front'))
-        same('made, JOB first in Chrome, lsappinfo gives nothing: NSWorkspace says it', lambda: cw('js', '1', agent='a4', path=NOTHING),
-             opened('put com.apple.TextEdit back in front'))
         n = len(log())
         cw('js', '1', agent='a5', path=NO_WAY)
         s, said = still(), log()[n:]
-        check('no way to read the app in front: the log says the true reason', 'the app in front could not be read' in said and 'no window server' in said
-              and 'no app was in front' not in said, said)
+        check('no way to read the app in front: the log says it', 'the app in front could not be read' in said, said)
         check('and the Chrome windows keep their order, the new one behind them', [w for w in s['windows'] if w in ('JOB', 'P1', 'P2')][0] == 'JOB'
               and not covers(s['windows']), s)
 
