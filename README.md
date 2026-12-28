@@ -1103,6 +1103,20 @@ python3 tools/test.py --changed --list       # what would run
 - No test runs twice to hide a failure. A test waits for its real condition, and it measures work in processor time, because other tests run beside it.
 - On a pull request that changes the app, the hooks or the tools, GitHub runs every test on macOS, in two parts (`.github/workflows/kit-tests.yml`). One that changes only `phone/` runs only `phone-test`. The check **Kit tests** sums them up, and it reports on every pull request.
 
+### Rules behavior test
+
+`python3 tools/rules-behavior-test.py` shows if sessions follow the Sttark working rules. It runs real `claude -p` sessions on ten fixed prompts (scenarios a to j) in a scratch repo, with each rule set (a git ref or a worktree folder), and scores what they did. It costs money, so it never runs by itself: the note at the top of the file has the cost of a run and what each run is made of.
+
+```bash
+python3 tools/rules-behavior-test.py --dry                              # what it would run, free
+python3 tools/rules-behavior-test.py --sets origin/main . --only d,e    # two rule sets, two scenarios, 2 runs each
+python3 tools/rules-behavior-test.py --rescore <work folder>            # score saved runs again, free
+```
+
+- The model is the one that a new session on this Mac starts on. `--model <id>` takes another.
+- A tool call that a hook denied did not run, so it does not count. The rules that came with the denial count as loaded.
+- Scenario c is large work for two agents. The same work also runs in one session with no agents, and c passes only when the agents took less time.
+
 ### Releases
 
 Every change to the app's code on `main` (`Sources`, `Resources`, `Helpers`, `Info.plist`, `build.sh`, `whats-new`) makes GitHub build, sign and publish a new release by itself (`.github/workflows/release.yml`). The version is 1 followed by the number of commits, so each one is higher than the last. The tests run beside the build, and Publish waits for both: when a test fails there is no release, and each person with a commit since the last good release gets a mail (`tools/tell-failed.py`, through `notify.yml`). In an emergency, `gh workflow run release.yml -f skip-tests=true` releases without them. The app installs a new release only if it's signed with the same certificate as the running copy, named "Sttark Effort Signing", and has the same app ID. The certificate is in the repo's secrets (`SIGN_P12`, `SIGN_P12_PASSWORD`). A change to anything else (this README, `tools`, the workflows, the phone server in `phone/`) makes no release. But a change in `tools` runs the tests, and when a failed test stopped a release, the correction of that test sends it out. It's self-made, not from Apple: it keeps the Chrome approver's Accessibility permission on through updates, but can't skip the Open Anyway step on a first install.

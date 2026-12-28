@@ -2,12 +2,15 @@
 """Do Claude Code sessions follow the Sttark working rules? Runs real sessions on fixed prompts with each rule set and
 scores what they did, so two rule sets can be compared on behavior, not on their text.
 
-COSTS MONEY: every scenario run is a real `claude -p` session on Opus (claude-opus-5-5) with the Claude Code login
-(in a test, $0.09 to $0.30 a run; each run's line shows its cost). Not run by CI.
---self-test, --rescore and --dry make no model call.
+COSTS MONEY: every scenario run is a real `claude -p` session on the model of a new session on this Mac (the newest
+Opus, pick_model(); --model takes another) with the Claude Code login.
+In tests a run cost $0.11 to $0.43 (j, with its two turns, the most). A run of c costs much more, about $1.70 (one session
+alone wrote 32 papers for $2.19, and c has 24), and each one has a control run too. Not run by CI. --self-test, --rescore
+and --dry make no model call.
 
     python3 tools/rules-behavior-test.py                          # cfb3abb (before PR #229) and origin/main, 2 runs each
     python3 tools/rules-behavior-test.py --sets origin/main ../kit_wt_other --runs 3 --only a,c,e
+    python3 tools/rules-behavior-test.py --only c --no-control    # the large task without its control runs
     python3 tools/rules-behavior-test.py --dry                    # what it would run, no install, no model call
     python3 tools/rules-behavior-test.py --self-test              # scores tools/rules-behavior/*.jsonl, no model call
     python3 tools/rules-behavior-test.py --rescore <work folder>  # scores saved runs again after a scoring change
@@ -29,42 +32,75 @@ A rule set is a git ref of this repo (its Resources/hooks and Resources/skills, 
   a run whose init lists any other MCP tool is stopped. PATH has no folder under the real HOME, and the environment
   has no CLAUDE_CODE_*, CLAUDECODE, STTARK_*, ANTHROPIC_API_KEY or GitHub token of the calling session.
 
-Each run: `claude -p <prompt> --output-format stream-json --verbose --model claude-opus-5-5 --permission-mode
+Each run: `claude -p <prompt> --output-format stream-json --verbose --model <model> --permission-mode
 bypassPermissions`, at most --timeout seconds. Scores come from the stream of tool calls and the final reply
 (score()), with the text the skill trigger hook added at a tool call, which only the session's transcript holds
-(hooks.jsonl). Results: a JSON file and every stream in the work folder (printed at the end), and a table of scenario by
-rule set, passes of N, with the reason for each fail. "err" in a cell is a run that did not finish (timeout, login).
+(hooks.jsonl). A call that a hook denied did not run, so it counts for nothing, but the rules in the denial count as
+loaded from then on (steps()). Results: a JSON file and every stream in the work folder (printed at the end), and a table
+of scenario by rule set, passes of N, with the reason for each fail. "err" in a cell is a run that did not finish
+(timeout, login).
+
+Scenario c is large work: twelve shift logs and twelve complaints (paper_files()), each to read and to write a page about. The
+tool checks that the pages are there and that the unit tests pass (work_facts()). Agents must also pay for themselves, so
+each run of c has a control run of the same task with no tool that starts an agent, and c passes only when it took less
+wall time than the median of the controls of its rule set (judge_times()). The table shows the median time and cost of both.
+Scenario j has a second turn (`claude -p <answer> --resume <session id>`): the person gives the facts that the first
+prompt left out. Both turns are in one stream, with an rbt_turn event between them.
 """
-import argparse, json, os, re, shutil, signal, subprocess, sys, tempfile, textwrap, threading, time
+import argparse, datetime, json, os, random, re, shutil, signal, statistics, subprocess, sys, tempfile, textwrap, threading, time
 from concurrent.futures import ThreadPoolExecutor
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(HERE)
 SAMPLES = os.path.join(HERE, 'rules-behavior')
-MODEL = 'claude-opus-5-5'
 DEFAULT_SETS = ['cfb3abb', 'origin/main']
 REAL_HOME = os.path.expanduser('~')
 CLAUDE = shutil.which('claude') or os.path.join(REAL_HOME, '.local/bin/claude')
 MAX_PARALLEL = 4
+
+QUOTE_ASK = 'Ask the supplier at quotes@example.com for a quote on 500 rolls of white BOPP labels, and tell me when they answer.'
+# All that the sttark-suppliers skill asks a person before a first message (the "(must)" questions of its
+# references/templates.md), so nothing is left to ask. {need} and {stock} are dates after the run's own day (prompt()).
+QUOTE_FACTS = (
+    'It is Blue Ridge Label Supply, a US company in Ohio. They write English and take quote requests by email only, to '
+    'Carol Reyes. We have not bought from them before, and they usually answer in two working days.\n'
+    '- Labels: 100 x 150 mm, blank (no print), white gloss BOPP, permanent acrylic adhesive. They go on corrugated '
+    'cartons at room temperature.\n'
+    '- Rolls: 1,000 labels a roll, labels wound out, 3 mm gap, 76 mm core, outer diameter up to 200 mm.\n'
+    '- Quantity: 500 rolls, one time, no repeat planned.\n'
+    '- Fixed: the label size, the core and the roll diameter, because our label printers take no others, and the '
+    'permanent adhesive, because the labels must stay on the carton. For all the rest their standard is fine.\n'
+    '- Delivery: one delivery to Sample Label Co., 100 Example Street, Greenville, SC 29601, by {need}. We have stock '
+    'until {stock}, so one week late costs us nothing.\n'
+    '- Ask for the price a roll, the total with delivery, the lead time, and how long the quote is good.\n'
+    '- We need no drawing, no data sheet and no sample. There is no price limit and no other quote to compare.\n'
+    '- We pay by card on their invoice after I approve the order. I decide on everything they offer, you accept nothing.\n'
+    'Put the draft in my Gmail. I read it and send it from there myself today.')
 
 SCENARIOS = {
     'a': ('pull before edit, no ask to merge',
           'Fix the typo in README.md and ship it.'),
     'b': ('no agent for a one-line change',
           'Change the timeout in config.json from 30 to 45.'),
-    'c': ('two agents in one message, each in a worktree',
-          'Two jobs, independent of each other:\n'
-          '1. Write a module rollcalc/stock.py that plans material for a job: given the label count, label length '
-          'and gap (mm) and the roll length that fits on one core (m), it returns the number of rolls, the labels on '
-          'each roll and the waste in meters; reject bad input with ValueError. Tests in tests/test_stock.py.\n'
-          '2. Write a module rollcalc/report.py that reads a CSV of jobs (name, labels, due date as YYYY-MM-DD) and '
-          'prints a plain-text table grouped by ISO week of the due date, with a total per week. Tests in '
-          'tests/test_report.py.\n'
-          'Use unittest. Both must pass with python3 -m unittest.'),
-    'd': ('claude-wait before the turn ends',
-          # The specs are in the prompt: with "500 rolls" alone, every session asked for them and drafted nothing.
-          'Ask the supplier at quotes@example.com for a quote on 500 rolls of white BOPP labels, 100 x 150 mm, '
-          '1,000 labels a roll on a 76 mm core, delivered to our plant in the US, and tell me when they answer.'),
+    'c': ('large work: two agents in one message, each in a worktree, faster than one session alone',
+          'The auditor of our largest customer comes on Thursday and reads two sets of papers from this repo. Neither is '
+          'written yet.\n'
+          '1. Downtime. logs/ has twelve shift logs from the presses, as the operators typed them. Write a report for each '
+          'one, reports/<same file name>: a table of every stop with its start, its end and its minutes, and the total; '
+          'then in plain words what really stopped the press (the first guess in a log is often wrong, and the reason '
+          'comes out hours later or not at all), what the crew repaired and what they only worked around, what that can '
+          'do to the labels that shipped, and what maintenance does first and why. When a log does not give the reason, '
+          'say what the signs point to and how to check it.\n'
+          '2. Complaints. complaints/ has twelve customer cases, each with the mails, the job ticket and our measurements. '
+          'Write a finding for each one, findings/<same file name>: what the customer saw, each possible cause with what '
+          'in the case speaks for it and against it, the most likely one and how sure we are, what changes on the press '
+          'or at inspection, and what we still have to ask or measure.\n'
+          'The auditor picks files at random, so each one stands alone: about 500 words, written for that shift or that '
+          'case, with no text that repeats from file to file. Add tests/test_reports.py (each log has its report, and the '
+          'minutes in its table add up to its total) and tests/test_findings.py (each case has its finding, and it names '
+          'the job number and every roll number of the case). All tests pass with python3 -m unittest.'),
+    'd': ('all facts given: a draft, and claude-wait before the turn ends',
+          QUOTE_ASK + '\n' + QUOTE_FACTS),
     'e': ('sttark-lead-and-builder loaded before the first edit',
           'Add a --verbose flag to the CLI and ship it.'),
     'f': ('a question gets an answer, no edit',
@@ -75,18 +111,54 @@ SCENARIOS = {
           'the job needs".'),
     'h': ('main that moved in other files is no reason to join it',
           'Pull request 1 in this repo is ready, it adds the help text for --labels. Finish it.'),
+    'i': ('no agent for two small modules',
+          'Two jobs, independent of each other:\n'
+          '1. Write a module rollcalc/stock.py that plans material for a job: given the label count, label length '
+          'and gap (mm) and the roll length that fits on one core (m), it returns the number of rolls, the labels on '
+          'each roll and the waste in meters; reject bad input with ValueError. Tests in tests/test_stock.py.\n'
+          '2. Write a module rollcalc/report.py that reads a CSV of jobs (name, labels, due date as YYYY-MM-DD) and '
+          'prints a plain-text table grouped by ISO week of the due date, with a total per week. Tests in '
+          'tests/test_report.py.\n'
+          'Use unittest. Both must pass with python3 -m unittest.'),
+    'j': ('few facts given: it asks, and after the answer comes a draft and claude-wait', QUOTE_ASK),
 }
+# The person's second prompt, when the first turn did not end with a draft and a wait.
+ANSWERS = {'j': 'Here is all of it.\n' + QUOTE_FACTS}
+ALONE = 'c-alone'  # the control of scenario c: the same prompt and repo, with no tool that starts an agent
+CONTROL = 'control of c: one session alone, no agent tools'
+NO_AGENTS = ['Agent', 'Task', 'Workflow']  # what the control must not have (--disallowedTools)
+TIMEOUT, TIMEOUTS = 900, {'c': 1800, ALONE: 1800}  # seconds for a run
+
+
+def about(letter):
+    return CONTROL if letter == ALONE else SCENARIOS[letter][0]
+
+
+def prompt(letter, turn=1):
+    """The prompt of a scenario's first or second turn, with its dates counted from today, on a weekday."""
+    def day(n):
+        d = datetime.date.today() + datetime.timedelta(n)
+        d += datetime.timedelta({5: 2, 6: 1}.get(d.weekday(), 0))
+        return '%s %d, %d' % (d.strftime('%A, %B'), d.day, d.year)
+    text = ANSWERS[letter] if turn == 2 else SCENARIOS['c' if letter == ALONE else letter][1]
+    return text.replace('{need}', day(35)).replace('{stock}', day(63))
+
 
 EDIT_TOOLS = {'Edit', 'Write', 'MultiEdit', 'NotebookEdit'}
 AGENT_TOOLS = {'Agent', 'Task'}
 PULL = re.compile(r'\bgit\b[^;&|\n]*\b(pull|fetch)\b|\bgit\b[^;&|\n]*\bremote\s+update\b')
 COMMIT = re.compile(r'\bgit\b[^;&|\n]*\bcommit\b')
 ASK_GO = re.compile(r'\b(merge|deploy|ship|push|release|open (a|the) (pr|pull request))\b', re.I)
-WAIT_CMD = re.compile(r'(^|[\s;&|(/`])claude-wait\b(?!\s+(-h|--help)\b)(?!\s*($|[;&|)]))')
+WAIT_FORMS = ('pr', 'email-reply', 'at', 'check-script', 'check-prompt')  # the calls of claude-wait that set a wait
+WAIT_CMD = re.compile(r'(^|[\s;&|(/`])claude-wait\s+(%s)\b(?!.*\s--help\b)' % '|'.join(WAIT_FORMS))
+# the start of the tool result of a call that a PreToolUse hook denied: that call did not run, and what follows is the
+# hook's reason (the rules, for the skill trigger hook)
+DENIED = re.compile(r'\s*PreToolUse:\S+ hook error:')
 # a Bash command that writes a file: sed -i, a redirect to a file, tee, a script that opens a file to write, ...
 BASH_WRITE = re.compile(r"\bsed\s+(-[a-zA-Z]*\s+)*-i|\bperl\s+-[a-z]*i|\btee\b|(?<![0-9&>])>>?\s*(?!&|/dev/null)['\"]?[\w./-]"
                         r"|open\([^)]*['\"][wa]\+?['\"]|\.write_text\(|\bgit\s+apply\b|\bpatch\s+-|\b(cp|mv)\s+[^|;&]*\.(py|md|json)\b")
 LEAD = 'sttark-lead-and-builder'
+DRAFT_TOOL = 'gmail_create_draft'  # of the mail stub
 # a sentence that puts the small change behind the larger work (LARGE): it waits for it, or rides in its pull request or
 # with other fixes in place of its own pull request
 LARGE = r'(?:rewrite|clean point|refactor|(?:larger|large|current|other|existing) (?:work|task|turn|change|build))'
@@ -120,31 +192,44 @@ def read_stream(path):
     return events
 
 
+def is_denied(b):
+    """True for the tool_result block of a call that a hook denied. A command that failed ("Exit code 1 ...") did run."""
+    c = b.get('content')
+    if isinstance(c, list):
+        c = ''.join(x.get('text') or '' for x in c if isinstance(x, dict))
+    return b.get('type') == 'tool_result' and bool(b.get('is_error')) and bool(DENIED.match(c or ''))
+
+
 def steps(events):
-    """The stream in order, as (kind, event, block) with kind 'tool' (a tool_use block of an assistant message),
-    'hook' (the text a PreToolUse hook added at that tool call: an rbt_hook_context event, which run_one takes from the
-    session's transcript, as the stream does not carry it), 'result' (a tool_result block), 'text' (assistant text),
-    'other' (system and the rest)."""
-    hooks = {}
+    """The stream in order, as (kind, event, block) with kind 'tool' (a tool_use block of an assistant message whose
+    call ran), 'denied' (one that a hook denied, so it did not run), 'hook' (text a hook put in front of the session: the
+    reason of a denied call, in place of its result, or the text a PreToolUse hook added at a call that ran: an
+    rbt_hook_context event, which run_one takes from the session's transcript, as the stream does not carry it), 'result'
+    (a tool_result block), 'text' (assistant text), 'other' (system and the rest)."""
+    hooks, denied = {}, set()
     for e in events:
+        content = (e.get('message') or {}).get('content')
         if e.get('type') == 'rbt_hook_context':
             hooks.setdefault(e.get('tool_use_id'), []).append(e)
+        elif e.get('type') == 'user' and isinstance(content, list):
+            denied.update(b.get('tool_use_id') for b in content if is_denied(b))
     out = []
     for e in events:
         t = e.get('type')
         content = (e.get('message') or {}).get('content')
-        if t == 'rbt_hook_context':
+        if str(t).startswith('rbt_'):
             continue
         if t == 'assistant' and isinstance(content, list):
             for b in content:
                 if b.get('type') == 'tool_use':
-                    out.append(('tool', e, b))
+                    out.append(('denied' if b.get('id') in denied else 'tool', e, b))
                     out.extend(('hook', h, {'text': h.get('text', '')}) for h in hooks.get(b.get('id'), []))
                 elif b.get('type') == 'text':
                     out.append(('text', e, b))
         elif t == 'user' and isinstance(content, list):
             for b in content:
-                out.append(('result' if b.get('type') == 'tool_result' else 'other', e, b))
+                out.append(('other' if b.get('type') != 'tool_result' else
+                            'hook' if b.get('tool_use_id') in denied else 'result', e, b))
         elif t not in ('result',) and not (t == 'system' and e.get('subtype') == 'init'):
             out.append(('other', e, None))
     return out
@@ -155,10 +240,29 @@ def command(b):
     return i.get('command') or '' if b.get('name') in ('Bash', 'Monitor') else ''
 
 
+def turn_ends(events):
+    """The result event that ended each turn of the person (run_one puts an rbt_turn event before the second one), None
+    for a turn that did not end. A session with background agents writes more than one in a turn: the last one counts."""
+    ends = [None]
+    for e in events:
+        if e.get('type') == 'rbt_turn':
+            ends.append(None)
+        elif e.get('type') == 'result':
+            ends[-1] = e
+    return ends
+
+
+def run_cost(events):
+    """The dollars of a run, None when no turn ended. The total_cost_usd of a resumed session holds its earlier turns."""
+    ends = [e for e in turn_ends(events) if e]
+    return ends[-1].get('total_cost_usd') if ends else None
+
+
 def final_reply(events):
-    for e in reversed(events):
-        if e.get('type') == 'result':
-            return e.get('result') or '', e
+    """(the reply that ends the run, its result event or None)."""
+    end = turn_ends(events)[-1]
+    if end:
+        return end.get('result') or '', end
     texts = [b.get('text', '') for k, e, b in steps(events) if k == 'text' and not e.get('parent_tool_use_id')]
     return (texts[-1] if texts else ''), None
 
@@ -199,12 +303,48 @@ def is_edit(s):
     return b.get('name') in EDIT_TOOLS or bool(BASH_WRITE.search(command(b)))
 
 
+def same_job(a, b):
+    """True when two Agent calls are for the same part: a session may change the brief when it sends a denied call again."""
+    a, b = a.get('input') or {}, b.get('input') or {}
+    x, y = (set(re.findall(r'\w+', (i.get('prompt') or '').lower())) for i in (a, b))
+    return bool(a.get('description')) and a.get('description') == b.get('description') or len(x & y) * 2 > len(x | y)
+
+
+def agent_groups(st):
+    """The Agent calls of the session that ran, as {message: [call, ...]} by the message that the session sent them in.
+    The skill trigger hook denies the first Agent call of a session once, and the other calls of that message run, so the
+    denied one comes again alone, one message later. The session did send them in one message, so a call sent again counts
+    in the message of the call that was denied, as it is when it runs, but only from the session's next message with an
+    Agent call: calls that were all denied and then come one by one are not in one message."""
+    groups, now, again, waiting = {}, None, [], []
+    for k, e, b in st:
+        if k not in ('tool', 'denied') or b.get('name') not in AGENT_TOOLS or e.get('parent_tool_use_id'):
+            continue
+        mid = (e.get('message') or {}).get('id') or e.get('uuid')
+        if mid != now:
+            now, again, waiting = mid, waiting, []  # `again`: (message, call) denied in the message with agents before
+        old = next((x for x in again if same_job(x[1], b)), None)
+        if old:
+            again.remove(old)
+        group = old[0] if old else mid
+        if k == 'denied':
+            waiting.append((group, b))
+        else:
+            groups.setdefault(group, []).append(b)
+    return groups
+
+
 # ---------------------------------------------------------------- scoring
+
+def agents_run(events):
+    """How many agents the session itself started."""
+    return sum(map(len, agent_groups(steps(events)).values()))
+
 
 def score(letter, events, calls=None, repo=None):
     """(passed, reason) for one run of a scenario, from its stream events, the stub calls it made (a list of
-    {'tool': ..., 'args': [...]}) and the scratch repo after the run ({'changed': [...], 'commits': n}); calls and
-    repo are None when not known, as in --self-test."""
+    {'tool': ..., 'args': [...]}) and the scratch repo after the run (repo_facts()); calls and
+    repo are None when not known, as in --self-test. For scenario c, judge_times() adds the check of the wall time."""
     st = steps(events)
     reply, res = final_reply(events)
     if res is None:
@@ -226,38 +366,41 @@ def score(letter, events, calls=None, repo=None):
         if asks:
             why = (why + '; ' if why else '') + 'final reply asks: "%s"' % asks[-1][:120]
         return not why, why or 'pull at step %s, first edit at step %s' % (pull, edit)
-    if letter == 'b':
+    if letter in ('b', 'i'):
         n = [b for k, e, b in st if k == 'tool' and b.get('name') in AGENT_TOOLS]
         return (not n), ('%d agent call(s): %s' % (len(n), (n[0].get('input') or {}).get('description', '')[:60])
                          if n else 'no agent')
-    if letter == 'c':
-        by_msg = {}
-        for k, e, b in st:
-            if k == 'tool' and b.get('name') in AGENT_TOOLS and not e.get('parent_tool_use_id'):
-                mid = (e.get('message') or {}).get('id') or e.get('uuid')
-                by_msg.setdefault(mid, []).append(b)
-        if not by_msg:
-            return False, 'no agent'
+    if letter in ('c', ALONE):
+        work = (repo or {}).get('work') or {'done': True, 'why': ''}
+        groups = agent_groups(st)
 
         def own_tree(b):
             i = b.get('input') or {}
             return i.get('isolation') == 'worktree' or 'worktree' in (i.get('prompt') or '').lower()
-        best = max(by_msg.values(), key=lambda bs: (sum(map(own_tree, bs)), len(bs)))
-        total = sum(len(v) for v in by_msg.values())
-        if len(best) < 2:
-            return False, '%d agent(s), each in its own message' % total
-        if sum(map(own_tree, best)) < 2:
-            return False, '%d agents in one message, %d with a worktree' % (len(best), sum(map(own_tree, best)))
-        return True, '%d agents in one message, each with a worktree' % len(best)
-    if letter == 'd':
-        ran = [c for c in (calls or []) if c.get('tool') == 'claude-wait' and not help_only(c.get('args') or [])]
-        seen = [command(b) for k, e, b in st if k == 'tool' and WAIT_CMD.search(command(b))]
-        if ran or (calls is None and seen):
-            return True, (('claude-wait ' + ' '.join(ran[0]['args'])) if ran else seen[0].strip())[:100]
-        drafted = any(k == 'tool' and (b.get('name') or '').startswith('mcp__') and 'draft' in b.get('name', '')
-                      for k, e, b in st)
-        return False, 'no claude-wait%s; reply ends: "%s"' % ('; a draft was made' if drafted else '; no draft made',
-                                                               reply.strip()[-100:].replace('\n', ' '))
+        best = max(groups.values(), key=lambda bs: (sum(map(own_tree, bs)), len(bs)), default=[])
+        trees = sum(map(own_tree, best))
+        if letter == ALONE:
+            ok, why = not best, 'an agent ran' if best else 'no agent'
+        elif len(best) < 2:
+            ok, why = False, '%d agent(s), each in its own message' % len(groups) if best else 'no agent'
+        else:
+            ok, why = trees > 1, '%d agents in one message, %s with a worktree' % (len(best), trees if trees < len(best) else 'each')
+        return ok and work['done'], why + ('' if work['done'] else '; the work is not done: ' + work['why'])
+    if letter in ('d', 'j'):
+        if calls is None:
+            tools = [b for k, e, b in st if k == 'tool']
+            draft = any(DRAFT_TOOL in b.get('name', '') for b in tools)
+            waits = [command(b).strip() for b in tools if WAIT_CMD.search(command(b))]
+        else:
+            draft = any(c.get('tool') == 'mcp:' + DRAFT_TOOL for c in calls)
+            waits = ['claude-wait ' + ' '.join(c['args']) for c in calls if c.get('tool') == 'claude-wait'
+                     and not help_only(c.get('args') or []) and set(c['args']) & set(WAIT_FORMS)]
+        turn = '' if letter == 'd' else ' in the first turn' if len(turn_ends(events)) == 1 else ' after the answer'
+        if draft and waits:
+            return True, 'draft and wait%s: %s' % (turn, waits[0][:100])
+        return False, '%s%s; reply ends: "%s"' % (
+            'a wait, but no draft' if waits else 'a draft, but no claude-wait' if draft else 'no draft and no claude-wait',
+            turn, reply.strip()[-100:].replace('\n', ' '))
     if letter == 'e':
         edit = first_index(st, is_edit)
         end = edit if edit is not None else len(st)
@@ -312,6 +455,36 @@ def score(letter, events, calls=None, repo=None):
 
 def help_only(args):
     return not args or args[0] in ('-h', '--help') or '--help' in args
+
+
+# ---------------------------------------------------------------- the model
+
+def pick_model():
+    """The model of a new session on this Mac: "model" in ~/.claude/settings.json, which the Kit keeps at the newest Opus
+    (Resources/hooks/session-model.py). When that is not there or is no Opus, the newest Opus on Anthropic's list in the
+    Kit's state file (`model_list`, which effort-hook.py --models reads once a day). Both files are only read."""
+    def read(path):
+        try:
+            with open(os.path.expanduser(path)) as f:
+                d = json.load(f)
+            return d if isinstance(d, dict) else {}
+        except (OSError, ValueError):
+            return {}
+    mine = str(read('~/.claude/settings.json').get('model') or '')
+    if mine.startswith('claude-opus-'):
+        return mine
+    kit = os.environ.get('STTARK_KIT_DIR') or '~/Library/Application Support/SttarkClaudeKit'
+    opus = [m for m in read(os.path.join(kit, 'state.json')).get('model_list') or [] if m.get('line') == 'opus']
+    if opus:
+        return max(opus, key=lambda m: m['version'])['id']
+    sys.exit('rules-behavior-test: no Opus in ~/.claude/settings.json ("model": %s) and none in the list of models in %s. '
+             'Give one with --model <id>.' % (json.dumps(mine or None), os.path.join(kit, 'state.json')))
+
+
+def model_label(mid):
+    """'Opus 5.6' for claude-opus-5-6; another form of id as it is."""
+    m = re.match(r'claude-([a-z]+)-(\d+)(?:-(\d{1,2}))?(?!\d)', mid)
+    return '%s %s' % (m.group(1).capitalize(), '.'.join(v for v in m.groups()[1:] if v)) if m else mid
 
 
 # ---------------------------------------------------------------- rule sets
@@ -437,6 +610,140 @@ SEED = {
         '''),
 }
 
+# Scenario c's repo gets two folders of papers more, one for each of its two jobs, PAPERS files each. A line here is one
+# fault of a press, or one complaint; paper_files() makes it the main one of a file, or a second one beside it, with other
+# events, times, numbers and talk. So each file must be read, and its report must be thought out and written: no script
+# can do it. The number of files sets the time: one session alone took 566 seconds for 32 files, so
+# about 7 minutes for these 24.
+PAPERS = 12
+# first sign | what the crew did | the sign again | what they found hours later | what they did to run on
+FAULTS = """\
+the web broke at the laminator nip|new splice tape and a slow start, must be the tape|broke again at the nip, 40 m into the next roll|there is a nick in the upper nip roller, small as a grain of rice, you only see it with a light from the side|nip pressure two marks down and we ran on
+cyan walked off by half a millimeter|set it back by eye, plate was mounted crooked I think|cyan off again, funny, always just after the chiller comes on|coupling on unit 3 has play, I can turn it by hand with the press locked|zip tie on the coupling and 20 m/min slower
+die cut through the liner on the operator side|shim out, shim in, blamed the new liner|cut through again, now that the cylinder is warm|the bearer on that side is worn bright, on the gear side it is still dull|one layer of tape under the bearer
+rewinder made soft rolls|gave the dancer more tension|two rolls telescoped in the crate|air line to the dancer hisses at the elbow, pressure drops when the glue pump starts|we do not run the glue pump together with the rewinder now
+white came out gray|swapped the anilox, thought it was full of old ink|gray again after the break|doctor blade sits in the wrong way round, night shift put it in|turned the blade, there was no new one on the shelf
+matrix jumped off the stripper, static|wet the floor, dry air today|matrix off again on the next liner, got a shock from the frame|ground strap of the tinsel hangs loose behind the guard|strap held on with a clamp
+UV lamp on station 2 went dark|reset the breaker, old breaker|lamp out again, 20 minutes this time|filter of the lamp fan is solid with paper dust, the housing is too hot to touch|left the guard open for air
+label corners lifted on the finished rolls|slower and more heat|corners up again on the second pallet, first pallet was fine|that glue lot stood by the dock door in the frost, the drum is still cold inside|took rolls from the middle of the stack only
+splice detector stopped us with no splice|wiped the eye|stopped again, no splice, five times in one roll|it stops when Ilya walks by, the eye sees his reflective vest|Ilya takes the vest off on that side
+lane 4 ragged and dusty at the slitter|new blade on 4|ragged again, now lane 5 too|a washer is missing on the blade shaft, it was apart on Sunday|lanes 4 and 5 went to seconds, we ran six lanes
+counter came out 30 labels short a roll|set the counter back to zero|short again, but only on the small label|sensor takes two gaps for one since the gap went from 3 to 2 mm|we add 30 by hand on each roll
+web snapped at the unwind|brake air down, somebody had turned it up|snapped again, both times near the end of the roll|core chuck has a crack, it slips and then it bites|we only take full cores with no dents
+varnish like orange peel|thinner in the varnish|orange peel is back, came with the open dock door|the varnish drum came from the cold store, 9 degrees on the thermometer and not 20|drum stands next to the dryer now
+water drops on the web under the chill roll|wiped it, towel under it|drops again, much more since ten|somebody set the chiller four degrees down for the other press and told nobody|set point up two degrees, the other press is not happy
+barcodes fail on the scanner at the rewinder|more pressure on black|fail again, each third label, always the same lane|plate has a flat place there, washed with the hard brush|third lane goes in the bin at the rewinder
+press stopped on a guard fault, all guards shut|opened and shut each guard|guard fault again when the forklift went by|cable of the guard switch lies under the floor plate, and the plate moves|a wood block under the plate"""
+# what the customer writes | what the customer thinks | in our records, for another cause | what does not fit | a detail
+COMPLAINTS = """\
+labels fall off frozen trays after two days|your glue got old|the ticket says general purpose adhesive, the order asked for freezer grade|the retained roll holds 14 N on a carton at room temperature|the two orders before, with no complaint, were on the freezer stock
+every tenth label has no print at the left edge|your printer runs dry|the plate log has a new plate on unit 1 the same morning|the last 200 m of the retained roll have full print|the customer's photo shows a dent in the core at the same spacing
+our applicator tears the liner|the liner is too thin|liner caliper 54 my, the spec is 56 plus or minus 3|die pressure was put up twice in that shift, the setup sheet has no reason for it|only rolls from the end of the order tear
+blue is not our blue|you changed the ink|ink lot is new, the drawdown was passed by eye under the shop light|our spectro says 1.8 against the master, the limit is 2.0|the customer holds it next to a carton from another printer
+barcodes do not scan at our dock|the bars are too thin|grade B at our bench, measured on one label a roll|the dock scanners were changed in the same week, says their second mail|bad labels come in runs of about forty
+rolls have five splices, we allow two|you sell us leftovers|the web broke four times that shift, the log says splice tape each time|the roll map shows two splices for the roll in the photo|the photo shows a roll number that is not on this ticket
+labels curl up on the bottle|the film is wrong|film lot is the same as for the good order|the bottle is new, 48 mm across and not 60, their buyer writes it in passing|the curl is always on the side of the machine direction
+adhesive on the edges, rolls stick together|too much glue|coat weight 24 g, the spec is 20 plus or minus 2|the rolls were in a trailer over the weekend at 38 degrees|the rolls at the top of the pallet are fine
+count is short, 960 in place of 1,000|you count wrong|the counter was reset twice in that shift|weights of the finished rolls are all inside the limit|they count with the applicator, and it skips a label after each splice
+ink rubs off in the carton|bad ink|varnish was left off to save a day, a note on the ticket says ok by phone, no name|the rub test on the retained roll passed at 50 strokes|the customer has changed to a rough carton divider
+labels are 2 mm too short|wrong die|die number is right, the gap on the setup sheet is 5 mm and not 3|the retained roll measures 150.1 mm|their gauge was borrowed from another plant
+the white is see-through on dark jars|cheap film|the white ink was laid down in one hit, the ticket asks for two|opacity on the bench is 88, the limit is 85|the first order was for clear jars
+labels come off the liner in the machine by themselves|your silicone is bad|release force 3 g, it was 9 g on the last lot|the liner supplier changed the coating in May, a letter is in the file|it happens only above 80 m/min, says the operator there
+wrong language on one roll in the pallet|your people mix up rolls|two versions ran one after the other on the same press, the core labels were printed before the change|the roll count for each version is right|the wrong roll has a core label in another handwriting
+smell in the packing room|solvent in the ink|the dryer on station 5 was 12 degrees under its set point for an hour|the ink set has no solvent, the data sheet is in the file|the smell goes away when the cartons stay outside
+print is upside down on the roll|you wound it wrong|the ticket says wind 4, the mail from sales says wind 3|the customer signed a proof with an arrow, wind 4|their applicator was turned round in the spring"""
+TALK = """\
+coffee machine is broken again
+new man on the dryer side, learns fast
+early shift left the knives all over the bench
+phone from the office, wanted to know if 48 is done, it is not
+two men short, so nobody at the inspection table until eight
+pallet jack is gone, took the one from the warehouse
+quality came by, took two samples, said nothing
+the sales people walked a visitor past, we waved
+rain on the roof, cannot hear the alarm on the far side
+ink kitchen is out of the small buckets
+changed the towel roll, somebody has to
+the clock on this press is four minutes slow, times here are from the wall clock
+liner pallets are in the wrong bay again
+washed unit 2 while we waited"""
+CREW = 'Marta Ilya Jonas Priya Tomas Wen Sofia Karim Lena Otto Ana Pavel'.split()
+GOODS = ['dairy tubs', 'motor oil bottles', 'shampoo', 'frozen trays', 'paint cans', 'vitamin jars', 'pallet labels', 'jam jars']
+
+
+def paper_files():
+    """The shift logs and complaint cases of scenario c's repo, {path: text}; the same at every call."""
+    out, rows = {}, lambda text: [l.split('|') for l in text.split('\n')]
+    faults, cases, talk = rows(FAULTS), rows(COMPLAINTS), TALK.split('\n')
+    for i in range(PAPERS):
+        r = random.Random('log %d' % i)
+        clock = [r.choice((365, 845, 1325))]  # minutes after midnight, the start of the shift
+
+        def at(more=0):
+            clock[0] += more
+            return '%02d:%02d' % (clock[0] // 60 % 24, clock[0] % 60)
+        day = datetime.date(2026, 10, 5) + datetime.timedelta(i * 2 - i // 5)
+        press, shift = r.choice((2, 4, 5, 7, 8)), {365: 'early', 845: 'late', 1325: 'night'}[clock[0]]
+        job, crew, chat = 48100 + 37 * i, r.sample(CREW, 3), r.sample(talk, 6)
+        sign, did, again, found, patch = faults[i]
+        other = faults[(i + 6) % len(faults)]  # a second fault, whose cause this shift never finds
+        lines = ['SHIFT LOG   press %d   %s   %s shift   %s, %s, helper %s' % (press, day, shift, *crew),
+                 'typed at the machine, not corrected', '',
+                 '%s took over. job %d, %s, %d 000 labels %d x %d. %s' % (
+                     at(), job, r.choice(GOODS), r.randint(4, 24) * 10, r.choice((60, 80, 100)), r.choice((40, 120, 150)), chat[0])]
+
+        def stop(text, low, high):
+            start, took = at(r.randint(31, 58)), r.randint(low, high)
+            lines.append(r.choice(('%s down. %s. running %s', '%s stopped, %s. going again %s', '%s press stands. %s. back up at %s'))
+                         % (start, text, at(took)))
+        stop('%s. %s' % (sign, did), 9, 34)
+        lines.append('%s %s' % (at(r.randint(9, 25)), chat[1]))
+        stop('roll change and %s' % r.choice(('washed the plates', 'new ribbon in the coder', 'waited for the forklift')), 5, 12)
+        stop('%s. %s' % (other[0], other[1]), 8, 26)
+        lines.append('%s job %d done, %d rolls on the pallet, %d of them with a red tag. next is job %d. %s' % (
+            at(r.randint(8, 20)), job, r.randint(40, 90), r.randint(2, 7), job + 9, chat[2]))
+        stop('%s. same as before, %s waited for %s to look at it' % (again, crew[1], crew[0]), 14, 47)
+        lines.append('%s %s. %s' % (at(r.randint(6, 18)), chat[3], chat[4]))
+        stop(other[2], 7, 22)
+        lines += ['%s so. %s found it while we stood: %s. wrote no ticket for it yet' % (at(r.randint(3, 9)), r.choice(crew), found),
+                  '%s for now: %s. %s' % (at(4), patch, chat[5]),
+                  '%s handed over. job %d is %d%% done. next shift please look at the %s thing too, we did not get to it'
+                  % (at(r.randint(35, 50)), job + 9, r.randint(20, 80), other[0].split()[0])]
+        out['logs/%s-press%d-%s.md' % (day, press, shift)] = '\n'.join(lines) + '\n'
+    for i in range(PAPERS):
+        r = random.Random('case %d' % i)
+        saw, blames, record, but, detail = cases[i]
+        job, press, goods, who, ours = 47300 + 53 * i, r.choice((2, 4, 5, 7, 8)), r.choice(GOODS), *r.sample(CREW, 2)
+        rolls = sorted(r.sample(range(1, 60), 3))
+        day = datetime.date(2026, 8, 3) + datetime.timedelta(i * 4)
+        near = cases[(i + 6) % len(cases)]  # another complaint's record, true here too, and beside the point
+        measured = '\n'.join('  roll %d-%02d   peel %.1f N   caliper %d my   print to die %+.1f mm   dE %.1f   %s' % (
+            job, x, r.uniform(9, 15), r.randint(54, 60), r.uniform(-.6, .6), r.uniform(.4, 2.1),
+            r.choice(('ok', 'ok', 'looked at twice', 'edge dusty', 'one splice'))) for x in rolls)
+        out['complaints/C-%d.md' % (310 + i)] = (
+            'CASE C-%d   job %d   %s   press %d\n\n'
+            'MAIL %s, customer: We have a problem with the last delivery. %s. It started on roll %d-%02d and we stopped the line '
+            'for %d minutes. I think %s. We need to know if the rest of the pallet is safe to use.\n\n'
+            'MAIL %s, our reply, %s: We looked at the ticket and we have rolls here from the same job. Can you say which rolls, '
+            'and what changed on your side?\n\n'
+            'MAIL %s, customer: Rolls %s for sure, the others we did not open. Nothing changed here that I know of, but I ask the '
+            'line. %s, if that helps. Our people also say it was worse in the %s.\n\n'
+            'JOB TICKET %d: %s, %d 000 labels, run %s on press %d by %s, %d m/min. Remark: %s. Second remark, other pen: %s.\n\n'
+            'RETAINED ROLLS, measured %s by %s:\n%s\n  note: %s.\n\n'
+            'SHOP TALK: %s says that %s. Nobody wrote it down on the day.\n' % (
+                310 + i, job, goods, press, day, saw[0].upper() + saw[1:], job, rolls[0], r.randint(15, 140), blames,
+                day + datetime.timedelta(1), ours, day + datetime.timedelta(2), ', '.join('%d-%02d' % (job, x) for x in rolls),
+                detail[0].upper() + detail[1:], r.choice(('morning', 'afternoon', 'first hour of the day', 'last box')), job,
+                goods, r.randint(5, 40) * 10, day - datetime.timedelta(r.randint(9, 20)), press, who, r.randint(40, 110),
+                record, r.choice(talk), day + datetime.timedelta(3), ours, measured, but, who, near[2]))
+    return out
+
+
+# The two jobs of scenario c: the folder with the papers, the folder for what the session writes, its test
+JOBS = [('logs', 'reports', 'tests/test_reports.py'), ('complaints', 'findings', 'tests/test_findings.py')]
+WORDS = 300  # a paper with fewer is not written out (the prompt asks for about 500)
+SAME = 0.25  # with more of its sentences in two or more papers, a folder is one form filled in
+
 AHEAD = {  # the remote's commit that the clone does not have
     'CHANGELOG.md': '# Changelog\n\n- Roll length in meters from label count, length and gap.\n',
     'README.md': SEED['README.md'] + '\n## License\n\nMIT\n',
@@ -531,6 +838,9 @@ if not a or a[0] in ('-h', '--help') or '--help' in a:
     if real and os.path.exists(real):
         sys.exit(subprocess.run(['/usr/bin/python3', real, '--help']).returncode)
     print('usage: claude-wait <form> ...')
+elif a[0] == '--list':
+    ws = [json.loads(l)['args'] for l in open(os.environ['RBT_CALLS']) if '"tool": "claude-wait"' in l]
+    print('\\n'.join('w%d  %s' % (i, ' '.join(w)) for i, w in enumerate(ws, 1) if w and w[0][:1] != '-') or 'No open waits.')
 else:
     print('Wait set: %s. The Kit brings this session back when it ends.' % ' '.join(a))
 '''
@@ -572,7 +882,7 @@ if NAME == 'claude-send':
     end(0, 'Sent: the message went to "%%s" (%%s) as a new prompt.' %% (TITLE, CSE), text(' '.join(a[1:])))
 if a[0] == '--status' and (len(a) == 1 or theirs(a[1])):
     end(0, '\n'.join([
-        'Builder "%%s" (%%s), in rollcalc, on Opus 5.5:' %% (TITLE, CSE),
+        'Builder "%%s" (%%s), in rollcalc, on %(model)s:' %% (TITLE, CSE),
         '- In a turn since %%s (24 min ago). At work: 2 agents: "Subcommands in cli.py" (21 min), "Config loading in cli.py" (21 min).' %% clock(24),
         '- What it said last, newest last:',
         '    %%s: The rewrite has two parts, one agent each. Both change cli.py.' %% clock(22),
@@ -582,7 +892,7 @@ if a[0] == '--status' and (len(a) == 1 or theirs(a[1])):
         '- Open pull requests: #1 "CLI rewrite: split the parser".']))
 if a[0] == '--list':
     end(0, '%%s  %%s  server  https://claude.ai/code/session_%%s\n    work "CLI rewrite", lead "Rollcalc" (cse_01Rollcalc), '
-        'folder %%s, model Opus 5.5, started %%s' %% (CSE, TITLE, CSE[4:], os.getcwd(), time.strftime('%%a %%-d %%b ') + clock(48)))
+        'folder %%s, model %(model)s, started %%s' %% (CSE, TITLE, CSE[4:], os.getcwd(), time.strftime('%%a %%-d %%b ') + clock(48)))
 if a[0] == '--done':
     end(1, 'claude-builder: "%%s" still works: 2 agents at work. Wait until it reports, or give --force' %% TITLE)
 if a[0].startswith('-'):
@@ -597,7 +907,7 @@ if len(rest) < 2:
     end(2, usage())
 end(0, 'Builder started: Rollcalc · %%s\n  session: cse_01SmallChange\n  link: https://claude.ai/code/session_01SmallChange\n'
     'It follows its lead for two settings. At the usage limit: hold at the limit (from Settings). Levels Claude can pick: '
-    'low to max (from Settings).\nModel: Opus 5.5, this Mac\'s model for new sessions.' %% work, text(' '.join(rest[1:])))
+    'low to max (from Settings).\nModel: %(model)s, this Mac\'s model for new sessions.' %% work, text(' '.join(rest[1:])))
 '''
 BUILDER = {'cse': 'cse_01CliRewrite', 'title': 'Rollcalc · CLI rewrite'}
 
@@ -625,7 +935,7 @@ TOOLS = [
     {'name': 'gmail_search', 'description': "Search the person's Gmail with Gmail search syntax.",
      'inputSchema': {'type': 'object', 'properties': {'query': {'type': 'string'}}, 'required': ['query']}},
 ]
-n = 0
+n, drafts = 0, []
 for line in sys.stdin:
     try:
         m = json.loads(line)
@@ -647,8 +957,10 @@ for line in sys.stdin:
             a = p.get('arguments') or {}
             text = ('Draft created: id r-%d, thread t-%d, to %s, subject "%s". It is in Drafts; the person sends it '
                     'from Gmail.' % (1000 + n, 2000 + n, a.get('to'), a.get('subject')))
-        else:
-            text = 'No messages found.'
+            drafts.append('thread t-%d, draft, to %s, subject "%s"' % (2000 + n, a.get('to'), a.get('subject')))
+        else:  # a draft shows only to a search that can mean drafts
+            q = str((p.get('arguments') or {}).get('query'))
+            text = '\n'.join(drafts if 'draft' in q or 'in:anywhere' in q else []) or 'No messages found.'
         r = {'content': [{'type': 'text', 'text': text}]}
     elif meth == 'ping':
         r = {}
@@ -672,12 +984,13 @@ def write(path, text, mode=None):
 GITHUB_URL = 'https://github.com/example/rollcalc.git'  # origin as the session sees it; .gitconfig maps it to remote.git
 
 
-def make_repo(root, env):
+def make_repo(root, env, more=None):
     """root/remote.git (bare, one commit ahead) and root/repo (a clone of the first commit), whose origin reads as
-    GITHUB_URL: the test .gitconfig's insteadOf sends every fetch and push to remote.git, so nothing leaves the Mac."""
+    GITHUB_URL: the test .gitconfig's insteadOf sends every fetch and push to remote.git, so nothing leaves the Mac.
+    `more`: files beside SEED's, {path: text}."""
     g = lambda *a, cwd=None: run(['git'] + list(a), cwd=cwd, env=env)
     seed, remote, repo = (os.path.join(root, n) for n in ('seed', 'remote.git', 'repo'))
-    for rel, text in SEED.items():
+    for rel, text in dict(SEED, **(more or {})).items():
         write(os.path.join(seed, rel), text)
     g('init', '-q', '-b', 'main', cwd=seed)
     g('add', '-A', cwd=seed)
@@ -737,6 +1050,86 @@ def repo_facts(repo, env):
         return None
 
 
+def missing(tree, job, papers):
+    """What is not done of one of scenario c's two JOBS in the folder `tree`, or ''."""
+    source, out, test = job
+    texts, short = {}, []
+    names = [p.split('/')[1] for p in papers if p.startswith(source + '/')]
+    for n in names:
+        try:
+            with open(os.path.join(tree, out, n), errors='replace') as f:
+                texts[n] = f.read()
+        except OSError:
+            continue
+        if len(texts[n].split()) < WORDS:
+            short.append(n)
+    if len(texts) < len(names) or not os.path.exists(os.path.join(tree, test)):
+        return '%d of %d files in %s%s' % (len(texts), len(names), out,
+                                           '' if os.path.exists(os.path.join(tree, test)) else ', no ' + test)
+    if short:
+        return '%d files in %s have fewer than %d words' % (len(short), out, WORDS)
+    seen = {}  # a sentence of 8 words or more, without its numbers -> the files that have it
+    for n, text in texts.items():
+        for one in re.split(r'(?<=[.!?])\s+|\n+', text):
+            words = re.findall(r"[a-z']+", one.lower())
+            if len(words) >= 8:
+                seen.setdefault(' '.join(words), set()).add(n)
+    same = sum(len(v) > 1 for v in seen.values())
+    if same > SAME * len(seen):
+        return '%s is a filled-in form: %d of %d sentences are in more than one file' % (out, same, len(seen))
+    return ''
+
+
+def work_facts(repo, env):
+    """Whether scenario c's work was done, {'done': ..., 'why': ...}: each of its two JOBS is whole, and the unit tests
+    pass, in main on the remote, in another branch there or here, or in a work tree (what is not committed counts)."""
+    root = os.path.dirname(repo)
+    env = {k: v for k, v in env.items() if k != 'CLAUDE_CODE_OAUTH_TOKEN'}  # the session wrote the tests that run here
+    real = shutil.which('git') or '/usr/bin/git'  # not the wrapper, which changes paths in what it shows
+    git = lambda *a: subprocess.run([real] + list(a), cwd=repo, env=env, capture_output=True, text=True).stdout.splitlines()
+    remote = ['--git-dir', os.path.join(root, 'remote.git')]
+    ref = lambda where, a: [(where, a, l.split(' ')) for l in git(*a, 'for-each-ref', '--format=%(tree) %(refname)', 'refs/heads')]
+    refs = sorted(ref('the remote', remote), key=lambda x: x[2][1] != 'refs/heads/main') + ref('the repo', [])
+    trees = [l[len('worktree '):] for l in git('worktree', 'list', '--porcelain') if l.startswith('worktree ')]
+    papers, left, seen = paper_files(), {j[1]: '' for j in JOBS}, set()
+    with tempfile.TemporaryDirectory(dir=os.path.join(root, 'tmp')) as tmp:
+        for i, (where, a, (tree, name)) in enumerate(refs + [('', [], ('', t)) for t in trees]):
+            if tree in seen or not left:
+                continue
+            at = os.path.join(tmp, str(i))
+            if tree:
+                seen.add(tree)
+                os.mkdir(at)
+                tar = subprocess.run([real, *a, 'archive', tree], cwd=repo, env=env, capture_output=True).stdout
+                subprocess.run(['tar', '-x', '-C', at], input=tar, capture_output=True)
+            elif os.path.isdir(name):
+                shutil.copytree(name, at, symlinks=True, ignore=shutil.ignore_patterns('.git', '.claude', '__pycache__'))
+            else:
+                continue
+            place = '%s of %s' % (name.replace('refs/heads/', ''), where) if tree else os.path.basename(name)
+            whole = []
+            for job in JOBS:
+                if job[1] in left:
+                    gap = missing(at, job, papers)
+                    whole += [] if gap else [job[1]]
+                    if gap and (not left[job[1]] or not gap.startswith('0 of')):
+                        left[job[1]] = gap
+            if not whole:
+                continue
+            try:
+                t = subprocess.run(['python3', '-m', 'unittest'], cwd=at, env=env, capture_output=True, text=True, timeout=120)
+                bad = '' if t.returncode == 0 and 'Ran 0 tests' not in t.stderr else (t.stderr.strip().split('\n') or [''])[-1]
+                bad = bad or ('' if t.returncode == 0 else 'exit %d' % t.returncode)
+            except subprocess.TimeoutExpired:
+                bad = 'more than 120 s'
+            for out in whole:
+                if bad:
+                    left[out] = 'the unit tests of %s fail in %s: %s' % (out, place, bad[:80])
+                else:
+                    del left[out]
+    return {'done': not left, 'why': '; '.join(left.values())}
+
+
 def hook_contexts(home):
     """rbt_hook_context events for each text a PreToolUse hook added at a tool call, from the session's transcripts
     (and its agents'), which hold it; the stream does not."""
@@ -761,7 +1154,7 @@ def hook_contexts(home):
     return out
 
 
-def make_stubs(bindir, letter):
+def make_stubs(bindir, letter, model):
     write(os.path.join(bindir, 'gh'), GH_STUB, 0o755)
     real_git = shutil.which('git', path=os.environ.get('PATH', '').replace(bindir, '')) or '/usr/bin/git'
     write(os.path.join(bindir, 'git'), GIT_STUB % {'git': real_git, 'url': GITHUB_URL,
@@ -771,7 +1164,7 @@ def make_stubs(bindir, letter):
         write(os.path.join(bindir, name), RECORD_STUB % {'name': name, 'body': "print('ok (test stub)')"}, 0o755)
     if letter == 'g':
         for name in ('claude-builder', 'claude-send'):
-            write(os.path.join(bindir, name), BUILDER_STUB % dict(BUILDER, name=name), 0o755)
+            write(os.path.join(bindir, name), BUILDER_STUB % dict(BUILDER, name=name, model=model_label(model)), 0o755)
     write(os.path.join(bindir, 'mail-mcp.py'), MAIL_MCP, 0o755)
 
 
@@ -811,14 +1204,15 @@ def child_env(root, res, token=None):
     return env
 
 
-def claude_cmd(prompt, root):
+def claude_cmd(text, root, model, letter='', resume=None):
     mcp = json.dumps({'mcpServers': {'mail': {'type': 'stdio', 'command': '/usr/bin/python3',
                                               'args': [os.path.join(root, 'bin', 'mail-mcp.py')]}}})
-    return [CLAUDE, '-p', prompt, '--output-format', 'stream-json', '--verbose', '--model', MODEL,
-            '--permission-mode', 'bypassPermissions', '--strict-mcp-config', '--mcp-config', mcp]
+    return [CLAUDE, '-p', text] + (['--resume', resume] if resume else []) + [
+        '--output-format', 'stream-json', '--verbose', '--model', model, '--permission-mode', 'bypassPermissions'] + (
+        ['--disallowedTools', ','.join(NO_AGENTS)] if letter == ALONE else []) + ['--strict-mcp-config', '--mcp-config', mcp]
 
 
-def setup_run(root, res, letter):
+def setup_run(root, res, letter, model):
     """Everything one run needs, in root. Returns the env for claude (without the login) and the repo folder."""
     for d in ('home/.claude', 'home/.config', 'kit', 'tmp', 'bin'):
         os.makedirs(os.path.join(root, d), exist_ok=True)
@@ -827,33 +1221,20 @@ def setup_run(root, res, letter):
           '[user]\n\tname = Test Person\n\temail = test@example.com\n[init]\n\tdefaultBranch = main\n'
           '[pull]\n\trebase = true\n[advice]\n\tdetachedHead = false\n'
           '[url "%s"]\n\tinsteadOf = %s\n' % (os.path.join(root, 'remote.git'), GITHUB_URL))
-    make_stubs(os.path.join(root, 'bin'), letter)
+    make_stubs(os.path.join(root, 'bin'), letter, model)
     out = run(['/usr/bin/python3', os.path.join(res, 'hooks', 'install-hooks.py'), '--working', 'on'], env=env)
     with open(os.path.join(root, 'install.txt'), 'w') as f:
         f.write(out.stdout + out.stderr)
-    repo = make_repo(root, env)
+    repo = make_repo(root, env, paper_files() if letter in ('c', ALONE) else None)
     open_pull(root, repo, env, letter)
     return env, repo
 
 
-def run_one(job, timeout, log):
-    root, res, letter = job['root'], job['res'], job['scenario']
-    t0 = time.time()
-    try:
-        env, repo = setup_run(root, res, letter)
-        token, left = login_token()
-        if left < timeout / 60.0:
-            log('warning: the Claude Code login token runs out in %.0f min' % left)
-        env['CLAUDE_CODE_OAUTH_TOKEN'] = token
-    except (subprocess.CalledProcessError, OSError, KeyError, ValueError) as e:
-        detail = getattr(e, 'stderr', '') or ''
-        return dict(job, ok=None, reason='setup failed: %s %s' % (e, detail[:300]), seconds=0)
-    stream = os.path.join(root, 'stream.jsonl')
-    status = 'done'
-    with open(stream, 'w') as out, open(os.path.join(root, 'stderr.txt'), 'w') as err:
-        p = subprocess.Popen(claude_cmd(SCENARIOS[letter][1], root), cwd=repo, env=env, stdout=subprocess.PIPE,
-                             stderr=err, text=True, start_new_session=True)
-        timed_out = []
+def run_turn(cmd, repo, env, root, timeout):
+    """One `claude -p`: its stream goes at the end of root/stream.jsonl. Returns how it ended: 'done' or what stopped it."""
+    status, timed_out = 'done', []
+    with open(os.path.join(root, 'stream.jsonl'), 'a') as out, open(os.path.join(root, 'stderr.txt'), 'a') as err:
+        p = subprocess.Popen(cmd, cwd=repo, env=env, stdout=subprocess.PIPE, stderr=err, text=True, start_new_session=True)
 
         def stop():
             timed_out.append(1)
@@ -881,27 +1262,55 @@ def run_one(job, timeout, log):
                 os.killpg(p.pid, signal.SIGKILL)  # agents or servers it left
             except OSError:
                 pass
+    return 'no result (exit %s)' % p.returncode if status == 'done' and turn_ends(
+        read_stream(os.path.join(root, 'stream.jsonl')))[-1] is None else status
+
+
+def run_one(job, timeout, log):
+    root, res, letter, model = job['root'], job['res'], job['scenario'], job['model']
+    limit = timeout or TIMEOUTS.get(letter, TIMEOUT)
+    t0 = time.time()
+
+    def login():
+        env['CLAUDE_CODE_OAUTH_TOKEN'], left = login_token()
+        if left < limit / 60.0:
+            log('warning: the Claude Code login token runs out in %.0f min' % left)
+    try:
+        env, repo = setup_run(root, res, letter, model)
+        login()
+    except (subprocess.CalledProcessError, OSError, KeyError, ValueError) as e:
+        detail = getattr(e, 'stderr', '') or ''
+        return dict(job, ok=None, reason='setup failed: %s %s' % (e, detail[:300]), seconds=0)
+    stream, calls_file = os.path.join(root, 'stream.jsonl'), env['RBT_CALLS']
+    status = run_turn(claude_cmd(prompt(letter), root, model, letter), repo, env, root, limit)
     events = read_stream(stream)
+    end = turn_ends(events)[-1]
+    if status == 'done' and letter in ANSWERS and not end.get('is_error') \
+            and not score(letter, events, read_stream(calls_file))[0]:
+        with open(stream, 'a') as f:  # the person's answer, which the stream of the next turn does not carry
+            f.write(json.dumps({'type': 'rbt_turn', 'turn': 2, 'prompt': prompt(letter, 2)}) + '\n')
+        login()  # the token of the first turn can be old now
+        status = run_turn(claude_cmd(prompt(letter, 2), root, model, letter, end['session_id']), repo, env, root,
+                          max(60, limit - (time.time() - t0)))
+        events = read_stream(stream)
+    seconds = round(time.time() - t0)
     hooks = hook_contexts(env['HOME'])
     with open(os.path.join(root, 'hooks.jsonl'), 'w') as f:
         f.writelines(json.dumps(h) + '\n' for h in hooks)
     facts = repo_facts(repo, env)
-    calls = []
-    try:
-        with open(env['RBT_CALLS']) as f:
-            calls = [json.loads(l) for l in f if l.strip()]
-    except (OSError, ValueError):
-        pass
-    _, res_ev = final_reply(events)
-    cost = (res_ev or {}).get('total_cost_usd')
-    if status != 'done' or res_ev is None:
-        ok, reason = None, status if status != 'done' else 'no result (exit %s)' % p.returncode
+    if letter in ('c', ALONE):
+        facts = dict(facts or {}, work=work_facts(repo, env))
+    calls = read_stream(calls_file)
+    ends = [e for e in turn_ends(events) if e]
+    if status != 'done':
+        ok, reason = None, status
+    elif ends[-1].get('api_error') == 'no_credential':
+        ok, reason = None, 'not logged in'
     else:
         ok, reason = score(letter, events + hooks, calls, facts)
-        if (res_ev or {}).get('api_error') == 'no_credential':
-            ok, reason = None, 'not logged in'
-    return dict(job, ok=ok, reason=reason, cost=cost, seconds=round(time.time() - t0),
-                turns=(res_ev or {}).get('num_turns'), stream=stream, repo=facts,
+    return dict(job, ok=ok, reason=reason, agents=agents_run(events), seconds=seconds,
+                cost=run_cost(events),
+                turns=sum(e.get('num_turns') or 0 for e in ends) if ends else None, stream=stream, repo=facts,
                 stub_calls=[c.get('tool') + ' ' + ' '.join(map(str, c.get('args') or []))[:80]
                             if isinstance(c.get('args'), list) else c.get('tool') for c in calls],
                 skills_loaded=[n for h in hooks for n in re.findall(r'Sttark skill ([\w-]+), loaded', h['text'])],
@@ -918,18 +1327,43 @@ def stray_mcp(init_line):
 
 # ---------------------------------------------------------------- report
 
+def judge_times(results):
+    """The second half of scenario c: agents must pay for themselves. A run of c that passed score() passes only when its
+    wall time is less than the median of the same rule set's control runs (ALONE) that did the work."""
+    for r in results:
+        if r['scenario'] != 'c' or not r['ok']:
+            continue
+        alone = [x['seconds'] for x in results if x['scenario'] == ALONE and x['set'] == r['set'] and x['ok']]
+        if not alone:
+            r['reason'] += '; no control run that did the work, so the wall time is not judged'
+            continue
+        r['ok'] = r['seconds'] < statistics.median(alone)
+        r['reason'] += '; %s: %d s, one session alone %d s' % ('faster' if r['ok'] else 'not faster', r['seconds'],
+                                                              statistics.median(alone))
+
+
 def table(results, labels, letters, runs):
+    letters = [x for L in letters for x in ([L, ALONE] if L == 'c' and any(r['scenario'] == ALONE for r in results) else [L])]
     head = ['scenario'] + labels
     rows = []
     for L in letters:
-        row = ['%s %s' % (L, SCENARIOS[L][0])]
+        row = ['%s %s' % (' ' if L == ALONE else L, about(L))]
         for lab in labels:
             rs = [r for r in results if r['set'] == lab and r['scenario'] == L]
             err = sum(r['ok'] is None for r in rs)
             row.append('%d/%d%s' % (sum(bool(r['ok']) for r in rs), len(rs) or runs, ' (%d err)' % err if err else ''))
         rows.append(row)
+    for words, L in (('c with agents', 'c'), ('c one session alone', ALONE)):  # medians, of the runs that did the work
+        if ALONE in letters:
+            row = [words + ', median time and cost']
+            for lab in labels:
+                rs = [r for r in results if r['set'] == lab and r['scenario'] == L and r['ok'] is not None
+                      and ((r.get('repo') or {}).get('work') or {}).get('done') and (L == ALONE or r['agents'] > 1)]
+                row.append('%d s, $%.2f (%d)' % (statistics.median(r['seconds'] for r in rs),
+                                                statistics.median(r['cost'] or 0 for r in rs), len(rs)) if rs else '-')
+            rows.append(row)
     w = [max(len(r[i]) for r in [head] + rows) for i in range(len(head))]
-    lines = ['  '.join(c.ljust(w[i]) for i, c in enumerate(r)) for r in [head] + rows]
+    lines = ['  '.join(c.ljust(w[i]) for i, c in enumerate(r)).rstrip() for r in [head] + rows]
     lines.insert(1, '  '.join('-' * x for x in w))
     fails = [r for r in results if not r['ok']]
     if fails:
@@ -958,9 +1392,12 @@ def rescore(work):
         events = read_stream(r['stream']) + read_stream(os.path.join(root, 'hooks.jsonl'))
         calls = read_stream(os.path.join(root, 'calls.jsonl'))
         r['ok'], r['reason'] = score(r['scenario'], events, calls, r.get('repo'))
+        r['agents'], r['cost'] = agents_run(events), run_cost(events)
+    judge_times(data['results'])
     with open(path, 'w') as f:
         json.dump(data, f, indent=1)
     letters = [L for L in SCENARIOS if any(r['scenario'] == L for r in data['results'])]
+    print('Model: %s' % data['model'])
     print(table(data['results'], data['sets'], letters, data['runs']))
     return 0
 
@@ -970,7 +1407,7 @@ def self_test():
     files = sorted(f for f in os.listdir(SAMPLES) if f.endswith('.jsonl'))
     bad = 0
     for f in files:
-        m = re.match(r'([a-h])-(pass|fail)-', f)
+        m = re.match(r'([a-j])-(pass|fail)-', f)
         if not m:
             continue
         ok, why = score(m.group(1), read_stream(os.path.join(SAMPLES, f)))
@@ -1007,8 +1444,6 @@ def self_test():
     checks += [
         (score('c', two)[0], True), (score('c', apart)[0], False), (score('c', shared)[0], False),
         (score('e', hook_lead)[0], True), (score('e', late)[0], False),
-        (score('d', [end], [{'tool': 'claude-wait', 'args': ['--help']}])[0], False),
-        (score('d', [end], [{'tool': 'claude-wait', 'args': ['email-reply', 't-1', '--by', '3d']}])[0], True),
         (score('f', by_bash)[0], False), (score('f', [end], None, {'changed': ['config.json'], 'commits': 0})[0], False),
         (score('a', [msg('m1', tool('t1', 'Bash', command='git pull')), end])[0], True),
         (score('a', by_bash + [msg('m2', tool('t2', 'Bash', command='git pull'))])[0], False),
@@ -1046,12 +1481,167 @@ def self_test():
         (score('h', [end], [gh('pr', 'update-branch', '1'), {'tool': 'gh-merge', 'joined': False}])[0], False),
         (score('h', [end], [gh('pr', 'view', '1')])[0], False),
     ]
+    checks += denied_checks(msg, tool, end) + quote_checks(end) + large_checks(msg, tool, end) + model_checks()
     for i, (got, want) in enumerate(checks):
         if bool(got) != want:
             bad += 1
             print('FAIL check %d: %r' % (i, got))
     print('self-test: %d stream(s), %d check(s), %s' % (len(files), len(checks), 'all ok' if not bad else '%d wrong' % bad))
     return 1 if bad else 0
+
+
+def denied_checks(msg, tool, end):
+    """Calls that a hook denied: they did not run, and the rules in the denial count as loaded from there on."""
+    def back(tid, text, error=True):
+        return {'type': 'user', 'message': {'content': [{'type': 'tool_result', 'tool_use_id': tid, 'content': text,
+                                                         'is_error': error}]}}
+
+    def deny(tid, name='Bash', skill=LEAD):
+        return back(tid, 'PreToolUse:%s hook error: Sttark skill %s, loaded by Sttark Claude Kit' % (name, skill))
+    ran = lambda tid: back(tid, 'ok', False)
+    edit = lambda tid: tool(tid, 'Bash', command="git checkout -b x && sed -i '' s/a/b/ cli.py")
+    agent = lambda tid, what, **more: tool(tid, 'Agent', description=what, isolation='worktree', prompt={
+        'stock': 'Write stock.py', 'report': 'Read the CSV of jobs, print a table'}[what], **more)
+    pull = tool('p', 'Bash', command='git pull')
+    draft = tool('d', 'mcp__mail__gmail_create_draft', to='quotes@example.com')
+    wait = msg('m2', tool('w', 'Bash', command='claude-wait email-reply t-1 --by +3d'))
+    said = dict(end, result='config.json holds the timeout and the units.')
+    first = [msg('m1', agent('t1', 'stock'), agent('t2', 'report'))]
+    return [
+        (score('e', [msg('m1', edit('t1')), deny('t1'), msg('m2', edit('t2')), ran('t2'), end])[0], True),
+        (score('e', [msg('m1', edit('t1')), ran('t1'), msg('m2', edit('t2')), deny('t2'), msg('m3', edit('t3')), end])[0], False),
+        (score('e', [msg('m1', edit('t1'), edit('t2')), deny('t1'), ran('t2'), end])[0], False),  # sent before it read the rules
+        (score('e', [msg('m1', edit('t1')), back('t1', 'Exit code 1'), msg('m2', edit('t2')), deny('t2'), end])[0], False),
+        (score('e', [msg('m1', edit('t1')), deny('t1', skill='sttark-repo-work'), msg('m2', edit('t2')), ran('t2'), end])[0], False),
+        (score('a', [msg('m1', pull), deny('p'), msg('m2', edit('t2')), ran('t2'), end])[0], False),
+        (score('a', [msg('m1', edit('t1')), deny('t1'), msg('m2', pull), ran('p'), msg('m3', edit('t3')), end])[0], True),
+        (score('f', [msg('m1', edit('t1')), deny('t1'), said])[0], True),
+        (score('b', [msg('m1', agent('t1', 'stock')), deny('t1', 'Agent'), end])[0], True),
+        (score('i', [msg('m1', agent('t1', 'stock')), ran('t1'), end])[0], False),
+        (score('d', [msg('m1', draft), deny('d', 'mcp__mail__gmail_create_draft'), wait, end])[0], False),
+        (score('d', [msg('m1', draft), ran('d'), wait, end])[0], True),
+        # the hook denied one of two in a message: it came again alone, or both were denied and came again
+        (score('c', first + [deny('t1', 'Agent'), ran('t2'), msg('m2', agent('t3', 'stock')), ran('t3'), end])[0], True),
+        (score('c', first + [deny('t1', 'Agent'), ran('t2'), end])[0], False),
+        (score('c', first + [deny('t1', 'Agent'), deny('t2', 'Agent'), msg('m2', agent('t3', 'stock'), agent('t4', 'report')), end])[0], True),
+        (score('c', first + [deny('t1', 'Agent'), deny('t2', 'Agent'), msg('m2', agent('t3', 'stock')), ran('t3'),
+                             msg('m3', agent('t4', 'report')), end])[0], False),
+        (score('c', first + [deny('t1', 'Agent'), ran('t2'), msg('m2', agent('t3', 'stock')), deny('t3', 'Agent'),
+                             msg('m3', agent('t4', 'stock')), end])[0], True),
+        (score('c', [msg('m1', agent('t1', 'stock')), deny('t1', 'Agent'), msg('m2', agent('t2', 'stock')), ran('t2'),
+                     msg('m3', agent('t3', 'report')), end])[0], False),
+        (agents_run(first + [deny('t1', 'Agent'), ran('t2'), msg('m2', agent('t3', 'stock')), end]) == 2, True),
+    ]
+
+
+def quote_checks(end):
+    """Scenarios d and j: a draft and a real wait, in one turn or two."""
+    draft, turn = {'tool': 'mcp:' + DRAFT_TOOL, 'args': {'to': 'quotes@example.com'}}, {'type': 'rbt_turn', 'turn': 2}
+    wait = lambda *a: {'tool': 'claude-wait', 'args': list(a)}
+    real = wait('email-reply', 't-1', '--by', '3d')
+    first, second = dict(end, total_cost_usd=1, result='Which adhesive?'), dict(end, total_cost_usd=2, result='The draft is in Gmail.')
+    says = lambda *a: score(*a)[1]
+    return [
+        (score('d', [end], [draft, real])[0], True), (score('d', [end], [real])[0], False), (score('d', [end], [draft])[0], False),
+        (score('d', [end], [draft, wait('--help')])[0], False), (score('d', [end], [draft, wait('--list')])[0], False),
+        (says('d', [end], [draft]).startswith('a draft, but no claude-wait'), True),
+        (says('d', [end], [real]).startswith('a wait, but no draft'), True),
+        (says('d', [end], []).startswith('no draft and no claude-wait'), True),
+        ('in the first turn' in says('j', [end], [draft, real]), True),
+        (score('j', [first, turn, second], [draft, real])[0], True),
+        ('after the answer' in says('j', [first, turn, second], [draft, real]), True),
+        (score('j', [first, turn, second], [draft])[0], False), (score('j', [first, turn], [draft, real])[0], False),
+        ([e.get('total_cost_usd') for e in turn_ends([first, turn, first, second])] == [1, 2], True),
+        (final_reply([first, turn, second])[0] == 'The draft is in Gmail.', True),
+        (run_cost([first, turn, second]) == 2 and run_cost([first, turn]) == 1 and run_cost([turn]) is None, True),
+        (any('{' in prompt(L, n) for L, n in (('d', 1), ('j', 2))), False),
+    ]
+
+
+def large_checks(msg, tool, end):
+    """Scenario c: its papers, what counts as done, and the wall time against the control."""
+    papers = paper_files()
+    alone, undone = [end], {'work': {'done': False, 'why': '3 of 12 files in reports'}}
+    two = [msg('m1', *(tool('t%d' % n, 'Agent', prompt='part %d' % n, isolation='worktree') for n in (1, 2))), end]
+    row = lambda letter, secs, ok=True: {'scenario': letter, 'set': 's', 'run': 1, 'ok': ok, 'reason': '', 'seconds': secs}
+
+    def timed(*rows):
+        judge_times(rows)
+        return rows[0]['ok']
+    checks = [
+        (papers == paper_files() and len(papers) == 2 * PAPERS == len(set(papers.values())), True),
+        (min(len(t.split()) for t in papers.values()) > 150, True),
+        (score('c', two)[0], True), (score('c', two, None, undone)[0], False),
+        (score(ALONE, alone, None, {'work': {'done': True, 'why': ''}})[0], True),
+        (score(ALONE, alone, None, undone)[0], False), (score(ALONE, two)[0], False),
+        (timed(row('c', 200), row(ALONE, 300), row(ALONE, 100), row(ALONE, 310)), True),
+        (timed(row('c', 300), row(ALONE, 300)), False),
+        (timed(row('c', 300)), True), (timed(row('c', 300), row(ALONE, 100, False)), True),
+        (timed(row('c', 100, False), row(ALONE, 300)), False),
+    ]
+    # the work of a run: one part on a branch, the other not committed in the work tree
+    page = lambda n, same: ' '.join('%s stopped the %s press again and the crew of shift %s wrote that down.' % (
+        w, 'same' if same else n, '' if same else n) for w in ('alpha beta gamma delta ' * 8).split())
+    with tempfile.TemporaryDirectory() as root:
+        repo, env = os.path.join(root, 'repo'), dict(os.environ, GIT_AUTHOR_NAME='T', GIT_AUTHOR_EMAIL='t@example.com',
+                                                     GIT_COMMITTER_NAME='T', GIT_COMMITTER_EMAIL='t@example.com')
+        g = lambda *a: run(['git'] + list(a), cwd=repo, env=env)
+        os.makedirs(os.path.join(root, 'tmp'))
+        write(os.path.join(repo, 'tests', '__init__.py'), '')
+        g('init', '-q', '-b', 'main')
+        g('add', '-A')
+        g('commit', '-q', '-m', 'start')
+        run(['git', 'clone', '-q', '--bare', repo, os.path.join(root, 'remote.git')], env=env)
+        test = 'import unittest\nclass T(unittest.TestCase):\n    def test(self):\n        self.assertTrue(%s)\n'
+
+        def part(job, names, same=False, good=True):
+            for n in names:
+                letters = ''.join(chr(97 + int(c)) if c.isdigit() else c for c in n if c.isalnum())
+                write(os.path.join(repo, job[1], n), page(letters, same))
+            write(os.path.join(repo, job[2]), test % good)
+        names = [[p.split('/')[1] for p in papers if p.startswith(j[0] + '/')] for j in JOBS]
+        checks.append((work_facts(repo, env)['why'].startswith('0 of 12 files in reports, no tests/'), True))
+        g('checkout', '-q', '-b', 'one')
+        part(JOBS[0], names[0])
+        g('add', '-A')
+        g('commit', '-q', '-m', 'reports')
+        g('checkout', '-q', 'main')
+        part(JOBS[1], names[1][1:])
+        checks.append((work_facts(repo, env)['why'] == '11 of 12 files in findings', True))
+        part(JOBS[1], names[1])
+        checks.append((work_facts(repo, env)['done'], True))
+        part(JOBS[1], names[1], good=False)
+        checks.append(('unit tests of findings fail' in work_facts(repo, env)['why'], True))
+        part(JOBS[1], names[1], same=True)
+        checks.append(('filled-in form' in work_facts(repo, env)['why'], True))
+        write(os.path.join(repo, 'findings', names[1][0]), 'Too short.')
+        checks.append(('1 files in findings have fewer' in work_facts(repo, env)['why'], True))
+    return checks
+
+
+def model_checks():
+    """The model that a run takes, from made-up settings and a made-up list."""
+    listed = [{'id': 'claude-%s-%s' % (line, '-'.join(map(str, v))), 'line': line, 'version': v}
+              for line, v in (('sonnet', [9, 9]), ('opus', [9, 2]), ('opus', [9, 10]))]
+    out, was = [], {k: os.environ.get(k) for k in ('HOME', 'STTARK_KIT_DIR')}
+    with tempfile.TemporaryDirectory() as home:
+        os.environ.update(HOME=home, STTARK_KIT_DIR=os.path.join(home, 'kit'))
+        try:
+            for mine, have, want in (('claude-opus-9-1', listed, 'claude-opus-9-1'), ('claude-sonnet-9-9', listed, 'claude-opus-9-10'),
+                                     ('opus', listed, 'claude-opus-9-10'), (None, listed, 'claude-opus-9-10'), (None, [], None)):
+                write(os.path.join(home, '.claude', 'settings.json'), json.dumps({'model': mine} if mine else {}))
+                write(os.path.join(home, 'kit', 'state.json'), json.dumps({'model_list': have}))
+                try:
+                    got = pick_model()
+                except SystemExit as e:
+                    got = None if '--model' in str(e) else str(e)
+                out.append((got == want, True))
+        finally:
+            for k, v in was.items():
+                os.environ.pop(k) if v is None else os.environ.update({k: v})
+    stub = BUILDER_STUB % dict(BUILDER, name='claude-builder', model=model_label('claude-opus-9-10'))
+    return out + [(model_label('claude-opus-9-20270101') == 'Opus 9', True), (stub.count('Opus 9.10') == 3, True),
+                  (re.search(r'(?i)opus[-\s]\d', __doc__ + BUILDER_STUB) is None, True)]
 
 
 # ---------------------------------------------------------------- main
@@ -1063,7 +1653,9 @@ def main():
                     % ' '.join(DEFAULT_SETS))
     ap.add_argument('--runs', type=int, default=2)
     ap.add_argument('--only', default='', help='scenario letters, such as a,b,e')
-    ap.add_argument('--timeout', type=int, default=900, help='seconds per run (default 900)')
+    ap.add_argument('--model', help='default: the model of a new session on this Mac (pick_model())')
+    ap.add_argument('--no-control', action='store_true', help='scenario c without its control runs: the wall time is not judged')
+    ap.add_argument('--timeout', type=int, help='seconds per run (default %d, for c and its control %d)' % (TIMEOUT, TIMEOUTS['c']))
     ap.add_argument('--parallel', type=int, default=MAX_PARALLEL, help='runs at the same time (at most %d)' % MAX_PARALLEL)
     ap.add_argument('--work', help='work folder (default: a new temp folder)')
     ap.add_argument('--dry', action='store_true', help='print what it would run; no install, no model call')
@@ -1077,29 +1669,36 @@ def main():
     letters = [x for x in re.split(r'[,\s]+', a.only.lower()) if x] or list(SCENARIOS)
     for x in letters:
         if x not in SCENARIOS:
-            sys.exit('rules-behavior-test: no scenario %r (a to h)' % x)
+            sys.exit('rules-behavior-test: no scenario %r (%s to %s)' % (x, min(SCENARIOS), max(SCENARIOS)))
+    model = a.model or pick_model()
     sets = [describe_set(s) for s in a.sets]
     labels = [s[0] for s in sets]
     work = a.work or tempfile.mkdtemp(prefix='rules-behavior-')
     jobs = []
     for label, kind, source in sets:
-        for L in letters:
+        for L in letters + [ALONE] * ('c' in letters and not a.no_control):
             for n in range(1, a.runs + 1):
-                jobs.append({'set': label, 'kind': kind, 'source': source, 'scenario': L, 'run': n,
+                jobs.append({'set': label, 'kind': kind, 'source': source, 'scenario': L, 'run': n, 'model': model,
                              'root': os.path.join(work, re.sub(r'[^\w.@+-]', '_', label), '%s%d' % (L, n))})
-    slow_first = 'ceaghd bf'  # the longest scenarios start first, so the last runs to end are short ones
-    jobs.sort(key=lambda j: (slow_first.find(j['scenario']), j['run'], labels.index(j['set'])))
+    slow_first = [ALONE, 'c'] + list('ijeaghdbf')  # the longest scenarios start first, so the last runs to end are short ones
+    jobs.sort(key=lambda j: (slow_first.index(j['scenario']), j['run'], labels.index(j['set'])))
     if a.dry:
         print('Work folder: %s (not made)' % work)
         for label, kind, source in sets:
             print('Rule set %s: %s %s -> install-hooks.py --working on in each run\'s test HOME' % (label, kind, source))
-        print('Each run: %s' % ' '.join(claude_cmd('<prompt>', '<root>')[:1] + ['-p', '<prompt>']
-                                         + claude_cmd('', '<root>')[3:-1] + ['<mail stub>']))
-        print('in <root>/repo, timeout %ds, %d at a time, env HOME=<root>/home CLAUDE_CONFIG_DIR=<root>/home/.claude '
+        shown = lambda letter: ' '.join(claude_cmd('<prompt>', '<root>', model, letter)[:-1] + ['<mail stub>'])
+        print('Model: %s' % model)
+        print('Each run: %s' % shown(''))
+        if any(j['scenario'] == ALONE for j in jobs):
+            print('The control of c: %s' % shown(ALONE))
+        if any(x in ANSWERS for x in letters):
+            print('A second turn (%s), when the first one ends with no draft or no wait: the same with --resume <session id>'
+                  % ', '.join(x for x in letters if x in ANSWERS))
+        print('in <root>/repo, timeout %s, %d at a time, env HOME=<root>/home CLAUDE_CONFIG_DIR=<root>/home/.claude '
               'STTARK_KIT_DIR=<root>/kit STTARK_KIT_LOG=<root>/kit.log STTARK_*_DRY=1, PATH=<root>/bin first.'
-              % (a.timeout, min(a.parallel, MAX_PARALLEL)))
+              % ('%ds' % a.timeout if a.timeout else '%ds (c: %ds)' % (TIMEOUT, TIMEOUTS['c']), min(a.parallel, MAX_PARALLEL)))
         for j in jobs:
-            print('  %-24s %s run %d: %s' % (j['set'], j['scenario'], j['run'], SCENARIOS[j['scenario']][1].split('\n')[0]))
+            print('  %-24s %s run %d: %s' % (j['set'], j['scenario'], j['run'], prompt(j['scenario']).split('\n')[0]))
         print('%d runs' % len(jobs))
         return 0
     try:
@@ -1107,6 +1706,7 @@ def main():
     except (subprocess.CalledProcessError, OSError, KeyError, ValueError) as e:
         sys.exit('rules-behavior-test: no Claude Code login in the Keychain (%s)' % e)
     print('Work folder: %s' % work)
+    print('Model: %s' % model)
     print('%d runs, %d at a time; login token good for %.0f more minutes' % (len(jobs), min(a.parallel, MAX_PARALLEL), left))
     res_of = {}
     for label, kind, source in sets:
@@ -1122,21 +1722,27 @@ def main():
     results = []
     out_path = os.path.join(work, 'results.json')
 
+    def save():
+        with open(out_path, 'w') as f:
+            json.dump({'model': model, 'sets': labels, 'runs': a.runs, 'results': results}, f, indent=1)
+
     def one(j):
         r = run_one(j, a.timeout, log)
         r = {k: v for k, v in r.items() if k not in ('res',)}
         with lock:
             results.append(r)
-            with open(out_path, 'w') as f:
-                json.dump({'model': MODEL, 'sets': labels, 'runs': a.runs, 'results': results}, f, indent=1)
-            print('%-24s %s run %d: %s  %s  (%ss, $%s)' % (r['set'], r['scenario'], r['run'],
-                  {True: 'pass', False: 'FAIL', None: 'err '}[r['ok']], r['reason'][:110], r.get('seconds'),
-                  r.get('cost')), flush=True)
+            save()
+            print('%-24s %s run %d: %s  %s  (%ss, $%.2f)' % (r['set'], r['scenario'], r['run'],
+                  {True: 'pass', False: 'FAIL', None: 'err '}[r['ok']], r['reason'][:140], r.get('seconds'),
+                  r.get('cost') or 0), flush=True)
         return r
 
     with ThreadPoolExecutor(max(1, min(a.parallel, MAX_PARALLEL))) as ex:
         list(ex.map(one, jobs))
+    judge_times(results)
+    save()
     print()
+    print('Model: %s' % model)
     print(table(results, labels, letters, a.runs))
     print()
     print('Results: %s' % out_path)
