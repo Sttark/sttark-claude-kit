@@ -5,20 +5,24 @@ Chrome on a real screen. It takes the screen, so it runs only on a GitHub runner
 It starts its own Chrome (its own user data folder; STTARK_WINDOW_CHROME points claude-window at it) with two windows of
 the person, P1 and P2, and opens TextEdit and a Finder window as the person's other apps. JOB is a maximized window that
 another program made with no focus (Chrome's Target.createTarget with background, as an extension's focused: false).
+SMALL is a window of the person beside P1, which it does not overlap.
 Before and after each step it reads the windows on the screen, front to back, over all apps (CGWindowList), the app in
 front, and the window that has the keyboard (Accessibility). While the step runs, a watcher reads the front window every
-few milliseconds: only the window that was in front, or the new one, may be there.
+few milliseconds: only the window that was in front, or the new one, may be there. After each step no Claude window may be
+over a window of the person, but for one that was so before.
 
-The cases: a window is made with another app in front, with Chrome in front, with one Chrome window, with JOB as Chrome's
-first window, with a Claude window in front and JOB behind it, with every Chrome window minimized, with Chrome hidden;
+The cases: a window is made with another app in front, with Chrome in front, with one Chrome window, with SMALL in front
+of P1, with JOB as Chrome's first window, with a Claude window in front and JOB behind it, with a question of Chrome on the
+screen, with every Chrome window minimized, with Chrome hidden (and then shown again), with no Chrome window;
 with lsappinfo as macOS 27 prints it, with an lsappinfo that gives nothing, with no way to read the app in front, and
 with no way to read Chrome's front window;
-a window is taken, used, given back, moved and closed; and a Claude window that is in front is not closed or given out.
+a window is taken (also one that is over a window of the person), used, given back, moved and closed; and a Claude window
+that is in front is not closed or given out.
 The second half runs as claude-window-person-test.py, on a runner of its own: the person goes to Chrome while
 claude-window still looks (they stay there) or to another app (that one goes back in front), or Chrome comes in front by
 itself (it does not stay); a window has no record (a blank one closes, one with a page is left to the person); and Chrome
 does not run (it starts hidden, and its restored windows stay hidden, but not when the person goes to it, also before
-its first window).
+its first window; when they show, no Claude window is over the person's).
 Prints each case; exits 1 if any fails.
 Run: python3 tools/test.py claude-window-front-test (on a runner)"""
 import base64, functools, http.server, json, os, pwd, re, shutil, socket, struct, subprocess, sys, tempfile, threading, time
@@ -160,6 +164,11 @@ function run(a) {
     except ValueError:
         return {'error': out}
     return s
+
+
+def screen_names():
+    """The app of each window on the screen, front to back, also of those that Chrome does not list."""
+    return sh('/usr/bin/osascript', '-l', 'JavaScript', '-e', SCREEN + "function run() { return screen().map(function (w) { return w.kCGWindowOwnerName }).join('\\n') }").split('\n')
 
 
 def keyboard():
@@ -399,16 +408,30 @@ def dock_icon(name='Google Chrome'):
         return ()
 
 
+def covers(windows):
+    """The Claude windows that are over a window of the person: [name, ...] front to back is what look() gives."""
+    last = max([k for k, x in enumerate(windows) if x in THEIRS] or [-1])
+    return {x for x in windows[:last + 1] if x.startswith('KIT:')}
+
+
+THEIRS = ('P1', 'P2', 'JOB', 'SMALL', 'ASKS', 'order')
+
+
+def hide(v):
+    step('$.NSRunningApplication.runningApplicationWithProcessIdentifier(PID).%s' % ('hide' if v else 'unhide'))
+    until(lambda: bool([x for x in look().get('windows') or [] if x not in ('TextEdit', 'Finder')]) != v)
+
+
 def between():
     """The person is in TextEdit, with the Finder's window behind it and Chrome's windows behind both."""
     front('Finder')
     front('TextEdit')
 
 
-def same(name, do, also=None, moves=()):
+def same(name, do, also=None, moves=(), low=True):
     """Does a step: the app in front, the keyboard's window and the order of all the windows that were there before and
     are there after must be the same (but for those in `moves`). A new window may be in front for a moment; no other
-    window may."""
+    window may. low: no Claude window that is new or in `moves` is over a window of the person after it."""
     global seen
     before, n = seen or still(), len(log())
     with Watch() as w:
@@ -421,7 +444,7 @@ def same(name, do, also=None, moves=()):
         b = after.get('windows') or []
         return bool(a) and 'error' not in before['keyboard'] and before['app'] == after.get('app') and before['keyboard'] == after.get('keyboard') \
             and [x for x in b if x in a and x not in moves] == [x for x in a if x in b and x not in moves] and b[:1] == a[:1] \
-            and all(x.startswith('KIT:') for x in b if x not in a)
+            and all(x.startswith('KIT:') for x in b if x not in a) and not (low and covers(b) - {x for x in covers(a) if x not in moves})
     time.sleep(0.3)   # a window that closed can still change the order
     after = look()
     after['keyboard'] = keyboard()
@@ -476,7 +499,7 @@ DEAF = stub('deaf', 'osascript', """sed "s/var w = make('cwin'),/var w = make('c
 # Chrome does not say if it is the app in front
 BLIND = stub('blind', 'osascript', """sed "s/prop('pisf'/prop('zzzz'/" | /usr/bin/osascript "$@"\n""")
 # Chrome does not say which windows show: the script asks for a property that no window has
-UNREAD = stub('unread', 'osascript', """sed "s/prop('pvis'/prop('zzzz'/" | /usr/bin/osascript "$@"\n""")
+UNREAD = stub('unread', 'osascript', """sed "s/prop('pALL'/prop('zzzz'/" | /usr/bin/osascript "$@"\n""")
 
 try:
     # The runner lets osascript control the Finder and System Events, with no question on the screen. The same for
@@ -525,15 +548,46 @@ try:
 
     if not PERSON:
         # --- a window is made: one Chrome window, then two and a job window ---
-        # With one window, Chrome refuses the second place for the new one, so that window goes in front of the new one. This
-        # also puts it in front of the apps that are not in front, here the Finder.
-        same('made, with one Chrome window, another app in front', lambda: cw('js', '1'), opened('put com.apple.TextEdit back in front'), moves=['P1'])
+        same('made, with one Chrome window, another app in front', lambda: cw('js', '1'), opened('put com.apple.TextEdit back in front'))
+        cw('done')
+        kit = 'KIT:' + kits()[0]
+        for v in ('false', 'true'):   # off the screen and back: over the Finder, but not over the app in front
+            step("set(prop('pvis', W(a[1])), D.descriptorWithBoolean(%s))" % v, kit[4:])
+        s = still()
+        check('a spare window is over the one Chrome window, with the Finder between them', s['windows'] == ['TextEdit', kit, 'Finder', 'P1'], s)
+        same('it is taken: it goes behind that window, which stays behind the Finder', lambda: cw('js', '1'), lambda out, said: 'taken by a session' in said, moves=[kit])
         chrome_front(named('P1'))
         for i in kits():
             close(i)
         same('made, with one Chrome window, which is in front', lambda: cw('js', '1'), opened('the person was in Chrome'))
+        # --- the person's front window is a small one beside their other window: the new window may not be over that one ---
         for i in kits():
             close(i)
+        make('SMALL', False, left=905, top=40, width=300, height=500)
+        between()
+        same('made, a small window in front beside P1, another app in front', lambda: cw('js', '1', agent='s1'), opened('behind all Chrome windows'))
+        for i in kits():
+            close(i)
+        chrome_front(named('SMALL'))
+        same('made, the person in a small window beside P1', lambda: cw('js', '1', agent='s2'), opened('the person was in Chrome', 'behind all Chrome windows'))
+        same('and one more', lambda: cw('js', '1', agent='s3'), opened('behind all Chrome windows'))
+        for i in kits() + [named('SMALL')]:
+            close(i)
+
+        # --- a question of Chrome on the screen has a place too: the new window goes as low as Chrome lets it, and none is raised ---
+        with open(T + '/asks.html', 'w') as f:
+            f.write("<title>ASKS</title><script>navigator.geolocation.getCurrentPosition(function () {})</script>")
+        CONN.call('Target.createTarget', url=PAGE.replace('order.html', 'asks.html'), newWindow=True, background=False)
+        until(lambda: 'ASKS' in [n for i, n in chromes()] and int(read("return get(prop('pidx', W(a[1])))", named('ASKS')) or 0) > 1)
+        between()
+        n = len(log())
+        cw('js', '1', agent='q1')
+        s = screen_names()
+        check('made, Chrome asks a question: the new window is behind its window, and the log says what it is still over', s[:3] == ['TextEdit', 'Finder', 'Google Chrome']
+              and [c[1] for c in chromes()] == ['ASKS', 'Claude', 'P1'] and "still over 1 of the person's windows" in log()[n:], (s, chromes(), log()[n:]))
+        for i in kits() + [named('ASKS')]:
+            close(i)
+
         make('P2', False)
         between()
         make('JOB', True, windowState='maximized')
@@ -555,12 +609,15 @@ try:
         s, said = still(), log()[n:]
         check('no way to read the app in front: the log says the true reason', 'the app in front could not be read' in said and 'no window server' in said
               and 'no app was in front' not in said, said)
-        check('and the Chrome windows keep their order, the new one behind the first', [w for w in s['windows'] if w in ('JOB', 'P1', 'P2')][0] == 'JOB'
-              and [w for w in s['windows'] if w not in ('TextEdit', 'Finder')][0] == 'JOB', s)
+        check('and the Chrome windows keep their order, the new one behind them', [w for w in s['windows'] if w in ('JOB', 'P1', 'P2')][0] == 'JOB'
+              and not covers(s['windows']), s)
 
         # --- Chrome does not say which window is in front: none is raised, and the new one still goes down ---
         between()
-        same('made, the front Chrome window cannot be read', lambda: cw('js', '1', agent='a6', path=UNREAD), opened('could not be read, so none was raised'))
+        same('made, the front Chrome window cannot be read', lambda: cw('js', '1', agent='a6', path=UNREAD), opened('could not be read, so none was raised'), low=False)
+        cw('done', agent='a6')
+        for i in kits():
+            close(i)
         same('made, Chrome gives errors just after it: it is asked again', lambda: cw('js', '1', agent='a7', path=SLOW), opened('put com.apple.TextEdit back in front'))
         n = len(ids())
         same('Chrome gives no answer after it made the window: the app is back, the window closes', lambda: cw('js', '1', agent='a8', path=DEAF),
@@ -571,11 +628,11 @@ try:
             close(i)
         chrome_front(JOB)
         chrome_front(P2)
-        same('made, the person in P2, JOB behind it: P2 has the keyboard', lambda: cw('js', '1', agent='b1'), opened('the person was in Chrome', 'behind the Chrome window'))
+        same('made, the person in P2, JOB behind it: P2 has the keyboard', lambda: cw('js', '1', agent='b1'), opened('the person was in Chrome', 'behind all Chrome windows'))
         kit = kits()[0]
         up(JOB)
         chrome_front(kit)
-        same('made, a Claude window in front, JOB behind it', lambda: cw('js', '1', agent='b2'), opened('behind the Claude window that was in front'))
+        same('made, a Claude window in front, JOB behind it', lambda: cw('js', '1', agent='b2'), opened('behind all Chrome windows', 'a Claude window was in front'))
 
         # --- a Claude window that is in front is not closed and not given out ---
         up(JOB)
@@ -606,6 +663,15 @@ try:
                  lambda out, said: out == 'order\n' + PAGE + 'A press orderorder')
             same('%s: done, the window becomes a spare one' % where, lambda: cw('done', agent='g1'), lambda out, said: 'given back; 1 spare' in said)
             same('%s: a spare window is taken' % where, lambda: cw('js', '1', agent='g5'), lambda out, said: 'taken by an agent' in said)
+            cw('done', agent='g5')
+            it = os.listdir(SPARE)[0]
+            up(it)
+            if where == 'Chrome in front':
+                chrome_front(P2)
+            else:
+                between()
+            check('%s: a spare window is over a window of the person' % where, 'KIT:' + it in covers(still()['windows']), look())
+            same('%s: it is taken, and goes behind them' % where, lambda: cw('js', '1', agent='g5'), lambda out, said: 'taken by an agent' in said, moves=['KIT:' + it])
             same('%s: an agent stops' % where, lambda: cw('agent-done', 'g2'), lambda out, said: 'given back; 1 spare' in said)
             cw('done', agent='g3')
             cw('done', agent='g4')
@@ -637,10 +703,18 @@ try:
             step("set(prop('pmnd', W(a[1])), D.descriptorWithBoolean(false))", i)
         until(lambda: {'P1', 'P2', 'JOB'} <= set(look().get('windows') or []))
         between()
-        step('$.NSRunningApplication.runningApplicationWithProcessIdentifier(PID).hide')
-        until(lambda: look().get('windows') == ['TextEdit', 'Finder'])
+        order = [x for x in still()['windows'] if x in THEIRS]
+        hide(True)
         same('made, Chrome hidden: it is hidden again', lambda: cw('js', '1 + 1', agent='h1'), lambda out, said: 'hidden again' in said and '2' in out)
         same('Chrome hidden: a page of a Claude window still answers', lambda: cw('js', 'document.readyState', agent='h1'), lambda out, said: out == 'complete')
+        hide(False)
+        s = still()
+        check('Chrome shows again: its windows have the order they had, the new one behind them', [x for x in s['windows'] if x in THEIRS] == order and not covers(s['windows'])
+              and ''.join(s['windows']).count('KIT:') == 2, (order, s))
+        for i in ids():
+            close(i)
+        until(lambda: not ids())
+        same('made, Chrome has no window', lambda: cw('js', '1', agent='n1'), opened('no Chrome window showed before'))
     else:
         make('P2', False)
         between()
@@ -764,12 +838,20 @@ try:
         short = sum(x for num, x in fronts if num not in before['numbers'])
         check('and a window of Chrome was in front of the person for less than 1 s in all (%.2f s)' % short, short < 1, (fronts, said))
         check('and it had restored its window', 'order' in [c[1] for c in chromes()] and len(kits()) == 1, chromes())
+        hide(False)
+        s = still()
+        check('and when the person shows Chrome, the new window is behind theirs', 'order' in s['windows'] and len(covers(s['windows'] + ['order'])) == 1 and not covers(s['windows']), s)
+        up(kits()[0])   # Chrome restores this Claude window in front of the person's
 
         cw('go', PAGE, own=True)
         quits()
         did = []
         before, s, out, said, fronts = starts(lambda b: did.append(click('click', b['numbers'][b['windows'].index('Finder')])))
         check('the person goes to another app while Chrome starts: they stay there', s.get('app') == 'Finder' and s.get('windows') == ['Finder', 'TextEdit'] and out.endswith('2'), (did, s, out, said, fronts))
+        hide(False)
+        s = still()
+        check('and no Claude window is over theirs when Chrome shows, also not one that Chrome restored', 'order' in s['windows'] and len(covers(s['windows'] + ['order'])) == 2
+              and not covers(s['windows']), s)
         n, k = len(log()), kits()
         cw('cleanup', own=True)
         check('Chrome restored a Claude window with a page: cleanup leaves it to the person', len(k) == 2 and len(kits()) == 1 and [c[1] for c in chromes()].count('order') == 2 and 'left 1 with no session' in log()[n:], (k, chromes(), log()[n:]))
