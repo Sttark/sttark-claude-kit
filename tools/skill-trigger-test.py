@@ -303,6 +303,8 @@ STARTS = [
     ('with a path in front', bash('~/.local/bin/claude-builder ~/src/press-app spec.md')),
     ('after cd and &&', bash('cd ~/src/press-app && claude-builder . spec.md --work "Roll count" 2>&1 | tail -3')),
     ('with its options first', bash('claude-builder --work "Roll count" ~/src/press-app spec.md')),
+    ('with --small first', bash('claude-builder --small "Button text" ~/src/press-app spec.md')),
+    ('a small change whose spec says --live', bash('claude-builder ~/src/press-app "Say --live" --small "Button text"')),
     ('after VAR=value', bash('SPEC=spec.md; KIND=x claude-builder ~/src/press-app "$SPEC"')),
     ('in a loop', bash('for p in rolls ink; do claude-builder ~/src/press-app $p.md --work "$p"; done')),
     ('in $( )', bash('id=$(claude-builder ~/src/press-app spec.md)')),
@@ -344,7 +346,10 @@ json.dump({'memory_guard': False}, open(os.path.join(tmp, 'state.json'), 'w'))
 check('with the Memory guard off, a builder start at critical pressure goes through', run(START, reading=CRIT) == {})
 reset()
 for cmd in ('claude-builder --list ~/src/press-app', 'claude-builder --status b1', 'claude-builder --done b1',
-            'claude-builder --done b1 --force', 'claude-builder --help', 'claude-builder', 'claude-builder | head -20',
+            'claude-builder --done b1 --force', 'claude-builder --times 7', 'claude-builder --live "Button text"',
+            'claude-builder --drop "Button text"', 'claude-builder "Button text" --live',
+            'claude-send --small "Button text" b1 spec.md', 'claude-send --live "Button text" l1 "It is live"',
+            'claude-builder --help', 'claude-builder', 'claude-builder | head -20',
             'claude-send b1 "Start the next part: claude-builder ~/src/press-app spec.md"', 'claude-send b1 spec.md',
             'grep -rn "claude-builder ~/src" README.md', 'grep -rn claude-builder README.md docs',
             'echo "claude-builder ~/src/press-app spec.md"', 'echo claude-builder ~/src/press-app spec.md',

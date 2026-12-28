@@ -7,7 +7,7 @@ archives). A stand-in `claude` (a small C program that only waits) runs as this 
 first message (--print --sdk-url .../sessions/<cse>), as the real server does. A builder from before builders ran on
 the server runs as a Kit copy in a real screen with a test id, quit at the end. A stand-in `gh` (STTARK_GH) gives the
 open pull requests for claude-builder --status and the lead's prompt hook, which read the builders' events from the
-stand-in API. The real server, the real API, gh, the Keychain and the person's own processes and screens are never
+stand-in API, and the pull requests of the small changes. The real server, the real API, gh, the Keychain and the person's own processes and screens are never
 used. No model is called. Prints each case and the status texts; exits 1 if any fails.
 Run: /usr/bin/python3 tools/builder-test.py"""
 import contextlib, http.server, importlib.util, io, json, os, re, resource, signal, subprocess, sys, tempfile, threading, \
@@ -120,9 +120,15 @@ class Api(http.server.BaseHTTPRequestHandler):
         return self.answer(200, {'data': EVENTS.get(m.group(1), [])[:int(m.group(2))]})
 
 
-GH = os.path.join(T, 'bin', 'gh')  # a stand-in for gh: the open pull requests of this Mac's GitHub user
+GH = os.path.join(T, 'bin', 'gh')  # a stand-in for gh: the open pull requests of this Mac's GitHub user, and for the
+GHD = os.path.join(T, 'gh')        # small changes what this folder has: <branch>.json, <number>.json, all.json
+os.makedirs(os.path.join(GHD, 'small'))
 with open(GH, 'w') as f:
-    f.write('#!/bin/sh\necho \'[{"number": 12, "title": "Roll count on the press 2 board", "headRefName": '
+    f.write(f'#!/bin/sh\necho "$*" >> {GHD}/calls\n[ -e {GHD}/fail ] && exit 1\ncase "$*" in\n'
+            f'"pr view "*) exec cat "{GHD}/${{3##*/}}.json";;\n'
+            f'*" --head "*) cat "{GHD}/$6.json" 2>/dev/null || echo "[]"; exit 0;;\n'
+            f'*"--state all"*) cat "{GHD}/all.json" 2>/dev/null || echo "[]"; exit 0;;\nesac\n'
+            'echo \'[{"number": 12, "title": "Roll count on the press 2 board", "headRefName": '
             '"claude/roll-count"}, {"number": 13, "title": "Supplier quote form", "headRefName": "fix/quote-form"}]\'\n')
 os.chmod(GH, 0o755)
 
@@ -133,7 +139,7 @@ BASE = 'http://127.0.0.1:%d' % httpd.server_address[1]
 for k in ('CLAUDE_PID', 'CLAUDE_CODE_SESSION_ID', 'CLAUDE_CODE_BRIDGE_SESSION_ID'):
     os.environ.pop(k, None)
 os.environ.update(STTARK_KIT_DIR=KIT, STTARK_KIT_LOG=LOG, STTARK_CLAUDE_DIR=CDIR, STTARK_SESSIONS_API=BASE,
-                  STTARK_BUILDER_WAIT='10', STTARK_NOTIFY_DRY='1', STTARK_GH=GH, HOME=HOME)
+                  STTARK_BUILDER_WAIT='10', STTARK_NOTIFY_DRY='1', STTARK_GH=GH, STTARK_LOAD='0', HOME=HOME)
 
 
 def load(name, file):
@@ -330,6 +336,9 @@ try:
     os.makedirs(os.path.join(CDIR, 'sessions'), exist_ok=True)
     holder = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)', '--session-id', bcse])
     named.clear()
+    while '--session-id' not in subprocess.run(['ps', '-ww', '-o', 'args=', '-p', str(holder.pid)], capture_output=True,
+                                               text=True).stdout:
+        time.sleep(0.05)  # ps can't read its arguments while it starts
     try:
         for local, rec in (('11111111-0000-5000-8000-000000000001',
                             {'bridgeSessionId': 'session_' + bcse[4:]}),
@@ -1279,6 +1288,383 @@ try:
     check('the next builder gets it too, once; an agent at work after its turn counts as work', asks() and not asks())
     os.environ.update(lead_env)
     eh.copy_work = real_work
+
+    # --- small changes: from the person's prompt to live ------------------------------------------------------------
+    b.SEND_WAIT, small_t0 = 0, time.time()
+    SL_SID, SL = str(uuid.uuid4()), 'cse_01SmallLeadOrderPage1'
+    NOW_TITLES[SL] = 'Order page'
+    sl_tp = os.path.join(CDIR, 'projects', '-test-src-press-board', SL_SID + '.jsonl')
+    with eh.state() as st:
+        st['sessions'][SL] = {'title': 'Order page', 'transcript': sl_tp}
+
+    def as_session(sid, cse):
+        os.environ.update(CLAUDE_CODE_SESSION_ID=sid, CLAUDE_CODE_BRIDGE_SESSION_ID='session_' + cse[4:])
+
+    def conv(*rows):  # the lead's conversation, as Claude Code saves it
+        with open(sl_tp, 'w') as f:
+            f.write(''.join(json.dumps(x) + '\n' for x in rows))
+
+    def typed(t, text, **k):
+        return dict({'type': 'user', 'timestamp': iso(t), 'origin': {'kind': 'human'},
+                     'message': {'role': 'user', 'content': text}}, **k)
+
+    def queued(t, text, kind='human', mode='prompt', **k):
+        return {'type': 'attachment', 'isSidechain': False, 'timestamp': iso(t), 'attachment': dict(
+            {'type': 'queued_command', 'prompt': text, 'commandMode': mode, 'origin': {'kind': kind}}, **k)}
+
+    def small():
+        return {x['name']: x for x in b.small_all()}
+
+    def edit(name, **k):  # a hand-made age or state of an open small change
+        with eh.state() as st:
+            next(x for x in st['small'].values() if x['name'] == name).update(k)
+
+    def gh_pr(file, *prs):
+        rows = [dict({'url': 'https://github.com/example/press-board/pull/%d' % n, 'number': n, 'state': 'OPEN',
+                      'createdAt': iso(at)[:19] + 'Z', 'mergedAt': None, 'headRefName': 'x', 'statusCheckRollup': []}, **k)
+                for n, at, k in prs]
+        with open(os.path.join(GHD, file + '.json'), 'w') as f:
+            json.dump(rows if file.startswith(('small/', 'all')) else rows[0], f)
+
+    def gh_calls():
+        try:
+            return open(os.path.join(GHD, 'calls')).read().splitlines()
+        except OSError:
+            return []
+
+    def last_text(cse):
+        return posts('/v1/code/sessions/%s/events' % cse)[-1]['body']['events'][0]['payload']['message']['content']
+
+    RUNS = {'name': 'Kit tests', 'status': 'IN_PROGRESS', 'conclusion': ''}
+    FAILS = {'name': 'Kit tests', 'status': 'COMPLETED', 'conclusion': 'FAILURE'}
+    PASSES = {'name': 'Kit tests', 'status': 'COMPLETED', 'conclusion': 'SUCCESS'}
+    as_session(SL_SID, SL)
+    m = time.time()
+    peer = 'Another Claude session sent a message:\n' + from_line('Order page · Button text', 'cse_x') + '\n\nIt is live.'
+    after = [typed(m - 300, peer, isMeta=True, origin={'kind': 'peer', 'from': 'unknown'}),
+             queued(m - 240, from_line('Order page · Button text', 'cse_x'), 'peer', isMeta=True),
+             queued(m - 200, '<task-notification>\n<task-id>a1</task-id>', 'task-notification', 'task-notification'),
+             typed(m - 180, '[Sttark Claude Kit] A wait you set ended.'), typed(m - 170, '[Request interrupted by user]'),
+             {'type': 'user', 'timestamp': iso(m - 60), 'toolUseResult': {}, 'message': {'role': 'user', 'content': [
+                 {'type': 'tool_result', 'tool_use_id': 'x', 'content': 'ok'}]}}]
+    conv(typed(m - 720, 'Make the button say Send to press.'), *after)
+    check('the time of the person\'s last typed prompt, with messages of sessions, the Kit and tasks after it',
+          b.prompt_at(sl_tp) == int(m - 720), m - b.prompt_at(sl_tp))
+    conv(typed(m - 720, 'What is the status?'), queued(m - 480, 'Make the button say Send to press.'), *after)
+    check('... also of a prompt typed while a turn runs', b.prompt_at(sl_tp) == int(m - 480), m - b.prompt_at(sl_tp))
+    conv(typed(m - 720, 'What is the status?'), queued(m - 480, [{'type': 'image'}]), *after)
+    check('... also one with only a picture', b.prompt_at(sl_tp) == int(m - 480), m - b.prompt_at(sl_tp))
+
+    code, out, err = out_of(b.builder_main, ['--small', 'Button text', REPO, 'Make "--small" in the help bold.'])
+    s1 = list(TITLES)[-1]
+    text = first_of(s1)
+    x = small().get('Button text') or {}
+    print('\n    --- claude-builder --small, the first prompt ---\n    ' + text.rstrip().replace('\n', '\n    ')
+          + '\n    --- its output ---\n    ' + out.rstrip().replace('\n', '\n    ') + '\n')
+    check('claude-builder --small: recorded with its lead, builder, repository, and the time of the prompt', code == 0
+          and x.get('lead') == SL and x.get('builder') == s1 and x.get('repo') == REPO and x.get('asked') == int(m - 480)
+          and x.get('sent', 0) >= m - 1 and x.get('branch') == 'small/button-text', (code, err, x))
+    check('... its work name is the small change\'s name', TITLES[s1] == 'Order page · Button text', TITLES[s1])
+    head = b.small_head(x)
+    check('... the head after "You are the builder", then the spec, whose own "--small" stays', text.split('\n')[2] == head
+          and text.endswith('\n\nMake "--small" in the help bold.\n') and 'small/button-text' in head
+          and head.endswith(f'claude-send --live "Button text" {SL} "<what is live, with the link>"'), text)
+    check('... no line of the head names a builder (name-hook.py)', nh.spec_of(text) == 'Make "--small" in the help bold.')
+    check('... the output says since when its time runs', f'Small change "Button text": its time runs from the person\'s '
+          f'prompt at {eh.hm(m - 480)}' in out, out)
+
+    for args, name in (([s1, 'The label must be blue.', '--small', 'Label "blue"'], 'Label blue'),
+                       ([s1, '--small', 'Roll  width $5', 'Show it. Add --live to the text.'], 'Roll width 5'),
+                       (['--small', 'Die line', s1, 'Show the die line.'], 'Die line')):
+        code, out, err = out_of(b.send_main, args)
+        t = last_text(s1).split('\n')
+        check(f'claude-send --small, {name}: sent, with the head after the sender\'s line, and recorded', code == 0
+              and out.startswith('Sent:') and 'its time runs' in out and t[0].startswith(b.MARK + ' A message from the')
+              and t[1] == b.small_head(small()[name]) and t[2] == '' and small()[name]['builder'] == s1, (code, out, err, t))
+    n = len(b.small_all())
+    code, out, err = out_of(b.send_main, [s1, 'Say "--small" and --smaller in the text.'])
+    check('the words inside a message mark nothing', code == 0 and len(b.small_all()) == n
+          and last_text(s1).split('\n')[1] == '', (out, last_text(s1)))
+    SAY_FAIL.add(s1)
+    code, out, err = out_of(b.send_main, ['--small', 'Not sent', s1, 'x'])
+    SAY_FAIL.discard(s1)
+    check('a message that did not go out is not recorded', code == 1 and 'Not sent' not in small(), (out, err))
+    HOLD[s1] = 'mode-mismatch'
+    code, out, err = out_of(b.send_main, ['--small', 'Held one', s1, 'x'])
+    HOLD.pop(s1)
+    check('a held one is recorded, as the person still waits', code == 1 and 'Held one' in small(), (out, err))
+    code, out, err = out_of(b.send_main, ['--small', '', s1, 'x'])
+    check('a --small with no name is refused', code == 1 and '--small needs a name' in err, err)
+
+    # the same name again
+    code, out, err = out_of(b.send_main, ['--small', 'die LINE', s1, 'Also in the print.'])
+    check('the same name again, to the same builder: one entry, the same branch', code == 0
+          and small()['Die line']['branch'] == 'small/die-line' and len(b.small_all()) == n + 1, small())
+    conv(typed(m - 10, 'A later prompt.'))
+    code, out, err = out_of(b.builder_main, [REPO, 'Show the die line.', '--small', 'die-line'])
+    s2 = list(TITLES)[-1]
+    x = small()['Die line']
+    check('... to a new builder: it moves there, keeps the time of the first prompt, and gets a branch of its own',
+          code == 0 and x['builder'] == s2 and x['asked'] == int(m - 480) and x['branch'] == 'small/die-line-2'
+          and x['was'] == ['small/die-line'] and 'small/die-line-2' in first_of(s2), x)
+
+    # the builder's reports
+    WORK.clear()
+    lead_to = {'cse': SL, 'title': 'Order page'}
+    as_session(str(uuid.uuid4()), s1)
+    code, out, err = out_of(b.send_main, [SL, 'One question about the color.'])
+    check('a normal message of a builder with open small changes ends with one line: which are open, and the command',
+          code == 0 and out.splitlines()[1:] == ['Not live yet: "Button text", "Label blue", "Roll width 5", "Held one". '
+          'When one of them is live, run: ' + b.small_command(small()['Button text'])], out)
+    gh_pr('41', (41, m - 200, {'state': 'MERGED', 'mergedAt': iso(m - 30)[:19] + 'Z'}))
+    code, out, err = out_of(b.send_main, ['--live', 'button', SL, 'Live, see https://github.com/example/press-board/pull/41'])
+    done_ = b.small_closed()
+    check('claude-send --live: the message goes as usual, and a start of the name ends it, with the pull request that the '
+          'text names', code == 0 and out.startswith('Sent:') and 'Live: "Button text", 8 min after' in out
+          and last_text(SL).endswith('pull/41\n') and 'Button text' not in small() and done_[-1]['name'] == 'Button text'
+          and done_[-1]['pr'] == 41 and done_[-1]['pr_at'] == int(m - 200) and done_[-1]['merged_at'] == int(m - 30),
+          (out, err, done_))
+    code, out, err = out_of(b.send_main, [SL, 'The print is live.', '--live', 'Print'])
+    check('a name that fits none, with more than one open: the message goes, nothing ends, and it says what to run',
+          code == 0 and out.startswith('Sent:') and 'none has the name "Print". Open: "Label blue", "Roll width 5", "Held '
+          'one". Run, with the right name: claude-builder --live "Label blue"' in out and len(small()) == 4, out)
+    for args, name in (([SL, '--live', 'label  BLUE', 'x'], 'Label blue'), (['--live=roll-width-5', SL, 'x'], 'Roll width 5'),
+                       (['--live', 'Held one on the page', 'It is live.'], 'Held one')):
+        code, out, err = out_of(b.send_main, args)
+        check(f'... {args[:3]}: ends {name}', code == 0 and f'Live: "{name}"' in out and name not in small()
+              and out.startswith('Sent: the message went to "Order page"'), (out, err))
+    code, out, err = out_of(b.send_main, ['--live', 'Again', SL, 'x'])
+    check('with none open, the message still goes', code == 0 and 'this session has none open' in out, out)
+    as_session(str(uuid.uuid4()), s2)
+    code, out, err = out_of(b.send_main, ['--live', 'The wrong name', SL, 'The line shows.'])
+    check('a wrong name of a builder with only one open: that one ends, and the output says so', code == 0
+          and 'Live: "Die line"' in out and 'your only open small change, and none has the name "The wrong name"' in out
+          and not small(), out)
+    as_session(SL_SID, SL)
+    for cmd, want in ((f'claude-send --live "Die line" {SL} "The line shows." && echo ok', 'The line shows.'),
+                      (f'claude-send {SL} "The line shows." --live "Die line" 2>&1 | tail -3', 'The line shows.'),
+                      (f'claude-send --live {SL} "The line shows."', 'The line shows.'),
+                      (f'claude-send --live "Die line" "The line shows."', 'The line shows.'),
+                      (f'claude-send --small "Die line" {s2} "Show it."', None)):
+        check(f'the last report from {cmd[:45]}...', b.sent_by(cmd, lead_to) == want, b.sent_by(cmd, lead_to))
+
+    # the lead's status, and the reasons
+    conv(typed(m, 'Two small ones.'))
+    out_of(b.send_main, ['--small', 'Label blue', s1, 'x'])
+    out_of(b.send_main, ['--small', 'Roll width', s2, 'x'])
+    code, out, err = out_of(b.builder_main, ['--drop', 'nope'])
+    check('--drop with a wrong name: exit 1, the open names and the command', code == 1 and 'Open: "Label blue", "Roll '
+          'width". Run: claude-builder --drop "Label blue"' in err, err)
+    out_of(b.send_main, ['--small', 'Not now', s2, 'x'])
+    check('a name that was used before gets a branch of its own', small()['Label blue']['branch'] == 'small/label-blue-2'
+          and small()['Roll width']['branch'] == 'small/roll-width', small())
+    n = len(b.small_closed())
+    code, out, err = out_of(b.builder_main, ['--drop', 'not NOW'])
+    check('--drop takes it out, in no times', code == 0 and 'Dropped: "Not now"' in out and len(b.small_closed()) == n
+          and 'Not now' not in small(), out)
+    sl_data = {'session_id': SL_SID, 'prompt': 'Status?', 'transcript_path': sl_tp}
+
+    def hook_text(fresh=True):
+        if fresh and os.path.exists(b.STATUS_FILE):
+            os.remove(b.STATUS_FILE)
+        return b.prompt_hook(sl_data)
+
+    now = time.time()
+
+    def idle_now(c, since):  # its own record and an empty conversation
+        sid = str(uuid.uuid4())
+        cc_record(b.child(c)[0], 'idle', since, sid)
+        transcript(sid, [])
+
+    for c in (s1, s2):  # both builders idle, with every message read
+        idle_now(c, now - 20)
+        EVENTS[c] = [ev(now + 5, {'type': 'result', 'subtype': 'success'}), said(now + 4, 'Read.')]
+    edit('Label blue', asked=now - 720, sent=now - 700, last=now - 700, read=0)
+    gh_pr(small()['Label blue']['branch'], (40, now - 9000, {'state': 'MERGED'}), (43, now - 300, {'statusCheckRollup': [RUNS]}))
+    text = hook_text()
+    check('a status line for each open one: its age, its builder, its pull request on the branch and its checks',
+          f'- Small change open: "Label blue" 12 min since the prompt, builder "{NOW_TITLES[s1]}", pull request #43, '
+          'checks run.' in text and '- Small change open: "Roll width" ' in text and text.startswith(b.HOOK_HEAD)
+          and f'Builder "{NOW_TITLES[s1]}"' in text, text)
+    print('    --- the lead\'s prompt with two small changes open ---\n    ' + '\n    '.join(text.split('\n')[:4]) + '\n')
+    n = len(gh_calls())
+    hook_text(False)
+    check('... not read again within 2 min', len(gh_calls()) == n, gh_calls()[n:])
+    edit('Roll width', asked=now - 1320, sent=now - 1300, last=now - 1300, read=0)
+    text = hook_text()
+    print('    --- the lead\'s prompt when one is late ---\n    ' + '\n    '.join(text.split('\n')[:3]) + '\n')
+    roll = f'"Roll width" 22 min since the prompt, builder "{NOW_TITLES[s2]}". Reason: '
+    new = f'start a new builder for it from main: claude-builder {REPO} <spec> --small "Roll width"'
+    check('one 20 min old with no pull request goes before everything else, with the reason and what to do',
+          text.split('\n')[0] == f'{b.MARK} Small change late, no pull request yet: {roll}the Kit sees no reason. Do this '
+          f'now: ask its builder what blocks it and repair that, or {new}.' and text.split('\n')[1] == b.HOOK_HEAD, text)
+    open(os.path.join(GHD, 'fail'), 'w').close()
+    edit('Roll width', read=0)
+    text = hook_text()
+    check('... not when GitHub gave no answer: it can have one', 'Small change late' not in text
+          and 'pull request not known: GitHub gave no answer' in text, text)
+    os.remove(os.path.join(GHD, 'fail'))
+
+    def reason(read=False):  # its text when it is 31 min old; `read`: with its builder's status read again
+        edit('Roll width', read=0, asked=now - 1900)
+        xs, st = b.small_refresh([small()['Roll width']], 5), state()
+        got = {s2: b.status(s2, st['builders'][s2], False, 5, [], '', now)} if read else {}
+        return b.small_lines(xs, got, st, now)[0][0]
+
+    late = f'{b.MARK} Small change late, not live: "Roll width" 31 min since the prompt'
+    EVENTS[s2] = [user(now - 1300, 'x', small()['Roll width']['mid'])]
+    got = reason(True)
+    check('30 min old: not live. The reason: its builder did not read the message', got.startswith(late)
+          and 'Reason: the builder did not read the message: Claude Code started no turn for it. Do this now: '
+          + new in got, got)
+    EVENTS[s2].insert(0, ev(now - 1300, {'type': 'system', 'subtype': 'peer_message_hold', 'state': 'held', 'cause':
+                                         'mode-mismatch', 'message_uuid': small()['Roll width']['mid']}))
+    check('... or Claude Code holds it', 'did not get the message, because Claude Code holds it (mode-mismatch)' in reason(True))
+    EVENTS[s2] = [ev(now + 5, {'type': 'result', 'subtype': 'success'}), said(now + 4, 'Read.')]
+    for roll_, words in ((FAILS, 'its checks failed'), (RUNS, 'its checks still run')):
+        gh_pr('small/roll-width', (44, now - 900, {'statusCheckRollup': [roll_]}))
+        gh_pr('44', (44, now - 900, {'statusCheckRollup': [roll_]}))
+        got = reason()
+        check(f'... or {words}', f'pull request #44, checks {"failed" if roll_ is FAILS else "run"}. Reason: {words}.'
+              in got, got)
+    n = len(gh_calls())
+    reason()
+    check('a pull request that is found is not searched again, only read', [l for l in gh_calls()[n:] if '#' not in l
+          and ('--head small/roll-width' in l or l.startswith('pr view 44'))] == [
+              l for l in gh_calls()[n:] if l.startswith('pr view 44')] and gh_calls()[n:], gh_calls()[n:])
+    gh_pr('44', (44, now - 900, {'statusCheckRollup': [PASSES]}))
+    os.environ['STTARK_LOAD'] = '9999'
+    check('... or the Mac is overloaded', 'Reason: this Mac is overloaded (load 9999 on ' in reason())
+    os.environ['STTARK_LOAD'] = '0'
+    eh.copy_work = lambda tp, cse='', which=None, rows=None, tasks=None: (
+        {'agents': [{'id': 'a1', 'what': 'Build the ink page', 'start': now - 600}] if cse == s2 else [], 'commands': [],
+         'monitors': []}, {})
+    got = reason(True)
+    check('... or its builder has other work', 'Reason: its builder is at work, maybe on another part: Idle since' in got
+          and 'At work: 1 agent: "Build the ink page" (10 min). Do this now:' in got, got)
+    gh_pr('44', (44, now - 900, {'state': 'MERGED', 'mergedAt': iso(now - 60)[:19] + 'Z'}))
+    got = reason(True)
+    check('... or it is merged and not reported live, before the reasons after it', 'pull request #44, merged. Reason: it '
+          'is merged, and its builder did not report it live. Do this now: check that it is live, then run claude-builder '
+          '--live "Roll width".' in got, got)
+    eh.copy_work = real_work
+
+    # its builder is not done while it is open
+    code, out, err = out_of(b.builder_main, ['--done', s1])
+    check('--done refuses a builder with an open small change, and says which', code == 1 and 'still works: ' in err
+          and 'no --live report for its small change "Label blue"' in err and s1 not in ARCHIVED, err)
+    EVENTS[s1] = [ev(now - 3000, {'type': 'result', 'subtype': 'success'}), said(now - 3010, 'Idle.')]
+    idle_now(s1, now - 3000)
+    got = b.status(s1, state()['builders'][s1], False, 5, [], '', now)
+    check('... and it does not look done, nor does the Kit archive it', got['left'] == ['an open small change']
+          and not any('Looks done' in l for l in got['lines']), got)
+    for c in (s1, s2):
+        out_of(b.builder_main, ['--done', c, '--force'])
+    text = hook_text()
+    check('with its builders archived, a lead still gets its open small changes', 'Builder "' not in text
+          and b.HOOK_HEAD not in text and text.split('\n')[0].startswith(late) and text.split('\n')[1] == b.SMALL_HEAD
+          and 'Small change open: "Label blue"' in text.split('\n')[2], text)
+    code, out, err = out_of(b.builder_main, ['--status'])
+    check('... in --status too', code == 0 and out.startswith(late) and '"Label blue"' in out, out)
+
+    # the minute check: one message at 20 min with no pull request, one at 30 min
+    def told_lead():
+        return [p['body']['events'][0]['payload']['message']['content'] for p in posts(f'/{SL}/events')
+                if 'Small change late' in str(p['body'])]
+
+    os.remove(os.path.join(GHD, small()['Label blue']['branch'] + '.json'))
+    out_of(b.builder_main, ['--live', 'Roll width'])
+    edit('Label blue', asked=now - 1140, pr=0, read=0)
+    n, k = len(gh_calls()), len(REQS)
+    check('the minute check asks nothing for one under 20 min', b.small_check() == [] and len(gh_calls()) == n
+          and len(REQS) == k, (gh_calls()[n:], REQS[k:]))
+    edit('Label blue', asked=now - 1260)
+    open(b.RULES_OFF, 'w').close()
+    check('... nothing with the working rules off', b.small_check() == [] and not told_lead() and len(gh_calls()) == n)
+    os.remove(b.RULES_OFF)
+    with eh.state() as st:
+        st['sessions'][SL]['app'] = {'archived': True}
+    check('... nothing when its lead is archived', b.small_check() == [] and not told_lead())
+    with eh.state() as st:
+        st['sessions'][SL].pop('app')
+    SAY_FAIL.add(SL)
+    check('a message that could not go is tried again at the next check', b.small_check() == [] and b.small_check() == []
+          and small()['Label blue']['told']['20']['tries'] == 2 and 'could not be told (try 2 of 3)' in log_text())
+    SAY_FAIL.discard(SL)
+    n = len(told_lead())
+    eh.check_builders()  # builder.py minute()
+    msgs = told_lead()[n:]
+    print('    --- the Kit\'s message to the lead at 20 min ---\n    ' + '\n    '.join(msgs) + '\n')
+    check('20 min with no pull request: one message to the lead, one line', len(msgs) == 1 and '\n' not in msgs[0]
+          and msgs[0].startswith(f'{b.MARK} Small change late, no pull request yet: "Label blue" 21 min since the prompt')
+          and 'Reason: its builder is archived. Do this now: start a new builder' in msgs[0], msgs)
+    b.small_check()
+    check('... once', len(told_lead()) == n + 1)
+    edit('Label blue', asked=now - 1860)
+    b.small_check()
+    b.small_check()
+    msgs = told_lead()[n + 1:]
+    print('    --- the Kit\'s message to the lead at 30 min ---\n    ' + '\n    '.join(msgs) + '\n')
+    check('30 min and not live: one more, once', len(msgs) == 1 and 'Small change late, not live: "Label blue" 31 min'
+          in msgs[0], msgs)
+    edit('Label blue', told={})
+    b.small_check()
+    b.small_check()
+    check('first seen after 30 min (the Mac slept): only that one', len(told_lead()) == n + 3
+          and list(small()['Label blue']['told']) == ['30'], small()['Label blue'].get('told'))
+    edit('Label blue', told={})
+    SAY_FAIL.add(SL)
+    k = len(posts(f'/{SL}/events'))
+    [b.small_check() for _ in range(5)]
+    SAY_FAIL.discard(SL)
+    check('one that never goes: 3 tries', len(posts(f'/{SL}/events')) == k + 3, len(posts(f'/{SL}/events')) - k)
+    wr = load('wr', 'working-rules-hook.py')
+    as_sent = typed(now, b.PEER_LINE + msgs[0], isMeta=True, origin={'kind': 'peer', 'from': 'unknown'})
+    sw_ = b.load('same-work')
+    check('the message is not the person\'s, nor a message from a session, nor a name for a session', not wr.is_person(as_sent)
+          and sw_.person_text(as_sent) is None and sw_.person_text(typed(now, msgs[0])) is None and nh.spec_of(msgs[0]) == ''
+          and not msgs[0].startswith((b.MARK + ' A message from the session', load('ct', 'checkin-timer.py').MARK)))
+    check('... and is no prompt that starts a time', b.person_said(as_sent, sw_) is None)
+
+    # a pull request on another branch, a link that moved, old ones, the times
+    x = dict(small()['Label blue'], pr=0, sent=now - 1800, folder=REPO)
+    tp_ = transcript('small-conv', [{'type': 'assistant', 'message': {'role': 'assistant', 'content': [{'type': 'text',
+        'text': 'See https://github.com/example/press-board/pull/51 and /pull/50'}]}}])
+    gh_pr('all', (50, now - 9000, {}), (51, now - 600, {}), (52, now - 500, {}))
+    check('with no pull request on its branch: the one of its builder\'s conversation made after it got the change',
+          (b.small_read(x, tp_, True, 5) or {}).get('pr') == 51 and b.small_read(x, tp_, False, 5) == {},
+          b.small_read(x, tp_, True, 5))
+    with eh.state() as st:
+        eh.rekey(st, SL, 'cse_01SmallLeadNewLink01', sl_tp)
+    check('a lead whose link moved keeps its small changes', small()['Label blue']['lead'] == 'cse_01SmallLeadNewLink01')
+    edit('Label blue', asked=now - b.SMALL_OPEN - 60)
+    check('an open one is dropped after 7 days', b.small_check() == [] and not small()
+          and '"Label blue" dropped: open for more than 7 days' in log_text())
+    with open(b.SMALL_FILE, 'w') as f:  # 10 with a pull request in one repository, 1 with none in another, 1 old
+        json.dump([{'name': 'n%d' % i, 'repo': REPO, 'asked': now - 9000, 'pr': i, 'pr_at': now - 9000 + i * 60,
+                    'live': now - 9000 + i * 240} for i in range(1, 11)]
+                  + [{'name': 'x', 'repo': OTHER, 'asked': now - 9000, 'pr': 0, 'pr_at': 0, 'live': now - 6900},
+                     {'name': 'old', 'repo': OTHER, 'asked': now - 40 * 86400 - 60, 'live': now - 40 * 86400}], f)
+    with eh.state() as st:
+        st['small'] = {'k1': dict(x, asked=now - 2000)}
+    code, out, err = out_of(b.builder_main, ['--times'])
+    print('    --- claude-builder --times ---\n    ' + out.rstrip().replace('\n', '\n    ') + '\n')
+    check('--times: a line for each repository and one for all, with the middle value and the slowest of ten', code == 0
+          and out.splitlines()[1:] == [
+              'other-repo: 1 live. Prompt to pull request -, pull request to live -, prompt to live 35 / 35. 0 open, 1 late.',
+              'press-board: 10 live. Prompt to pull request 6 / 9, pull request to live 16 / 27, prompt to live 22 / 36. '
+              '1 open, 4 late.',
+              'All: 11 live. Prompt to pull request 6 / 9, pull request to live 16 / 27, prompt to live 24 / 36. 1 open, '
+              '5 late.'], out)
+    check('--times <days>', 'other-repo: 2 live.' in out_of(b.builder_main, ['--times', '60'])[1])
+    check('--times with no number: the usage', out_of(b.builder_main, ['--times', 'x'])[0] == 2)
+    with eh.state() as st:
+        st['small'] = {}
+    n, k = len(gh_calls()), len(REQS)
+    check('a lead with none open and no builder: no text and no request', hook_text() == '' and b.small_check() == []
+          and len(gh_calls()) == n and len(REQS) == k)
+    os.environ.update(lead_env)
+    print('    the small change cases took %.1f s' % (time.time() - small_t0))
 
     # the commands' names
     bin_ = os.path.join(T, 'linkbin')

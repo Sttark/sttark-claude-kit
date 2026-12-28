@@ -9,20 +9,20 @@ description: Sttark rules for work in a git repo, and for comments on plans and 
 ## Before you start
 
 - Pull latest from remote before you work, and read the project docs before you change anything.
-- The projects have history, and so do plans and tasks. Read a task, all its comments and the related work before you comment or suggest a change, and post only what is new.
+- Projects, plans and tasks have history. Read a task, all its comments and the related work before you comment or suggest a change, and post only what is new.
 
 ## While you work
 
 - Clean up decaying structure (a fix that older code undoes, the same bug twice, patch on patch) without being asked, with the same behavior, and say so in one line.
 - A change that replaces something deletes the old version in the same pull request.
-- Project docs (AGENTS.md, DESIGN-DECISIONS.md, README, plans) say only what is true now, as each agent reads them before it starts. The history is in git.
+- Project docs (AGENTS.md, DESIGN-DECISIONS.md, README, plans) say only what is true now. The history is in git.
 - UI and layout: function over form. Usability is king. See it rendered before you call it done.
 
 ## Before a pull request
 
 - Run only the tests for the part you changed, and the page check on the changed pages. CI runs the full set.
 - No AGENTS.md tells agents to repeat a CI check.
-- PR CI stays under about 3 minutes of wall time. Jobs run side by side (unit tests, browser test shards, checks), and nothing installs system libraries with apt in CI: browser tests run in the Playwright image. A Sttark app calls the Kit's shared workflow, `app-tests.yml`.
+- PR CI stays under about 3 minutes of wall time. Jobs run side by side (unit tests, browser test shards, checks). Browser tests run in the Playwright image, and CI installs nothing with apt. A Sttark app calls the Kit's shared workflow, `app-tests.yml`.
 - No retry hides an unstable test: make the test wait on its real condition. When you find a slow or unstable CI, fix it, or report it to the person.
 
 ## Merge and deploy

@@ -76,7 +76,8 @@ HEAVY_SUB = {'cargo': ('build', 'test', 'bench'), 'swift': ('build', 'test'), 'd
 FOAM = re.compile(r'^[a-z][A-Za-z]*Foam$')   # OpenFOAM solvers: simpleFoam, pimpleFoam, ...
 PY_JOB = re.compile(r'(train|finetune|fine_tune|simulat|solve|sweep|optimi[sz]e)', re.I)
 PREFIX = {'sudo', 'env', 'exec', 'command', 'time', 'nice', 'caffeinate', 'then', 'do', 'else', '!', '{'}
-NO_START = {'--list', '--status', '--done', '-h', '--help', 'help'}   # claude-builder calls that start no builder
+# claude-builder calls that start no builder
+NO_START = {'--list', '--status', '--done', '--times', '--live', '--drop', '-h', '--help', 'help'}
 SEPARATORS = {';', '&&', '||', '|', '&', '(', ')', '\n', '|&', ';;'}
 
 AGAIN = ("\n\nSttark Claude Kit loaded this rule for this step. Read it, then send the same call again, changed if "
@@ -171,8 +172,10 @@ def heavy_command(cmds):
 
 
 def builder_start(cmds):
-    """True when a command starts a builder: claude-builder with a folder and a spec, not a list, a status or an end."""
-    return any(w == 'claude-builder' and len(args) > 1 and args[0] not in NO_START for w, args in cmds)
+    """True when a command starts a builder: claude-builder with a folder and a spec, not a list, a status or an end.
+    `claude-builder "<name>" --live` ends a small change too."""
+    return any(w == 'claude-builder' and len(args) > 1 and args[0] not in NO_START
+               and args[1:] not in (['--live'], ['--drop']) for w, args in cmds)
 
 
 def in_git_tree(path, cwd=''):

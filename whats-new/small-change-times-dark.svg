@@ -1,0 +1,30 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="880" height="560" viewBox="0 0 440 280">
+<rect width="440" height="280" fill="#1c1b1a"/>
+<rect x="16" y="16" width="408" height="248" rx="6" fill="#2a2826" stroke="#3a3734"/>
+<text x="32" y="42" text-anchor="start" font-family='Helvetica Neue, Arial, sans-serif' font-size="14" font-weight="600" fill="#ece9e5">The time from your prompt to live</text>
+<text x="32" y="64" text-anchor="start" font-family='Helvetica Neue, Arial, sans-serif' font-size="11" fill="#a8a29b">Your prompt</text>
+<text x="240.0" y="64" text-anchor="middle" font-family='Helvetica Neue, Arial, sans-serif' font-size="11" fill="#a8a29b">20 min</text>
+<text x="344.0" y="64" text-anchor="middle" font-family='Helvetica Neue, Arial, sans-serif' font-size="11" fill="#a8a29b">30 min</text>
+<text x="32" y="86" text-anchor="start" font-family='Helvetica Neue, Arial, sans-serif' font-size="12" font-weight="600" fill="#ece9e5">Button text</text>
+<text x="408" y="86" text-anchor="end" font-family='Helvetica Neue, Arial, sans-serif' font-size="12" fill="#5fd07f">Live after 14 min</text>
+<rect x="32" y="92" width="376" height="8" rx="4" fill="#33302d"/>
+<rect x="32" y="92" width="145.6" height="8" rx="4" fill="#00a82d"/>
+<line x1="240.0" y1="90" x2="240.0" y2="102" stroke="#a8a29b" stroke-width="1"/>
+<line x1="344.0" y1="90" x2="344.0" y2="102" stroke="#a8a29b" stroke-width="1"/>
+<text x="32" y="118" text-anchor="start" font-family='Helvetica Neue, Arial, sans-serif' font-size="12" font-weight="600" fill="#ece9e5">Label color</text>
+<text x="408" y="118" text-anchor="end" font-family='Helvetica Neue, Arial, sans-serif' font-size="12" fill="#8fbdf0">Pull request #41, checks run</text>
+<rect x="32" y="124" width="376" height="8" rx="4" fill="#33302d"/>
+<rect x="32" y="124" width="124.8" height="8" rx="4" fill="#8fbdf0"/>
+<line x1="240.0" y1="122" x2="240.0" y2="134" stroke="#a8a29b" stroke-width="1"/>
+<line x1="344.0" y1="122" x2="344.0" y2="134" stroke="#a8a29b" stroke-width="1"/>
+<text x="32" y="150" text-anchor="start" font-family='Helvetica Neue, Arial, sans-serif' font-size="12" font-weight="600" fill="#ece9e5">Roll width</text>
+<text x="408" y="150" text-anchor="end" font-family='Helvetica Neue, Arial, sans-serif' font-size="12" fill="#e8c547">Late: 31 min, not live</text>
+<rect x="32" y="156" width="376" height="8" rx="4" fill="#33302d"/>
+<rect x="32" y="156" width="322.4" height="8" rx="4" fill="#e8c547"/>
+<line x1="240.0" y1="154" x2="240.0" y2="166" stroke="#a8a29b" stroke-width="1"/>
+<line x1="344.0" y1="154" x2="344.0" y2="166" stroke="#a8a29b" stroke-width="1"/>
+<rect x="32" y="180" width="376" height="68" rx="6" fill="#2b2512"/>
+<text x="42" y="198" text-anchor="start" font-family='Helvetica Neue, Arial, sans-serif' font-size="12" font-weight="600" fill="#e8c547">The lead gets a message</text>
+<text x="42" y="217" text-anchor="start" font-family='Helvetica Neue, Arial, sans-serif' font-size="12" fill="#ece9e5">Small change late, not live: “Roll width”</text>
+<text x="42" y="236" text-anchor="start" font-family='Helvetica Neue, Arial, sans-serif' font-size="12" fill="#ece9e5">Reason: its checks failed. Send its builder the repair.</text>
+</svg>
