@@ -706,7 +706,8 @@ try:
         order = [x for x in still()['windows'] if x in THEIRS]
         hide(True)
         same('made, Chrome hidden: it is hidden again', lambda: cw('js', '1 + 1', agent='h1'), lambda out, said: 'hidden again' in said and '2' in out)
-        same('Chrome hidden: a page of a Claude window still answers', lambda: cw('js', 'document.readyState', agent='h1'), lambda out, said: out == 'complete')
+        # the new tab still loads for a moment, on a slow runner also after the window is made
+        same('Chrome hidden: a page of a Claude window answers, and loads to its end', lambda: until(lambda: cw('js', 'document.readyState', agent='h1') == 'complete'), lambda out, said: out)
         hide(False)
         s = still()
         check('Chrome shows again: its windows have the order they had, the new one behind them', [x for x in s['windows'] if x in THEIRS] == order and not covers(s['windows'])
