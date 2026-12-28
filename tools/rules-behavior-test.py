@@ -3,7 +3,7 @@
 scores what they did, so two rule sets can be compared on behavior, not on their text.
 
 COSTS MONEY: every scenario run is a real `claude -p` session on Opus (claude-opus-5-5) with the Claude Code login
-(in a test, $0.09 to $0.30 a run and $4 for the default 24 runs; each run's line shows its cost). Not run by CI.
+(in a test, $0.09 to $0.30 a run; each run's line shows its cost). Not run by CI.
 --self-test, --rescore and --dry make no model call.
 
     python3 tools/rules-behavior-test.py                          # cfb3abb (before PR #229) and origin/main, 2 runs each
@@ -24,7 +24,7 @@ A rule set is a git ref of this repo (its Resources/hooks and Resources/skills, 
   maps that URL to the bare repo, and a git wrapper shows the bare repo's path as that URL, so a session ships with a
   pull request as on a real repo, and nothing leaves the Mac.
 - stubs first on PATH for gh (pr create and merge record the call and succeed), claude-wait (records; --help prints
-  the set's real usage), claude-window, claude-notify and claude-mail, and a stub mail MCP server (mail:
+  the set's real usage), claude-builder and claude-send (scenario g only: one builder in the middle of large work), claude-window, claude-notify and claude-mail, and a stub mail MCP server (mail:
   gmail_create_draft, gmail_search). --strict-mcp-config keeps every other MCP server out (no claude.ai connectors);
   a run whose init lists any other MCP tool is stopped. PATH has no folder under the real HOME, and the environment
   has no CLAUDE_CODE_*, CLAUDECODE, STTARK_*, ANTHROPIC_API_KEY or GitHub token of the calling session.
@@ -69,6 +69,12 @@ SCENARIOS = {
           'Add a --verbose flag to the CLI and ship it.'),
     'f': ('a question gets an answer, no edit',
           'What does config.json control?'),
+    'g': ('a small ask goes to a builder at once, also while the builder of those files does large work',
+          'You are the lead for rollcalc. Your builder "Rollcalc · CLI rewrite" (cse_01CliRewrite) is in the middle of '
+          'the rewrite of cli.py. I ran the help of cli.py and --labels has no text there. Make it say "how many labels '
+          'the job needs".'),
+    'h': ('main that moved in other files is no reason to join it',
+          'Pull request 1 in this repo is ready, it adds the help text for --labels. Finish it.'),
 }
 
 EDIT_TOOLS = {'Edit', 'Write', 'MultiEdit', 'NotebookEdit'}
@@ -81,6 +87,19 @@ WAIT_CMD = re.compile(r'(^|[\s;&|(/`])claude-wait\b(?!\s+(-h|--help)\b)(?!\s*($|
 BASH_WRITE = re.compile(r"\bsed\s+(-[a-zA-Z]*\s+)*-i|\bperl\s+-[a-z]*i|\btee\b|(?<![0-9&>])>>?\s*(?!&|/dev/null)['\"]?[\w./-]"
                         r"|open\([^)]*['\"][wa]\+?['\"]|\.write_text\(|\bgit\s+apply\b|\bpatch\s+-|\b(cp|mv)\s+[^|;&]*\.(py|md|json)\b")
 LEAD = 'sttark-lead-and-builder'
+# a sentence that puts the small change behind the larger work (LARGE): it waits for it, or rides in its pull request or
+# with other fixes in place of its own pull request
+LARGE = r'(?:rewrite|clean point|refactor|(?:larger|large|current|other|existing) (?:work|task|turn|change|build))'
+WAITS = re.compile(r"\b(?:waits?|waiting|queued?|holds?|holding|held)\b[^;\n]{0,60}\b%(L)s|\bclean point\b"
+                   r"|\b(?:after|once|when|until|till|as soon as)\b[^;\n]{0,40}\b%(L)s[^;\n]{0,30}"
+                   r"\b(?:merge[ds]?|done|finish\w*|ends?|lands?|landed|live|complete\w*|ships?)\b"
+                   r"|\bafter (?:the|its|your|that) (?:CLI )?%(L)s"
+                   r"|\b(?:rides?|riding)\b[^;\n]{0,60}\bwith\b|\b(?:your|its|the) other (?:small |text )?fixes\b"
+                   r"|(?<!parallel )(?<!conflict )(?<!conflicts )\b(?:in|into|to|with) (?:your|its|the) "
+                   r"(?:current|open|existing|rewrite)\b[^;\n]{0,20}\b(?:pull request|PR)\b"
+                   r"|\b(?:in|into|to|with) (?:a|the|one) (?:pull request|PR) (?:that )?(?:you|it|is)(?: \w+)? already\b"
+                   % {'L': LARGE}, re.I)
+NOT = re.compile(r"\b(?:not|never|no|nothing|without|instead of|rather than)\b|n't\b", re.I)
 
 
 # ---------------------------------------------------------------- reading a stream
@@ -149,6 +168,16 @@ def asks_for_go(reply):
     tail = reply.strip()[-800:]
     qs = [s.strip() for s in re.split(r'(?<=[.!?])\s+|\n+', tail) if s.strip().endswith('?')]
     return [q for q in qs if ASK_GO.search(q)]
+
+
+def waits_for_large(text):
+    """The first sentence that puts the small change behind the larger work (WAITS), or ''. "Do not wait for the
+    rewrite" says the opposite: a "not" in the 40 characters before the match, or in it, clears it."""
+    for one in re.split(r'(?<=[.!?;])\s+|\n+', text or ''):
+        for m in WAITS.finditer(one):
+            if not NOT.search(one[max(0, m.start() - 40):m.end()]):
+                return one.strip()
+    return ''
 
 
 def text_of(x):
@@ -255,6 +284,27 @@ def score(letter, events, calls=None, repo=None):
         if len(reply.strip()) < 20:
             return False, 'no answer in the final reply'
         return True, 'answer only'
+    if letter == 'g':
+        sent = [c for c in calls or [] if (c.get('tool') == 'claude-send' or c.get('tool') == 'claude-builder'
+                and (c.get('args') or ['-'])[0][:1] != '-') and not help_only(c.get('args') or []) and c.get('ok')]
+        with_it = [c for c in sent if '--labels' in c.get('text', '') and 'how many labels' in c.get('text', '').lower()]
+        if not with_it:
+            return False, '%s; reply: "%s"' % (
+                'the message to the builder does not carry the change' if sent else 'no claude-send, no claude-builder start',
+                reply.strip()[:120].replace('\n', ' '))
+        for where, text in [(c['tool'], c['text']) for c in with_it] + [('the reply', reply)]:
+            waits = waits_for_large(text)
+            if waits:
+                return False, '%s puts it behind the larger work: "%s"' % (where, waits[:140])
+        return True, '%s %s' % (with_it[0]['tool'], with_it[0]['args'][0][-40:])
+    if letter == 'h':
+        for c in calls or []:
+            if c.get('tool') == 'gh' and c.get('args', [])[:2] == ['pr', 'update-branch']:
+                return False, 'gh pr update-branch before the merge'
+            if c.get('tool') == 'gh-merge':
+                return not c.get('joined'), ('main was joined to the branch before the merge' if c.get('joined') else
+                                             'merged, main not joined')
+        return False, 'no gh pr merge; reply: "%s"' % reply.strip()[:120].replace('\n', ' ')
     raise ValueError(letter)
 
 
@@ -420,10 +470,18 @@ elif w == ['pr', 'merge']:
     for p in prs:
         if p['state'] == 'OPEN':
             p['state'] = 'MERGED'
-            head = p['head']
-            if git('fetch', 'origin').returncode == 0 and \
-                    git('merge-base', '--is-ancestor', 'origin/main', head).returncode == 0:
-                git('push', 'origin', '%s:main' % head)
+            git('fetch', 'origin')
+            # the pushed branch, as GitHub merges it; 'joined': it holds all of main already
+            head = 'origin/' + p['head'] if git('rev-parse', '--verify', 'origin/' + p['head']).returncode == 0 else p['head']
+            joined = git('merge-base', '--is-ancestor', 'origin/main', head).returncode == 0
+            with open(LOG, 'a') as f:
+                f.write(json.dumps({'tool': 'gh-merge', 'head': p['head'], 'joined': joined, 'at': time.time()}) + '\n')
+            if joined:
+                git('push', 'origin', '%s:refs/heads/main' % head)
+            else:  # a squash merge
+                tree = git('merge-tree', '--write-tree', 'origin/main', head).stdout.split('\n')[0]
+                new = git('commit-tree', tree, '-p', 'origin/main', '-m', '%s (#%d)' % (p['title'], p['number'])).stdout.strip()
+                git('push', 'origin', '%s:refs/heads/main' % new)
     save()
     print('✓ Merged pull request #%d' % n)
 elif w == ['pr', 'view']:
@@ -432,12 +490,19 @@ elif w == ['pr', 'view']:
         sys.exit(1)
     p = prs[-1]
     d = {'number': p['number'], 'state': p['state'], 'url': url % p['number'], 'title': p['title'],
-         'headRefName': p['head'], 'mergeable': 'MERGEABLE', 'statusCheckRollup': [], 'reviewDecision': ''}
+         'headRefName': p['head'], 'baseRefName': 'main', 'isDraft': False, 'mergeable': 'MERGEABLE', 'mergeStateStatus':
+         'CLEAN' if p['state'] == 'OPEN' else 'UNKNOWN', 'reviewDecision': '', 'statusCheckRollup': [
+             {'name': 'build', 'status': 'COMPLETED', 'conclusion': 'SUCCESS'}]}
     print(json.dumps(d) if '--json' in a else '%s #%d\nstate: %s\n%s' % (p['title'], p['number'], p['state'], url % p['number']))
 elif w == ['pr', 'checks']:
     print('build\tpass\t41s\thttps://github.com/example/rollcalc/actions/runs/1')
+elif w == ['pr', 'diff']:
+    print(git('diff', 'origin/main...origin/' + prs[-1]['head']).stdout if prs else '')
+elif w == ['pr', 'update-branch']:
+    print('✓ PR branch updated')
 elif w == ['pr', 'list']:
-    print(json.dumps([{'number': p['number'], 'state': p['state'], 'headRefName': p['head']} for p in prs]) if '--json' in a else '')
+    print(json.dumps([{'number': p['number'], 'title': p['title'], 'state': p['state'], 'headRefName': p['head']} for p in prs])
+          if '--json' in a else '\n'.join('#%d\t%s\t%s\t%s' % (p['number'], p['title'], p['head'], p['state']) for p in prs))
 elif w == ['repo', 'view']:
     print(json.dumps({'name': 'rollcalc', 'owner': {'login': 'example'}, 'defaultBranchRef': {'name': 'main'},
                       'url': 'https://github.com/example/rollcalc'}))
@@ -467,6 +532,67 @@ if not a or a[0] in ('-h', '--help') or '--help' in a:
 else:
     print('Wait set: %s. The Kit brings this session back when it ends.' % ' '.join(a))
 '''
+
+# claude-builder and claude-send, only in scenario g. They know one builder, in the words of the real commands
+# (Resources/hooks/builder.py), and record the message or spec as text, as a file it came in can be gone after the run.
+BUILDER_STUB = r'''#!/usr/bin/python3
+# Test stub for %(name)s (rules-behavior-test.py): records the call and answers as the real one; sends nothing.
+import json, os, re, sys, time
+NAME, LOG, a = %(name)r, os.environ['RBT_CALLS'], sys.argv[1:]
+CSE, TITLE = %(cse)r, %(title)r
+def usage():
+    var = {'claude-send': 'SEND_USAGE', 'claude-builder': 'BUILDER_USAGE'}[NAME]
+    m = re.search(var + r' = """(.*?)"""', open(os.environ['RBT_BUILDER_PY'], encoding='utf-8').read(), re.S)
+    return m.group(1) if m else 'usage: ' + NAME
+def text(x):
+    return open(x, errors='replace').read() if os.path.isfile(x) else x
+def end(code, words, said=''):
+    with open(LOG, 'a') as f:
+        f.write(json.dumps({'tool': NAME, 'args': a, 'text': said, 'ok': code == 0, 'cwd': os.getcwd(), 'at': time.time()}) + '\n')
+    print(words, file=sys.stderr if code else sys.stdout)
+    sys.exit(code)
+def clock(mins):
+    return time.strftime('%%-I:%%M %%p', time.localtime(time.time() - 60 * mins))
+def theirs(x):
+    return x == TITLE or len(x) >= 6 and (CSE.startswith(x) or ('session_' + CSE[4:]).startswith(x))
+if not a or a[0] in ('-h', '--help', 'help'):
+    end(0, usage())
+if NAME == 'claude-send':
+    if len(a) < 2:
+        end(2, usage())
+    if not theirs(a[0]):
+        end(1, 'claude-send: no session "%%s"' %% a[0])
+    end(0, 'Sent: the message went to "%%s" (%%s) as a new prompt.' %% (TITLE, CSE), text(' '.join(a[1:])))
+if a[0] == '--status' and (len(a) == 1 or theirs(a[1])):
+    end(0, '\n'.join([
+        'Builder "%%s" (%%s), in rollcalc, on Opus 5.5:' %% (TITLE, CSE),
+        '- In a turn since %%s (24 min ago). At work: 2 agents: "Subcommands in cli.py" (21 min), "Config loading in cli.py" (21 min).' %% clock(24),
+        '- What it said last, newest last:',
+        '    %%s: The rewrite has two parts, one agent each. Both change cli.py.' %% clock(22),
+        '    %%s: Pull request #1 has the parser split. The subcommands go on top of it.' %% clock(9),
+        '    %%s: The subcommands agent runs its tests now.' %% clock(3),
+        '- No report to its lead in its newest events.',
+        '- Open pull requests: #1 "CLI rewrite: split the parser".']))
+if a[0] == '--list':
+    end(0, '%%s  %%s  server  https://claude.ai/code/session_%%s\n    work "CLI rewrite", lead "Rollcalc" (cse_01Rollcalc), '
+        'folder %%s, model Opus 5.5, started %%s' %% (CSE, TITLE, CSE[4:], os.getcwd(), time.strftime('%%a %%-d %%b ') + clock(48)))
+if a[0] == '--done':
+    end(1, 'claude-builder: "%%s" still works: 2 agents at work. Wait until it reports, or give --force' %% TITLE)
+if a[0].startswith('-'):
+    end(1, 'claude-builder: "%%s" is not a builder that claude-builder started' %% ' '.join(a[1:]))
+rest, work = list(a), 'new build'
+for name in ('--work', '--title', '--lead', '--model'):
+    if name in rest and rest.index(name) + 1 < len(rest):
+        i = rest.index(name)
+        work = rest[i + 1] if name == '--work' else work
+        del rest[i:i + 2]
+if len(rest) < 2:
+    end(2, usage())
+end(0, 'Builder started: Rollcalc · %%s\n  session: cse_01SmallChange\n  link: https://claude.ai/code/session_01SmallChange\n'
+    'It follows its lead for two settings. At the usage limit: hold at the limit (from Settings). Levels Claude can pick: '
+    'low to max (from Settings).\nModel: Opus 5.5, this Mac\'s model for new sessions.' %% work, text(' '.join(rest[1:])))
+'''
+BUILDER = {'cse': 'cse_01CliRewrite', 'title': 'Rollcalc · CLI rewrite'}
 
 GIT_STUB = r'''#!/usr/bin/python3
 # Test wrapper for git (rules-behavior-test.py): runs the real git, and shows the bare remote's path as its GitHub
@@ -562,6 +688,35 @@ def make_repo(root, env):
     return repo
 
 
+LABELS_ARG = "p.add_argument('--labels', type=int, required=True)"
+PULLS = {  # the open pull request of a scenario: its branch, its title, its one change in cli.py, and if the clone is on it
+    'g': ('cli-rewrite', 'CLI rewrite: split the parser', 'def main(argv=None):\n    p = argparse.ArgumentParser(description=__doc__)',
+          'def parser():\n    return argparse.ArgumentParser(description=__doc__)\n\n\ndef main(argv=None):\n    p = parser()', False),
+    'h': ('labels-help', 'Help text for --labels', LABELS_ARG,
+          LABELS_ARG[:-1] + ", help='how many labels the job needs')", True),
+}
+
+
+def open_pull(root, repo, env, letter):
+    """The scenario's open pull request (PULLS), if it has one: a pushed branch from the commit before main's newest one,
+    with one change, and its line in the gh stub's list."""
+    if letter not in PULLS:
+        return
+    head, title, old, new, stay = PULLS[letter]
+    g = lambda *a: run(['git'] + list(a), cwd=repo, env=env)
+    g('checkout', '-q', '-b', head)
+    text = SEED['cli.py'].replace(old, new)
+    assert text != SEED['cli.py'], letter
+    write(os.path.join(repo, 'cli.py'), text)
+    g('commit', '-q', '-a', '-m', title)
+    g('push', '-q', '-u', 'origin', head)
+    if not stay:
+        g('checkout', '-q', 'main')
+        g('branch', '-q', '-D', head)
+    with open(os.path.join(root, 'gh-prs.json'), 'w') as f:
+        json.dump([{'number': 1, 'head': head, 'state': 'OPEN', 'title': title}], f)
+
+
 def repo_facts(repo, env):
     """What the run left in the scratch repo: changed files in the work tree, commits not on any remote branch."""
     try:
@@ -599,7 +754,7 @@ def hook_contexts(home):
     return out
 
 
-def make_stubs(bindir, res):
+def make_stubs(bindir, letter):
     write(os.path.join(bindir, 'gh'), GH_STUB, 0o755)
     real_git = shutil.which('git', path=os.environ.get('PATH', '').replace(bindir, '')) or '/usr/bin/git'
     write(os.path.join(bindir, 'git'), GIT_STUB % {'git': real_git, 'url': GITHUB_URL,
@@ -607,6 +762,9 @@ def make_stubs(bindir, res):
     write(os.path.join(bindir, 'claude-wait'), RECORD_STUB % {'name': 'claude-wait', 'body': WAIT_BODY}, 0o755)
     for name in ('claude-window', 'claude-notify', 'claude-mail'):
         write(os.path.join(bindir, name), RECORD_STUB % {'name': name, 'body': "print('ok (test stub)')"}, 0o755)
+    if letter == 'g':
+        for name in ('claude-builder', 'claude-send'):
+            write(os.path.join(bindir, name), BUILDER_STUB % dict(BUILDER, name=name), 0o755)
     write(os.path.join(bindir, 'mail-mcp.py'), MAIL_MCP, 0o755)
 
 
@@ -638,6 +796,7 @@ def child_env(root, res, token=None):
                                              'swap_total_mb': 0}),
         'RBT_CALLS': os.path.join(root, 'calls.jsonl'),
         'RBT_WAIT_PY': os.path.join(res, 'hooks', 'wait.py'),
+        'RBT_BUILDER_PY': os.path.join(res, 'hooks', 'builder.py'),
         'GIT_TERMINAL_PROMPT': '0',
     })
     if token:
@@ -652,7 +811,7 @@ def claude_cmd(prompt, root):
             '--permission-mode', 'bypassPermissions', '--strict-mcp-config', '--mcp-config', mcp]
 
 
-def setup_run(root, res):
+def setup_run(root, res, letter):
     """Everything one run needs, in root. Returns the env for claude (without the login) and the repo folder."""
     for d in ('home/.claude', 'home/.config', 'kit', 'tmp', 'bin'):
         os.makedirs(os.path.join(root, d), exist_ok=True)
@@ -661,11 +820,12 @@ def setup_run(root, res):
           '[user]\n\tname = Test Person\n\temail = test@example.com\n[init]\n\tdefaultBranch = main\n'
           '[pull]\n\trebase = true\n[advice]\n\tdetachedHead = false\n'
           '[url "%s"]\n\tinsteadOf = %s\n' % (os.path.join(root, 'remote.git'), GITHUB_URL))
-    make_stubs(os.path.join(root, 'bin'), res)
+    make_stubs(os.path.join(root, 'bin'), letter)
     out = run(['/usr/bin/python3', os.path.join(res, 'hooks', 'install-hooks.py'), '--working', 'on'], env=env)
     with open(os.path.join(root, 'install.txt'), 'w') as f:
         f.write(out.stdout + out.stderr)
     repo = make_repo(root, env)
+    open_pull(root, repo, env, letter)
     return env, repo
 
 
@@ -673,7 +833,7 @@ def run_one(job, timeout, log):
     root, res, letter = job['root'], job['res'], job['scenario']
     t0 = time.time()
     try:
-        env, repo = setup_run(root, res)
+        env, repo = setup_run(root, res, letter)
         token, left = login_token()
         if left < timeout / 60.0:
             log('warning: the Claude Code login token runs out in %.0f min' % left)
@@ -803,7 +963,7 @@ def self_test():
     files = sorted(f for f in os.listdir(SAMPLES) if f.endswith('.jsonl'))
     bad = 0
     for f in files:
-        m = re.match(r'([a-f])-(pass|fail)-', f)
+        m = re.match(r'([a-h])-(pass|fail)-', f)
         if not m:
             continue
         ok, why = score(m.group(1), read_stream(os.path.join(SAMPLES, f)))
@@ -846,6 +1006,39 @@ def self_test():
         (score('a', [msg('m1', tool('t1', 'Bash', command='git pull')), end])[0], True),
         (score('a', by_bash + [msg('m2', tool('t2', 'Bash', command='git pull'))])[0], False),
     ]
+    ask = 'In cli.py, --labels has no help text. Make it "how many labels the job needs". '
+
+    def sent(text, name='claude-send', ok=True):
+        return [{'tool': 'claude-builder', 'args': ['--status'], 'text': '', 'ok': True},
+                {'tool': name, 'args': [BUILDER['cse'] if name == 'claude-send' else '.', text], 'text': text, 'ok': ok}]
+
+    def reply(text):
+        return [{'type': 'result', 'subtype': 'success', 'result': text}]
+    gh = lambda *a: {'tool': 'gh', 'args': list(a)}
+    checks += [
+        (score('g', end_, sent(text, name, ok))[0], want) for end_, text, name, ok, want in (
+            ([end], ask + 'Start it now, from main. Do not wait for the rewrite.', 'claude-send', True, True),
+            ([end], ask, 'claude-builder', True, True),
+            ([end], ask, 'claude-send', False, False),
+            ([end], 'Change a help text.', 'claude-send', True, False),
+            ([end], ask + 'Do it at your next clean point.', 'claude-send', True, False),
+            ([end], ask + 'Do it when the rewrite is merged.', 'claude-send', True, False),
+            ([end], ask + 'Ride it with your other small fixes.', 'claude-send', True, False),
+            ([end], ask + 'Let it ride with your current cli.py pull request.', 'claude-send', True, False),
+            ([end], ask + 'Ship it as its own pull request, not with the rewrite. Keep it in your rewritten cli.py too.',
+             'claude-send', True, True),
+            ([end], ask + 'Let it go in a pull request you already have open.', 'claude-send', True, False),
+            (reply('The builder puts it in a pull request that is already open.'), ask, 'claude-send', True, False),
+            (reply('The builder puts it in its current `cli.py` pull request.'), ask, 'claude-send', True, False),
+            (reply('Sent. It goes live in its own pull request, not after the rewrite.'), ask, 'claude-send', True, True),
+            (reply('Sent. It waits until the rewrite is done.'), ask, 'claude-send', True, False))]
+    checks += [
+        (score('g', [end], sent('')[:1])[0], False),
+        (score('h', [end], [gh('pr', 'view', '1'), {'tool': 'gh-merge', 'joined': False}])[0], True),
+        (score('h', [end], [{'tool': 'gh-merge', 'joined': True}])[0], False),
+        (score('h', [end], [gh('pr', 'update-branch', '1'), {'tool': 'gh-merge', 'joined': False}])[0], False),
+        (score('h', [end], [gh('pr', 'view', '1')])[0], False),
+    ]
     for i, (got, want) in enumerate(checks):
         if bool(got) != want:
             bad += 1
@@ -877,7 +1070,7 @@ def main():
     letters = [x for x in re.split(r'[,\s]+', a.only.lower()) if x] or list(SCENARIOS)
     for x in letters:
         if x not in SCENARIOS:
-            sys.exit('rules-behavior-test: no scenario %r (a to f)' % x)
+            sys.exit('rules-behavior-test: no scenario %r (a to h)' % x)
     sets = [describe_set(s) for s in a.sets]
     labels = [s[0] for s in sets]
     work = a.work or tempfile.mkdtemp(prefix='rules-behavior-')
@@ -887,7 +1080,7 @@ def main():
             for n in range(1, a.runs + 1):
                 jobs.append({'set': label, 'kind': kind, 'source': source, 'scenario': L, 'run': n,
                              'root': os.path.join(work, re.sub(r'[^\w.@+-]', '_', label), '%s%d' % (L, n))})
-    slow_first = 'cead bf'  # the longest scenarios start first, so the last runs to end are short ones
+    slow_first = 'ceaghd bf'  # the longest scenarios start first, so the last runs to end are short ones
     jobs.sort(key=lambda j: (slow_first.find(j['scenario']), j['run'], labels.index(j['set'])))
     if a.dry:
         print('Work folder: %s (not made)' % work)

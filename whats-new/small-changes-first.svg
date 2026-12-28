@@ -1,0 +1,25 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="880" height="464" viewBox="0 0 440 232">
+<rect width="440" height="232" fill="#f8f5f2"/>
+<rect x="16" y="16" width="408" height="200" rx="6" fill="#ffffff" stroke="#e6e1da"/>
+<text x="32" y="42" font-family='Helvetica Neue, Arial, sans-serif' font-size="14" font-weight="600" fill="#000000">A small change goes live first</text>
+<text x="32" y="70" font-family='Helvetica Neue, Arial, sans-serif' font-size="12" fill="#5b6570">The larger work goes on</text>
+<rect x="32" y="78" width="340" height="40" rx="6" fill="#f0ede9"/>
+<text x="42" y="95" font-family='Helvetica Neue, Arial, sans-serif' font-size="12" font-weight="600" fill="#000000">Press 2 job board · Roll count</text>
+<text x="42" y="110" font-family='Helvetica Neue, Arial, sans-serif' font-size="12" fill="#000000">Changes the same files, not live yet</text>
+<path d="M374,98 H400" fill="none" stroke="#5b6570" stroke-width="1.5"/>
+<path d="M400,93 L408,98 L400,103 z" fill="#5b6570"/>
+<text x="32" y="150" font-family='Helvetica Neue, Arial, sans-serif' font-size="12" fill="#5b6570">The small change that you ask for now</text>
+<rect x="32" y="158" width="108" height="40" rx="6" fill="#e8f1fb"/>
+<text x="42" y="175" font-family='Helvetica Neue, Arial, sans-serif' font-size="12" font-weight="600" fill="#1d5fa8">You ask</text>
+<text x="42" y="190" font-family='Helvetica Neue, Arial, sans-serif' font-size="12" fill="#000000">New button text</text>
+<path d="M142,178 H150" fill="none" stroke="#5b6570" stroke-width="1.5"/>
+<path d="M150,173 L158,178 L150,183 z" fill="#5b6570"/>
+<rect x="160" y="158" width="122" height="40" rx="6" fill="#e8f1fb"/>
+<text x="170" y="175" font-family='Helvetica Neue, Arial, sans-serif' font-size="12" font-weight="600" fill="#1d5fa8">Button text</text>
+<text x="170" y="190" font-family='Helvetica Neue, Arial, sans-serif' font-size="12" fill="#000000">Starts from main</text>
+<path d="M284,178 H292" fill="none" stroke="#5b6570" stroke-width="1.5"/>
+<path d="M292,173 L300,178 L292,183 z" fill="#5b6570"/>
+<rect x="302" y="158" width="106" height="40" rx="6" fill="#e8f1fb"/>
+<text x="312" y="175" font-family='Helvetica Neue, Arial, sans-serif' font-size="12" font-weight="600" fill="#1d5fa8">Live first</text>
+<text x="312" y="190" font-family='Helvetica Neue, Arial, sans-serif' font-size="12" fill="#000000">Its checks pass</text>
+</svg>

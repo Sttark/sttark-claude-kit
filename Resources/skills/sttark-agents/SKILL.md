@@ -9,7 +9,7 @@ description: Sttark rules for agents (subagents started with the Agent tool). Lo
 ## When to use an agent
 
 - Use agents for parts that can run at the same time, and for long reads where you need only the conclusion.
-- Do small changes in the chat: one or two values, or a few lines in a place you know.
+- Do small changes in the chat: one or two values, or a few lines in a place you know. When larger work keeps the chat busy, an agent does it.
 - For several larger tasks, start one agent each in one message.
 
 ## The brief
