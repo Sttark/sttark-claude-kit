@@ -217,10 +217,17 @@ function app(pid) { return $.NSRunningApplication.runningApplicationWithProcessI
 // or could not be read. They can go to another app, then pid is that one. They can go to Chrome, then Chrome stays in
 // front. What tells that from Chrome that comes by itself is what they did just before: Command-Tab, a click on a
 // window of Chrome, or a click on the Dock. Call look(), follow() and wait() in each turn of a loop: a click is matched
-// with the windows that look() saw. Keys and clicks are read every 10 ms, but not while Chrome is asked something.
-// from: the number of clicks that an earlier script saw (its clicked()), so one between the two scripts counts too.
+// with the windows that look() saw. Keys and clicks are read every 10 ms, but not while Chrome is asked something, and its
+// answer can take longer than a short press. The number of clicks shows a click after that, but nothing shows a Tab that is
+// up again. So a process of its own reads that key meanwhile (watch_keys, below), and input() asks what it saw.
+// from: what an earlier script counted (its counted()), so a click or a Command-Tab between the two scripts counts too.
+function tabbed() {   // how many times Command-Tab was pressed since watch_keys began
+  var f = $.NSProcessInfo.processInfo.environment.objectForKey('STTARK_WINDOW_KEYS')
+  var d = f.isNil() ? f : $.NSData.dataWithContentsOfFile(f)
+  return d.isNil() ? 0 : Number(d.length)
+}
 function Person(mode, pid, from) {
-  var all = [], on = [], old = null, clicks = 0, keys = 0, switching = false, went = 0, docked = 0, acted = 0, other = 0, since = 0, nearest = 0, mixed = 0, me = this
+  var all = [], on = [], old = null, clicks = 0, keys = 0, switching = false, went = 0, docked = 0, acted = 0, other = 0, since = 0, nearest = 0, mixed = 0, tabs = 0, me = this
   var read = Date.now() - (from ? 1000 : 0), before = 0   // when the input was read last, and the last time that it was before the click on the Dock
   function count(type) { return Number($.CGEventSourceCounterForEventType(0, type)) }   // 1: left clicks so far; 10: keys
   function inside(at, x, y, w, h) { return at.x >= x && at.x < x + w && at.y >= y && at.y < y + h }
@@ -268,7 +275,9 @@ function Person(mode, pid, from) {
       if (n !== clicks || k !== keys || cmd) acted = Date.now()
       keys = k
       switching = cmd && (switching || $.CGEventSourceKeyState(0, 48))   // Command is down, and Tab was pressed with it
-      if (switching && me.away()) went = Date.now()
+      var t = tabbed(), short = t > tabs   // or it was, since the last read
+      tabs = t
+      if ((switching || short) && me.away()) went = Date.now()
       if (n === clicks) return
       clicks = n
       var at = $.CGEventGetLocation($.CGEventCreate($()))
@@ -343,8 +352,13 @@ function Person(mode, pid, from) {
       activate(PID)
     }
   }
-  this.clicked = function () { return clicks }
-  try { clicks = from || count(1); keys = count(10) } catch (e) {}
+  this.counted = function () { return clicks + ',' + tabs }
+  try {
+    var then = from ? from.split(',').map(Number) : [count(1), tabbed()]
+    clicks = then[0]
+    tabs = then[1]
+    keys = count(10)
+  } catch (e) {}
   this.look()
   nearest = below()
 }
@@ -388,9 +402,42 @@ lock() {  # one at a time for every step that gives, takes back, makes or closes
   zsystem flock -t ${1:-60} "$tabs/.lock"
 }
 
-open_window() {  # under the lock: make a window for this session or agent, then put back what was in front at once
-  local before bpid why mode out wid note p s hidden='' clicks=''
+# Reads Command-Tab every 5 ms in a process of its own, while a window is made: the scripts of open_window wait for Chrome's
+# answers, and see no key in that time (0.3 s on a slow Mac, and Tab is down for less than 0.1 s). It adds one character to
+# the file for each press; tabbed() counts them. It ends when the folder is gone, or after 2 minutes.
+watch_keys() {
+  local k
+  keys=$(mktemp -d "${TMPDIR:-/tmp}/claude-window-keys.XXXXXX") || return 0   # then only the scripts themselves read the keys
+  export STTARK_WINDOW_KEYS="$keys/tabs"
+  osascript -l JavaScript - "$STTARK_WINDOW_KEYS" >/dev/null 2>&1 <<'JXA' &   # it holds no output of a caller that waits for it
+ObjC.import('CoreGraphics')
+function run(argv) {
+  var said = '', down = false, t0 = Date.now()
+  function write() { return $(said).writeToFileAtomicallyEncodingError(argv[0], true, 4, $()) }
+  write()
+  while (Date.now() - t0 < 120000 && $.NSFileManager.defaultManager.fileExistsAtPath(argv[0])) {
+    var cmd = (Number($.CGEventSourceFlagsState(0)) & 0x100000) !== 0, now = cmd && $.CGEventSourceKeyState(0, 48)
+    if (now && !down) { said += 't'; write() }
+    down = now
+    delay(0.005)
+  }
+}
+JXA
+  for k in {1..100}; do [[ -f $STTARK_WINDOW_KEYS ]] || ! kill -0 $! 2>/dev/null && break; sleep 0.02; done
+}
+
+make_window() {  # under the lock: open_window, with the keys read all the time
+  local keys='' r
   [[ -z ${STTARK_WINDOW_DRY:-} ]] || return 1  # a test that must not bring Chrome forward
+  watch_keys
+  open_window; r=$?
+  unset STTARK_WINDOW_KEYS
+  [[ -n $keys ]] && rm -rf "$keys"
+  return $r
+}
+
+open_window() {  # make a window for this session or agent, then put back what was in front at once
+  local before bpid why mode out wid note p s hidden='' counted=''
   read_front
   before=$front_id bpid=$front_pid why=$front_why
   if ! chrome_running; then
@@ -452,20 +499,20 @@ function run(argv) {
     delay(0.01)
     person.input()
   }
-  return [theirs || opened ? 'person' : 'hid', n, person.pid, person.clicked()].join(' ')
+  return [theirs || opened ? 'person' : 'hid', n, person.pid, person.counted()].join(' ')
 }
 JXA
     )
     case $out in
       person\ *) log "Chrome wasn't running; started it hidden; the person went to it, so it shows" ;;
-      hid\ *) hidden=1 clicks=${${=out}[4]}; log "Chrome wasn't running; started it hidden; hid it again ${${=out}[2]} time(s) as it started" ;;
+      hid\ *) hidden=1 counted=${${=out}[4]}; log "Chrome wasn't running; started it hidden; hid it again ${${=out}[2]} time(s) as it started" ;;
       failed) log "Claude window: couldn't start Chrome"; return 1 ;;
       *) log "Chrome wasn't running; started it, but could not keep it hidden: $out" ;;
     esac
     chrome_running
     read_front   # the start took some seconds: the person can be in another app now
     if [[ -z $hidden || ( -n $front_pid && $front_pid != "$cpid" ) ]]; then
-      [[ $front_pid == "${${=out}[3]}" ]] || clicks=''   # they went to another app after the script: a click was for that one
+      [[ $front_pid == "${${=out}[3]}" ]] || counted=''   # they went to another app after the script: what they did was for that one
       bpid=$front_pid before=$front_id why=$front_why
     elif [[ ${${=out}[3]} != "${bpid:-0}" ]]; then bpid=${${=out}[3]} before=""; fi   # the app that the script saw
   fi
@@ -487,12 +534,12 @@ JXA
   mode=other
   [[ -n $bpid && $bpid == "$cpid" ]] && mode=chrome   # the person was in this Chrome itself
   [[ -n $bpid ]] || mode=none
-  out=$(jxa "$mode" "${bpid:-0}" "$hidden" "$clicks" <<'JXA' 2>&1
+  out=$(jxa "$mode" "${bpid:-0}" "$hidden" "$counted" <<'JXA' 2>&1
 function run(argv) {
   PID = Number(argv[0])
   NAME = argv[1]
   var mode = argv[2], started = argv[4] === '1', moved = 0
-  var person = new Person(mode, mode === 'other' ? Number(argv[3]) : 0, Number(argv[5]))   // when they go to Chrome during the looks, it stays in front
+  var person = new Person(mode, mode === 'other' ? Number(argv[3]) : 0, argv[5])   // when they go to Chrome during the looks, it stays in front
   // The Chrome window in front: the first in Chrome's order, which is the order on the screen (tested). When it cannot be
   // read, no window is raised.
   var own = null, ours = [], was = 'none', why = ''
@@ -835,7 +882,7 @@ get_tab() {  # give this session or agent a tab, in a window of its own; $1 is t
   lock || return 1  # two steps of one session at once still get one tab, and a spare window goes to one of two that ask
   [[ ! -f $mine || $(cut -d' ' -f1 < "$mine") == ${1:-} ]] || return 0
   for try in 1 2 3; do
-    [[ -f $mywin ]] || take_spare || open_window || { explain NO_CLAUDE_WINDOW; return 1; }
+    [[ -f $mywin ]] || take_spare || make_window || { explain NO_CLAUDE_WINDOW; return 1; }
     read -r wid _ first < "$mywin"
     if [[ -n $first ]]; then   # the blank tab the window has
       id=$first
