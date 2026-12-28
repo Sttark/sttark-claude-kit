@@ -3,7 +3,8 @@
 folder, and stubbed memory readings (STTARK_MEMORY_READING). Each trigger denies its call once, with the skill as the
 reason, and lets the same call through next; skills too long for one deny go in as additionalContext; once per session
 and once per agent, again after a compact; a file edit, with a tool or with Bash (bash_writes.py: which files a command
-writes), loads repo work only inside a git work tree; calls that only look like a trigger load nothing; the memory guard
+writes), loads repo work only inside a git work tree; a skill whose whole text is in the session's or the agent's own
+record since its last compact is not given again; calls that only look like a trigger load nothing; the memory guard
 denies an Agent start, a builder start (claude-builder) or a heavy Bash call near the memory limit (Mac and Linux
 readings), lets it through below the thresholds, with its switch off and with the working rules off, and never denies
 another call; and install-hooks.py adds and removes the hook entries with the working rules switch. No model calls, and
@@ -357,6 +358,79 @@ check('an agent\'s first Edit in a repo is denied once, then the same call goes 
       'apart', denied_once(a1) and loaded(a1) == REPO_LEAD and a2 == {} and denied_once(s1), (a1, a2, s1))
 log = open(LOG).read()
 check('each load is logged with the tag "skills"', re.search(r'skills sess-1 loaded sttark-repo-work \(git push\)', log), log[-300:])
+
+# A skill that the session (or agent) has by another way is not given again: its record holds the whole text.
+RECORD = os.path.join(tmp, 'projects', 'sess-1.jsonl')
+AGENT_RECORD = os.path.join(tmp, 'projects', 'sess-1', 'subagents', 'agent-a5.jsonl')
+os.makedirs(os.path.dirname(AGENT_RECORD))
+FILES = {n: open(os.path.join(ROOT, 'Resources/skills', n, 'SKILL.md'), encoding='utf-8').read() for n in REPO_LEAD}
+COMPACT = {'type': 'system', 'subtype': 'compact_boundary', 'content': 'Conversation compacted'}
+
+
+def user(*content, **extra):
+    return dict({'type': 'user', 'isSidechain': False, 'message': {'role': 'user', 'content': list(content)}}, **extra)
+
+
+def result(text, **extra):
+    return user(dict({'type': 'tool_result', 'tool_use_id': 't1', 'content': text}, **extra))
+
+
+def by_skill(name, **extra):
+    """What the Skill tool adds: its result, then the text of the skill without the front matter."""
+    return [result('Launching skill: ' + name), user({'type': 'text', 'text': 'Base directory for this skill: /x/skills/%s\n\n%s'
+            % (name, FILES[name].split('\n---\n', 1)[1].lstrip('\n'))}, isMeta=True, **extra)]
+
+
+def by_read(name, lines=None):
+    return [result('\n'.join('%6d\t%s' % (i + 1, l) for i, l in enumerate(FILES[name].splitlines()[:lines])))]
+
+
+def after(lines, call=None, path=RECORD, **extra):
+    """The skills that a git push gets when the session's record holds these lines."""
+    reset()
+    with open(path, 'w', encoding='utf-8') as f:
+        f.write(''.join(json.dumps(l, ensure_ascii=False, separators=(',', ':')) + '\n' for l in lines))
+    return loaded(run(call or bash('git push', transcript_path=RECORD, **extra)))
+
+
+WORK, LEAD = REPO_LEAD
+check('the Skill tool loaded it: not given again, and logged', after(by_skill(WORK)) == []
+      and 'skills sess-1 has %s already, not given again' % WORK in open(LOG).read())
+check('and it is marked: the next call does not need the record', loaded(run(bash('git push'))) == [])
+check('a read of the whole SKILL.md counts, with line numbers and with cat',
+      after(by_read(WORK)) == [] and after([result([{'type': 'text', 'text': 'a\n' + FILES[WORK]}])]) == [])
+for what, lines in (('a read of a part', by_read(WORK, 25)), ('a load that failed', [result('Unknown skill: ' + WORK, is_error=True)]),
+                    ('only the call', [{'type': 'assistant', 'message': {'content': [
+                        {'type': 'tool_use', 'id': 't1', 'name': 'Skill', 'input': {'skill': WORK}}]}}]),
+                    ('a text that Claude wrote itself', [{'type': 'assistant', 'message': {'content': [
+                        {'type': 'text', 'text': FILES[WORK]}]}}]),
+                    ('another skill', by_skill(LEAD)), ('an older text of the skill', json.loads(json.dumps(by_skill(WORK)).replace(
+                        'Pull latest', 'Get the latest'))),
+                    ('a load before the last compact', by_skill(WORK) + [COMPACT]),
+                    ('the text in the summary of a compact', [COMPACT, user({'type': 'text', 'text': FILES[WORK]}, isCompactSummary=True)]),
+                    ('the text in an agent of the session', by_skill(WORK, isSidechain=True)),
+                    ('an empty record', []), ('a line that is no JSON object', [[1, FILES[WORK]]])):
+    check('%s does not count: the skill is given' % what, after(lines) == [WORK])
+check('a load after the last compact counts', after([COMPACT] + by_skill(WORK)) == [])
+reset()
+h.take_new({'session_id': 'sess-1'}, [WORK])
+h.in_context, was = lambda *a: 1 / 0, h.in_context
+with contextlib.redirect_stdout(io.StringIO()) as out:
+    h.on_tool(dict(bash('git push', transcript_path=RECORD), hook_event_name='PreToolUse'))
+check('a call whose skills are all marked does not open the record, which can be large', out.getvalue() == '')
+h.in_context = was
+edit_call = dict(edit('Edit', os.path.join(REPO_DIR, 'a.js')), transcript_path=RECORD)
+check('it has one of the two skills of a call: only the other is given', after(by_skill(WORK), edit_call) == [LEAD])
+check('it has both: the call goes through at once', after(by_skill(WORK) + by_skill(LEAD), edit_call) == [])
+own = after(by_skill(WORK, isSidechain=True), path=AGENT_RECORD, agent_id='a5')
+check('an agent has its own record', own == [] and loaded(run(bash('git push', transcript_path=RECORD, agent_id='a6'))) == [WORK], own)
+open(AGENT_RECORD, 'w').close()
+check('what the session loaded, its agent does not have', after(by_skill(WORK), agent_id='a5') == [WORK])
+reset()
+deny = run(bash('git push', transcript_path=RECORD))['permissionDecisionReason'] if after([]) == [WORK] and not reset() else ''
+again = after([result('PreToolUse:Bash hook error: ' + deny, is_error=True)], {'hook_event_name': 'SessionStart', 'source': 'compact'})
+check('the compact of an agent clears the marks of the session, which still has the text of the deny: not given again',
+      deny and again == [] and loaded(run(bash('git push', transcript_path=RECORD))) == [], deny[:80])
 
 # The memory guard, with stubbed readings.
 CRIT = {'os': 'mac', 'level': 4, 'free_pct': 30, 'swap_used_mb': 900, 'swap_total_mb': 2048}
