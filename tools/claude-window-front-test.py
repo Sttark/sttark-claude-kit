@@ -496,6 +496,8 @@ def stub(folder, name, body):
 NO_WAY = stub('no-way', 'osascript', """sed 's/^function start(on) {.*/function start(on) { return 0/' | /usr/bin/osascript "$@"\n""")
 # Chrome gives an error to the first two reads after it made the window
 SLOW = stub('slow', 'osascript', """sed "s/var w = make('cwin'),/var g0 = get, bad = 2; var w = make('cwin'); get = function (s) { if (bad-- > 0) throw new Error('slow'); return g0(s) }; var/" | /usr/bin/osascript "$@"\n""")
+# A slow Mac: the new window goes down 2 seconds late
+LATE = stub('late', 'osascript', """sed 's/^    down()$/    delay(2); down()/' | /usr/bin/osascript "$@"\n""")
 # The person goes to the Finder after claude-window read the app in front, and before the script that makes the window
 GAP = stub('gap', 'osascript', '''s=$(cat)
 [[ $s == *"var w = make('cwin')"* ]] && { /usr/bin/open -a Finder; sleep 0.7 }
@@ -824,7 +826,7 @@ try:
             step("send('aevt', 'quit', {})")
             until(lambda: not main_chrome(), 60)
 
-        def starts(do=None):
+        def starts(do=None, path=''):
             """claude-window starts Chrome, and somebody does something as soon as Chrome runs."""
             between()
             before, n = still(), len(log())
@@ -832,7 +834,7 @@ try:
             with Watch() as w:
                 if t:
                     t.start()
-                out = cw('js', '1 + 1', own=True)
+                out = cw('js', '1 + 1', own=True, path=path)
                 if t:
                     t.join()
             main_chrome()
@@ -850,7 +852,7 @@ try:
         quits()
         shutil.rmtree(KIT)
         os.makedirs(KIT)
-        before, s, out, said, fronts = starts()
+        before, s, out, said, fronts = starts(path=LATE)
         check('Chrome did not run: it is started, the window is made, and nothing of Chrome shows', s.get('windows') == before.get('windows') == ['TextEdit', 'Finder'] and s.get('app') == 'TextEdit'
               and out.endswith('2') and re.search('hid it again [1-9]', said) and 'so it was hidden again' in said, (before, s, out, said, fronts))
         short = sum(x for num, x in fronts if num not in before['numbers'])
