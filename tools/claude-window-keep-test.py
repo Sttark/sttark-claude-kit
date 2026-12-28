@@ -8,6 +8,8 @@ The model: a click on a window brings its app to the front after a delay, and Co
 "activate" and "hide" work after a delay too, so one that was sent before the person did something can still come after it.
 Chrome comes in front by itself when a window is made, and again later. The process can stand still for up to 1.4 s, at any
 time, and sees nothing meanwhile; a key that goes down and up in that time is not seen, so no press of a key falls in one.
+In each third run macOS draws the pointer as a window, on top of all others. In each second run, an "activate" that takes
+effect between a click on a window and its app coming up keeps that app down, as on a real screen (2 of 18 clicks).
 
 Each case goes through many times of the act and many delays. At the end the app in front must be the one that the person
 went to last.
@@ -20,9 +22,9 @@ with open(os.path.join(HERE, '../Resources/hooks/claude-window.sh')) as f:
     KEEP = re.search(r"\nkeep_person\(\) \{.*?<<'JXA'[^\n]*\n(.*?)\nJXA\n", f.read(), re.S).group(1)
 
 MODEL = r'''
-var CH = 100, TE = 1, FI = 2, NAMES = {100: 'Chrome', 1: 'TextEdit', 2: 'Finder', 3: 'Dock', 4: 'Menu'}, W
+var CH = 100, TE = 1, FI = 2, NAMES = {100: 'Chrome', 1: 'TextEdit', 2: 'Finder', 3: 'Dock', 4: 'Menu', 5: 'Window Server'}, W
 function world(o) {
-  W = {t: 1000000, order: [], front: TE, hid: false, cmd: false, tab: false, down: false, clicks: 5, at: {x: 0, y: 0}, runs: true, due: [], files: {'/k/': 1}, stalls: o.stalls || [], turn: 0, theirs: -1, since: -1e9, skip: ''}
+  W = {t: 1000000, order: [], front: TE, hid: false, cmd: false, tab: false, down: false, clicks: 5, at: {x: 0, y: 0}, runs: true, due: [], files: {'/k/': 1}, stalls: o.stalls || [], turn: 0, theirs: -1, since: -1e9, coming: false, skip: ''}
   for (var k in o) W[k] = o[k]
   W.t0 = W.t
 }
@@ -50,7 +52,7 @@ function delay() {
   pass(ms)
 }
 function win(p, num, box, layer) { return {kCGWindowOwnerPID: p, kCGWindowNumber: num, kCGWindowOwnerName: NAMES[p], kCGWindowLayer: layer || 0, kCGWindowBounds: {X: box[0], Y: box[1], Width: box[2], Height: box[3]}} }
-function windows() { return (W.menu ? [win(4, 900, [0, 0, 1024, 24], 24)] : []).concat([win(3, 901, [0, 0, 1024, 768], 20)], shown().map(function (x) { return win(x[0], x[1], BOX[x[0]]) })) }
+function windows() { return (W.pointer ? [win(5, 902, [W.at.x - 32, W.at.y - 32, 64, 64], 2147483630)] : []).concat(W.menu ? [win(4, 900, [0, 0, 1024, 24], 24)] : []).concat([win(3, 901, [0, 0, 1024, 768], 20)], shown().map(function (x) { return win(x[0], x[1], BOX[x[0]]) })) }
 function active(p) { return W.front === p }
 function regular(p) { return p === TE || p === FI || p === CH }
 function named(p) { return NAMES[p] }
@@ -63,7 +65,7 @@ function dock(p) { return p.y > 700 }
 function hidden(p) { return p === CH && W.hid }
 function unhide() { W.hid = false }
 function hide() { later(W.slowHide || 20, function () { if (W.hid) return; W.hid = true; if (W.front === CH) W.front = (shown()[0] || [0])[0] }) }
-function activate(p) { later(W.slowPut || 20, function () { if (W.theirs === W.turn && W.front !== p) W.skip = 'unseen'; raise(p) }) }
+function activate(p) { later(W.slowPut || 20, function () { if (W.theirs === W.turn && W.front !== p) W.skip = 'unseen'; if (W.cancels) W.coming = false; raise(p) }) }
 function exists(path) { return !!W.files[path] }
 function save(path, s) { W.files[path] = s }
 function parent() { return 1 }
@@ -80,10 +82,11 @@ function press(x, y, then) {   // a click: down, and up 50 ms later. The app und
   then()
   later(50, function () { W.down = false })
 }
+function sees(x, y) { return shown().filter(function (w) { var b = BOX[w[0]]; return x >= b[0] && x < b[0] + b[2] && y >= b[1] && y < b[1] + b[3] })[0][0] }
 function clickOn(t, p, slow) {   // on a part of the window that Chrome never covers (free), or on one that it can cover. They aim 0.25 s before
   var x = p === TE ? 400 : 60, y = p === TE ? 200 : W.free ? 680 : 560
-  at(t - 250, function () { if (top({x: x, y: y}, windows()).kCGWindowOwnerPID !== p) W.skip = NOBODY })
-  at(t, function () { press(x, y, function () { later(slow, function () { comes(p) }) }) })
+  at(t - 250, function () { W.at = {x: x, y: y}; if (sees(x, y) !== p) W.skip = NOBODY })
+  at(t, function () { press(x, y, function () { W.coming = true; later(slow, function () { if (W.coming) raise(p); W.coming = false }) }) })
 }
 function clickDock(p, slow) { if (p === CH && W.front === CH && W.t - W.since >= 250) W.skip = NOBODY; press(50, 730, function () { later(slow, function () { comes(p) }) }) }
 function tabTo(p, slow) {
@@ -102,6 +105,8 @@ function cases(part, parts) {
     var n = 0, bad = [], k = 0, skipped = 0
     go(function (o, act, want, hid) {
       if (k++ % parts !== part) return
+      o.pointer = k % 3 === 0   // macOS draws the pointer as a window of its own at times
+      o.cancels = k % 2 === 0
       world(o); act()
       var stop = o.end || 6500
       at(stop, function () { W.files['/k/stop'] = 1 })

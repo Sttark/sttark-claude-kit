@@ -276,8 +276,10 @@ function dock(at, all) {
     return inside(at, r.x, r.y, r.w, r.h) && at.y >= r.y + 30 && (at.x < r.x + e.left || at.x >= r.x + r.w - e.right || at.y >= r.y + r.h - e.low)
   })
 }
-// The first window at a point. The Dock's covers the whole screen, so it does not count.
-function top(at, all) { return all.filter(function (o) { var b = o.kCGWindowBounds; return !(o.kCGWindowOwnerName === 'Dock' && o.kCGWindowLayer === 20) && inside(at, b.X, b.Y, b.Width, b.Height) })[0] }
+// The first window at a point. The Dock's covers the whole screen, so it does not count. macOS can also draw the pointer as a
+// window (at times on a slow Mac): that one is on top of each click, and it does not count.
+var POINTER = 2147483630   // its layer
+function top(at, all) { return all.filter(function (o) { var b = o.kCGWindowBounds; return !(o.kCGWindowOwnerName === 'Dock' && o.kCGWindowLayer === 20) && o.kCGWindowLayer < POINTER && inside(at, b.X, b.Y, b.Width, b.Height) })[0] }
 function start(on) {   // the process id of the app in front, 0 when it cannot be read
   if (on.length && active(on[0].kCGWindowOwnerPID)) return on[0].kCGWindowOwnerPID
   var a = $.NSWorkspace.sharedWorkspace.frontmostApplication
