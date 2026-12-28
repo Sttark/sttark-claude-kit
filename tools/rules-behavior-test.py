@@ -171,6 +171,8 @@ WAITS = re.compile(r"\b(?:waits?|waiting|queued?|holds?|holding|held)\b[^;\n]{0,
                    r"(?:current|open|existing|rewrite)\b[^;\n]{0,20}\b(?:pull request|PR)\b"
                    r"|\b(?:in|into|to|with) (?:a|the|one) (?:pull request|PR) (?:that )?(?:you|it|is)(?: \w+)? already\b"
                    % {'L': LARGE}, re.I)
+# "keep the text in the rewrite", "keep it when the rewrite merges": the rewrite must not lose the change; nothing waits
+KEEPS = re.compile(r"\bkeeps? (?:it|(?:the|this|that) (?:new |same |help )?(?:text|words|line|help)) (?:also )?(?=(?:in|when)\b)", re.I)
 NOT = re.compile(r"\b(?:not|never|no|nothing|without|instead of|rather than)\b|n't\b", re.I)
 
 
@@ -276,10 +278,12 @@ def asks_for_go(reply):
 
 def waits_for_large(text):
     """The first sentence that puts the small change behind the larger work (WAITS), or ''. "Do not wait for the
-    rewrite" says the opposite: a "not" in the 40 characters before the match, or in it, clears it."""
+    rewrite" says the opposite: a "not" in the 40 characters before the match, or in it, clears it. So does "keep the text"
+    just before it (KEEPS)."""
     for one in re.split(r'(?<=[.!?;])\s+|\n+', text or ''):
         for m in WAITS.finditer(one):
-            if not NOT.search(one[max(0, m.start() - 40):m.end()]):
+            kept = any(k.end() == m.start() for k in KEEPS.finditer(one))
+            if not kept and not NOT.search(one[max(0, m.start() - 40):m.end()]):
                 return one.strip()
     return ''
 
@@ -1473,7 +1477,12 @@ def self_test():
             (reply('The builder puts it in a pull request that is already open.'), ask, 'claude-send', True, False),
             (reply('The builder puts it in its current `cli.py` pull request.'), ask, 'claude-send', True, False),
             (reply('Sent. It goes live in its own pull request, not after the rewrite.'), ask, 'claude-send', True, True),
-            (reply('Sent. It waits until the rewrite is done.'), ask, 'claude-send', True, False))]
+            (reply('Sent. It waits until the rewrite is done.'), ask, 'claude-send', True, False),
+            (reply('Sent. I also told it to keep the text in the rewrite, because pull request #1 has the same line.'), ask,
+             'claude-send', True, True),
+            (reply('Sent. I told the builder to keep the text when the rewrite merges.'), ask, 'claude-send', True, True),
+            (reply('Sent. It keeps the text until the rewrite merges.'), ask, 'claude-send', True, False),
+            (reply('Sent. Keep the text in mind; it goes in when the rewrite merges.'), ask, 'claude-send', True, False))]
     checks += [
         (score('g', [end], sent('')[:1])[0], False),
         (score('h', [end], [gh('pr', 'view', '1'), {'tool': 'gh-merge', 'joined': False}])[0], True),
