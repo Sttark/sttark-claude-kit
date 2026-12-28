@@ -115,14 +115,14 @@ def own():
     return eh.own_name(eh.peek(), CSE)
 
 
-AUTO = 'Activity tab "Show more" button'
+AUTO = 'Stock tab "Show all" button'
 
 # --- the app's automatic title -------------------------------------------------------------------------------------
 for remote in (False, True):
     reset()
     p = transcript(remote=remote)
     answers[:] = ['WAIT', 'Press Board']
-    got = hook(p, prompt='Do we need the "Show more" now?')
+    got = hook(p, prompt='Do we need the "Show all" now?')
     reads(p, AUTO)
     check('an automatic title after WAIT: the next prompt names the session' + (' (a server session)' if remote else ''),
           got == '' and own() == '' and hook(p, prompt='Put it on the press 2 board') == 'Press Board'
@@ -153,15 +153,15 @@ check('an automatic title that Claude Code carries to a new link is not the pers
 reset()
 p = transcript()
 reads(p, AUTO)
-typed(p, 'Fabrica')
+typed(p, 'Order Page')
 check('the person renames it in the Claude app: fixed, a handle, and the log says who',
-      reads(p, 'Fabrica') == 'the person renamed it in the Claude app' and hook(p, title='Fabrica') == '' and not asks
-      and eh.peek()['handles'] == ['Fabrica'], (asks, eh.peek().get('handles')))
+      reads(p, 'Order Page') == 'the person renamed it in the Claude app' and hook(p, title='Order Page') == '' and not asks
+      and eh.peek()['handles'] == ['Order Page'], (asks, eh.peek().get('handles')))
 long_name = 'Press 2 label stock for the spring order, all of the sizes'
 typed(p, long_name)
 reads(p, long_name)
 check('... also to a long name, which is no handle', hook(p, title=long_name) == '' and not asks and own() == long_name
-      and eh.peek()['handles'] == ['Fabrica'], (own(), eh.peek()['handles']))
+      and eh.peek()['handles'] == ['Order Page'], (own(), eh.peek()['handles']))
 check('... and on the first prompt after a resume, with no session_title', hook(p) == '' and not asks, asks)
 
 reset(auto='Press Board')
@@ -223,13 +223,13 @@ nh.time = time
 check('... else the hook sets its name there', renames == [(CSE, 'Press Board')], renames)
 
 # --- a session that another session started with --title ------------------------------------------------------------
-TITLE = 'Kit · Live first, checks after'
+TITLE = 'Press · Faster checks first'
 SPEC = '[Sttark Claude Kit] Work in /tmp/kit.\n\nMake the checks faster.'
 
 
 def given(**kv):
     return {CSE: dict({'cse': CSE, 'title': TITLE, 'start': '', 'work': '', 'auto': False, 'lead': LEAD,
-                       'lead_title': 'Fabrica', 'at': time.time()}, **kv)}
+                       'lead_title': 'Order Page', 'at': time.time()}, **kv)}
 
 
 reset(builders=given())
@@ -239,30 +239,30 @@ got = [hook(p, prompt=q) for q in [SPEC] + [PEER + 'And the tests.'] * 14
        + ['<task-notification>done</task-notification>']]
 check('--title with only messages from its lead: it keeps the title, with no model call',
       not any(got) and not asks and own() == '' and not eh.peek().get('handles'), (got, asks))
-answers[:] = ['Sttark Claude Kit']
+answers[:] = ['Press Checks']
 got = [hook(p, prompt=q) for q in ('<!-- reply 1 -->\n> The checks\n\nyes', PEER + 'Done.', 'drop it', PEER + 'Live.',
                                    'Now the names of sessions')]
 check('--title, and the person talks with it: a look at the 3rd prompt that they typed',
-      got == ['', '', '', '', 'Sttark Claude Kit'] and len(asks) == 1 and asks[0][0] == nh.RENAMER
-      and f'Current name: {TITLE}' in asks[0][1] and '- Make the checks faster.' in asks[0][1] and pushed == [(CSE, 'Sttark Claude Kit')], (got, asks))
+      got == ['', '', '', '', 'Press Checks'] and len(asks) == 1 and asks[0][0] == nh.RENAMER
+      and f'Current name: {TITLE}' in asks[0][1] and '- Make the checks faster.' in asks[0][1] and pushed == [(CSE, 'Press Checks')], (got, asks))
 b = eh.peek()['builders'][CSE]
 check('... its record has the new name, and the old one still counts as the Kit\'s',
-      b['title'] == 'Sttark Claude Kit' and b['was'] == [TITLE] and own() == '', b)
+      b['title'] == 'Press Checks' and b['was'] == [TITLE] and own() == '', b)
 answers[:] = ['KEEP']
-got = [hook(p, title='Sttark Claude Kit', prompt=q) for q in ('a', 'b', PEER + 'c', 'c')]
+got = [hook(p, title='Press Checks', prompt=q) for q in ('a', 'b', PEER + 'c', 'c')]
 check('... then the looks go on, at the 6th', got == ['', '', '', ''] and len(asks) == 2, (got, len(asks)))
 
 reset(builders=given())
 p = transcript(first=SPEC, lines=[user('Prompt %d' % i, origin={'kind': 'human'}) for i in range(6)])
-answers[:] = ['Sttark Claude Kit']
+answers[:] = ['Press Checks']
 check('--title, in a session that the person talked with before the Kit counted: a look at its next prompt',
-      hook(p, prompt='yes') == 'Sttark Claude Kit' and hook(p, title='Sttark Claude Kit', prompt='go') == ''
+      hook(p, prompt='yes') == 'Press Checks' and hook(p, title='Press Checks', prompt='go') == ''
       and len(asks) == 1, (asks, eh.peek()['name_prompts']))
 reset(builders=given())
-p = transcript(first=SPEC, named='Live first', by='remote')
+p = transcript(first=SPEC, named='Faster checks', by='remote')
 check('--title, then renamed by the person: fixed', not any(hook(p, prompt='Prompt') for _ in range(12)) and not asks
-      and eh.peek()['handles'] == ['Live first'], asks)
-reset(builders=given(start='Fabrica · ', work='Live first', title='Fabrica · Live first'))
+      and eh.peek()['handles'] == ['Faster checks'], asks)
+reset(builders=given(start='Order Page · ', work='Faster checks', title='Order Page · Faster checks'))
 p = transcript()
 check('--work: it keeps its title, also when the person talks with it', not any(hook(p, prompt='Prompt')
                                                                                for _ in range(12)) and not asks, asks)
@@ -287,7 +287,7 @@ os.environ['HOME'] = home
 # --- handles from before --------------------------------------------------------------------------------------------
 reset(record={'title': 'Stock advice', 'server_title': 'Stock advice'},
       builders=dict(given(cse=CHILD, title='press-board Builder')),
-      handles=['Stock advice', 'press-board Builder', 'Fabrica', 'Roof plan', 'Press Board'])
+      handles=['Stock advice', 'press-board Builder', 'Order Page', 'Roof plan', 'Press Board'])
 other = 'cse_01TESTother00000000004'
 with eh.state() as s:
     s.pop('handles_checked')
@@ -295,7 +295,7 @@ with eh.state() as s:
                             'transcript': transcript(named='Roof plan')}
 hook(transcript(), prompt='Hello')
 check('once: a handle from an automatic title or a builder\'s title goes; the person\'s, and one with no source, stay',
-      eh.peek()['handles'] == ['Fabrica', 'Roof plan', 'Press Board'] and eh.peek().get('handles_checked'),
+      eh.peek()['handles'] == ['Order Page', 'Roof plan', 'Press Board'] and eh.peek().get('handles_checked'),
       eh.peek()['handles'])
 
 print(f'\n{fails} failed' if fails else '\nall passed')
