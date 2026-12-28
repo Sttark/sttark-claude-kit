@@ -1305,7 +1305,9 @@ try:
           and r.stdout.split(), (r.stdout, r.stderr[-300:]))
 
     # --- small changes: from the person's prompt to live ------------------------------------------------------------
-    b.SEND_WAIT, small_t0 = 0, time.time()
+    b.SEND_WAIT, small_t0 = 0, time.monotonic()
+    real_clock, fixed = time.time, time.time()
+    time.time = lambda: fixed  # the ages below are in whole minutes: they must not depend on how long the test runs
     SL_SID, SL = str(uuid.uuid4()), 'cse_01SmallLeadOrderPage1'
     NOW_TITLES[SL] = 'Order page'
     sl_tp = os.path.join(CDIR, 'projects', '-test-src-press-board', SL_SID + '.jsonl')
@@ -1734,7 +1736,8 @@ try:
     check('a lead with none open and no builder: no text and no request', hook_text() == '' and b.small_check() == []
           and len(gh_calls()) == n and len(REQS) == k)
     os.environ.update(lead_env)
-    print('    the small change cases took %.1f s' % (time.time() - small_t0))
+    time.time = real_clock
+    print('    the small change cases took %.1f s' % (time.monotonic() - small_t0))
 
     # the commands' names
     bin_ = os.path.join(T, 'linkbin')
