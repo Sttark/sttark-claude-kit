@@ -2,8 +2,8 @@
 """Tests the skill trigger hook (Resources/hooks/skill-trigger-hook.py) on copies: a temporary Kit folder, log and home
 folder, and stubbed memory readings (STTARK_MEMORY_READING). Each trigger denies its call once, with the skill as the
 reason, and lets the same call through next; skills too long for one deny go in as additionalContext; once per session
-and once per agent, again after a compact; a file edit loads repo work only inside a git work tree; calls that only look
-like a trigger load nothing; the memory guard
+and once per agent, again after a compact; a file edit, with a tool or with Bash (bash_writes.py: which files a command
+writes), loads repo work only inside a git work tree; calls that only look like a trigger load nothing; the memory guard
 denies an Agent start, a builder start (claude-builder) or a heavy Bash call near the memory limit (Mac and Linux
 readings), lets it through below the thresholds, with its switch off and with the working rules off, and never denies
 another call; and install-hooks.py adds and removes the hook entries with the working rules switch. No model calls, and
@@ -72,6 +72,8 @@ def reset():
 
 
 h = load(HOOK, 'trigger')
+sys.path.insert(0, os.path.dirname(HOOK))
+import bash_writes
 inst = load(INSTALL, 'install')
 
 # Git work trees for the file edit triggers: a checkout (a .git folder) and a linked worktree (a .git file).
@@ -84,6 +86,17 @@ open(os.path.join(WT_DIR, '.git'), 'w').write('gitdir: %s/.git/worktrees/press-a
 PLAIN = os.path.join(tmp, 'notes')
 os.makedirs(PLAIN)
 REPO_LEAD = ['sttark-repo-work', 'sttark-lead-and-builder']
+IGNORES = os.path.join(tmp, 'src', 'ink-app')   # a real repo, as git says which files it ignores
+subprocess.run(['git', 'init', '-q', IGNORES], check=True)
+open(os.path.join(IGNORES, '.gitignore'), 'w').write('build/\n')
+PY_EDIT = """python3 - <<'EOF'
+def sub(path, old, new):
+    s = open(path).read()
+    assert s.count(old) == 1, 'a > b'
+    open(path, 'w').write(s.replace(old, new))
+sub('pages/jobs/list.js', 'Rolls', 'Roll count')
+EOF
+node --test"""
 
 
 def edit(tool, path, **extra):
@@ -102,6 +115,15 @@ CASES = [
     ('an Edit in a linked worktree (.git is a file)', edit('Edit', os.path.join(WT_DIR, 'README.md')), REPO_LEAD),
     ('a NotebookEdit inside a git work tree', edit('NotebookEdit', os.path.join(REPO_DIR, 'ink.ipynb')), REPO_LEAD),
     ('a relative path, read against the call\'s cwd', edit('Edit', 'pages/jobs/list.js', cwd=REPO_DIR), REPO_LEAD),
+    ('cat > a file in a git work tree', bash("cat > pages/cut.js <<'EOF'\nlet a = 1;\nEOF", cwd=REPO_DIR), REPO_LEAD),
+    ('a write after cd to a git work tree', bash('cd %s && echo ok >> notes.md' % WT_DIR, cwd=PLAIN), REPO_LEAD),
+    ('tee in a git work tree', bash('echo ok | tee -a notes.md', cwd=REPO_DIR), REPO_LEAD),
+    ('sed -i in a git work tree', bash("sed -i '' 's/30/45/' config.json", cwd=REPO_DIR), REPO_LEAD),
+    ('perl -i in a git work tree', bash("perl -0pi -e 's/30/45/' config.json", cwd=REPO_DIR), REPO_LEAD),
+    ('Python in a heredoc that writes in a git work tree', bash(PY_EDIT, cwd=REPO_DIR), REPO_LEAD),
+    ('git apply in a git work tree', bash('git apply /tmp/cut.patch', cwd=REPO_DIR), REPO_LEAD),
+    ('patch in a git work tree', bash('patch -p1 < /tmp/cut.patch', cwd=REPO_DIR), REPO_LEAD),
+    ('a write of a file that git does not ignore', bash('echo 1 > build/a.js; echo 1 > a.js', cwd=IGNORES), REPO_LEAD),
     ('git worktree add', bash('git worktree add ../press-app-wt -b label-count'), REPO_LEAD),
     ('git checkout -b', bash('cd /src/app && git checkout -b label-count'), REPO_LEAD),
     ('git -C <dir> checkout -q -B', bash('git -C /src/app checkout -q -B label-count origin/main'), REPO_LEAD),
@@ -216,6 +238,17 @@ NOT = [
     ('an Edit outside a git work tree', edit('Edit', os.path.join(PLAIN, 'list.md'))),
     ('a Write outside a git work tree', edit('Write', os.path.join(PLAIN, 'new', 'list.md'))),
     ('an Edit with no path', {'tool_name': 'Edit', 'tool_input': {}}),
+    ('a Bash write to a temp folder', bash("cat > /tmp/kit-none/pr.md <<'EOF'\nsed -i a > b\nEOF", cwd=REPO_DIR)),
+    ('a Bash write to $(mktemp)', bash('F=$(mktemp); echo ok > "$F"', cwd=REPO_DIR)),
+    ('a Bash write outside a git work tree', bash("sed -i '' 's/a/b/' list.md; echo ok > new.md", cwd=PLAIN)),
+    ('a redirect to /dev/null', bash('node --test > /dev/null 2>&1', cwd=REPO_DIR)),
+    ('a log in a git work tree', bash('node --test > test.log 2>&1', cwd=REPO_DIR)),
+    ('a file in .git', bash('echo "Cut list" > .git/COMMIT_TEXT', cwd=REPO_DIR)),
+    ('a file that git ignores', bash('mkdir -p build && echo 1 > build/new/a.js', cwd=IGNORES)),
+    ('a grep for sed -i', bash("grep -rn 'sed -i' pages | head; grep '>' a.js; git log --grep 'tee a'", cwd=REPO_DIR)),
+    ('a read with sed and Python', bash("sed -n 5p a.js; python3 -c \"print(open('a.js').read())\"", cwd=REPO_DIR)),
+    ('git apply --check', bash('git apply --check /tmp/cut.patch', cwd=REPO_DIR)),
+    ('a command with an open quote', bash('echo "ok > a.js', cwd=REPO_DIR)),
     ('git checkout of a branch', bash('git checkout main')),
     ('git switch to a branch', bash('git switch main')),
     ('git checkout -- a file', bash('git checkout -- pages/a.js')),
@@ -227,6 +260,78 @@ for what, data in NOT:
     got = loaded(run(data))
     want = ['sttark-repo-work'] if 'git commit' in json.dumps(data) else []
     check('%s: %s' % (what, ', '.join(want) or 'nothing'), got == want, got)
+
+# Which files a Bash command writes, from its text. The session's folder is /r.
+os.environ['CUT_DIR'] = '/env'
+os.environ.pop('NOT_SET', None)
+WRITES = [
+    ('ls -la 2>&1 | head', []),
+    ('echo a > b; echo c >> d; echo e >| f; make &> g; echo 2> h', ['/r/b', '/r/d', '/r/f', '/r/g', '/r/h']),
+    ('echo "a > b" \\> c \'> d\' # > e', []),
+    ('[[ a > b ]] && (( 3 > 2 )) && echo $(( 4 > 3 ))', []),
+    ('awk \'$1 > 3\' a && diff <(sort a) <(sort b) > c', ['/r/c']),
+    ('git commit -m "$(cat <<\'EOF\'\nIt\'s a > b\nEOF\n)" && echo ok > c', ['/r/c']),
+    ('cat <<EOF > a.md\n$(date) > x\nEOF\necho ok > b.md', ['/r/a.md', '/r/b.md']),
+    ('cat <<-EOF > a.md\n\tx > y\n\tEOF\necho ok > b.md', ['/r/a.md', '/r/b.md']),
+    ('cd /x && echo a > b; cd y; echo a > c; cd -; echo a > d', ['/x/b', '/x/y/c', '/x/d']),
+    ('(cd /x && echo a > b); echo a > c', ['/x/b', '/r/c']),
+    ('cd "$(mktemp -d)" && echo a > b', []),
+    ('cd $NOT_SET/x && echo a > b; echo a > $NOT_SET/c; echo a > $CUT_DIR/d', ['/env/d']),
+    ('W=/w; F=$W/a.js; echo a > "$F"; echo b > ${W}/b-$(date +%s).js', ['/w/a.js', '/w/b-*.js']),
+    ('for f in a b; do sed -i "" s/x/y/ $f.js; done', ['/r/a.js', '/r/b.js']),
+    ('git ls-files | while read f; do sed -i "" s/x/y/ "$f"; done', []),
+    ('echo a > `pwd`/b; echo a > $(pwd)/c; echo a > ~/d', ['/r/c', home + '/d']),
+    ('sed -i.bak -e s/a/b/ -e s/c/d/ x.js y.js', ['/r/x.js', '/r/y.js']),
+    ('sed -Ei s/a/b/ x.js; sed -i -E s/a/b/ y.js; sed --in-place s/a/b/ z.js', ['/r/x.js', '/r/y.js', '/r/z.js']),
+    ("sed -n '/-i/p' x.js; sed -e s/i/j/ x.js; sed s/a/b/ x.js -i", ['/r/x.js']),
+    ("perl -pi -e s/a/b/ x.js; perl -i -pe s/a/b/ y.js; perl -MList::Util -ne 'print' z.js", ['/r/x.js', '/r/y.js']),
+    ('grep -rl a src | xargs -n 1 sed -i "" s/a/b/', ['/r/file']),
+    ('find src -name "*.js" -exec sed -i "" s/a/b/ {} \\;', ['/r/src/file']),
+    ('echo a | sudo tee /etc/x -a y >/dev/null', ['/dev/null', '/etc/x', '/r/y']),
+    ('git -C /x apply --3way a.patch; git apply --stat a.patch; patch -d /y -p1 < a; patch --dry-run < a',
+     ['/x/file', '/y/file']),
+    ("bash -c 'cd /x; echo a > b'; ssh pi 'echo a > b'; echo c > d", ['/x/b', '/r/d']),
+    ("bash <<'EOF'\necho a > b\nEOF", ['/r/b']),
+    ("cat > /tmp/e.py <<'EOF'\nopen('a.js', 'w')\nEOF\npython3 -I /tmp/e.py", ['/tmp/e.py', '/r/a.js']),
+    ("timeout 60 python3 e.py a.js; python3 -m unittest > a.txt", ['/r/a.txt']),
+]
+PYTHON = [
+    ("open('a', 'w'); open('b', mode='a'); open('c'); open('d', 'rb'); open('e', 'r+')", ['a', 'b', 'e']),
+    ("from pathlib import Path\np = Path('x') / 'a'\np.write_text('1')\nPath('b').open('w')\nPath('c').read_text()",
+     ['b', 'x/a']),
+    ("import json\nD = 'x/'\nwith open(D + 'a.json', 'w') as f:\n    json.dump({}, f)", ['x/a.json']),
+    ("for p in ['a', 'b']:\n    open(p, 'w')\nfor q, t in (('c', 1), ('d', 2)):\n    open(q, 'w')", ['a', 'b', 'c', 'd']),
+    ("E = {'a': [1], 'b': [2]}\nfor p, pairs in E.items():\n    open(p, 'w')", ['a', 'b']),
+    ("w = lambda p, s: open(p, 'w').write(s)\ndef e(path, *a):\n    w(path, '')\ne('a'); e(path='b')", ['a', 'b']),
+    ("import glob, os\nfor f in sorted(glob.glob('x/*.js')):\n    open(f, 'w')\nopen(os.path.join('y', f'{f}.js'), 'w')",
+     ['x/*.js', 'y/x/*.js.js']),
+    ("import sys\nopen(sys.argv[1], 'w')\na, b = sys.argv[1:]\nopen(b, 'w')", ['one', 'two']),
+    ("import os\nos.chdir('/x')\nopen('a', 'w')", ['/x/a']),
+    ("import tempfile, subprocess\nopen(tempfile.mktemp(), 'w')\nfor f in subprocess.check_output(['git']):\n    open(f, 'w')",
+     []),
+    ("s = \"open('a', 'w')\"\nprint(s)", []),
+    ("p = 'a'\nmatch p:\n    case 'a': open(p, 'w')\nopen('b', 'a')", ['a', 'b']),   # newer than macOS's Python
+]
+for cmd, want in WRITES:
+    try:
+        got = [p for _, p in bash_writes.writes(cmd, '/r')]
+    except ValueError as e:
+        got = e
+    check('writes %s: %s' % (', '.join(want) or 'nothing', cmd.replace('\n', ' / ')[:90]), got == want, got)
+for code, want in PYTHON:
+    want = sorted(os.path.normpath(os.path.join('/r', p)) for p in want)
+    got = sorted(p for _, p in bash_writes.writes("python3 - one two <<'EOF'\n%s\nEOF" % code, '/r'))
+    check('Python writes %s: %s' % (', '.join(want) or 'nothing', code.replace('\n', ' / ')[:90]), got == want, got)
+del os.environ['CUT_DIR']
+reset()
+run(edit('Edit', os.path.join(REPO_DIR, 'a.js')))
+h.given, was = lambda data: {s: 1 for s in REPO_LEAD}, h.given
+bash_writes.writes, reads = lambda *a: 1 / 0, bash_writes.writes
+check('a session that has the skills: the command is not read again', h.bash_change('echo a > b', {'cwd': REPO_DIR}) == '')
+h.given = was
+check('an error in the reader stops only the reader, and is logged', h.bash_change('echo a > b', {'cwd': REPO_DIR}) == ''
+      and 'skills error in bash_writes, ZeroDivisionError' in open(LOG).read())
+bash_writes.writes = reads
 
 # Once per session, once per agent, again after a compact.
 reset()
