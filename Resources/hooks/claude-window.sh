@@ -434,7 +434,7 @@ function run(argv) {
     shows = on.some(function (o) { return o.kCGWindowOwnerPID === PID }) ? shows || now : 0
     // A window can come up in a Chrome that is "hidden" and stay on the screen, and macOS does nothing for an app that is hidden
     // already: then Chrome is shown first, and hidden when macOS says that it shows (tested). A hide takes a moment.
-    if (hid && shows && now - hidAt > 200 && !(there('hold') && now - shows < 1500)) {
+    if (hid && shows && now - hidAt > 200 && !(there('hold') && now - shows < 5000)) {
       if (hidden(PID)) unhide(PID)
       else { hide(PID); hidAt = now; hides++; step('hid Chrome') }
     }
@@ -591,6 +591,7 @@ function run(argv) {
     // A hidden Chrome is hidden again only after the new window went down: its windows keep that order for when they show
     // again, and a window that gets a place while Chrome is hidden brings them all back on the screen (tested).
     down()
+    for (var j = 0; started && j < 10; j++) { delay(0.05); try { if (!over(stack(), wid)) break; down() } catch (e) {} }   // while Chrome is hidden, its order cannot be read
     placed()
     last = Date.now() - t0
     again(function () { set(prop('GNam', win(wid)), str(NAME)) })
