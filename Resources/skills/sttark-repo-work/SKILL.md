@@ -8,8 +8,8 @@ description: Sttark rules for work in a git repo, and for comments on plans and 
 
 ## Before you start
 
-- Pull latest from remote before you work, and read the project docs before you change anything.
-- Projects, plans and tasks have history. Read a task, all its comments and the related work before you comment or suggest a change, and post only what is new.
+- Pull latest from remote before you work, and read the project docs.
+- Read a task, all its comments and the related work before you comment or suggest a change, and post only what is new.
 
 ## While you work
 
@@ -22,14 +22,13 @@ description: Sttark rules for work in a git repo, and for comments on plans and 
 
 - Run only the tests for the part you changed, and the page check on the changed pages. CI runs the full set.
 - No AGENTS.md tells agents to repeat a CI check.
-- PR CI stays under about 3 minutes of wall time. Jobs run side by side (unit tests, browser test shards, checks). Browser tests run in the Playwright image, and CI installs nothing with apt. A Sttark app calls the Kit's shared workflow, `app-tests.yml`.
-- **No double tests:** code that passed its tests is not tested again. After a merge, CI skips the tests when the git tree is the one that the pull request tested, and a release or a deploy uses that result. `app-tests.yml` does this by itself. A CI workflow of your own does it from its first version, with the Kit's action `Sttark/sttark-claude-kit/.github/actions/tested`, whose `action.yml` says how.
-- No retry hides an unstable test: make the test wait on its real condition. When you find a slow or unstable CI, fix it, or report it to the person.
+- PR CI stays under about 3 minutes: jobs side by side (unit tests, browser shards, checks), browser tests in the Playwright image, nothing installed with apt. A Sttark app calls the Kit's `app-tests.yml`.
+- **No double tests:** a git tree that passed its tests is not tested again, not after the merge nor in a release or deploy. `app-tests.yml` does this. Other new CI has it from its first version (action `Sttark/sttark-claude-kit/.github/actions/tested`).
+- No retry hides an unstable test: make the test wait on its real condition. Fix a slow or unstable CI that you find, or report it.
 
 ## Merge and deploy
 
 - A deploy of your repo work after its checks pass is not publishing. Merge, deploy and check it live, plan pull requests too. Do not ask for a go.
-- **No hold:** do that at any hour, unless the repo's docs say otherwise or the deploy has downtime.
-- Ask first only for a migration or downtime.
-- **Small change first:** with no builder, a small change that the person asks for goes before larger work, in its own worktree from main and its own pull request.
-- **Join main** only for a conflict, or when main changed a file that your branch changes too. Main that moved in other files is no reason to join it or run the checks again.
+- **No hold:** do that at any hour, unless the repo's docs say otherwise. Ask first only for a migration or downtime.
+- **Small change first:** with no builder, a small change the person asks for goes before larger work, in its own worktree and pull request from main.
+- **Join main** only for a conflict, or when main changed a file that your branch changes too. Else do not join it or run the checks again.
