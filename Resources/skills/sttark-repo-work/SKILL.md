@@ -14,13 +14,13 @@ description: Sttark rules for work in a git repo, and for comments on plans and 
 ## While you work
 
 - Clean up decaying structure (a fix that older code undoes, the same bug twice, patch on patch) without being asked, with the same behavior, and say so in one line.
-- A change that replaces something deletes the old version in the same pull request. Two versions double the work of each later change.
+- A change that replaces something deletes the old version in the same pull request.
 - Project docs (AGENTS.md, DESIGN-DECISIONS.md, README, plans) say only what is true now, as each agent reads them before it starts. The history is in git.
 - UI and layout: function over form. Usability is king. See it rendered before you call it done.
 
 ## Before a pull request
 
-- Run only the tests for the part you changed, and the page check on the changed pages. CI runs the full set, so a second run only makes each change slower.
+- Run only the tests for the part you changed, and the page check on the changed pages. CI runs the full set.
 - No AGENTS.md tells agents to repeat a CI check.
 - PR CI stays under about 3 minutes of wall time. Jobs run side by side (unit tests, browser test shards, checks), and nothing installs system libraries with apt in CI: browser tests run in the Playwright image. A Sttark app calls the Kit's shared workflow, `app-tests.yml`.
 - No retry hides an unstable test: make the test wait on its real condition. When you find a slow or unstable CI, fix it, or report it to the person.
@@ -28,4 +28,7 @@ description: Sttark rules for work in a git repo, and for comments on plans and 
 ## Merge and deploy
 
 - A deploy of your repo work after its checks pass is not publishing. Merge, deploy and check it live, plan pull requests too. Do not ask for a go.
+- **No hold:** do that at any hour, unless the repo's docs say otherwise or the deploy has downtime.
 - Ask first only for a migration or downtime.
+- **Small change first:** with no builder, a small change that the person asks for goes before larger work, in its own worktree from main and its own pull request.
+- **Join main** only for a conflict, or when main changed a file that your branch changes too. Main that moved in other files is no reason to join it or run the checks again.
