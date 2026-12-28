@@ -8,9 +8,13 @@ differs from the session's level, set-session-effort.py sends the change the
 same way the Claude app's effort picker does, so the first step of the turn
 already runs at the new level.
 
-PostToolUse (in the background): at 10, 25 and 50 tool calls into a turn the
-side call sees the request and the work so far, and raises or lowers the level
-to match how the work is actually going.
+A prompt that arrives while a turn runs can raise the level at once, but not
+lower it: the work under way still needs it (turn_runs()).
+
+PostToolUse (in the background): at 10, 25 and 50 tool calls after the newest
+message the side call sees the request, the earlier ones whose work can still
+be under way, and the work so far, and raises or lowers the level to match how
+the work is actually going (turn_so_far()).
 
 PreToolUse on the Agent tool: the side call picks the level of each agent the
 session starts, from its brief, and it goes in the agent's call (on_agent()).
@@ -39,6 +43,7 @@ to any session: --set still writes Manual and the level, and logs.
 import calendar, fcntl, glob, importlib.util, json, os, re, shlex, shutil, signal, subprocess, sys, time, unicodedata, uuid
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 import kit_env  # no API key or auth token reaches a claude call (kit_env.py)
+from collections import namedtuple
 from contextlib import contextmanager
 
 LOG = os.environ.get('STTARK_KIT_LOG') or os.path.expanduser('~/Library/Logs/sttark-claude-kit.log')
@@ -52,11 +57,12 @@ CHAT_CLAUDE = os.environ.get('STTARK_CHAT_CLAUDE', '')  # tests: a stand-in for 
 DEFAULT_MODEL = 'sonnet'  # Claude Code's alias for the newest Sonnet, the best judge in the model test
 PICK_LINES = ('sonnet', 'haiku')  # the aliases that `model` in the state can be, besides an older model's id
 LEVELS = ['low', 'medium', 'high', 'xhigh', 'max']
-CHECKPOINTS = (10, 25, 50)  # tool calls into a turn when the level is checked again
+CHECKPOINTS = (10, 25, 50)  # tool calls after the newest message when the level is checked again
 SETTLE = 30  # seconds after a send when a different reported level is just the change still arriving
 IDS = 20  # change ids kept per session, the kit's own and the ones it saw on the server
 DRY = bool(os.environ.get('STTARK_EFFORT_DRY'))  # tests: send nothing
-CHECKIN = '[Sttark Claude Kit] Check-in:'  # the start of the check-in timer's prompt in a session (checkin-timer.py)
+KIT_MARK = '[Sttark Claude Kit]'  # the start of each message that the Kit writes
+CHECKIN = KIT_MARK + ' Check-in:'  # the start of the check-in timer's prompt in a session (checkin-timer.py)
 
 RULES = """You set the effort level for a Claude Code agent before it starts on \
 the user's latest message. Higher effort means more thinking and more careful \
@@ -308,10 +314,86 @@ def text_of(content):
     return ''
 
 
+NOTICE = re.compile(r'<(?!!--)')  # a message that starts like this is a notice or a command. An HTML comment is not: the
+                                  # Claude app puts one before the person's words in a reply to a part of an answer
+
+
+def has_result(content):
+    """Whether a user entry is a tool's answer."""
+    return isinstance(content, list) and any(isinstance(b, dict) and b.get('type') == 'tool_result' for b in content)
+
+
+def person_text(d):
+    """The words of one transcript entry when the person sent it as a prompt, else None: a tool result, Claude Code's
+    own notes, a compact summary, an agent's line, a command's output, a task notice and the Kit's own prompts are not
+    the person's. A prompt with only a picture is '' (it counts as a prompt)."""
+    if d.get('type') != 'user' or d.get('isMeta') or d.get('isSidechain') or d.get('isCompactSummary') \
+            or d.get('toolUseResult') is not None:
+        return None
+    c = (d.get('message') or {}).get('content')
+    if has_result(c):
+        return None
+    t = clean(text_of(c))
+    if NOTICE.match(t) or t.startswith(KIT_MARK):
+        return None
+    if not t and not (isinstance(c, list) and any(isinstance(b, dict) and b.get('type') != 'text' for b in c)):
+        return None
+    return t
+
+
+def person_said(d):
+    """The words of one conversation entry that the person typed as a prompt, else None (person_text()). A prompt typed
+    while a turn runs is an attachment of type queued_command, with the time it was typed; Claude Code saves a
+    claude-send and a task's end the same way, with another `origin` or `commandMode`."""
+    a = d.get('attachment') if d.get('type') == 'attachment' else None
+    if isinstance(a, dict):
+        if a.get('type') != 'queued_command' or a.get('commandMode') not in (None, 'prompt'):
+            return None
+        d = {'type': 'user', 'isMeta': a.get('isMeta'), 'isSidechain': d.get('isSidechain'), 'origin': a.get('origin'),
+             'message': {'content': a.get('prompt')}}
+    if isinstance(d.get('origin'), dict) and d['origin'].get('kind') not in (None, 'human'):
+        return None
+    text = person_text(d)
+    return None if text is None or text.startswith('[Request interrupted') else text
+
+
+def message_in(d):
+    """One conversation entry as a message that Claude got: (who, its words), or None for each other entry (a step, a
+    tool's answer, a skill's text, a command) and for a check-in, which picks no level. Who: 'person', also for a prompt
+    that the Kit typed in for them between turns; 'other', another session, the Kit or the end of a background task;
+    'summary', Claude Code's own after it compacted the conversation."""
+    if d.get('isSidechain'):
+        return None
+    a = d.get('attachment') if d.get('type') == 'attachment' else None
+    if isinstance(a, dict):
+        said = person_said(d)
+        if said is not None:
+            return 'person', said or '(a picture or a file, with no words)'
+        # Claude Code runs no prompt hook for a task's end that has no origin, so it changed no level
+        if a.get('type') != 'queued_command' or not (a.get('commandMode') in (None, 'prompt') or (
+                a.get('commandMode') == 'task-notification' and isinstance(a.get('origin'), dict))):
+            return None
+        text = clean(text_of(a.get('prompt')))
+        return ('other', text) if text and not text.startswith(CHECKIN) else None
+    content = (d.get('message') or {}).get('content')
+    if d.get('type') != 'user' or has_result(content):
+        return None
+    text = text_of(content).strip()
+    t = clean(text)
+    if d.get('isCompactSummary'):
+        return 'summary', text
+    if not t or t.startswith((CHECKIN, '[Request interrupted')):
+        return None
+    if not d.get('isMeta') and not NOTICE.match(t):
+        return 'person', text
+    kind = d['origin'].get('kind') if isinstance(d.get('origin'), dict) else None
+    return ('other', t) if kind not in (None, 'human') or t.startswith(KIT_MARK) else None
+
+
 def recent(path, prompt='', turns=6, each=600, last_reply=4000):
-    """Last few user prompts and Claude replies. Claude's latest reply is kept
-    nearly whole (start and end), since a bare "go" approves whatever it
-    proposed, and plans usually sit at its top."""
+    """Last few user prompts, also those typed while a turn ran, and Claude
+    replies. Claude's latest reply is kept nearly whole (start and end), since a
+    bare "go" approves whatever it proposed, and plans usually sit at its top."""
     out = []
     try:
         with open(path) as f:
@@ -323,20 +405,26 @@ def recent(path, prompt='', turns=6, each=600, last_reply=4000):
             e = json.loads(line)
         except ValueError:
             continue
-        if e.get('type') not in ('user', 'assistant') or e.get('isMeta'):
-            continue
-        t = clean(text_of((e.get('message') or {}).get('content')))
-        if not t or t.startswith('<'):
-            continue
-        who = 'User' if e['type'] == 'user' else 'Claude'
-        if out and out[-1][0] == who:
-            out[-1] = (who, out[-1][1] + '\n' + t)
+        if e.get('type') == 'attachment':
+            t = person_said(e)
+        elif e.get('type') in ('user', 'assistant') and not e.get('isMeta'):
+            t = clean(text_of((e.get('message') or {}).get('content')))
         else:
-            out.append((who, t))
+            continue
+        if not t or NOTICE.match(t):
+            continue
+        who = 'Claude' if e['type'] == 'assistant' else 'User'
+        if out and out[-1][0] == who:
+            out[-1][1].append(t)
+        else:
+            out.append((who, [t]))
     # The prompt being judged may already be saved; it is sent separately.
-    if out and out[-1][0] == 'User' and out[-1][1].strip() == prompt.strip():
-        out.pop()
-    out = out[-turns:]
+    if out and out[-1][0] == 'User' and clean(prompt) in out[-1][1]:
+        said = out[-1][1]
+        del said[len(said) - 1 - said[::-1].index(clean(prompt))]
+        if not said:
+            out.pop()
+    out = [(w, '\n'.join(ts)) for w, ts in out[-turns:]]
     last = max((i for i, (w, _) in enumerate(out) if w == 'Claude'), default=-1)
 
     def trim(i, t):
@@ -577,33 +665,19 @@ def judge(ask, system=RULES):
     return (m.group(1).lower() if m else None), answer
 
 
-def turn_so_far(path):
-    """The prompt that started this turn, its uuid, how many tool calls Claude
-    has made since, and a short account of that work."""
-    try:
-        with open(path) as f:
-            lines = f.readlines()[-3000:]
-    except OSError:
-        return None
-    entries = []
-    for line in lines:
-        try:
-            entries.append(json.loads(line))
-        except ValueError:
-            pass
-    start = None
-    for i in range(len(entries) - 1, -1, -1):
-        e = entries[i]
-        if e.get('type') == 'user' and not e.get('isMeta'):
-            t = clean(text_of((e.get('message') or {}).get('content')))
-            if t and not t.startswith('<'):
-                start = i
-                break
-    if start is None:
-        return None
-    prompt = text_of(entries[start]['message']['content']).strip()
+# What turn_so_far() gives: the newest message's `uuid` and the `steps` since it, for the checkpoints; the newest request
+# (`prompt`) and the `earlier` ones, newest first; and the work since the newest request (`calls`, `errors`, `work`).
+Turn = namedtuple('Turn', 'uuid prompt earlier steps calls errors work')
+
+
+def work_in(entries):
+    """How many tool calls Claude made in these entries, how many failed, and a short account of that work."""
     calls, errors, work = 0, 0, []
-    for e in entries[start + 1:]:
+    for e in entries:
+        m = message_in(e)
+        if m and m[0] == 'other':
+            work.append('A message arrived, not from the user: ' + re.sub(r'\s+', ' ', m[1])[:300])
+            continue
         content = (e.get('message') or {}).get('content')
         if not isinstance(content, list):
             continue
@@ -622,7 +696,104 @@ def turn_so_far(path):
     text = '\n'.join(work)
     if len(text) > 6000:
         text = text[:1500] + '\n[...]\n' + text[-4500:]
-    return entries[start].get('uuid', ''), prompt, calls, errors, text
+    return calls, errors, text
+
+
+def turn_so_far(path):
+    """The work under way (a Turn), or None with no request in the conversation.
+    The requests are what the person typed, from the newest back to the last one that started a turn: Claude takes a
+    message typed while a turn runs in the middle of it, and the work of the earlier ones can still be under way. A
+    message that is not the person's (message_in()) never takes the place of a request. With no request of the person,
+    as in a builder that works for its lead, the request is the message that started the turn, or the summary of a
+    compacted conversation, whichever is newer.
+    The steps count from the newest message of any kind, as each one can have changed the level (on_prompt()). The order
+    is the file's: a message has the time it was typed, not the time Claude took it."""
+    try:
+        with open(path) as f:
+            lines = f.readlines()[-3000:]
+    except OSError:
+        return None
+    entries = []
+    for line in lines:
+        try:
+            entries.append(json.loads(line))
+        except ValueError:
+            pass
+    newest = first = other = None
+    requests = []
+    for i in range(len(entries) - 1, -1, -1):
+        m = message_in(entries[i])
+        if not m:
+            continue
+        who, text = m
+        newest = i if newest is None else newest
+        started = entries[i]['type'] == 'user'
+        if who == 'person':
+            first = i if first is None else first
+            requests.append(text)
+            if started:
+                break
+        elif other is None and started and (who == 'summary' or not NOTICE.match(text)):
+            other = i, text
+    if not requests:
+        if other is None:
+            return None
+        first, requests = other[0], [other[1]]
+    calls, errors, work = work_in(entries[first + 1:])
+    steps = calls if newest == first else work_in(entries[newest + 1:])[0]
+    return Turn(entries[newest].get('uuid', ''), requests[0], requests[1:], steps, calls, errors, work)
+
+
+ASK_CHARS = 3000  # of request text in a check partway through
+EARLIER_CHARS = 1000  # of them, those that a long newest request leaves for the earlier ones
+
+
+def request_words(turn):
+    """The requests of a turn for the check partway through: the newest, then the earlier ones, in ASK_CHARS."""
+    if not turn.earlier:
+        return f'User request:\n{turn.prompt[:ASK_CHARS]}'
+    left = ASK_CHARS - min(EARLIER_CHARS, sum(map(len, turn.earlier)))
+    out = [turn.prompt[:left]]
+    left = ASK_CHARS - len(out[0])
+    for text in turn.earlier:
+        if left <= 0:
+            break
+        out.append('- ' + text[:left])
+        left -= len(text)
+    return (f'User\'s newest request, sent while the agent worked:\n{out[0]}\n\n'
+            'Earlier requests, newest first. Their work can still be under way: judge the rest of all the work, and not '
+            'the newest request alone.\n' + '\n'.join(out[1:]))
+
+
+def turn_runs(path, since=0):
+    """Whether a turn runs in this conversation, so that a prompt that arrives now is one that Claude takes in the
+    middle of it. Claude takes a queued message only after a step, so the last step decides. No turn runs after an
+    answer that ends one, Claude Code's own mark of an end, an error or an interrupt, nor when a prompt has no step after
+    it: that prompt starts a turn. A last step from before `since`, when this Claude Code started, is of a copy that
+    stopped in the middle of its turn."""
+    for raw in reversed(tail_bytes(path, ENDS_TAIL).split(b'\n') if path else []):
+        try:
+            d = json.loads(raw)
+        except ValueError:
+            continue
+        if not isinstance(d, dict) or d.get('isSidechain'):
+            continue
+        typ = d.get('type')
+        msg = d.get('message') if isinstance(d.get('message'), dict) else {}
+        if typ == 'system' and d.get('subtype') in TURN_ENDS:
+            return False
+        if typ == 'assistant':
+            if msg.get('stop_reason') in END_STOPS or d.get('isApiErrorMessage'):
+                return False
+        elif typ != 'user':
+            continue
+        elif not has_result(msg.get('content')):
+            m = message_in(d)
+            if m and m[0] != 'summary' or text_of(msg.get('content')).startswith('[Request interrupted'):
+                return False
+            continue  # a skill's text, a command or a summary: the step before it decides
+        return iso_time(d.get('timestamp')) >= since
+    return False
 
 
 def sse():
@@ -3000,6 +3171,9 @@ HANDOVER_GRACE = 30   # seconds after the server's copy of a session starts in w
                       # that the server's copy holds the session (DESIGN-DECISIONS.md)
 TYPED_HOLD = 7200     # seconds the effort hook holds its changes at most for a prompt the Kit typed in
 END_STOPS = ('end_turn', 'stop_sequence', 'max_tokens', 'refusal')  # an assistant message that ends a turn
+TURN_ENDS = ('stop_hook_summary', 'turn_duration')  # Claude Code's own system lines after a turn
+RUNS_WHY = ('a turn still runs, and a message that arrives in it can only raise the level. A check at 10, 25 or 50 steps '
+            'can lower it')
 HOLD_WHY = ("the Kit's copy has not answered the prompt the Kit typed in. A change now makes this Mac's server take "
             "control of the session")  # the effort hook sends no level then (typed_waits())
 TYPED_WHY = {  # why the copy that received a prompt ended before it answered, in the words of the log and the person's message
@@ -3086,7 +3260,7 @@ def typed_state(tp, rec, before=None):
             if found == 'missing' and needle in plain(str(x.get('content') or '')):
                 found = 'waiting'
         elif found == 'waiting' and ((typ == 'assistant' and msg.get('stop_reason') in END_STOPS)
-                                     or (typ == 'system' and x.get('subtype') in ('stop_hook_summary', 'turn_duration'))):
+                                     or (typ == 'system' and x.get('subtype') in TURN_ENDS)):
             found = 'answered'
     return found, seen
 
@@ -3960,6 +4134,7 @@ def on_prompt(data, sid):
         return
     t0 = time.time()
     try:
+        runs = turn_runs(data.get('transcript_path', ''), process_start(proc))
         context = recent(data.get('transcript_path', ''), prompt)
         level, answer = judge(f'Recent conversation:\n{context or "(none)"}\n\n'
                               f'Current effort: {current or "unknown"}\n\n'
@@ -3976,6 +4151,14 @@ def on_prompt(data, sid):
         return
     level, answer = ranged(level, answer, st, sid)  # into the session's range before the compare, so a session out of it moves in
     reason = answer.split(' - ', 1)[-1]
+    least = clamp(current, st, sid) if runs else ''  # the level of the turn that runs, in the session's range
+    if least in LEVELS and LEVELS.index(level) < LEVELS.index(least):
+        if least == current:
+            remember(sid)
+            log(f'keep   {sid} {current} ({secs:.1f}s) {level} - not set now: {RUNS_WHY}. Why {level}: {reason} | {snippet}')
+            return
+        answer = f'{least} - {reason} [{level}->{least}, as a turn still runs]'
+        level, reason = least, answer.split(' - ', 1)[-1]
     if level == current:
         remember(sid, level=level, reason=reason)
         log(f'keep   {sid} {current} ({secs:.1f}s) {answer} | {snippet}')
@@ -4051,34 +4234,33 @@ def on_tool(data, sid):
     turn = turn_so_far(data.get('transcript_path', ''))
     if not turn:
         return
-    uuid_, prompt, calls, errors, work = turn
-    due = [c for c in CHECKPOINTS if calls >= c]
+    due = [c for c in CHECKPOINTS if turn.steps >= c]
     if not due:
         return
-    with state() as s:  # one check per checkpoint per turn, even when steps run in parallel
+    with state() as s:  # one check per checkpoint per message, even when steps run in parallel
         x = s['sessions'].setdefault(sid, {})
         ck = x.get('checks') or {}
-        if ck.get('turn') != uuid_:
-            ck = {'turn': uuid_, 'done': []}
+        if ck.get('turn') != turn.uuid:
+            ck = {'turn': turn.uuid, 'done': []}
         point = due[-1]
         if point in ck['done']:
             return
         ck['done'] = [c for c in CHECKPOINTS if c <= point]
         x['checks'] = ck
     current = level_now or x.get('level', '')
-    snippet = re.sub(r'\s+', ' ', prompt)[:60]
+    snippet = re.sub(r'\s+', ' ', turn.prompt)[:60]
     if typed_waits(sid):  # no change can go out now, so no check
-        log(f'steady {sid} {current or "?"} at {calls} steps - not checked now: {HOLD_WHY} | {snippet}')
+        log(f'steady {sid} {current or "?"} at {turn.steps} steps - not checked now: {HOLD_WHY} | {snippet}')
         return
     st = peek()  # the session's range (level_range())
     t0 = time.time()
     try:
-        level, answer = judge(f'User request:\n{prompt[:3000]}\n\n'
-                              f'Work so far ({calls} tool calls, {errors} failed):\n{work}\n\n'
+        level, answer = judge(f'{request_words(turn)}\n\n'
+                              f'Work so far ({turn.calls} tool calls, {turn.errors} failed):\n{turn.work}\n\n'
                               f'Current effort: {current or "unknown"}\n\nEffort level for the rest?',
                               ranged_rules(RECHECK, st, sid))
     except Exception as e:
-        log(f'error  {sid} recheck at {calls} failed: {e!r} | {snippet}')
+        log(f'error  {sid} recheck at {turn.steps} failed: {e!r} | {snippet}')
         return
     secs = time.time() - t0
     if answer == AT_LIMIT:
@@ -4090,7 +4272,7 @@ def on_tool(data, sid):
     reason = answer.split(' - ', 1)[-1]
     if level == current:
         remember(sid, reason=reason)
-        log(f'steady {sid} {current} at {calls} steps ({secs:.1f}s) {answer} | {snippet}')
+        log(f'steady {sid} {current} at {turn.steps} steps ({secs:.1f}s) {answer} | {snippet}')
         return
     if by_hand(sid, snippet):  # picked during the step that's still running
         return
@@ -4098,7 +4280,7 @@ def on_tool(data, sid):
     if 200 <= status < 300:
         remember(sid, level=level, sent=level, sent_at=time.time(), sent_id=rid, seen_id=rid, reason=reason)
         up = current not in LEVELS or LEVELS.index(level) > LEVELS.index(current)
-        log(f'{"raise " if up else "lower "} {sid} {current}->{level} at {calls} steps ({secs:.1f}s) {answer} | {snippet}')
+        log(f'{"raise " if up else "lower "} {sid} {current}->{level} at {turn.steps} steps ({secs:.1f}s) {answer} | {snippet}')
     else:
         log(f'error  {sid} send {level} failed {status} {text[:120]} | {snippet}')
 

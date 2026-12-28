@@ -1692,11 +1692,10 @@ try:
     check('one that never goes: 3 tries', len(posts(f'/{SL}/events')) == k + 3, len(posts(f'/{SL}/events')) - k)
     wr = load('wr', 'working-rules-hook.py')
     as_sent = typed(now, b.PEER_LINE + msgs[0], isMeta=True, origin={'kind': 'peer', 'from': 'unknown'})
-    sw_ = b.load('same-work')
     check('the message is not the person\'s, nor a message from a session, nor a name for a session', not wr.is_person(as_sent)
-          and sw_.person_text(as_sent) is None and sw_.person_text(typed(now, msgs[0])) is None and nh.spec_of(msgs[0]) == ''
+          and b.e.person_text(as_sent) is None and b.e.person_text(typed(now, msgs[0])) is None and nh.spec_of(msgs[0]) == ''
           and not msgs[0].startswith((b.MARK + ' A message from the session', load('ct', 'checkin-timer.py').MARK)))
-    check('... and is no prompt that starts a time', b.person_said(as_sent, sw_) is None)
+    check('... and is no prompt that starts a time', b.e.person_said(as_sent) is None)
 
     # a pull request on another branch, a link that moved, old ones, the times
     x = dict(small()['Label blue'], pr=0, sent=now - 1800, folder=REPO)

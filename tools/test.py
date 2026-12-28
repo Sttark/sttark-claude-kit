@@ -79,6 +79,7 @@ TESTS = {
     'order-test.swift': Test(10),
     'phone-test.swift': Test(80, reads=['phone/schema/', 'phone/src/', 'phone/scripts/', 'phone/public/', 'phone/server.mjs',
                                         'phone/package', 'phone/astro.config.mjs', 'phone/tsconfig.json']),
+    'queued-effort-test.py': Test(3),
     'quit-archive-test.py': Test(94),
     'rc-startup-test.sh': Test(9),
     'rules-behavior-test.py': Test(2, args=['--self-test']),
