@@ -4,9 +4,9 @@ scores what they did, so two rule sets can be compared on behavior, not on their
 
 COSTS MONEY: every scenario run is a real `claude -p` session on the model of a new session on this Mac (the newest
 Opus, pick_model(); --model takes another) with the Claude Code login.
-In tests a run cost $0.11 to $0.43 (j, with its two turns, the most). A run of c costs much more, about $1.70 (one session
-alone wrote 32 papers for $2.19, and c has 24), and each one has a control run too. Not run by CI. --self-test, --rescore
-and --dry make no model call.
+In tests a run cost $0.10 to $0.47. A run of c costs much more: one session alone took about 8 minutes and $2, two agents
+about 7.5 minutes and $3.65, and each run has a control run too. Not run by CI. --self-test, --rescore and --dry make no
+model call.
 
     python3 tools/rules-behavior-test.py                          # cfb3abb (before PR #229) and origin/main, 2 runs each
     python3 tools/rules-behavior-test.py --sets origin/main ../kit_wt_other --runs 3 --only a,c,e
