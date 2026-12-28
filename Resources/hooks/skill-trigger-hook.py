@@ -15,8 +15,10 @@ and its own agent_id, and an agent has its own context, so it gets its own copy.
 - Agent or Task: sttark-agents and sttark-lead-and-builder.
 - Bash that commits, pushes, or opens or merges a pull request (git commit, git push, gh pr create, gh pr merge):
   sttark-repo-work.
-- Edit, Write or NotebookEdit of a file inside a git work tree (a folder above it holds .git), or Bash that starts a
-  branch (git worktree add, git checkout -b, git switch -c): sttark-repo-work and sttark-lead-and-builder.
+- Edit, Write or NotebookEdit of a file inside a git work tree (a folder above it holds .git), Bash that writes such a
+  file (bash_writes.py: a redirect, tee, sed -i, perl -i, python, git apply, patch; not a log, a file that git ignores
+  or one in .git), or Bash that starts a branch (git worktree add, git checkout -b, git switch -c): sttark-repo-work
+  and sttark-lead-and-builder.
 - Bash that starts a background or heavy job (run_in_background, nohup, a command that ends in &, or a known build,
   solver, simulation or training command): sttark-heavy-jobs.
 - Bash that runs claude-wait, or a tool that sends or drafts a message (a mail, a draft, a Chat message, an Asana
@@ -52,6 +54,7 @@ RULES_OFF = os.path.join(KIT, 'working-rules.off')  # the working rules switch i
 SKILL_DIRS = (os.path.join(os.path.dirname(HERE), 'skills'), os.path.expanduser('~/.claude/skills'))
 KEEP_DAYS = 7        # a session's record older than this is dropped
 CACHE = 5            # seconds a memory reading is used again
+MAX_FILES = 8        # files of one command that git is asked about
 MAX_CONTEXT = 7500   # characters of skill text in one answer (Claude Code cuts hook text past 8,000 in some sessions)
 
 TRIGGER_MATCHER = ('Bash|Agent|Task|Edit|Write|NotebookEdit'
@@ -63,6 +66,7 @@ REPO = re.compile(r'\bgit(\s+-[cC]\s+\S+|\s+--[a-z-]+(=\S+)?)*\s+(commit|push)\b
 BRANCH = re.compile(r'\bgit(\s+-[cC]\s+\S+|\s+--[a-z-]+(=\S+)?)*\s+(worktree\s+add|checkout(\s+-\S+)*?\s+-[bB]'
                     r'|switch(\s+-\S+)*?\s+(-[cC]|--create|--force-create))(?=\s|$)')
 FILE_TOOLS = {'Edit': 'file_path', 'Write': 'file_path', 'NotebookEdit': 'notebook_path'}
+CHANGE = ('sttark-repo-work', 'sttark-lead-and-builder')   # the skills of a change in a git work tree
 WAIT = re.compile(r'(^|[\s;&|(/])claude-wait\b')
 HEREDOC = re.compile(r"<<-?\s*(['\"]?)([A-Za-z_][A-Za-z0-9_]*)\1[^\n]*\n.*?\n\s*\2\s*(\n|$)", re.S)
 
@@ -192,6 +196,36 @@ def in_git_tree(path, cwd=''):
         d = up
 
 
+def bash_change(cmd, data):
+    """How a Bash command changes a file in a git work tree ('sed -i', 'python write', ...), or ''. A log, a file in .git
+    and a file that git ignores are no change of the repo's files. Not looked at when the session has the skills."""
+    if all(s in given(data) for s in CHANGE):
+        return ''
+    try:
+        sys.path.insert(0, HERE)
+        import bash_writes   # here, as most calls come after the session has the skills
+        found = [(how, p) for how, p in dict.fromkeys(bash_writes.writes(cmd, data.get('cwd') or ''))
+                 if not p.endswith('.log') and '/.git/' not in p and in_git_tree(p)]
+    except (ValueError, RecursionError):   # an open quote: not a command this hook can read
+        return ''
+    except Exception as e:   # the other triggers and the memory guard still look at the call
+        log('error in bash_writes, %s: %s' % (type(e).__name__, str(e)[:160]), 'skills ')
+        return ''
+    return next((how for how, p in found[:MAX_FILES] if not ignored(p)), '')
+
+
+def ignored(path):
+    """True when git ignores the file (a build folder, a scratch folder)."""
+    d = os.path.dirname(path)
+    while not os.path.isdir(d):
+        d = os.path.dirname(d)
+    try:
+        return subprocess.run(['git', '-C', d, 'check-ignore', '-q', '--', path], stdout=subprocess.DEVNULL,
+                              stderr=subprocess.DEVNULL, timeout=2).returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
 def triggers(data):
     """([(skill, why), ...] for this call, deny): deny is the memory guard's text for this call, or '' when the guard
     does not check it."""
@@ -203,8 +237,7 @@ def triggers(data):
     if tool in FILE_TOOLS:
         path = (data.get('tool_input') or {}).get(FILE_TOOLS[tool])
         if in_git_tree(path, data.get('cwd') or ''):
-            why = tool + ' in a git work tree'
-            return [('sttark-repo-work', why), ('sttark-lead-and-builder', why)], ''
+            return [(s, tool + ' in a git work tree') for s in CHANGE], ''
         return [], ''
     if tool != 'Bash':
         return [], ''
@@ -217,8 +250,10 @@ def triggers(data):
             out.append(('sttark-repo-work', 'git ' + m.group(3) if m.group(3) else 'gh pr ' + m.group(4)))
         m = BRANCH.search(body)
         if m:
-            why = 'git ' + ' '.join(m.group(3).split()[:1] + [m.group(3).split()[-1]])
-            out += [('sttark-repo-work', why), ('sttark-lead-and-builder', why)]
+            out += [(s, 'git ' + ' '.join(m.group(3).split()[:1] + [m.group(3).split()[-1]])) for s in CHANGE]
+        else:
+            how = bash_change(cmd, data)
+            out += [(s, how + ' in a git work tree') for s in CHANGE if how]
         if WAIT.search(body):
             out.append(('sttark-waits', 'claude-wait'))
     cmds, background = commands(data)
@@ -280,6 +315,15 @@ def take_new(data, wanted):
             got[s] = time.time()
         return new
     return record(change)
+
+
+def given(data):
+    """The skills that this session (or agent) has, read with no lock: a wrong read costs only the look at a command."""
+    try:
+        with open(LOADED) as f:
+            return json.load(f).get(key_of(data)) or {}
+    except (OSError, ValueError, AttributeError):
+        return {}
 
 
 def forget(data, names):
