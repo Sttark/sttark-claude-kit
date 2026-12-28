@@ -157,7 +157,7 @@ those of the folder's repository when a folder is given, so a lead knows of the 
 Run it in the same turn as the builder's last report: when only its turn still runs, the Kit archives it when
 that turn ends (new work before then, or a message to it, cancels that). It refuses while the builder has
 other work (agents or background commands, a prompt the Kit typed in and not yet answered, an open
-claude-wait, a question to the person); --force skips that check and archives it now.
+claude-wait, a question to the person, a small change not reported live); --force skips that check and archives it now.
 --status prints the builder's real state, from its conversation and the Kit: its model, in a turn or idle and since
 when, its agents, background commands and Monitors, the last 3 things it said, its last report to its lead,
 the messages that wait and why, and its open pull requests. Without <builder>: each builder of this session.
