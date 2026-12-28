@@ -1289,6 +1289,14 @@ try:
     os.environ.update(lead_env)
     eh.copy_work = real_work
 
+    env = {k: v for k, v in os.environ.items() if k != 'STTARK_GH'}
+    code = ('import importlib.util as u, sys; s = u.spec_from_file_location("b", sys.argv[1]); m = u.module_from_spec(s); '
+            's.loader.exec_module(m); print(m.GH, m.load("notify").gh())')
+    r = subprocess.run([sys.executable, '-c', code, b.__file__], capture_output=True, text=True,
+                       env=dict(env, PATH='/usr/bin:/bin:/usr/sbin:/sbin'))
+    check('gh is found with the PATH of the app, which has no Homebrew', r.returncode == 0 and len(set(r.stdout.split())) == 1
+          and r.stdout.split(), (r.stdout, r.stderr[-300:]))
+
     # --- small changes: from the person's prompt to live ------------------------------------------------------------
     b.SEND_WAIT, small_t0 = 0, time.time()
     SL_SID, SL = str(uuid.uuid4()), 'cse_01SmallLeadOrderPage1'
@@ -1407,6 +1415,32 @@ try:
     check('... to a new builder: it moves there, keeps the time of the first prompt, and gets a branch of its own',
           code == 0 and x['builder'] == s2 and x['asked'] == int(m - 480) and x['branch'] == 'small/die-line-2'
           and x['was'] == ['small/die-line'] and 'small/die-line-2' in first_of(s2), x)
+    t = last_text(s1)
+    print('\n    --- the message to the first builder ---\n    ' + t.rstrip().replace('\n', '\n    ') + '\n')
+    check('... and the first builder gets one message from the lead: stop work on it, with its branch', t.startswith(
+          from_line('Order page', SL) + '\n\nStop work on the small change "Die line": another builder has it now.')
+          and '(branch small/die-line)' in t and x['stop'] == [] and f'"{TITLES[s1]}" ({s1}) had it before, and was '
+          'told to stop.' in out, (t, x, out))
+    k = len(posts(f'/{s1}/events'))
+    code, out, err = out_of(b.send_main, ['--small', 'Die line', s2, 'Also in the list.'])
+    check('... once: the next message with that name tells it nothing', len(posts(f'/{s1}/events')) == k
+          and 'told to stop' not in out, out)
+    out_of(b.send_main, ['--small', 'Moves', s1, 'x'])
+    HOLD[s2] = 'mode-mismatch'
+    k = len(posts(f'/{s1}/events'))
+    out_of(b.send_main, ['--small', 'Moves', s2, 'x'])
+    HOLD.pop(s2)
+    check('a held message to the new builder stops nobody: the first one is the only one with it',
+          len(posts(f'/{s1}/events')) == k and small()['Moves']['stop'] == [s1], small()['Moves'])
+    SAY_FAIL.add(s1)
+    code, out, err = out_of(b.send_main, ['--small', 'Moves', s2, 'x'])
+    SAY_FAIL.discard(s1)
+    check('a first builder that could not be told: the output says so', code == 0 and 'could not be told to stop: ' in out
+          and small()['Moves']['stop'] == [s1], out)
+    code, out, err = out_of(b.send_main, ['--small', 'Moves', s2, 'x'])
+    check('... and the next message tells it', 'was told to stop.' in out and 'small change "Moves"' in last_text(s1)
+          and small()['Moves']['stop'] == [], out)
+    out_of(b.builder_main, ['--drop', 'Moves'])
 
     # the builder's reports
     WORK.clear()
@@ -1416,6 +1450,9 @@ try:
     check('a normal message of a builder with open small changes ends with one line: which are open, and the command',
           code == 0 and out.splitlines()[1:] == ['Not live yet: "Button text", "Label blue", "Roll width 5", "Held one". '
           'When one of them is live, run: ' + b.small_command(small()['Button text'])], out)
+    code, out, err = out_of(b.send_main, ['--live', 'Die line', SL, 'It is live.'])
+    check('a --live of the first builder does not end one that moved to another', 'No small change ended: none has the '
+          'name "Die line"' in out and small()['Die line']['builder'] == s2, out)
     gh_pr('41', (41, m - 200, {'state': 'MERGED', 'mergedAt': iso(m - 30)[:19] + 'Z'}))
     code, out, err = out_of(b.send_main, ['--live', 'button', SL, 'Live, see https://github.com/example/press-board/pull/41'])
     done_ = b.small_closed()
@@ -1462,6 +1499,11 @@ try:
     code, out, err = out_of(b.builder_main, ['--drop', 'not NOW'])
     check('--drop takes it out, in no times', code == 0 and 'Dropped: "Not now"' in out and len(b.small_closed()) == n
           and 'Not now' not in small(), out)
+    code, out, err = out_of(b.builder_main, ['--drop', 'held'])
+    check('--drop of a live one needs its full name', code == 1 and len(b.small_closed()) == n, (out, err))
+    code, out, err = out_of(b.builder_main, ['--drop', 'Held one'])
+    check('... and takes it out of the times', code == 0 and 'Dropped: "Held one". It was live' in out
+          and len(b.small_closed()) == n - 1 and 'Held one' not in [y['name'] for y in b.small_closed()], (out, err))
     sl_data = {'session_id': SL_SID, 'prompt': 'Status?', 'transcript_path': sl_tp}
 
     def hook_text(fresh=True):
@@ -1512,6 +1554,18 @@ try:
         return b.small_lines(xs, got, st, now)[0][0]
 
     late = f'{b.MARK} Small change late, not live: "Roll width" 31 min since the prompt'
+    edit('Roll width', sent=now - 90, last=now - 90)
+    got = reason(True)
+    print('    --- one that its builder just got ---\n    ' + got + '\n')
+    check('sent less than 10 min ago: since when its builder has it and why it is late, and no new builder',
+          got.startswith(late) and got.endswith('Reason: it was sent to this builder 1 min ago, late because the lead sent '
+          'it 30 min after the prompt. Do this now: let this builder do it, and start no other builder for it.'), got)
+    gh_pr(small()['Roll width']['branch'], (44, now - 60, {'statusCheckRollup': [FAILS]}))
+    got = reason()
+    check('... with failed checks: the repair, and no new builder', got.endswith('Reason: its checks failed. Do this now: '
+          'send its builder the repair.'), got)
+    os.remove(os.path.join(GHD, small()['Roll width']['branch'] + '.json'))
+    edit('Roll width', sent=now - 1300, last=now - 1300, pr=0)
     EVENTS[s2] = [user(now - 1300, 'x', small()['Roll width']['mid'])]
     got = reason(True)
     check('30 min old: not live. The reason: its builder did not read the message', got.startswith(late)
@@ -1578,7 +1632,16 @@ try:
     n, k = len(gh_calls()), len(REQS)
     check('the minute check asks nothing for one under 20 min', b.small_check() == [] and len(gh_calls()) == n
           and len(REQS) == k, (gh_calls()[n:], REQS[k:]))
-    edit('Label blue', asked=now - 1260)
+    edit('Label blue', asked=now - 1260, sent=now - 300)
+    with eh.state() as st:  # its builder is not archived for this one check
+        kept = {k: st['builders'][s1].pop(k) for k in ('done_at',) if k in st['builders'][s1]}
+        app = st['sessions'].get(s1, {}).pop('app', None)
+    check('... nor for one that its builder got less than 10 min ago', b.small_check() == [] and len(gh_calls()) == n
+          and not told_lead(), gh_calls()[n:])
+    with eh.state() as st:
+        st['builders'][s1].update(kept)
+        if app is not None:
+            st['sessions'][s1]['app'] = app
     open(b.RULES_OFF, 'w').close()
     check('... nothing with the working rules off', b.small_check() == [] and not told_lead() and len(gh_calls()) == n)
     os.remove(b.RULES_OFF)

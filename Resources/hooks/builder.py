@@ -117,11 +117,13 @@ MORE_PARTS = ('Can another part start now? Start a builder for each part that wa
               'with a part that runs.')
 AUTO_EVERY = 600  # seconds between the minute check's full reads of one builder that may be done (idle_done())
 DELIVERED = re.compile(r'releas|deliver|accept|allow|resum|sent', re.I)  # a hold's end state that let the message in
-GH = os.environ.get('STTARK_GH') or 'gh'  # tests: a stand-in for gh
+# gh by its path: the app runs the minute check with a PATH that has no Homebrew. STTARK_GH: tests, a stand-in
+GH = os.environ.get('STTARK_GH') or load('notify').gh()
 RULES_OFF = os.path.join(KIT, 'working-rules.off')  # the working rules switch is off (install-hooks.py)
 SMALL_FILE = os.path.join(KIT, 'small-changes.json')  # the small changes that are live, for claude-builder --times
 SMALL_PR = 20 * 60  # seconds after the person's prompt when a small change with no pull request is late
 SMALL_LIVE = 30 * 60  # seconds after the person's prompt when a small change that is not live is late
+SMALL_NEW = 10 * 60  # seconds after its builder got it in which nothing says to start a new builder for a late one
 SMALL_NAME = 60  # a small change's name is cut to this
 SMALL_KEEP = 180 * 86400  # seconds a small change that is live stays in SMALL_FILE
 SMALL_OPEN = 7 * 86400  # seconds after the prompt when an open small change is dropped: nobody waits for it now
@@ -157,7 +159,7 @@ those of the folder's repository when a folder is given, so a lead knows of the 
 Run it in the same turn as the builder's last report: when only its turn still runs, the Kit archives it when
 that turn ends (new work before then, or a message to it, cancels that). It refuses while the builder has
 other work (agents or background commands, a prompt the Kit typed in and not yet answered, an open
-claude-wait, a question to the person); --force skips that check and archives it now.
+claude-wait, a question to the person, a small change not reported live); --force skips that check and archives it now.
 --status prints the builder's real state, from its conversation and the Kit: its model, in a turn or idle and since
 when, its agents, background commands and Monitors, the last 3 things it said, its last report to its lead,
 the messages that wait and why, and its open pull requests. Without <builder>: each builder of this session.
@@ -165,8 +167,9 @@ Use it for status, never the Kit's log or a queue.
 --small says that the spec is a small change that the person waits for (words, a look, a control, one value, one
 clear fault). It must be live in less than 30 minutes from the person's prompt, so the Kit times it, shows it in
 this session's status, and tells this session when it is late. When a builder is late, use the same name again for a
-new builder: the time goes on. The builder ends it with claude-send --live. This session can end it with --live
-"<name>", or take it out of the list and the times with --drop "<name>".
+new builder: the time goes on, and the Kit tells the first builder to stop. The builder ends it with claude-send --live.
+This session can end it with --live "<name>", or take it out of the list and the times with --drop "<name>", also when
+it is live.
 --times prints how long the small changes of the last 30 days (or <days>) took, for each repository."""
 
 SEND_USAGE = """usage: claude-send <session> <text-or-file>
@@ -182,7 +185,7 @@ holds it, with the reason.
   <text-or-file>  a file with the message, or the message as text
   --small "<name>"  the message gives the builder a small change that the person waits for. The Kit times it from
                   the person's prompt and tells this session when it is late. The same name again, with another
-                  builder, moves it there, and the time goes on
+                  builder, moves it there: the time goes on, and the Kit tells the first builder to stop
   --live "<name>"  the message reports that small change live, and the Kit ends its time. claude-builder --live
                   "<name>" ends it with no message"""
 
@@ -310,13 +313,15 @@ def send(who, text, me=None, wait=None, small=None):
         small_save(plan, t['cse'], mid)
     if rec.get('done_pending'):  # a message is new work: its lead's next --done decides again
         drop_pending(t['cse'], 'it got a message from %s' % sender)
+    cause = unsure = ''
     try:
         cause = held(t['cse'], mid, SEND_WAIT if wait is None else wait)
     except Exception as x:
-        log(f'send   {t["cse"]} "{t["title"]}" got a message from {sender}; its events could not be read: {x!r}'[:300])
-        return 'sent', '', t
+        unsure = f'; its events could not be read: {x!r}'[:200]
     if not cause:
-        log(f'send   {t["cse"]} "{t["title"]}" got a message from {sender}')
+        log(f'send   {t["cse"]} "{t["title"]}" got a message from {sender}{unsure}')
+        if plan:
+            small_stop(plan['id'], me)
         return 'sent', '', t
     line = 'Claude Code holds the message from %s to %s, so it does not get it now. Claude Code\'s reason: %s.' % (
         sender, name_of(t), cause)
@@ -1455,7 +1460,8 @@ def hook_main():
 # --- small changes: the time from the person's prompt to live -----------------------------------------------------
 #
 # `small` in the state file: {id: {name, slug, branch, was, lead, builder, repo, folder, asked, sent, mid, pr, url,
-# guess, pr_at, merged_at, checks, read, read_ok, told, last}}, the open ones only. SMALL_FILE has those that are live.
+# guess, pr_at, merged_at, checks, read, read_ok, told, last, stop, stopped}}, the open ones only. SMALL_FILE has those
+# that are live.
 
 def small_all(s=None):
     """The open small changes, oldest prompt first, each with its `id`."""
@@ -1607,9 +1613,38 @@ def small_save(plan, builder, mid, sent=0):
             keep = {k: old[k] for k in ('told',) if k in old}
             if old:
                 keep['was'] = (old.get('was') or []) + [old['branch']]
+                keep['stop'] = [c for c in (old.get('stop') or []) + [old['builder']] if c != builder]
             m[plan['id']] = dict(x, builder=builder, sent=sent or now, last=sent or now, mid=mid, **keep)
     log(f'small  "{x["name"]}" {"moved" if plan["moved"] else "went"} to {builder}, lead {x["lead"]}, branch '
         f'{x["branch"]}; the person asked at {e.hm(x["asked"])}')
+
+
+def small_stop(sid, lead):
+    """Tell each builder that had the small change `sid` before (`stop` in its record) to stop work on it, as a message
+    from its lead `lead` (session()). Only when the new builder has it: with a held message nobody would work on it. One
+    that could not be told stays in `stop` for the next message with that name. `stopped` is the result, in words."""
+    s = e.peek()
+    x = next((y for y in small_all(s) if y['id'] == sid), {})
+    left, said = [], []
+    for cse in x.get('stop') or []:
+        if gone(cse, s):
+            continue
+        try:
+            res, cause, t = send(cse, 'Stop work on the small change "%s": another builder has it now. Close your pull '
+                                 'request for it (branch %s) if one is open, and do not merge it or report it live. If it '
+                                 'is merged already, tell me at once. Go on with your other work.'
+                                 % (x['name'], ', '.join(x.get('was') or [])), lead)
+            why = 'Claude Code holds the message (%s)' % cause if res == 'held' else ''
+        except Bad as y:
+            t, why = {'cse': cse, 'title': record_of({'cse': cse}, s)[1].get('title')}, str(y)
+        if why:
+            left.append(cse)
+        said.append('%s had it before, and %s.' % (name_of(t), 'could not be told to stop: %s. Tell it with claude-send'
+                                                   % why if why else 'was told to stop'))
+    with e.state() as s:
+        rec = (s.get('small') or {}).get(sid)
+        if rec:
+            rec.update(stop=left, stopped=' '.join(said))
 
 
 def small_old(m, now):
@@ -1624,7 +1659,7 @@ def small_said(lead, builder, name):
     if not x:
         return 'Not timed as a small change: no lead session.'
     return 'Small change "%s": its time runs from the person\'s prompt at %s, on the branch %s.' % (
-        x['name'], when(x['asked'], time.time()), x['branch'])
+        x['name'], when(x['asked'], time.time()), x['branch']) + ('\n' + x['stopped'] if x.get('stopped') else '')
 
 
 # its pull request
@@ -1730,26 +1765,39 @@ def gone(cse, s):
     return bool(b.get('done_at') or (((s.get('sessions') or {}).get(cse) or {}).get('app') or {}).get('archived'))
 
 
-def small_why(x, g, s):
+def small_new(x, s, now):
+    """Whether its builder got the small change `x` less than SMALL_NEW ago and still can do it: a new builder now would
+    make two on one change."""
+    return now - x['sent'] < SMALL_NEW and not gone(x['builder'], s)
+
+
+def small_why(x, g, s, now):
     """(the reason that the Kit can see for a late small change, what its lead does now). `g`: its builder's status()."""
     new = 'start a new builder for it from main: claude-builder %s <spec> --small "%s"' % (
         shlex.quote(x.get('folder') or '<folder>'), x['name'])
+    just = small_new(x, s, now)
+    or_new = '' if just else ', or ' + new
     held_, unread = (g.get('held') or {}).get(x.get('mid')), g.get('unread') or []
-    if gone(x['builder'], s) and not x.get('merged_at'):
-        return 'its builder is archived', new
-    if held_:
-        return 'the builder did not get the message, because Claude Code holds it (%s)' % held_, new
-    if unread and x.get('last', x['sent']) >= unread[0][0] - 5:
-        return 'the builder did not read the message: %s' % unread[0][1], new
-    if x.get('pr') and not x.get('merged_at') and x.get('checks') == 'failure':
-        return 'its checks failed', 'send its builder the repair, or ' + new
-    if x.get('pr') and not x.get('merged_at') and x.get('checks') == 'pending':
-        return 'its checks still run', 'find what holds the checks and repair that, or ' + new
     if x.get('merged_at'):
         return ('it is merged, and its builder did not report it live',
                 'check that it is live, then run claude-builder --live "%s"' % x['name'])
+    if gone(x['builder'], s):
+        return 'its builder is archived', new
+    if held_:
+        return ('the builder did not get the message, because Claude Code holds it (%s)' % held_,
+                'tell the person that the message waits' if just else new)
+    if x.get('pr') and x.get('checks') == 'failure':
+        return 'its checks failed', 'send its builder the repair' + or_new
+    if x.get('pr') and x.get('checks') == 'pending':
+        return 'its checks still run', 'find what holds the checks and repair that' + or_new
     if overloaded():
-        return 'this Mac is overloaded (%s)' % overloaded(), 'stop work on this Mac that can wait, then ' + new
+        return ('this Mac is overloaded (%s)' % overloaded(),
+                'stop work on this Mac that can wait' + ('' if just else ', then ' + new))
+    if just:
+        return ('it was sent to this builder %s ago, late because the lead sent it %s after the prompt' % (
+            ago(x['sent'], now), ago(x['asked'], x['sent'])), 'let this builder do it, and start no other builder for it')
+    if unread and x.get('last', x['sent']) >= unread[0][0] - 5:
+        return 'the builder did not read the message: %s' % unread[0][1], new
     if g.get('works'):
         return 'its builder is at work, maybe on another part: %s' % g['now'].rstrip('.'), new
     return 'the Kit sees no reason', 'ask its builder what blocks it and repair that, or ' + new
@@ -1757,7 +1805,7 @@ def small_why(x, g, s):
 
 def small_late_text(x, step, g, s, now):
     """The Kit's text to the lead about a late small change, in front of its prompts and as a message: one line."""
-    why, do = small_why(x, g, s)
+    why, do = small_why(x, g, s, now)
     return '%s Small change late, %s: %s. Reason: %s. Do this now: %s.' % (
         MARK, 'not live' if step == '30' else 'no pull request yet', small_words(x, s, now, step == '30'), why, do)
 
@@ -1861,6 +1909,15 @@ def end_main(how, args):
         me = {}
     mine = small_of(me['cse']) if me.get('cse') else small_all()
     x = (small_match(args[0], mine) or small_match(' '.join(args), mine)) if args else None
+    if how == '--drop' and args and not small_same(args[0], mine):  # a live one: only with its full name
+        y = next(iter(small_same(args[0], [dict(y, slug=slug_of(y['name'])) for y in reversed(small_closed())
+                                           if not me.get('cse') or me['cse'] in (y.get('lead'), y.get('builder'))])), None)
+        if y:
+            with e.state():
+                e.write_json(SMALL_FILE, [z for z in small_closed() if (z['name'], z['live']) != (y['name'], y['live'])])
+            log(f'small  "{y["name"]}" dropped: it was live, and is in no times now')
+            print('Dropped: "%s". It was live, and it is in no times now.' % y['name'])
+            return 0
     if not x:
         print('claude-builder: %s' % ('no open small change has the name "%s". Open: %s. Run: claude-builder %s "%s"' % (
             ' '.join(args), small_names(mine), how, mine[0]['name']) if mine else 'no small change is open'), file=sys.stderr)
@@ -1908,14 +1965,15 @@ def times_main(args):
 # the minute check
 
 def small_due(s, now):
-    """[(small change, '20' or '30')] for each late one whose lead did not get the Kit's message about that yet. From
-    the state file only."""
+    """[(small change, '20' or '30')] for each late one whose lead did not get the Kit's message about that yet. Not one
+    that its builder just got (small_new()): that message waits until the lead can act on it. From the state file only."""
     out = []
     for x in small_all(s):
         step = small_late(x, now)
         t = (x.get('told') or {}).get(step) or {}
         lead = (s.get('sessions') or {}).get(x['lead']) or {}
-        if step and not t.get('sent') and t.get('tries', 0) < SMALL_TRIES and not (lead.get('app') or {}).get('archived'):
+        if (step and not t.get('sent') and t.get('tries', 0) < SMALL_TRIES and not small_new(x, s, now)
+                and not (lead.get('app') or {}).get('archived')):
             out.append((x, step))
     return out
 
@@ -2200,6 +2258,7 @@ def start(folder, spec, title='', lead='.', work='', model='', small=None):
             x.update(title=title, title_at=now)
     if plan:
         small_save(plan, cse, mid, t0)
+        small_stop(plan['id'], boss)
     log(f'up     {cse} "{title}" runs on the server, {round(now - t0)} s after its first prompt')
     return cse, title
 
