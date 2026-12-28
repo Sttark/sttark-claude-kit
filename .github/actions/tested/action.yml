@@ -1,0 +1,58 @@
+# Code that passed its tests in a pull request is not tested again after the merge. A test workflow uses this action in
+# its first job, before the test jobs:
+#
+#   - on a pull request it gives `mark`, a line with the git tree that the run tests and what it tests. The job then has
+#     a step with that name, and that is the record: GitHub keeps it, with the result of the run;
+#   - on a push it looks for the record. `tested` is true when the push merged a pull request, a run of the same workflow
+#     on the last commit of that pull request passed, and that run has a step with the same mark: the same git tree and
+#     the same tests. Then the test jobs do not need to run.
+#
+# The tree of a pull request's run is the one of its merge commit, the branch and main together. So when main moved
+# between that run and the merge, the trees are different and the tests run. They also run when GitHub cannot be read.
+# A run of another pull request never counts, whatever it says: the pull request, its last commit, and the workflow and
+# the result of the run come from GitHub, not from the run. What the run itself wrote is only the mark, and the code
+# that wrote it is the code that was merged.
+#
+#   permissions: { contents: read, actions: read, pull-requests: read }
+#   steps:
+#     - uses: actions/checkout@v4
+#     - id: tested
+#       uses: Sttark/sttark-claude-kit/.github/actions/tested@main
+#     - name: ${{ steps.tested.outputs.mark }}
+#       if: github.event_name == 'pull_request'
+#       run: echo "A push with this tree does not run these tests again."
+#
+# Tested by tools/tested-test.py.
+name: already tested
+description: Says if a merged pull request already tested this git tree
+
+inputs:
+  workflow:
+    description: The file name of the workflow whose pull request runs count; when empty, the workflow that runs
+    default: ''
+  tests:
+    description: What the run tests, in any words; only a run that tested the same counts
+    default: all
+
+outputs:
+  mark:
+    description: The record of this run, for the name of a step
+    value: ${{ steps.look.outputs.mark }}
+  tested:
+    description: true when a pull request already passed these tests on this tree
+    value: ${{ steps.look.outputs.tested }}
+  why:
+    description: One sentence that says why, with the link of the run
+    value: ${{ steps.look.outputs.why }}
+
+runs:
+  using: composite
+  steps:
+    - id: look
+      shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
+        WORKFLOW: ${{ inputs.workflow }}
+        TESTS: ${{ inputs.tests }}
+        LOOK: ${{ github.action_path }}/tested.py
+      run: python3 "$LOOK"

@@ -1,17 +1,21 @@
 # Builds, signs and publishes a new version whenever the app's code changes on main, if every test passes.
 # The app checks this repo's latest release every hour and installs it by itself.
 #
-# The tests (kit-tests.yml) run beside the build, and Publish waits for both. A failed test means no release, and a
-# mail to each person whose change is in it (tools/tell-failed.py). A push that changes only the tests or the tools
-# runs the tests, and releases only when main holds a change to the app that no release has yet: so the correction of a
-# test that stopped a release also sends that release out.
+# Only code that passed its tests is published. The merged pull request passed them on the same git tree: then they do
+# not run again, and Publish waits only for the build. Else they run beside the build, and Publish waits for both
+# (kit-tests.yml). A failed test means no release, and a mail to each person whose change is in it
+# (tools/tell-failed.py). A push that changes only the tests or the tools releases only when main holds a change to the
+# app that no release has yet: so the correction of a test that stopped a release also sends that release out.
+#
+# The build takes each program that did not change from an earlier release build (KEEP in build.sh, in the cache of
+# main, which no pull request can write).
 #
 # In an emergency, release without the tests: gh workflow run release.yml -f skip-tests=true
 name: Release
 on:
   push:
     branches: [main]
-    paths: [Sources/**, Resources/**, Helpers/**, Info.plist, build.sh, whats-new/**, tools/**, .github/workflows/release.yml, .github/workflows/kit-tests.yml]
+    paths: [Sources/**, Resources/**, Helpers/**, Info.plist, build.sh, whats-new/**, tools/**, .github/workflows/release.yml, .github/workflows/kit-tests.yml, .github/actions/tested/**]
   workflow_dispatch:
     inputs:
       skip-tests:
@@ -44,6 +48,10 @@ jobs:
   tests:
     name: Tests
     if: ${{ !inputs.skip-tests }}
+    permissions:
+      contents: read
+      actions: read
+      pull-requests: read
     uses: ./.github/workflows/kit-tests.yml
   build:
     name: Build
@@ -79,7 +87,18 @@ jobs:
           # claude-mail's Google sign-in needs it (Resources/hooks/mail.py); it stays out of this public repo's files
           [[ -n "$SECRET" ]] || { echo "The repo secret GOOGLE_MAIL_CLIENT_SECRET is not set"; exit 1; }
           printf "# Written by the release build from the repo secret GOOGLE_MAIL_CLIENT_SECRET; never committed.\nCLIENT_SECRET = '%s'\n" "$SECRET" > Resources/hooks/mail-client.py
+      - id: programs
+        name: The key of the programs
+        run: echo "key=programs-$ImageVersion-${{ hashFiles('Sources/**', 'Helpers/**', 'build.sh') }}" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/programs
+          key: ${{ steps.programs.outputs.key }}
+          restore-keys: programs-
       - name: Build
+        env:
+          KEEP: ${{ runner.temp }}/programs
+          TESTED: 1   # by the pull request or beside this job
         run: ./build.sh
       - name: Check the signature
         run: codesign -dr- build/SttarkClaudeKit.app 2>&1 | grep -E "certificate (leaf|root)"

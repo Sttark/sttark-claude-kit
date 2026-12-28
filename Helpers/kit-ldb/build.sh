@@ -23,9 +23,12 @@ FILES=($S/snappy.cc $S/snappy-sinksource.cc $S/snappy-stubs-internal.cc kit-ldb.
 for f in $L/db/*.cc $L/table/*.cc $L/util/*.cc; do
   [[ $f == *_test.cc || $f == *bench* || $f == *env_windows* || $f == *testutil* || $f == */leveldbutil.cc || $f == */c.cc ]] || FILES+=$f
 done
-for arch in arm64 x86_64; do
-  clang++ -std=c++17 -O2 -w -target $arch-apple-macos14.0 -DLEVELDB_PLATFORM_POSIX=1 -DNDEBUG \
-    -I$G -I$L -I$L/include -I$S $FILES -o "$OUT-$arch"
-done
+one() {
+  clang++ -std=c++17 -O2 -w -target $1-apple-macos14.0 -DLEVELDB_PLATFORM_POSIX=1 -DNDEBUG \
+    -I$G -I$L -I$L/include -I$S $FILES -o "$OUT-$1"
+}
+one arm64 & a=$!
+one x86_64 & x=$!
+wait $a && wait $x
 lipo -create "$OUT-arm64" "$OUT-x86_64" -output "$OUT"
 rm "$OUT-arm64" "$OUT-x86_64"

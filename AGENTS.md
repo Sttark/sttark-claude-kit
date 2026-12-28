@@ -4,7 +4,7 @@ Read README.md before you change anything. It says what each part does, and how 
 
 - Test on copies (`STTARK_KIT_DIR`, `STTARK_KIT_LOG` and the other test variables in the README), never against live sessions or the live server. Never bring an app to the front or send keystrokes.
 - Before a pull request, run `python3 tools/test.py --changed`: only the tests that your change reaches, at the same time. Never run them one by one in a loop.
-- GitHub runs all of them on the pull request. Merge only when the check **Kit tests** passes. A release that fails a test is not published.
+- GitHub runs all of them on the pull request. Merge only when the check **Kit tests** passes. Only code that passed its tests is published: a release does not run them again when main has the git tree that the pull request tested, and runs them all when main moved in between.
 - After you merge a change that makes a release, run `claude-kit-update 1.$(git rev-list --count <merge commit>)` in the background. It ends when this Mac runs your release. Then check the result on this Mac. Do not wait for the hourly check.
 
 ## How the Kit treats people
