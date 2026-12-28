@@ -305,7 +305,8 @@ def chrome_front(i):
 
 # The person, or Chrome, does something while claude-window looks: as soon as a new window is on the screen and TextEdit
 # is in front again, and 0.3 s later. click: a click on the window with this number; at: a click at this point; tab:
-# Command-Tab; self: Chrome comes to the front by itself, also some time after a click ("click self 0.2").
+# Command-Tab; tab held: the same, while Chrome stands still and gives claude-window no answer; self: Chrome comes to the
+# front by itself, also some time after a click ("click self 0.2").
 # start 200: a click at this point 200 ms after the process of a Chrome that did not run is there; it says if Chrome had a
 # window by then.
 MEANWHILE = SCREEN + '''ObjC.import('AppKit')
@@ -318,7 +319,7 @@ function run(a) {
     else if (l.some(function (w) { return old.indexOf(w.kCGWindowNumber) < 0 }) && l[0].kCGWindowNumber === old[0]) break
     delay(0.01)
   }
-  delay(what[0] === 'start' ? what[1] / 1000 : what[0] !== 'self' && what.indexOf('self') > 0 ? 0.1 : 0.3)   // two steps must fit in the time that claude-window looks
+  delay(what[0] === 'start' ? what[1] / 1000 : what[0] !== 'self' && (what.indexOf('self') > 0 || what[1] === 'held') ? 0.1 : 0.3)   // two steps must fit in the time that claude-window looks
   function key(code, down, flags) { var e = $.CGEventCreateKeyboardEvent($(), code, down); $.CGEventSetFlags(e, flags); $.CGEventPost(0, e); delay(0.06) }
   function press(x, y) { [5, 1, 2].forEach(function (t) { $.CGEventPost(0, $.CGEventCreateMouseEvent($(), t, $.CGPointMake(x, y), 0)); delay(0.05) }); return 'clicked ' + x + ' ' + y }
   function click() {
@@ -329,7 +330,10 @@ function run(a) {
     return 'no free point'
   }
   var did = []
+  ObjC.bindFunction('kill', ['int', ['int', 'int']])
+  if (what[1] === 'held') { $.kill(pid, 17); delay(0.1) }   // SIGSTOP; by then claude-window asked Chrome something, and waits
   if (what[0] === 'tab') { key(55, true, 0x100000); key(48, true, 0x100000); key(48, false, 0x100000); key(55, false, 0); did.push('tab') }
+  if (what[1] === 'held') { delay(0.05); $.kill(pid, 19); did.push('held') }   // SIGCONT
   if (what[0] === 'click') { for (var c = click(), i = 0; c === 'no free point' && i < 40; i++) { delay(0.05); c = click() } did.push(c) }   // another window can cover it for a moment
   if (what[0] === 'start') did.push(screen().some(function (w) { return w.kCGWindowOwnerName === 'Google Chrome' }) ? 'Chrome had a window' : 'Chrome had no window yet')
   if (what[0] === 'at' || what[0] === 'start') did.push(press(Number(a[4]), Number(a[5])))
@@ -724,11 +728,11 @@ try:
         check('JOB is there, made with no focus', still().get('app') == 'TextEdit' and look()['windows'][0] == 'TextEdit', look())
 
         # --- the person goes to Chrome while claude-window still looks: they stay there. Chrome by itself does not ---
-        for what, name in (('click', 'a click on a window of Chrome'), ('tab', 'Command-Tab'), ('at', 'a click on its icon in the Dock')):
+        for what, name in (('click', 'a click on a window of Chrome'), ('tab', 'Command-Tab'), ('tab held', 'Command-Tab while Chrome gives no answer'), ('at', 'a click on its icon in the Dock')):
             chrome_front(P2)
             between()
             n, icon = len(log()), dock_icon()
-            did = meanwhile(what, 'P2', lambda: cw('js', '1', agent='c-' + what), icon)
+            did = meanwhile(what, 'P2', lambda: cw('js', '1', agent='c-' + what.replace(' ', '-')), icon)
             s = still()
             check('the person goes to Chrome with %s: it stays in front, with their window' % name, s.get('app') == 'Google Chrome' and s['windows'][0] == 'P2'
                   and s['keyboard'].startswith('P2') and 'the person went to Chrome' in log()[n:], (icon, did, s, log()[n:]))
