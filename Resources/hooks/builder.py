@@ -55,11 +55,24 @@ knows it is a peer session, not the person. Then it reads the session's events f
 Code holds the message (peer_message_hold, with its cause), it tells the caller and the person in one line, and
 keeps it in `held` in the state file for the sender's status.
 
+A small change (words, a look, a control, one value, one clear fault) must be live in under 30 minutes from the
+person's prompt. --small on claude-send or claude-builder records it in `small` in the state file, after the message
+went out: its lead, its builder, and the time of the person's last typed prompt in the lead's conversation
+(prompt_at()), and puts one line in the message (small_head()): start it now, on the branch small/<name>, and the exact
+--live command. The same name from the same lead moves it to another builder and keeps that time (small_plan()).
+claude-send --live, or the lead's claude-builder --live, puts it in small-changes.json, for claude-builder --times;
+--drop takes it out. The lead's status has a line for each open one, with its pull request (small_read()); a late one,
+SMALL_PR old with no pull request or SMALL_LIVE old and not live, goes before everything else, with the reason that the
+Kit sees and what to do (small_why()). The minute check sends an idle lead one message about each of the two
+(small_check()), not with the working rules off. Its builder is not done while it is open. The times stay on this Mac.
+
 Logged with lines starting "builder". STTARK_KIT_DIR, STTARK_KIT_LOG and STTARK_CLAUDE_DIR point it at copies,
 STTARK_SESSIONS_API at a stand-in for the sessions API (set-session-effort.py), STTARK_GH at a stand-in for gh, and
-STTARK_BUILDER_WAIT sets the seconds it waits for the builder's Claude Code. tools/builder-test.py uses them.
+STTARK_BUILDER_WAIT sets the seconds it waits for the builder's Claude Code, and STTARK_LOAD stands in for the Mac's
+load. tools/builder-test.py uses them.
 """
-import fcntl, functools, glob, importlib.util, json, os, re, shlex, subprocess, sys, time
+import fcntl, functools, glob, hashlib, http.client, importlib.util, json, math, os, re, shlex, socket, statistics, \
+    subprocess, sys, time, unicodedata, uuid
 from concurrent.futures import ThreadPoolExecutor
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 import kit_env  # no API key or auth token reaches a claude call (kit_env.py)
@@ -105,11 +118,23 @@ MORE_PARTS = ('Can another part start now? Start a builder for each part that wa
 AUTO_EVERY = 600  # seconds between the minute check's full reads of one builder that may be done (idle_done())
 DELIVERED = re.compile(r'releas|deliver|accept|allow|resum|sent', re.I)  # a hold's end state that let the message in
 GH = os.environ.get('STTARK_GH') or 'gh'  # tests: a stand-in for gh
+RULES_OFF = os.path.join(KIT, 'working-rules.off')  # the working rules switch is off (install-hooks.py)
+SMALL_FILE = os.path.join(KIT, 'small-changes.json')  # the small changes that are live, for claude-builder --times
+SMALL_PR = 20 * 60  # seconds after the person's prompt when a small change with no pull request is late
+SMALL_LIVE = 30 * 60  # seconds after the person's prompt when a small change that is not live is late
+SMALL_NAME = 60  # a small change's name is cut to this
+SMALL_KEEP = 180 * 86400  # seconds a small change that is live stays in SMALL_FILE
+SMALL_OPEN = 7 * 86400  # seconds after the prompt when an open small change is dropped: nobody waits for it now
+SMALL_TRIES = 3  # how many times the minute check tries to send its lead one message about a late small change
+SMALL_FIELDS = 'number,url,state,createdAt,mergedAt,headRefName'  # what gh gives of a small change's pull request
+PEER_LINE = 'Another Claude session sent a message:\n'  # what Claude Code puts before a claude-send in a conversation
 
 BUILDER_USAGE = """usage: claude-builder <folder> <spec-file-or-text> [--work W] [--title T] [--lead <session>] [--model M]
        claude-builder --list [<folder>]
        claude-builder --done <builder> [--force]
        claude-builder --status [<builder>]
+       claude-builder <folder> <spec-file-or-text> --small "<name>"
+       claude-builder --live "<name>" | --drop "<name>" | --times [<days>]
 
 Starts a builder: a new session on this Mac's Remote Control server, which works in <folder>, with the spec
 in its first prompt (Sttark Claude Kit). The first prompt tells it that it is the builder and that its lead is
@@ -136,9 +161,17 @@ claude-wait, a question to the person); --force skips that check and archives it
 --status prints the builder's real state, from its conversation and the Kit: its model, in a turn or idle and since
 when, its agents, background commands and Monitors, the last 3 things it said, its last report to its lead,
 the messages that wait and why, and its open pull requests. Without <builder>: each builder of this session.
-Use it for status, never the Kit's log or a queue."""
+Use it for status, never the Kit's log or a queue.
+--small says that the spec is a small change that the person waits for (words, a look, a control, one value, one
+clear fault). It must be live in less than 30 minutes from the person's prompt, so the Kit times it, shows it in
+this session's status, and tells this session when it is late. When a builder is late, use the same name again for a
+new builder: the time goes on. The builder ends it with claude-send --live. This session can end it with --live
+"<name>", or take it out of the list and the times with --drop "<name>".
+--times prints how long the small changes of the last 30 days (or <days>) took, for each repository."""
 
 SEND_USAGE = """usage: claude-send <session> <text-or-file>
+       claude-send --small "<name>" <builder> <spec-file-or-text>
+       claude-send --live "<name>" <lead> <text-or-file>
 
 Sends a message to another Claude Code session as a new prompt, through Claude (Sttark Claude Kit). Its first
 line names this session, so the receiver knows the message is from a session, not from the person. A session
@@ -146,7 +179,12 @@ in a turn gets it in that turn; an idle one starts a turn. Exits 1 when it canno
 holds it, with the reason.
   <session>       a session id, a cse_ or session_ id, a unique start of one (6 or more characters), or a
                   session's full name
-  <text-or-file>  a file with the message, or the message as text"""
+  <text-or-file>  a file with the message, or the message as text
+  --small "<name>"  the message gives the builder a small change that the person waits for. The Kit times it from
+                  the person's prompt and tells this session when it is late. The same name again, with another
+                  builder, moves it there, and the time goes on
+  --live "<name>"  the message reports that small change live, and the Kit ends its time. claude-builder --live
+                  "<name>" ends it with no message"""
 
 
 class Bad(Exception):
@@ -236,9 +274,10 @@ def sender_line(me):
     return '%s A message from a command on this Mac, not from a session or the person.' % MARK
 
 
-def send(who, text, me=None, wait=None):
+def send(who, text, me=None, wait=None, small=None):
     """Post `text` to session `who` as a new prompt, with the sender's line first: ('sent' | 'held', Claude Code's
-    cause of a hold or '', the session). Raises Bad when it can't go."""
+    cause of a hold or '', the session). `small`: the name of a small change that the message gives to a builder: its
+    head goes after the sender's line, and it is recorded when the message went out. Raises Bad when it can't go."""
     if not text.strip():
         raise Bad('the message is empty')
     t = session(who)
@@ -256,8 +295,10 @@ def send(who, text, me=None, wait=None):
         raise Bad('%s is a builder whose work is done: %s archived it. Start a new builder with claude-builder'
                   % (name_of(t), 'the Kit' if rec.get('kit_done') else 'its lead'))
     sender = me.get('title') or me.get('cse') or 'a command'
+    plan = small_plan(small, me, t['cse'], rec) if small is not None else None
     try:
-        code, mid, d = api().say(t['cse'], sender_line(me) + '\n\n' + text.strip() + '\n')
+        code, mid, d = api().say(t['cse'], sender_line(me) + ('\n' + small_head(plan) if plan else '') + '\n\n'
+                                 + text.strip() + '\n')
     except Exception as x:
         log(f'send   {t["cse"]} "{t["title"]}" could not get a message from {sender}: {x!r}'[:300])
         raise Bad('Claude could not be reached: %s' % one_line(str(x), 160))
@@ -265,6 +306,8 @@ def send(who, text, me=None, wait=None):
         why = 'Claude refused the message (HTTP %d: %s)' % (code, one_line(str(d.get('error') or d), 160))
         log(f'send   {t["cse"]} "{t["title"]}" could not get a message from {sender}: {why}')
         raise Bad(why)
+    if plan:  # also when Claude Code holds it: the person still waits
+        small_save(plan, t['cse'], mid)
     if rec.get('done_pending'):  # a message is new work: its lead's next --done decides again
         drop_pending(t['cse'], 'it got a message from %s' % sender)
     try:
@@ -293,24 +336,59 @@ def send(who, text, me=None, wait=None):
     return 'held', cause, t
 
 
+def send_opts(args):
+    """The options of claude-send, anywhere in its arguments: (the name after --small or None, the name after --live or
+    None, the other arguments). Only a separate argument counts, never words inside the message. A name left out at
+    the end is ''."""
+    args = [y for x in args for y in (('--live', x[len('--live='):]) if x.startswith('--live=') else (x,))]
+    out = []
+    for name in ('--small', '--live'):
+        v = None
+        if name in args:
+            i = args.index(name)
+            v = args[i + 1] if i + 1 < len(args) else ''
+            del args[i:i + 2]
+        out.append(v)
+    return out[0], out[1], args
+
+
 def send_main(args):
     if not args or args[0] in ('-h', '--help', 'help'):
         print(SEND_USAGE)
         return 0 if args else 2
+    small, live, args = send_opts(args)
+    try:
+        me = session('.')
+    except Bad:
+        me = {}
+    mine = small_of(me.get('cse'))
+    if live is not None and len(args) == 1:  # the name or the lead was left out
+        x = small_match(live, mine)
+        live, args = (live, [x['lead']] + args) if x else ('', [live] + args)
     if len(args) < 2:
         print(SEND_USAGE, file=sys.stderr)
         return 2
+    text = text_arg(' '.join(args[1:]))
     try:
-        res, cause, t = send(args[0], text_arg(' '.join(args[1:])))
+        res, cause, t = send(args[0], text, me, small=small)
     except Bad as x:
         print('claude-send: %s' % x, file=sys.stderr)
         return 1
     if res == 'held':
         print('claude-send: Claude Code holds the message to %s, so it does not get it now. Claude Code\'s reason: %s. '
               'The Kit told the person.' % (name_of(t), cause), file=sys.stderr)
-        return 1
-    print('Sent: the message went to %s as a new prompt.' % name_of(t))
-    return 0
+    else:
+        print('Sent: the message went to %s as a new prompt.' % name_of(t))
+    if live is not None:
+        print(live_said(live, mine, me.get('cse'), text))
+    elif small is not None:
+        print(small_said(me.get('cse'), t['cse'], small))
+    else:
+        left = [x for x in mine if x['builder'] == me.get('cse') and x['lead'] == t['cse']]
+        if left:
+            print('Not live yet: %s. When %s is live, run: %s' % (
+                small_names(left), 'it' if len(left) == 1 else 'one of them', small_command(left[0])))
+    return 1 if res == 'held' else 0
 
 
 # --- claude-builder ------------------------------------------------------------------------------------------------
@@ -492,13 +570,13 @@ def where_line(folder, start):
                                                               shlex.quote(folder)))
 
 
-def first_prompt(lead, spec):
+def first_prompt(lead, spec, small=''):
     head = '%s You are the builder. Load the sttark-lead-and-builder skill. ' % MARK
     if lead and lead.get('cse'):
         head += 'Your lead is the session %s; report to it with claude-send %s "<message>".' % (name_of(lead), lead['cse'])
     else:
         head += 'You have no lead session; report to the person.'
-    return head + '\n\n' + spec.strip() + '\n'
+    return head + ('\n' + small if small else '') + '\n\n' + spec.strip() + '\n'
 
 
 SERVER = re.compile(r'(^|\s)claude (rc|remote-control)(\s|$)')
@@ -562,10 +640,10 @@ def model_of(b, tp):
     return session_model().label(mid) if mid else ''
 
 
-def record_of(t):
+def record_of(t, s=None):
     """(key, record) of the builder that session `t` (session()) is, or ('', {}) when the Kit did not start it. A
     builder on the server is kept under its cse id; one from before, a Kit copy, under its conversation's id."""
-    for k, b in (e.peek().get('builders') or {}).items():
+    for k, b in ((s if s is not None else e.peek()).get('builders') or {}).items():
         if (t.get('cse') and b.get('cse') == t['cse']) or (t.get('sid') and k == t['sid']):
             return k, b
     return '', {}
@@ -717,7 +795,8 @@ def done(who, force=False, kit='', pending=False):
         raise Bad('"%s" is done already: %s archived it' % (title, 'the Kit' if b.get('kit_done') else 'its lead'))
     rows = e.ps_rows()
     tp = transcript_of(b, t, sorted(e.copies(cse, '' if on_server(b) else key, rows)))
-    why = busy(key, b, tp, rows)
+    left = [x for x in small_all() if x['builder'] == cse]
+    why = busy(key, b, tp, rows) + (['no --live report for its small change %s' % small_names(left)] if left else [])
     now = time.time()
     if why == [TURN_RUNS] and not force and not kit and not pending:
         with e.state() as s:
@@ -866,14 +945,13 @@ def sent_by(command, to=None):
         words = shlex.split(rest)
     except ValueError:
         words = rest.split()
+    n = next((i for i, w in enumerate(words) if w in ('&&', '||', ';', '|', '&') or re.match(r'\d?>', w)), len(words))
+    _, live, words = send_opts(words[:n])
+    if live is not None and len(words) == 1:  # the name or the lead was left out (send_main())
+        words = [live if to is None or to_names(live, to) else to['cse']] + words
     if len(words) < 2 or (to is not None and not to_names(words[0], to)):
         return None
-    msg = []
-    for w in words[1:]:
-        if w in ('&&', '||', ';', '|', '&') or re.match(r'\d?>', w):
-            break
-        msg.append(w)
-    text = ' '.join(msg).strip()
+    text = ' '.join(words[1:]).strip()
     h = re.search(r'<<-?\s*[\'"]?(\w+)[\'"]?[^\n]*\n(.*?)\n\s*\1\b', text, re.S)
     if h:
         return h.group(2).strip()
@@ -937,6 +1015,7 @@ def report_in(tp, cse):
         except ValueError:
             continue
         text = text_of(blocks(d)) if d.get('type') == 'user' else ''
+        text = text[len(PEER_LINE):] if text.startswith(PEER_LINE) else text
         if text.startswith(MARK + ' A message from the session') and needle.decode() in text.split('\n', 1)[0]:
             return e.iso_time(d.get('timestamp')) or 0, (text.split('\n', 1) + [''])[1].strip()
     return None
@@ -986,28 +1065,39 @@ def message_waits(cse, f, r, s, now, events_of):
     return sorted(out)
 
 
-def pulls(b, tp, timeout):
-    """Its open pull requests, [(number, title)]: those of this Mac's GitHub user in its repository (gh pr list in its
-    folder) that its conversation names (a /pull/<n> link, or the branch after -b, -c or origin); all of them when its
-    conversation can't be read. None when gh fails or takes longer than `timeout` seconds."""
+def gh_json(args, folder, timeout):
+    """What gh prints as JSON, run in `folder`; None when it fails or takes longer than `timeout` seconds."""
     try:
-        r = subprocess.run([GH, 'pr', 'list', '--state', 'open', '--author', '@me', '--limit', '30', '--json',
-                            'number,title,headRefName'], cwd=b.get('folder') or b.get('repo') or None,
-                           capture_output=True, text=True, timeout=timeout)
-        prs = json.loads(r.stdout) if r.returncode == 0 else None
+        r = subprocess.run([GH] + args, cwd=folder or None, capture_output=True, text=True, timeout=timeout)
+        return json.loads(r.stdout) if r.returncode == 0 else None
     except (OSError, ValueError, subprocess.SubprocessError):
         return None
-    if not isinstance(prs, list):
-        return None
-    known = bool(tp) and os.path.isfile(tp)
-    data = e.tail_bytes(tp, 16 * 1024 * 1024) if known else b''
+
+
+def named_in(prs, tp):
+    """Those of the pull requests `prs` that the conversation `tp` names (a /pull/<n> link, or the branch after -b, -c
+    or origin)."""
+    data = e.tail_bytes(tp, 16 * 1024 * 1024)
     nums = {int(n) for n in re.findall(rb'/pull/(\d+)', data)}
 
     def its(p):
         br = (p.get('headRefName') or '').encode()
-        return not known or p.get('number') in nums or bool(br and re.search(
+        return p.get('number') in nums or bool(br and re.search(
             rb'(?:-[bcB]|origin)\s+' + re.escape(br) + rb'(?![\w/.-])', data))
-    return [(p.get('number'), p.get('title') or '') for p in prs if isinstance(p, dict) and its(p)]
+    return [p for p in prs if isinstance(p, dict) and its(p)]
+
+
+def pulls(b, tp, timeout):
+    """Its open pull requests, [(number, title)]: those of this Mac's GitHub user in its repository (gh pr list in its
+    folder) that its conversation names (named_in()); all of them when its conversation can't be read. None when gh
+    fails or takes longer than `timeout` seconds."""
+    prs = gh_json(['pr', 'list', '--state', 'open', '--author', '@me', '--limit', '30', '--json',
+                   'number,title,headRefName'], b.get('folder') or b.get('repo'), timeout)
+    if not isinstance(prs, list):
+        return None
+    if tp and os.path.isfile(tp):
+        prs = named_in(prs, tp)
+    return [(p.get('number'), p.get('title') or '') for p in prs if isinstance(p, dict)]
 
 
 def transcript_of(b, x, pids):
@@ -1053,10 +1143,10 @@ def idle_since(r, f):
     return f['ended'] or (r['since'] if r['pids'] else 0)
 
 
-def left_in(r, waits, prs):
+def left_in(r, waits, prs, small=()):
     """What keeps an idle builder from done, in words, [] when nothing does: an agent, background command or Monitor
-    at work, an open claude-wait, a message that waits (message_waits()), an open pull request, or one of those that
-    could not be read."""
+    at work, an open claude-wait, a message that waits (message_waits()), an open pull request, one of those that
+    could not be read, or an open small change (`small`)."""
     out = []
     if r['work'] is None:
         out.append('what runs in it could not be read')
@@ -1070,6 +1160,8 @@ def left_in(r, waits, prs):
         out.append('its pull requests could not be read')
     elif prs:
         out.append('an open pull request')
+    if small:
+        out.append('an open small change')
     return out
 
 
@@ -1102,7 +1194,9 @@ def status(key, b, full=True, timeout=STATUS_TIME, prs=False, lead_tp='', now=No
     """The builder's real state: {'lines': its status, the first line names it; 'prs': its open pull requests, or None
     when gh failed; 'waits': [(since, words)] of its messages that wait; 'idle': since when it is idle (idle_since(),
     0 when it is not or its events could not be read); 'works': it is at work (at_work()); 'left': what keeps it from
-    done (left_in()); 'lead_sent': when its lead last sent it a message (lead_sent())}. The first line names its model too (model_of()). The other lines: the messages that
+    done (left_in()); 'lead_sent': when its lead last sent it a message (lead_sent()); for small_why(): 'now', its turn
+    and what is at work in words, 'held', {message uuid: cause} of those to it that Claude Code holds, and 'unread',
+    [[since, why]] of one it did not read}. The first line names its model too (model_of()). The other lines: the messages that
     waited longer than WAIT_LONG first, with the reason; in a turn or idle, and since when, and the agents, background
     commands and Monitors at work; the last 3 things it said, with times; its last report to its lead; the other
     messages that wait; its open pull requests; and, when it is idle LOOKS_DONE or more with nothing left, that it looks
@@ -1124,7 +1218,8 @@ def status(key, b, full=True, timeout=STATUS_TIME, prs=False, lead_tp='', now=No
         kit = b.get('kit_done') or {}
         return {'lines': lines + ['- Done: %s at %s%s.' % ('the Kit archived it' if kit else 'its lead archived it',
                                                             when(b['done_at'], now), ': ' + kit['why'] if kit else '')],
-                'prs': [], 'waits': [], 'idle': 0, 'works': False, 'left': [], 'lead_sent': 0}
+                'prs': [], 'waits': [], 'idle': 0, 'works': False, 'left': [], 'lead_sent': 0, 'now': '', 'held': {},
+                'unread': []}
     lead = {'cse': b.get('lead') or '', 'title': b.get('lead_title') or ''} if b.get('lead') else None
     pool = ThreadPoolExecutor(3)
     asked = pool.submit(api().events, cse, STATUS_EVENTS, timeout) if cse else None
@@ -1180,12 +1275,16 @@ def status(key, b, full=True, timeout=STATUS_TIME, prs=False, lead_tp='', now=No
     if prs is not None:
         lines.append('- Open pull requests: ' + (', '.join('#%s "%s"' % (n, one_line(t, 60 if not full else 120))
                                                            for n, t in prs[:6]) or 'none') + '.')
-    idle, left, sent = 0 if err else idle_since(r, f), left_in(r, waits, prs), lead_sent(cse, b.get('lead'), f, s)
+    small = [x for x in small_all(s) if x['builder'] == cse]
+    idle, left, sent = 0 if err else idle_since(r, f), left_in(r, waits, prs, small), lead_sent(cse, b.get('lead'), f, s)
     if idle and now - idle >= LOOKS_DONE and not left and not b.get('unarchived_at') and not b.get('done_pending'):
         lines.append('- Looks done: run claude-builder --done %s, unless you have more work for it now. If it stays so '
                      'and you send it nothing, the Kit archives it at %s.' % (cse, e.hm(max(idle, sent) + AUTO_DONE)))
     return {'lines': lines, 'prs': prs, 'waits': waits, 'idle': idle, 'works': at_work(r, f), 'left': left,
-            'lead_sent': sent}
+            'lead_sent': sent, 'now': '%s %s' % (turn_words(r, f, now), work_line(r['work'], now, 50)),
+            'held': {mid: h[2] or 'no cause given' for mid, h in f['holds'].items() if h[1] == 'held'},
+            'unread': [[t0, words.split(' has no answer: ', 1)[1]] for t0, words in waits
+                       if ' to it has no answer: ' in words]}
 
 
 def statuses(found, full, timeout, cache=None, lead_tp='', fresh=()):
@@ -1232,14 +1331,15 @@ def status_main(args):
             key, b = record_of(t)
             if not key:
                 raise Bad('%s is not a builder that claude-builder started' % name_of(t))
-            found = [(key, b)]
+            found, xs = [(key, b)], [x for x in small_all() if x['builder'] == b.get('cse')]
         else:
             try:
                 me = session('.')
             except Bad:
                 me = {}
             found = [(k, b) for k, b, _ in builders() if not me.get('cse') or b.get('lead') == me['cse']]
-            if not found:
+            xs = [x for x in small_all() if not me.get('cse') or x['lead'] == me['cse']]
+            if not found and not xs:
                 print('No builder of this session' if me.get('cse') else 'No builder', end='')
                 print('. claude-builder --list shows every builder.')
                 return 0
@@ -1247,8 +1347,8 @@ def status_main(args):
         print('claude-builder: %s' % x, file=sys.stderr)
         return 1
     cache = read_cache()
-    got = statuses(found, True, STATUS_TIME, cache, fresh={b.get('cse') for _, b in found})
-    print('\n\n'.join('\n'.join(g['lines']) for g in got))
+    got, late, open_ = small_and_statuses(xs, found, True, STATUS_TIME, cache, fresh={b.get('cse') for _, b in found})
+    print('\n\n'.join(['\n'.join(x) for x in (late, open_) if x] + ['\n'.join(g['lines']) for g in got]))
     for c in list(cache):  # the hook's own short lines go there: the command's long ones are not for a prompt
         if c in {b.get('cse') for _, b in found}:
             cache[c] = {'prs': cache[c].get('prs'), 'prs_at': cache[c].get('prs_at', 0)}
@@ -1294,13 +1394,14 @@ def prompt_hook(data):
     """The lead's prompt hook: the status of each builder that this session leads and that is not done, for the
     prompt's context; '' in any other session, with no request and no ps. A status is read again after
     STATUS_FRESH seconds, and at once for a builder whose message this prompt is. A builder that the Kit archived
-    itself (idle_done()) is a line once, at the lead's next prompt, and so is ONLY_ONE (only_one())."""
+    itself (idle_done()) is a line once, at the lead's next prompt, and so is ONLY_ONE (only_one()). The small changes
+    of this lead that are not live yet are in it too, also with no open builder: a late one goes first."""
     s = e.peek()
     bs = s.get('builders') or {}
     archived = {k: b for k, b in bs.items() if b.get('lead') and b.get('done_at')
                 and (b.get('kit_done') or {}).get('at') and not b['kit_done'].get('told')}
     leads = {b.get('lead') for b in bs.values() if b.get('lead') and not b.get('done_at')}
-    leads |= {b['lead'] for b in archived.values()}
+    leads |= {b['lead'] for b in archived.values()} | {x['lead'] for x in small_all(s)}
     me = me_of(data, s) if leads else ''
     if not me or me not in leads:
         return ''
@@ -1315,13 +1416,15 @@ def prompt_hook(data):
                 ((st.get('builders') or {}).get(k) or {}).get('kit_done', {})['told'] = time.time()
         for k, b in archived.items():
             log(f'status {b.get("cse") or k} "{b.get("title") or ""}" its lead {me} was told: the Kit archived it')
-    if not found:
+    xs = [x for x in small_all(s) if x['lead'] == me]
+    if not found and not xs:
         return '\n'.join([HOOK_HEAD] + notes) if notes else ''
-    first = (data.get('prompt') or '').lstrip().split('\n', 1)[0]
+    first = (data.get('prompt') or '').lstrip()
+    first = (first[len(PEER_LINE):] if first.startswith(PEER_LINE) else first).split('\n', 1)[0]
     fresh = {b.get('cse') for _, b in found if first.startswith(MARK + ' A message from the session')
              and '(%s)' % b.get('cse') in first}
     cache = read_cache()
-    got = statuses(found, False, HOOK_TIME, cache, data.get('transcript_path') or '', fresh)
+    got, late, open_ = small_and_statuses(xs, found, False, HOOK_TIME, cache, data.get('transcript_path') or '', fresh)
     told = cache.setdefault('told', [])
     for (_, b), g in zip(found, got):
         for t0, words in g.get('waits') or []:
@@ -1332,7 +1435,8 @@ def prompt_hook(data):
                     f'{ago(t0, time.time())}: {words}'[:400])
     cache['told'] = told[-50:]
     write_cache(cache)
-    return '\n'.join([HOOK_HEAD] + notes + ['\n'.join(g['lines']) for g in got] + only_one(found, got, me))
+    head = [HOOK_HEAD] if found or notes else [SMALL_HEAD] if open_ else []
+    return '\n'.join(late + head + notes + open_ + ['\n'.join(g['lines']) for g in got] + only_one(found, got, me))
 
 
 def hook_main():
@@ -1346,6 +1450,524 @@ def hook_main():
     if text:
         print(json.dumps({'hookSpecificOutput': {'hookEventName': 'UserPromptSubmit', 'additionalContext': text}}))
     return 0
+
+
+# --- small changes: the time from the person's prompt to live -----------------------------------------------------
+#
+# `small` in the state file: {id: {name, slug, branch, was, lead, builder, repo, folder, asked, sent, mid, pr, url,
+# guess, pr_at, merged_at, checks, read, read_ok, told, last}}, the open ones only. SMALL_FILE has those that are live.
+
+def small_all(s=None):
+    """The open small changes, oldest prompt first, each with its `id`."""
+    m = (s if s is not None else e.peek()).get('small') or {}
+    return sorted((dict(x, id=k) for k, x in m.items()), key=lambda x: x['asked'])
+
+
+def small_of(cse, s=None):
+    """The open small changes that session `cse` leads or builds."""
+    return [x for x in small_all(s) if cse and cse in (x['lead'], x['builder'])]
+
+
+def small_name(name):
+    """A small change's name on one line, with nothing that ends or changes a "..." word in a command. Raises Bad."""
+    name = one_line(re.sub(r'["“”`$\\]', '', name or ''), SMALL_NAME)
+    if not name:
+        raise Bad('--small needs a name: --small "<2 to 4 words>"')
+    return name
+
+
+def slug_of(name):
+    """The name in a branch: "Button text" is button-text. A name with no Latin letter or digit gets a hash."""
+    t = unicodedata.normalize('NFKD', name).encode('ascii', 'ignore').decode().lower()
+    return (re.sub(r'[^a-z0-9]+', '-', t).strip('-')[:40].strip('-')
+            or 'change-' + hashlib.sha1(name.encode()).hexdigest()[:4])
+
+
+def small_key(name):
+    """A name as two of them are compared: no case, no spaces, no quotes."""
+    return re.sub(r'[\s"\'“”‘’`$\\]+', '', (name or '').casefold())
+
+
+def small_same(name, xs):
+    """Those of the small changes `xs` that have the name `name`, as words or as its branch has it."""
+    k = small_key(name)
+    k = k[len('small/'):] if k.startswith('small/') else k
+    return [x for x in xs if k and (k in (small_key(x['name']), x['slug'], x['branch'][len('small/'):])
+                                    or slug_of(name) == x['slug'])]
+
+
+def small_match(name, xs):
+    """The one small change in `xs` that `name` names: its name (small_same()), else a start of it that only one has,
+    else a longer text that starts with only one name. None when none or more than one fits."""
+    k = small_key(name)
+    found = small_same(name, xs)
+    found = found or [x for x in xs if k and (small_key(x['name']).startswith(k) or x['slug'].startswith(k))]
+    found = found or [x for x in xs if k.startswith(small_key(x['name']))]
+    return found[0] if len(found) == 1 else None
+
+
+def small_names(xs):
+    return ', '.join('"%s"' % x['name'] for x in xs)
+
+
+def small_command(x):
+    """The exact command with which the builder reports it live."""
+    return 'claude-send --live "%s" %s "<what is live, with the link>"' % (x['name'], x['lead'])
+
+
+def person_said(d, sw):
+    """The words of one conversation entry that the person typed as a prompt, else None (same-work.py person_text(),
+    `sw`). A prompt typed while a turn runs is an attachment of type queued_command, with the time it was typed; Claude
+    Code saves a claude-send and a task's end the same way, with another `origin` or `commandMode`."""
+    a = d.get('attachment') if d.get('type') == 'attachment' else None
+    if isinstance(a, dict):
+        if a.get('type') != 'queued_command' or a.get('commandMode') not in (None, 'prompt'):
+            return None
+        d = {'type': 'user', 'isMeta': a.get('isMeta'), 'isSidechain': d.get('isSidechain'), 'origin': a.get('origin'),
+             'message': {'content': a.get('prompt')}}
+    if isinstance(d.get('origin'), dict) and d['origin'].get('kind') not in (None, 'human'):
+        return None
+    text = sw.person_text(d)
+    return None if text is None or text.startswith('[Request interrupted') else text
+
+
+def prompt_at(tp):
+    """The time of the person's last typed prompt in the conversation `tp`, or 0."""
+    sw = load('same-work')
+    for size in (4 * 1024 * 1024, 64 * 1024 * 1024):  # a long turn can put the prompt far from the end
+        for line in reversed(e.tail_bytes(tp, size).split(b'\n') if tp else []):
+            if b'"tool_use_id"' in line or not (b'"user"' in line or b'"queued_command"' in line):
+                continue
+            try:
+                d = json.loads(line)
+            except ValueError:
+                continue
+            if isinstance(d, dict) and person_said(d, sw) is not None and e.iso_time(d.get('timestamp')):
+                return e.iso_time(d['timestamp'])
+        if not tp or not os.path.isfile(tp) or os.path.getsize(tp) <= size:
+            break
+    return 0
+
+
+def small_plan(name, lead, builder, rec):
+    """What the Kit records of the small change `name` that session `lead` (session()) gives to the builder `builder`
+    ('' before it started; `rec`: its record), before the message goes out. The same name from the same lead, while it
+    is open, is the same change: it keeps the time of the person's prompt. With another builder it gets another
+    branch, as the first one may have made the branch. None with no lead session: nobody can see its status."""
+    name = small_name(name)
+    if not (lead or {}).get('cse'):
+        log(f'small  "{name}" is not timed: no lead session')
+        return None
+    s, now = e.peek(), time.time()
+    xs = small_all(s)
+    old = next(iter(small_same(name, [x for x in xs if x['lead'] == lead['cse']])), None)
+    out = {'id': old['id'] if old else uuid.uuid4().hex[:8], 'name': old['name'] if old else name,
+           'slug': old['slug'] if old else slug_of(name), 'lead': lead['cse'], 'repo': rec.get('repo') or '',
+           'folder': rec.get('folder') or rec.get('repo') or '', 'moved': bool(old and old['builder'] != builder)}
+    if old and not out['moved']:
+        out['branch'] = old['branch']
+    else:
+        used = {x['branch'] for x in xs} | {b for x in xs for b in x.get('was') or []}
+        out['branch'], n = 'small/' + out['slug'], 2
+        while out['branch'] in used:
+            out['branch'], n = 'small/%s-%d' % (out['slug'], n), n + 1
+    if old:
+        out['asked'] = old['asked']
+        return out
+    tp = lead.get('transcript') or ''
+    if not tp and lead.get('sid'):
+        tp = next(iter(glob.glob(os.path.join(e.CLAUDE_DIR, 'projects', '*', lead['sid'] + '.jsonl'))), '')
+    out['asked'] = prompt_at(tp)
+    if not out['asked']:
+        out['asked'] = now
+        log(f'small  "{name}": no prompt of the person found in the conversation of {lead["cse"]}, so its time starts now')
+    return out
+
+
+def small_head(x):
+    """The Kit's line in the message that gives a small change to its builder."""
+    return ('%s This is a small change, and the person waits for it: "%s". Start it now, before other work. When other '
+            'work runs, give it to an agent in its own worktree from main. Ship it as its own pull request, on the '
+            'branch %s. Its time runs until you report it: when it is live, always run exactly this command, with your '
+            'own words between the last quotes: %s' % (MARK, x['name'], x['branch'], small_command(x)))
+
+
+def small_save(plan, builder, mid, sent=0):
+    """Record the small change `plan` (small_plan()) with its builder, after message `mid` went out."""
+    x = {k: v for k, v in plan.items() if k not in ('id', 'moved')}
+    now = time.time()
+    with e.state() as s:
+        m = s.setdefault('small', {})
+        small_old(m, now)
+        old = m.get(plan['id']) or {}
+        if old.get('builder') == builder:  # the same builder again: `sent` stays the time of its first message
+            old.update(mid=mid, last=now)
+        else:
+            keep = {k: old[k] for k in ('told',) if k in old}
+            if old:
+                keep['was'] = (old.get('was') or []) + [old['branch']]
+            m[plan['id']] = dict(x, builder=builder, sent=sent or now, last=sent or now, mid=mid, **keep)
+    log(f'small  "{x["name"]}" {"moved" if plan["moved"] else "went"} to {builder}, lead {x["lead"]}, branch '
+        f'{x["branch"]}; the person asked at {e.hm(x["asked"])}')
+
+
+def small_old(m, now):
+    """Under the state lock: drop the open small changes in `m` that are older than SMALL_OPEN."""
+    for k in [k for k, x in m.items() if now - x.get('asked', 0) > SMALL_OPEN]:
+        log(f'small  "{m.pop(k).get("name")}" dropped: open for more than {SMALL_OPEN // 86400} days')
+
+
+def small_said(lead, builder, name):
+    """The line of claude-send and claude-builder after a small change went to its builder."""
+    x = next(iter(small_same(small_name(name), [y for y in small_of(lead) if y['builder'] == builder])), None)
+    if not x:
+        return 'Not timed as a small change: no lead session.'
+    return 'Small change "%s": its time runs from the person\'s prompt at %s, on the branch %s.' % (
+        x['name'], when(x['asked'], time.time()), x['branch'])
+
+
+# its pull request
+
+def pr_facts(p):
+    """What a small change's record keeps of its pull request `p` (gh's JSON). One closed with no merge is none."""
+    if p.get('state') == 'CLOSED':
+        return {'pr': 0, 'url': '', 'pr_at': 0, 'merged_at': 0, 'checks': ''}
+    out = {'pr': p.get('number') or 0, 'url': p.get('url') or '', 'pr_at': e.iso_time(p.get('createdAt')),
+           'merged_at': e.iso_time(p.get('mergedAt'))}
+    if 'statusCheckRollup' in p:
+        out['checks'] = load('wait').pr_checks(p['statusCheckRollup'])[0]
+    return out
+
+
+def small_read(x, tp, alone, timeout, link=''):
+    """The pull request of small change `x`, from gh in its builder's folder: pr_facts(), {} when it has none, None when
+    gh failed. One already found is only read again. Else the one on its branch; else `link`, which the --live report
+    gives; else, when it is its builder's only open small change (`alone`), the one pull request made after the builder
+    got it that the builder's conversation `tp` names. That last one is a guess, so its branch is looked at again
+    each time. Requests go at the same time, each at most `timeout` seconds."""
+    folder = x.get('folder')
+    if not folder or not os.path.isdir(folder):
+        return None
+    view = lambda n: gh_json(['pr', 'view', str(n), '--json', SMALL_FIELDS + ',statusCheckRollup'], folder, timeout)
+    if x.get('pr') and not x.get('guess'):
+        p = view(x['pr'])
+        return pr_facts(p) if isinstance(p, dict) else None
+
+    def its(ps, since):
+        ps = [p for p in ps if isinstance(p, dict) and p.get('state') != 'CLOSED'
+              and e.iso_time(p.get('createdAt')) >= since]
+        return sorted(ps, key=lambda p: p['createdAt'], reverse=True)
+    with ThreadPoolExecutor(3) as pool:
+        on_branch = pool.submit(gh_json, ['pr', 'list', '--state', 'all', '--head', x['branch'], '--json',
+                                          SMALL_FIELDS + ',statusCheckRollup'], folder, timeout)
+        linked = pool.submit(view, link) if link else None
+        known = pool.submit(view, x['pr']) if x.get('pr') else None
+        listed = pool.submit(gh_json, ['pr', 'list', '--state', 'all', '--author', '@me', '--limit', '30', '--json',
+                                       SMALL_FIELDS], folder, timeout) if alone and tp and not known else None
+        found = on_branch.result()
+        linked, known, listed = [y.result() if y else None for y in (linked, known, listed)]
+    for p in its(found or [], x['asked']) + its([linked], x['asked']):
+        return dict(pr_facts(p), guess=False)
+    if known:
+        return pr_facts(known)
+    mine = its(named_in(listed or [], tp), x['sent'] - 5)
+    if len(mine) == 1:
+        return dict(pr_facts(mine[0]), guess=True)
+    return {} if isinstance(found, list) else None
+
+
+def small_refresh(xs, timeout, s=None, fresh=PULLS_FRESH):
+    """The small changes `xs` with their pull requests read again (small_read()), all at the same time, and kept in the
+    state file. Not one that is merged, or that was read less than `fresh` seconds ago."""
+    s, now = s if s is not None else e.peek(), time.time()
+    old = [x for x in xs if not x.get('merged_at') and now - x.get('read', 0) >= fresh]
+    if not old:
+        return xs
+    every, sessions = small_all(s), s.get('sessions') or {}
+    with ThreadPoolExecutor(max(1, min(4, len(old)))) as pool:
+        got = list(pool.map(lambda x: small_read(
+            x, (sessions.get(x['builder']) or {}).get('transcript') or '',
+            sum(y['builder'] == x['builder'] for y in every) == 1, timeout), old))
+    new = {x['id']: dict(f or {}, read=now, read_ok=f is not None) for x, f in zip(old, got)}
+    with e.state() as st:
+        for x in old:
+            rec = (st.get('small') or {}).get(x['id'])
+            if rec and rec.get('builder') == x['builder']:
+                rec.update(new[x['id']])
+    return [dict(x, **new.get(x['id'], {})) for x in xs]
+
+
+# its status in front of the lead's prompts, and the message to the lead when it is late
+
+def small_late(x, now):
+    """'30' when it is not live SMALL_LIVE after the person's prompt, '20' when the Kit knows no pull request of it
+    SMALL_PR after it, else ''."""
+    age = now - x['asked']
+    return '30' if age >= SMALL_LIVE else '20' if age >= SMALL_PR and not x.get('pr') else ''
+
+
+def small_words(x, s, now):
+    """A small change in words: its name, its age, its builder and its pull request."""
+    b = record_of({'cse': x['builder']}, s)[1]
+    title = ((s.get('sessions') or {}).get(x['builder']) or {}).get('title') or b.get('title') or x['builder']
+    pr = ('pull request #%s, %s' % (x['pr'], 'merged' if x.get('merged_at') else {
+        'failure': 'checks failed', 'pending': 'checks run', 'success': 'checks pass'}.get(x.get('checks'), 'no checks yet'))
+        if x.get('pr') else 'no pull request' if x.get('read_ok') else 'pull request not known: GitHub gave no answer')
+    return '"%s" %s since the prompt, builder "%s", %s' % (x['name'], ago(x['asked'], now), title, pr)
+
+
+def overloaded():
+    """The Mac's load in words when it is more than 2 for each processor, else ''. STTARK_LOAD stands in for it."""
+    load_, cpus = float(os.environ.get('STTARK_LOAD') or os.getloadavg()[0]), os.cpu_count() or 1
+    return 'load %d on %d processors' % (load_, cpus) if load_ > 2 * cpus else ''
+
+
+def gone(cse, s):
+    """Whether builder `cse` is done or archived."""
+    b = record_of({'cse': cse}, s)[1]
+    return bool(b.get('done_at') or (((s.get('sessions') or {}).get(cse) or {}).get('app') or {}).get('archived'))
+
+
+def small_why(x, g, s):
+    """(the reason that the Kit can see for a late small change, what its lead does now). `g`: its builder's status()."""
+    new = 'start a new builder for it from main: claude-builder %s <spec> --small "%s"' % (
+        shlex.quote(x.get('folder') or '<folder>'), x['name'])
+    held_, unread = (g.get('held') or {}).get(x.get('mid')), g.get('unread') or []
+    if gone(x['builder'], s) and not x.get('merged_at'):
+        return 'its builder is archived', new
+    if held_:
+        return 'the builder did not get the message, because Claude Code holds it (%s)' % held_, new
+    if unread and x.get('last', x['sent']) >= unread[0][0] - 5:
+        return 'the builder did not read the message: %s' % unread[0][1], new
+    if x.get('pr') and not x.get('merged_at') and x.get('checks') == 'failure':
+        return 'its checks failed', 'send its builder the repair, or ' + new
+    if x.get('pr') and not x.get('merged_at') and x.get('checks') == 'pending':
+        return 'its checks still run', 'find what holds the checks and repair that, or ' + new
+    if x.get('merged_at'):
+        return ('it is merged, and its builder did not report it live',
+                'check that it is live, then run claude-builder --live "%s"' % x['name'])
+    if overloaded():
+        return 'this Mac is overloaded (%s)' % overloaded(), 'stop work on this Mac that can wait, then ' + new
+    if g.get('works'):
+        return 'its builder has other work: %s' % g['now'].rstrip('.'), new
+    return 'the Kit sees no reason', 'ask its builder what blocks it and repair that, or ' + new
+
+
+def small_late_text(x, step, g, s, now):
+    """The Kit's text to the lead about a late small change, in front of its prompts and as a message: one line."""
+    why, do = small_why(x, g, s)
+    return '%s Small change late, %s: %s. Reason: %s. Do this now: %s.' % (
+        MARK, 'not live' if step == '30' else 'no pull request yet', small_words(x, s, now), why, do)
+
+
+SMALL_HEAD = '%s The small changes of this session that are not live yet:' % MARK
+
+
+def small_lines(xs, got, s, now=None):
+    """(the texts of the late ones of the small changes `xs`, a line for each other one). `got`: {builder cse: its
+    status()}."""
+    now, late, open_ = now or time.time(), [], []
+    for x in xs:
+        step = small_late(x, now)
+        if step == '30' or (step and x.get('read_ok')):  # with no answer from GitHub, it can have a pull request
+            late.append(small_late_text(x, step, got.get(x['builder']) or {}, s, now))
+        else:
+            open_.append('- Small change open: %s.' % small_words(x, s, now))
+    return late, open_
+
+
+def small_and_statuses(xs, found, full, timeout, cache=None, lead_tp='', fresh=()):
+    """statuses() of the builders `found`, and small_lines() of the small changes `xs`, all read at the same time:
+    (statuses, late, open). A builder of a late one that is not in `found` is read too, for the reason."""
+    s, now = e.peek(), time.time()
+    have = {b.get('cse') for _, b in found}
+    more = {}
+    for x in xs:
+        k, b = record_of({'cse': x['builder']}, s)
+        if k and x['builder'] not in have and now - x['asked'] >= SMALL_PR and not gone(x['builder'], s):
+            more[x['builder']] = (k, b)
+    every = found + list(more.values())
+    with ThreadPoolExecutor(1) as pool:
+        read = pool.submit(small_refresh, xs, timeout, s) if xs else None
+        got = statuses(every, full, timeout, cache, lead_tp, fresh) if every else []
+        xs = read.result() if read else []
+    late, open_ = small_lines(xs, {b.get('cse'): g for (_, b), g in zip(every, got)}, s)
+    return got[:len(found)], late, open_
+
+
+# the end of one
+
+def small_end(x, live=0, link=''):
+    """Take small change `x` out of the open ones: live at `live` (then it goes in SMALL_FILE with its pull request), or
+    dropped when `live` is 0. Returns whether it was open."""
+    s = e.peek()
+    if live and not x.get('merged_at'):
+        x = dict(x, **(small_read(x, ((s.get('sessions') or {}).get(x['builder']) or {}).get('transcript') or '',
+                                  sum(y['builder'] == x['builder'] for y in small_all(s)) == 1, STATUS_TIME, link) or {}))
+    with e.state() as s:
+        if not (s.get('small') or {}).pop(x['id'], None):
+            return False
+        if live:
+            rec = {k: x.get(k) for k in ('name', 'repo', 'lead', 'builder', 'asked', 'sent', 'pr', 'url', 'pr_at',
+                                         'merged_at')}
+            e.write_json(SMALL_FILE, [y for y in small_closed() if live - y['live'] < SMALL_KEEP] + [dict(rec, live=live)])
+    log(f'small  "{x["name"]}" ' + (f'is live, {ago(x["asked"], live)} after the person\'s prompt'
+                                    + (f', pull request #{x["pr"]}' if x.get('pr') else ', no pull request found')
+                                    if live else 'dropped'))
+    return True
+
+
+def small_closed():
+    """The small changes that are live, oldest first (SMALL_FILE)."""
+    try:
+        with open(SMALL_FILE) as f:
+            d = json.load(f)
+    except (OSError, ValueError):
+        return []
+    return [x for x in d if isinstance(x, dict) and x.get('live') and x.get('asked')] if isinstance(d, list) else []
+
+
+def link_in(text):
+    """The first pull request that a text names, as gh takes it: a link, or the number of "#41" or "pull request 41"."""
+    m = re.search(r'https://github\.com/[\w.-]+/[\w.-]+/pull/\d+', text or '')
+    n = re.search(r'(?:#|\b(?:pull request|PR)\s+#?)(\d+)\b', text or '', re.I)
+    return m.group(0) if m else n.group(1) if n else ''
+
+
+def live_said(name, mine, me, text):
+    """End the small change that a `claude-send --live` names, of those that this session `me` builds or leads (`mine`),
+    and say which. When the name fits none and it builds only one, that one ends."""
+    now, x, note = time.time(), small_match(name, mine), ''
+    own = [y for y in mine if y['builder'] == me]
+    if not x and len(own) == 1:
+        x = own[0]
+        note = ' It is your only open small change%s.' % (', and none has the name "%s"' % name if name else '')
+    if x:
+        small_end(x, now, link_in(text))
+        return 'Live: "%s", %s after the person\'s prompt.%s' % (x['name'], ago(x['asked'], now), note)
+    if mine:
+        return ('No small change ended: %s. Open: %s. Run, with the right name: claude-builder --live "%s"' % (
+            'none has the name "%s"' % name if name else 'the command has no name', small_names(mine), mine[0]['name']))
+    return 'No small change ended: this session has none open.'
+
+
+def end_main(how, args):
+    """claude-builder --live and --drop."""
+    try:
+        me = session('.')
+    except Bad:
+        me = {}
+    mine = small_of(me['cse']) if me.get('cse') else small_all()
+    x = (small_match(args[0], mine) or small_match(' '.join(args), mine)) if args else None
+    if not x:
+        print('claude-builder: %s' % ('no open small change has the name "%s". Open: %s. Run: claude-builder %s "%s"' % (
+            ' '.join(args), small_names(mine), how, mine[0]['name']) if mine else 'no small change is open'), file=sys.stderr)
+        return 1
+    now = time.time()
+    small_end(x, now if how == '--live' else 0, link_in(' '.join(args[1:])))
+    print('Live: "%s", %s after the person\'s prompt.' % (x['name'], ago(x['asked'], now)) if how == '--live'
+          else 'Dropped: "%s". It is in no times.' % x['name'])
+    return 0
+
+
+def pair(values):
+    """"8 / 19": the middle value and the slowest of ten (the 90th percentile, nearest rank), in minutes; "-" with none."""
+    v = sorted(max(0, x) / 60.0 for x in values)
+    return '%d / %d' % (round(statistics.median(v)), round(v[math.ceil(0.9 * len(v)) - 1])) if v else '-'
+
+
+def times_main(args):
+    """claude-builder --times [days]."""
+    days = int(args[0]) if args and re.fullmatch(r'\d{1,4}', args[0]) else 30
+    if args and (len(args) > 1 or str(days) != args[0]):
+        print(BUILDER_USAGE, file=sys.stderr)
+        return 2
+    now, open_ = time.time(), small_all()
+    closed = [x for x in small_closed() if now - x['live'] < days * 86400]
+    if not closed and not open_:
+        print('No small change in the last %d days. claude-send --small "<name>" <builder> <spec> times one.' % days)
+        return 0
+
+    def line(name, done_, open__):
+        with_pr = [x for x in done_ if x.get('pr_at')]
+        late = sum(x['live'] - x['asked'] >= SMALL_LIVE for x in done_) + sum(now - x['asked'] >= SMALL_LIVE for x in open__)
+        return '%s: %d live. Prompt to pull request %s, pull request to live %s, prompt to live %s. %d open, %d late.' % (
+            name, len(done_), pair([x['pr_at'] - x['asked'] for x in with_pr]),
+            pair([x['live'] - x['pr_at'] for x in with_pr]), pair([x['live'] - x['asked'] for x in done_]), len(open__), late)
+    print('Small changes of the last %d days, in minutes: the middle value / the slowest of ten. Late: not live %d minutes '
+          'after the prompt.' % (days, SMALL_LIVE // 60))
+    for repo in sorted({x.get('repo') or '' for x in closed + open_}):
+        print(line(os.path.basename(repo.rstrip('/')) or 'No repository', *[
+            [x for x in xs if (x.get('repo') or '') == repo] for xs in (closed, open_)]))
+    print(line('All', closed, open_))
+    return 0
+
+
+# the minute check
+
+def small_due(s, now):
+    """[(small change, '20' or '30')] for each late one whose lead did not get the Kit's message about that yet. From
+    the state file only."""
+    out = []
+    for x in small_all(s):
+        step = small_late(x, now)
+        t = (x.get('told') or {}).get(step) or {}
+        lead = (s.get('sessions') or {}).get(x['lead']) or {}
+        if step and not t.get('gone') and t.get('tries', 0) < SMALL_TRIES and not (lead.get('app') or {}).get('archived'):
+            out.append((x, step))
+    return out
+
+
+def small_check(now=None):
+    """The minute check of the small changes: its lead gets one message when one has no pull request SMALL_PR after the
+    person's prompt, and one when it is not live after SMALL_LIVE (only that one when both are due), since an idle lead
+    sees no status. Nothing with the working rules off. No request before one is late, none for one that its lead knows
+    of. `told` in its record has each send before it goes out, so none goes twice; one that could not go goes again
+    at the next check, SMALL_TRIES times at most. Returns [(name, '20' or '30')] of those sent."""
+    s, now, out = e.peek(), now or time.time(), []
+    if not s.get('small') or os.path.exists(RULES_OFF):
+        return out
+    if any(now - x['asked'] > SMALL_OPEN for x in small_all(s)):
+        with e.state() as st:
+            small_old(st.get('small') or {}, now)
+        s = e.peek()
+    due = small_due(s, now)
+    if not due:
+        return out
+    xs = {x['id']: x for x in small_refresh([x for x, _ in due], STATUS_TIME, s, 0)}
+    for x, step in due:
+        x = xs[x['id']]
+        if step == '20' and (x.get('pr') or not x.get('read_ok')):  # it has one, or GitHub gave no answer: not known
+            continue
+        k, b = record_of({'cse': x['builder']}, s)
+        g = status(k, b, False, STATUS_TIME, None, '', now) if k and not gone(x['builder'], s) else {}
+        text = small_late_text(x, step, g, s, now) + ' This message is from the Kit, not from the person.'
+        with e.state() as st:
+            rec = (st.get('small') or {}).get(x['id'])
+            t = ((rec or {}).get('told') or {}).get(step) or {}
+            if not rec or rec['builder'] != x['builder'] or t.get('gone'):  # it ended or moved meanwhile
+                continue
+            tries = t.get('tries', 0) + 1
+            rec.setdefault('told', {})[step] = {'at': now, 'tries': tries, 'gone': True}
+        try:
+            code, _, d = api().say(x['lead'], text)
+            err = '' if 200 <= code < 300 else 'HTTP %d: %s' % (code, one_line(str(d.get('error') or d), 120))
+        except (socket.timeout, http.client.HTTPException, ConnectionError) as y:  # it may have arrived: never twice
+            err = ''
+            log(f'small  "{x["name"]}": no answer to the message to its lead {x["lead"]}: {y!r}'[:300])
+        except Exception as y:
+            err = one_line(repr(y), 160)
+        if err:
+            with e.state() as st:
+                t = (((st.get('small') or {}).get(x['id']) or {}).get('told') or {}).get(step)
+                if t:
+                    t['gone'] = False
+            log(f'small  "{x["name"]}" is late, and its lead {x["lead"]} could not be told (try {tries} of '
+                f'{SMALL_TRIES}): {err}')
+            continue
+        log(f'small  "{x["name"]}" is late ({step} min): its lead {x["lead"]} was told')
+        out.append((x['name'], step))
+    return out
 
 
 # --- the minute check: a builder whose work is done is archived when its lead forgets -----------------------------
@@ -1380,7 +2002,8 @@ def pending_done():
         pids = sorted(e.copies(b['cse'], '' if on_server(b) else k, rows))
         r = reading(k, b, transcript_of(b, sessions.get(b['cse']) or {}, pids), rows)
         why = busy_of(r)
-        new = [w for w in why if w != TURN_RUNS]
+        new = [w for w in why if w != TURN_RUNS] + (['a small change'] if any(
+            x['builder'] == b['cse'] for x in small_all()) else [])
         if TURN_RUNS in why and r['since'] and r['since'] > asked:
             new.append('a new turn since %s' % e.hm(r['since']))
         if new:
@@ -1461,7 +2084,7 @@ def unarchived(cse, by='window'):
 
 def minute():
     """The minute check's builder work (effort-hook.py track(), check_builders()): once, realign(); then
-    pending_done(), then idle_done()."""
+    pending_done(), small_check() and idle_done()."""
     try:
         realign()
     except Exception as x:
@@ -1470,6 +2093,10 @@ def minute():
         pending_done()
     except Exception as x:
         log(f'error  the builders whose lead ran --done in their turn could not be checked: {x!r}'[:300])
+    try:
+        small_check()
+    except Exception as x:
+        log(f'error  the small changes could not be checked: {x!r}'[:300])
     idle_done()
 
 
@@ -1493,10 +2120,11 @@ def abandon(cse, title, why):
     log(f'nostart {cse} "{title}" {why}; ' + ('archived it' if archived else f'could not archive it: {err}'))
 
 
-def start(folder, spec, title='', lead='.', work='', model=''):
+def start(folder, spec, title='', lead='.', work='', model='', small=None):
     """Start the builder on this Mac's server, on `model` (an id), else on this Mac's model for new sessions. Returns
     (cse, title). Raises Bad with why it did not start. Its title is `title`, else "<start><work>" (default_title())
-    made unique among the lead's open builders."""
+    made unique among the lead's open builders. `small`: the name of the small change that its spec is, as in send();
+    also its work name when `work` is ''."""
     folder = os.path.realpath(os.path.expanduser(folder))
     if not os.path.isdir(folder):
         raise Bad('no folder %s' % folder)
@@ -1511,7 +2139,7 @@ def start(folder, spec, title='', lead='.', work='', model=''):
             raise
         boss = {}
         log(f'start  with no lead session: {x}')
-    work = one_line(work, WORK_CHARS)
+    work = one_line(work or (small_name(small) if small is not None else ''), WORK_CHARS)
     start_ = '' if title.strip() else title_start(boss, folder)  # the name hook keeps this start when it names the work
     title = title.strip() or unique(default_title(boss, folder, work), taken(boss.get('cse') or ''))
     env, base = server()
@@ -1533,7 +2161,8 @@ def start(folder, spec, title='', lead='.', work='', model=''):
            'model': model, 'auto': bool(start_ and not work)}  # auto: the name hook names its work (name-hook.py)
     with e.state() as s:
         s.setdefault('builders', {})[cse] = rec
-    prompt = where_line(folder, base) + '\n' + first_prompt(boss, spec)
+    plan = small_plan(small, boss, '', rec) if small is not None else None
+    prompt = where_line(folder, base) + '\n' + first_prompt(boss, spec, small_head(plan) if plan else '')
     log(f'start  {cse} "{title}" on the server ({env}) for {folder}, lead {boss.get("cse") or "none"} '
         f'"{boss.get("title") or ""}"')
     try:
@@ -1567,6 +2196,8 @@ def start(folder, spec, title='', lead='.', work='', model=''):
         x = s.setdefault('sessions', {}).setdefault(cse, {})
         if not x.get('title'):
             x.update(title=title, title_at=now)
+    if plan:
+        small_save(plan, cse, mid, t0)
     log(f'up     {cse} "{title}" runs on the server, {round(now - t0)} s after its first prompt')
     return cse, title
 
@@ -1613,8 +2244,15 @@ def builder_main(args):
         return done_main(args[1:])
     if args[0] == '--status':
         return status_main(args[1:])
+    if args[0] == '--times':
+        return times_main(args[1:])
+    how = args[0] if args[0] in ('--live', '--drop') else args[1] if len(args) == 2 and args[1] in ('--live', '--drop') else ''
+    if how:
+        return end_main(how, [a for a in args if a != how])
     args = list(args)
     try:
+        small = opt(args, '--small')
+        small = small_name(small) if small is not None else None
         title = opt(args, '--title') or ''
         work = opt(args, '--work') or ''
         lead = opt(args, '--lead') or '.'
@@ -1627,13 +2265,15 @@ def builder_main(args):
         if len(args) < 2:
             print(BUILDER_USAGE, file=sys.stderr)
             return 2
-        cse, title = start(args[0], text_arg(' '.join(args[1:])), title, lead, work, model)
+        cse, title = start(args[0], text_arg(' '.join(args[1:])), title, lead, work, model, small)
     except Bad as x:
         print('claude-builder: %s. Do the work in this session.' % x, file=sys.stderr)
         return 1
     print('Builder started: %s\n  session: %s\n  link: %s' % (title, cse, url_of(cse)))
     print(follows(cse))
     print(model_line(model))
+    if small:
+        print(small_said((record_of({'cse': cse})[1]).get('lead'), cse, small))
     if by_lead(cse):
         print(MORE_PARTS)
     return 0

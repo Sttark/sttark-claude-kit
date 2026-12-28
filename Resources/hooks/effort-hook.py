@@ -838,8 +838,9 @@ def builder_module():
 
 def check_builders():
     """The minute check's builder work (builder.py minute()): once, the records of builders a lead renamed by hand,
-    then the archive of each builder idle 4 h with nothing left. Only when the Kit started a builder. Never raises."""
-    if not peek().get('builders'):
+    then the small changes that are late, then the archive of each builder idle 4 h with nothing left. Only when the
+    Kit started a builder or a small change is open. Never raises."""
+    if not (peek().get('builders') or peek().get('small')):
         return
     try:
         builder_module().minute()
@@ -2465,6 +2466,8 @@ def rekey(s, old, new, tp, alone=None):
     for b in (s.get('builders') or {}).values():
         if isinstance(b, dict) and b.get('lead') == old:
             b['lead'] = new
+    for x in (s.get('small') or {}).values():  # the open small changes (builder.py)
+        x.update({k: new for k in ('lead', 'builder') if x.get(k) == old})
 
 
 def adopt(old, new, title, transcript, why, alone=None):
