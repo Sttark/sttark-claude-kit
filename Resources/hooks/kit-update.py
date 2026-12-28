@@ -28,7 +28,7 @@ HOOKS = os.path.join(KIT, 'hooks')
 GH = os.environ.get('STTARK_GH') or 'gh'
 REPO = 'Sttark/sttark-claude-kit'
 ANSWER = float(os.environ.get('STTARK_UPDATE_ANSWER') or 30)  # the app answers in 2 s; a restart takes about 10
-EVERY = float(os.environ.get('STTARK_UPDATE_EVERY') or 15)
+EVERY = float(os.environ.get('STTARK_UPDATE_EVERY') or 5)
 STUCK = 180          # a look or an install with no news for this long has stopped
 LAST = ('running', 'none', 'unread', 'failed')
 
@@ -39,7 +39,8 @@ Asks the running Sttark Claude Kit app to look for a new release now and install
   claude-kit-update 1.455      wait until GitHub has release 1.455 or a newer one, then install it
 
 The version is 1 and the number of commits up to your merge: 1.$(git rev-list --count <merge commit>).
-A release takes 3 to 6 minutes after the merge, so run it in the background in Claude Code.
+A release takes 3 to 5 minutes after the merge, and about 15 when main moved after the pull request's tests, as they
+run again then. So run it in the background in Claude Code.
 It prints one line and exits 0 when the new version runs, or when there is nothing new.
 Else it exits 1 and says why."""
 
@@ -150,13 +151,15 @@ def workflow(want, builds):
 
 def wait_for_release(want, end, minutes):
     """Returns when GitHub's latest release is `want` or newer: when it was published."""
-    newest, run, link, err, builds = '', 'none', '', '', {}
+    newest, run, link, err, builds, reads = '', 'none', '', '', {}, 0
     while True:
         try:
             newest, at = latest()
             if build(newest) >= want:
                 return at
-            (run, link), err = workflow(want, builds), ''
+            if reads % 3 == 0 or err:   # the workflow only says why there is no release, so it is read less often
+                (run, link), err = workflow(want, builds), ''
+            reads += 1
             if run == 'failed':
                 raise Stop('Release 1.%d did not come: its workflow failed. %s' % (want, link))
         except (OSError, ValueError, KeyError) as e:
@@ -196,8 +199,8 @@ def update(want, minutes):
             break
         if released and time.monotonic() > end:
             raise Stop('GitHub has release 1.%d, but the app does not see it. It says: %s' % (want, a['words']))
-        if released:   # the app got an older answer, or GitHub's limit for this address: then ask less often
-            time.sleep(EVERY * (4 if a['state'] == 'unread' else 1))
+        if released:   # the app got an older answer, or GitHub's limit for this address: it has few reads, so ask less often
+            time.sleep(EVERY * (12 if a['state'] == 'unread' else 3))
         released = wait_for_release(want, end, minutes)
     bad = old_hooks(a['app'])
     if bad:

@@ -1,9 +1,13 @@
 # The tests of the Mac app, the hooks and the tools (tools/test.py), on each pull request to main, and for each
-# release: release.yml calls this on main, and publishes nothing when a test fails.
+# release: release.yml calls this on main, and publishes nothing until the code passed its tests.
 #
 # On a pull request that changes the app, the hooks or the tools, every test runs. One that changes only phone/ runs
 # only the test of the link between the Mac and the phone. One that reaches no test, such as a README, runs none.
 # "Kit tests" at the end is one check for all of it, and it always reports, so it can be a required check.
+#
+# On main, for a release, no test runs when the merged pull request passed every test on the same git tree
+# (.github/actions/tested, which says how that is known). Else every test runs: main moved after the pull request's
+# last run, that run was only a part of the tests, or GitHub cannot say.
 #
 # It runs on macOS, as the tests read macOS things. It needs no secret. Which tests do not run here, and why, is in
 # BY_HAND in tools/test.py.
@@ -23,9 +27,14 @@ jobs:
     name: Which tests
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read         # for .github/actions/tested: the runs of the merged pull request
+      pull-requests: read
     outputs:
-      run: ${{ steps.plan.outputs.run }}
+      run: ${{ steps.plan.outputs.run == 'true' && steps.tested.outputs.tested != 'true' }}
       names: ${{ steps.plan.outputs.names }}
+      why: ${{ steps.plan.outputs.run == 'true' && steps.tested.outputs.why || 'The change reaches no test.' }}
     steps:
       - uses: actions/checkout@v4
         with: { fetch-depth: 0 }
@@ -46,6 +55,16 @@ jobs:
           echo "Tests: ${names:-all}" | tee -a "$GITHUB_STEP_SUMMARY"
           echo "run=true" >> "$GITHUB_OUTPUT"
           echo "names=$names" >> "$GITHUB_OUTPUT"
+      - id: tested
+        if: steps.plan.outputs.run == 'true'
+        uses: ./.github/actions/tested
+        with:
+          workflow: kit-tests.yml
+          tests: ${{ steps.plan.outputs.names || 'all' }}
+      # the record that a release looks for: its name has the git tree and the tests
+      - name: ${{ steps.tested.outputs.mark || 'No tests' }}
+        if: github.event_name == 'pull_request' && steps.plan.outputs.run == 'true'
+        run: echo "When these tests pass, a release of this tree does not run them again."
   test:
     name: Part ${{ matrix.part }} of 2
     needs: plan
@@ -76,8 +95,9 @@ jobs:
           PLAN: ${{ needs.plan.result }}
           TEST: ${{ needs.test.result }}
           RUN: ${{ needs.plan.outputs.run }}
+          WHY: ${{ needs.plan.outputs.why }}
         run: |
           [ "$PLAN" = success ] || { echo "::error::Which tests to run is not known: the plan is $PLAN"; exit 1; }
-          if [ "$RUN" = false ]; then echo "The change reaches no test."; exit 0; fi
+          if [ "$RUN" = false ]; then echo "No test runs. $WHY"; exit 0; fi
           [ "$TEST" = success ] || { echo "::error::The tests did not pass ($TEST): see the parts"; exit 1; }
           echo "Every test passed."

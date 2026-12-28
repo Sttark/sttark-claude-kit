@@ -1086,7 +1086,7 @@ The app is a small Swift menu bar app. Most of the work is done by Python and sh
 
 ### Building it yourself
 
-`./install.sh` builds the app with Apple's command line tools (`xcode-select --install`), puts it in `/Applications` and opens it. `./build.sh` alone builds it into `build/`, for Apple silicon and Intel, after it checks that every hook parses on macOS's own Python 3.9 and runs the working rules and secret scan tests. Only a copy in an Applications folder starts at login, so opening a test build from `build/` never takes that over. A build on a Mac without the signing certificate is signed ad hoc; it still installs a release with a higher number by itself, like a downloaded copy.
+`./install.sh` builds the app with Apple's command line tools (`xcode-select --install`), puts it in `/Applications` and opens it. `./build.sh` alone builds it into `build/`, for Apple silicon and Intel, after it checks that every hook parses on macOS's own Python 3.9 and runs the working rules and secret scan tests (not with `TESTED=1`, as in a release: they ran with the others). Only a copy in an Applications folder starts at login, so opening a test build from `build/` never takes that over. A build on a Mac without the signing certificate is signed ad hoc; it still installs a release with a higher number by itself, like a downloaded copy.
 
 ### Tests
 
@@ -1103,6 +1103,7 @@ python3 tools/test.py --changed --list       # what would run
 - A new test is a file `tools/<name>-test.py`, `.swift` or `.sh` that exits 1 when a check fails, and a line in `TESTS` in `tools/test.py`. A test that needs a real Claude login, the person's own Chrome or money goes in `BY_HAND`, with the reason, and never runs by itself. A test file in neither list stops the runner.
 - No test runs twice to hide a failure. A test waits for its real condition, and it measures work in processor time, because other tests run beside it.
 - On a pull request that changes the app, the hooks or the tools, GitHub runs every test on macOS, in two parts (`.github/workflows/kit-tests.yml`). One that changes only `phone/` runs only `phone-test`. The check **Kit tests** sums them up, and it reports on every pull request.
+- Code that passed its tests is not tested again. After the merge, a release runs no test when the git tree on main is the one that the pull request tested (`.github/actions/tested`). When main moved between that run and the merge, the trees are different and the release runs every test.
 
 ### Rules behavior test
 
@@ -1120,7 +1121,7 @@ python3 tools/rules-behavior-test.py --rescore <work folder>            # score 
 
 ### Releases
 
-Every change to the app's code on `main` (`Sources`, `Resources`, `Helpers`, `Info.plist`, `build.sh`, `whats-new`) makes GitHub build, sign and publish a new release by itself (`.github/workflows/release.yml`). The version is 1 followed by the number of commits, so each one is higher than the last. The tests run beside the build, and Publish waits for both: when a test fails there is no release, and each person with a commit since the last good release gets a mail (`tools/tell-failed.py`, through `notify.yml`). In an emergency, `gh workflow run release.yml -f skip-tests=true` releases without them. The app installs a new release only if it's signed with the same certificate as the running copy, named "Sttark Effort Signing", and has the same app ID. The certificate is in the repo's secrets (`SIGN_P12`, `SIGN_P12_PASSWORD`). A change to anything else (this README, `tools`, the workflows, the phone server in `phone/`) makes no release. But a change in `tools` runs the tests, and when a failed test stopped a release, the correction of that test sends it out. It's self-made, not from Apple: it keeps the Chrome approver's Accessibility permission on through updates, but can't skip the Open Anyway step on a first install.
+Every change to the app's code on `main` (`Sources`, `Resources`, `Helpers`, `Info.plist`, `build.sh`, `whats-new`) makes GitHub build, sign and publish a new release by itself (`.github/workflows/release.yml`). The version is 1 followed by the number of commits, so each one is higher than the last. Only code that passed its tests is published. When the pull request passed them on the same git tree, they do not run again, and the release is out about 3 minutes after the merge. Else they run beside the build, and Publish waits for both. When a test fails there is no release, and each person with a commit since the last good release gets a mail (`tools/tell-failed.py`, through `notify.yml`). The build takes a program whose source did not change from an earlier release build (`KEEP` in `build.sh`): the cache of main holds it signed with the certificate, and a program without that signature is built again. In an emergency, `gh workflow run release.yml -f skip-tests=true` releases without them. The app installs a new release only if it's signed with the same certificate as the running copy, named "Sttark Effort Signing", and has the same app ID. The certificate is in the repo's secrets (`SIGN_P12`, `SIGN_P12_PASSWORD`). A change to anything else (this README, `tools`, the workflows, the phone server in `phone/`) makes no release. But when a failed test stopped a release, the correction of that test in `tools` sends it out. It's self-made, not from Apple: it keeps the Chrome approver's Accessibility permission on through updates, but can't skip the Open Anyway step on a first install.
 
 ### Files
 
@@ -1258,8 +1259,9 @@ Every change to the app's code on `main` (`Sources`, `Resources`, `Helpers`, `In
 | `.github/workflows/phone-contract.yml` | On each change to the phone contract: every fixture against the schemas, and `asyncapi.yaml`. |
 | `tools/test.py` | Runs the tests (above, "Tests"). |
 | `tools/tell-failed.py` | Mails the people whose changes are in a release that failed. |
-| `.github/workflows/kit-tests.yml` | Runs the tests on each pull request, and for `release.yml`. |
-| `.github/workflows/release.yml` | Runs the tests and the build at the same time, then publishes a release. |
+| `.github/workflows/kit-tests.yml` | Runs the tests on each pull request, and for `release.yml` when no pull request passed them on the same code. |
+| `.github/actions/tested`, `tools/tested-test.py` | Says if the merged pull request already passed the same tests on the same git tree, for any Sttark repo, and its test. |
+| `.github/workflows/release.yml` | Builds, signs and publishes a release of code that passed its tests. |
 | `.github/workflows/notify.yml` | Sends Reach me by's email. |
 | `pages/open.html`, `.github/workflows/pages.yml` | The Open in Claude page, published to GitHub Pages from `pages/` on each change on main. |
 | `.github/workflows/phone-deploy.yml` | Deploys Kit on your phone (`phone/`) to kit.sttark.com on each change to the server on main, and by hand. It tests the server, copies in the fonts from Sttark/sttark-docs, builds it for the root (an empty `BASE_PATH`) and packs it, then sends the pack and the `VAULT_*` secrets from the `production` environment over SSH to `kit-deploy` on the Kit's own Linode, sttark-kit, which sets `APP_ORIGIN`, restarts it and goes back to the last release if `/healthz` does not answer; then it checks the public `https://kit.sttark.com/healthz` for its commit. Until the repository variable `KIT_DEPLOY_READY` is `true`, it skips with a notice. The box side is `phone/ansible` (`phone/README.md`, "The box"). |

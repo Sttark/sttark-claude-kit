@@ -17,7 +17,7 @@ two tests, two runs of this, and your own sessions never meet. The Swift tests s
 fails by chance has a fault: correct the cause, there is no second try here.
 
 A new test file in tools/ must be in TESTS or in BY_HAND: this stops when it finds one that is in neither.
-.github/workflows/kit-tests.yml runs this on each pull request, and release.yml before each release."""
+.github/workflows/kit-tests.yml runs this on each pull request, and for a release whose code no pull request tested."""
 import argparse, ast, fnmatch, os, re, shutil, signal, subprocess, sys, tempfile, threading, time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -88,6 +88,7 @@ TESTS = {
     'session-model-test.py': Test(20),
     'skill-trigger-test.py': Test(72),
     'sync-test.swift': Test(11),
+    'tested-test.py': Test(3),
     'trust-test.py': Test(25),
     'update-test.sh': Test(35),
     'usage-blocks-test.swift': Test(4),
@@ -140,7 +141,8 @@ def changed_files(base):
 
 
 # The runner itself and the workflows that run it: a change there runs every test.
-RUNNER = ['tools/test.py', '.github/workflows/kit-tests.yml', '.github/workflows/release.yml']
+RUNNER = ['tools/test.py', '.github/workflows/kit-tests.yml', '.github/workflows/release.yml',
+          '.github/actions/tested/action.yml', '.github/actions/tested/tested.py']
 # A change in only these reaches no test, unless a test names the file.
 NO_TEST = ['*.md', 'docs/*', 'pages/*', 'whats-new/*', 'phone/*', '.github/*', '.gitignore', 'tools/*']
 LISTS = re.compile(r'(listdir|scandir|walk|glob|contentsOfDirectory)\b.*\b(HOOKS|SKILLS|SKILLS_SRC|Resources|src\.path|hooks)\b')
