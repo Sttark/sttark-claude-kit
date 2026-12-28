@@ -1706,14 +1706,15 @@ def small_late(x, now):
     return '30' if age >= SMALL_LIVE else '20' if age >= SMALL_PR and not x.get('pr') else ''
 
 
-def small_words(x, s, now):
+def small_words(x, s, now, with_pr=True):
     """A small change in words: its name, its age, its builder and its pull request."""
     b = record_of({'cse': x['builder']}, s)[1]
     title = ((s.get('sessions') or {}).get(x['builder']) or {}).get('title') or b.get('title') or x['builder']
     pr = ('pull request #%s, %s' % (x['pr'], 'merged' if x.get('merged_at') else {
         'failure': 'checks failed', 'pending': 'checks run', 'success': 'checks pass'}.get(x.get('checks'), 'no checks yet'))
-        if x.get('pr') else 'no pull request' if x.get('read_ok') else 'pull request not known: GitHub gave no answer')
-    return '"%s" %s since the prompt, builder "%s", %s' % (x['name'], ago(x['asked'], now), title, pr)
+        if x.get('pr') else 'no pull request' if x.get('read_ok') else 'pull request not known: GitHub gave no answer'
+    ) if with_pr else ''
+    return '"%s" %s since the prompt, builder "%s"' % (x['name'], ago(x['asked'], now), title) + (', ' + pr if pr else '')
 
 
 def overloaded():
@@ -1749,7 +1750,7 @@ def small_why(x, g, s):
     if overloaded():
         return 'this Mac is overloaded (%s)' % overloaded(), 'stop work on this Mac that can wait, then ' + new
     if g.get('works'):
-        return 'its builder has other work: %s' % g['now'].rstrip('.'), new
+        return 'its builder is at work, maybe on another part: %s' % g['now'].rstrip('.'), new
     return 'the Kit sees no reason', 'ask its builder what blocks it and repair that, or ' + new
 
 
@@ -1757,7 +1758,7 @@ def small_late_text(x, step, g, s, now):
     """The Kit's text to the lead about a late small change, in front of its prompts and as a message: one line."""
     why, do = small_why(x, g, s)
     return '%s Small change late, %s: %s. Reason: %s. Do this now: %s.' % (
-        MARK, 'not live' if step == '30' else 'no pull request yet', small_words(x, s, now), why, do)
+        MARK, 'not live' if step == '30' else 'no pull request yet', small_words(x, s, now, step == '30'), why, do)
 
 
 SMALL_HEAD = '%s The small changes of this session that are not live yet:' % MARK
