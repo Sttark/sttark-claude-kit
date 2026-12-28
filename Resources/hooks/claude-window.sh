@@ -8,9 +8,9 @@
 # script brings Chrome forward, so this never does. The one step that brings a window forward is making one. So a
 # window is made only when no spare one is there: a session or an agent that has finished gives its window back,
 # blank, and the next one that needs a window takes it. A spare window that nobody takes for 30 minutes closes.
-# When a window is made, the app you were in goes back in front at once, and the new window goes behind the Chrome
-# window that was in front, so every other window stays where it was (the new window is in front for about a tenth of
-# a second; the log says how long). A Claude window that you have in front is never closed and never given out.
+# When a window is made, the app you were in goes back in front at once, and the new window goes behind all your Chrome
+# windows, so every other window stays where it was (the new window is in front for about a tenth of a second; the log
+# says how long). A Claude window that you have in front is never closed and never given out.
 #
 #   claude-window go <url>      open a page in this session's tab, wait for it to load, print its title and URL
 #   claude-window url           print the current title and URL
@@ -162,6 +162,42 @@ function place(id, others) {
     moved = true
   }
   if (moved) try { setRect(win(id), r) } catch (e) {}
+}
+// The windows that show, front to back: id, place (Chrome's index) and whether it has the Kit's name. One event gives all
+// of it, so a window that comes to the front meanwhile cannot mix them up. A window that does not show is minimized, or
+// Chrome is hidden. A question that Chrome has on the screen (a permission, an alert) is not in this list, but it has a
+// place, so the places can have gaps (tested).
+function stack() {
+  var r = send('core', 'getd', {'----': prop('pALL', every('cwin'))}), l = []
+  for (var k = 1; !r.isNil() && k <= r.numberOfItems; k++) {
+    var d = r.descriptorAtIndex(k), f = function (c) { return val(d.descriptorForKeyword(fc(c))) }
+    if (f('pvis') === true) l.push({id: String(f('ID  ')), at: f('pidx'), kit: f('GNam') === NAME})
+  }
+  return l.sort(function (a, b) { return a.at - b.at })
+}
+function spot(l, id) { return l.map(function (o) { return o.id }).indexOf(String(id)) }
+function under(l, id) { var k = spot(l, id); return k < 0 ? [] : l.slice(k + 1) }
+// Is this window over one of the person's? In front of all, it is also over a Claude window that was in front.
+function over(l, id) { return under(l, id).some(function (o) { return !o.kit || spot(l, id) === 0 }) }
+// Puts a window that is over one of the person's behind all the others, and raises none. Chrome puts a window that gets
+// index n (2 or more) directly above the window that has place n - 1 when this one is not counted (tested), so no index
+// gives the last place. Two steps do: the window goes directly above the last one, then the last one goes directly above
+// it. They are neighbors at that time, so the last one passes no window of another app. Chrome moves nothing when a window
+// has its place already, but windows of other apps can be between the two: then this one goes off the screen first, and
+// comes back as the neighbor (tested). Chrome refuses an index higher than its number of windows. With a question on the
+// screen the last window can have such a place: then this window goes as low as Chrome lets it.
+function behind(id) {
+  var l = stack(), k = l.length - 1
+  if (!over(l, id)) return
+  function go(i, at) { set(prop('pidx', win(i)), D.descriptorWithInt32(at)) }
+  function show(v) { set(prop('pvis', win(id)), D.descriptorWithBoolean(v)) }
+  for (; k > spot(l, id); k--) {
+    try { go(id, l[k].at) } catch (e) { continue }
+    if (k === spot(l, id) + 1) { show(false); try { go(id, l[k].at) } catch (e) { show(true); throw e } }
+    var now = under(stack(), id)[0]   // the person can have changed the order meanwhile: then nothing else moves
+    if (now && now.id === l[k].id && now.at === l[k].at) go(now.id, now.at)
+    return
+  }
 }
 JXA
 )
@@ -436,17 +472,17 @@ JXA
   # Making a window brings it to the front (tested: a plain window, a minimized one and Chrome's --new-window all
   # do): in front of every Chrome window always, and Chrome in front of the app they were in, at once or a moment
   # later. So, in the same Apple event script and right after the window is made, two things go back: the app that was
-  # in front (when it was not this Chrome; a Chrome app window is another app), and the new window goes down, right
-  # behind the Chrome window that was in front, whoever's that is. No other window is touched, so none can come in
-  # front that was not: raising a window instead also moves it over the windows of other apps that covered it, and a
-  # guess at "the person's own window" once raised a window that another program had made behind it. Going down also
-  # gives the keyboard back to the window that was in front when Chrome is the app in front (read through
-  # Accessibility in a test). One look is not enough, because Chrome can come forward after the first look, so the
-  # script then looks every 50 ms until 1.5 s after it asked for the window, and at least 0.8 s after Chrome gave it (a
-  # slow Mac: the looks were over before Chrome came in front), and puts back again each time Chrome or the
-  # new window is in front. The log says until when one of them was in front, how often each went back, and what each
-  # look saw. Making two windows in one go was measured too: each one more adds about 0.1 s in front (71 ms for one,
-  # 169 for two, 326 for four), so one window is made at a time.
+  # in front (when it was not this Chrome; a Chrome app window is another app), and the new window goes down, behind all
+  # the others (behind(), above). Behind only the one that was in front is not enough: when that one is small, the new
+  # window is over the person's other windows. No other window is raised, so none can come in front that was not: a
+  # raise also moves a window over the windows of other apps that covered it, and a guess at "the person's own window"
+  # once raised a window that another program had made behind it. Going down also gives the keyboard back to the window
+  # that was in front when Chrome is the app in front (read through Accessibility in a test). One look is not enough,
+  # because Chrome can come forward after the first look, so the script then looks every 50 ms until 1.5 s after it asked
+  # for the window, and at least 0.8 s after Chrome gave it (a slow Mac: the looks were over before Chrome came in front),
+  # and puts back again each time Chrome is in front or the new window is over one of the person's. The log says until
+  # when, how often each went back, and what each look saw. Making two windows in one go was measured too: each one more
+  # adds about 0.1 s in front (71 ms for one, 169 for two, 326 for four), so one window is made at a time.
   chrome_running || { log "Claude window: Chrome didn't start"; return 1; }
   mode=other
   [[ -n $bpid && $bpid == "$cpid" ]] && mode=chrome   # the person was in this Chrome itself
@@ -457,53 +493,55 @@ function run(argv) {
   NAME = argv[1]
   var mode = argv[2], started = argv[4] === '1', moved = 0
   var person = new Person(mode, mode === 'other' ? Number(argv[3]) : 0, Number(argv[5]))   // when they go to Chrome during the looks, it stays in front
-  function first() { return get(prop('ID  ', nth('cwin', null, 1))) }
-  function shows(i) { return get(prop('pvis', win(i))) === true }
-  // The Chrome window in front: the first in Chrome's order, which is the order on the screen (tested). A window that
-  // does not show (minimized, or of a hidden Chrome) is not in front. One that cannot be read can be the one in
-  // front, so then the answer is not known, and no window is raised.
+  // The Chrome window in front: the first in Chrome's order, which is the order on the screen (tested). When it cannot be
+  // read, no window is raised.
   var own = null, ours = [], was = 'none', why = ''
   try {
-    var ids = get(prop('ID  ', every('cwin'))) || []
-    for (var k = 0; k < ids.length && own === null && !started; k++) if (shows(ids[k])) own = ids[k]
-    if (own !== null) was = alive(own) ? 'kit' : 'own'
-    ours = ids.map(String).filter(alive)
+    ours = named()
+    var l0 = started ? [] : stack()
+    if (l0.length) { own = l0[0].id; was = l0[0].kit ? 'kit' : 'own' }
   } catch (e) { was = 'unread'; why = String(e.message).replace(/\s+/g, ' ') }
   // A hidden Chrome shows all its windows when one is made: it is hidden again. The person hid it, or it was started
   // hidden above, and then the windows that it restores must not come up either.
   var hid = started || was === 'none' && !app(PID).isNil() && app(PID).hidden
-  var t0 = Date.now(), napp = 0, nwin = 0, nup = 0, nhid = 0, last = 0, seen = [], state = ''
+  var t0 = Date.now(), napp = 0, nwin = 0, nup = 0, nhid = 0, last = 0, seen = [], state = '', tried = '', left = 0
   function again(f) {  // an answer that does not come at once is asked for 5 times
     for (var k = 1; ; k++) try { return f() } catch (e) { if (k === 5) throw e; delay(0.05) }
   }
   var w = make('cwin'), wid = null, tab = '', calm = false
-  // Chrome puts a window that gets index 3 in the second place, and leaves one that gets index 2 where it is (tested).
-  // With index 1 a window goes in front of the other apps' windows too, so only the one window that was in front gets
-  // that, and only when the new one did not go down.
+  // When Chrome's list cannot be read, index 3 puts the new window in the second place. With index 1 a window goes in front
+  // of the other apps' windows too, so only the one window that was in front gets that, and only when Chrome refused each
+  // place for the new one (the person is in a window in full screen, whose toolbars have places too).
   function down() {
     nwin++
-    try { set(prop('pidx', win(wid)), D.descriptorWithInt32(3)) } catch (e) {}
+    try { behind(wid) } catch (e) { try { set(prop('pidx', win(wid)), D.descriptorWithInt32(3)) } catch (x) {} }
     if (own === null) return
-    try { if (first() === wid) { set(prop('pidx', win(own)), D.descriptorWithInt32(1)); nup++ } } catch (e) {}
+    try { if (spot(stack(), wid) === 0) { set(prop('pidx', win(own)), D.descriptorWithInt32(1)); nup++ } } catch (e) {}
   }
   function hide() { person.put(hideChrome); nhid++ }
   function back() { if (person.pid) { person.put(function () { activate(person.pid) }); napp++ } }
   function active() { try { return get(prop('pisf', null)) === true } catch (e) { return false } }
   // First the steps that need nothing more from Chrome: when Chrome is slow or gives an error, the person has their app.
-  if (hid) { person.put(function () { app(PID).hide }); nhid++ }
   back()
-  if (hid) {   // a hide before the new window is up does not hold, so once more when it is
-    for (var h = 0; h < 10 && !showing(person.look()); h++) delay(0.01)
-    if (showing(person.look())) hide()
+  // A hidden Chrome is hidden again after the new window went down: its windows keep that order for when they show again,
+  // and a window that gets a place while Chrome is hidden brings them all back on the screen (tested).
+  function hideAgain() {
+    if (!hid) return
+    for (var h = 0; h < 10 && !showing(person.look()); h++) delay(0.01)   // a hide before the new window is up does not hold
+    hide()
   }
   try {
-    wid = again(function () { return get(prop('ID  ', w)) })
-    if (was !== 'none') down()
+    wid = String(again(function () { return get(prop('ID  ', w)) }))
+    // Chrome restores its windows in an order of its own, so an old Claude window can be over the person's
+    if (started) ours.forEach(function (i) { try { behind(i) } catch (e) {} })
+    down()
+    hideAgain()
     last = Date.now() - t0
     again(function () { set(prop('GNam', win(wid)), str(NAME)) })
     tab = again(function () { return String((get(prop('ID  ', every('CrTb', win(wid)))) || [''])[0]) })
   } catch (e) {   // a window with no name is one that cleanup does not find: it closes here
     try { send('core', 'clos', {'----': wid === null ? w : win(wid)}) } catch (x) {}
+    hideAgain()
     while (Date.now() - t0 < 1500) {
       person.look()
       person.follow()
@@ -515,23 +553,25 @@ function run(argv) {
   place(wid, ours)
   var until = Math.max(t0 + 1500, Date.now() + 800)
   do {   // one look at least, also when Chrome took longer than that to answer
-    var up = hid && showing(person.look()), front = null
+    var up = hid && showing(person.look()), l = []
     if (!hid) person.look()
     person.follow()
-    try { front = first() } catch (e) {}
-    var c = person.away() && active(), n = was !== 'none' && front === wid
+    try { l = stack() } catch (e) {}
+    var c = person.away() && active(), order = over(l, wid) ? l.map(function (o) { return o.id + ' ' + o.at }).join() : ''
+    var n = order !== '' && order !== tried   // the same order right after it went down: Chrome lets it go no lower
+    if (!order) tried = ''
     var s = (c ? 'C' : '-') + (n ? 'W' : '-')
     if (s !== state) { seen.push(((Date.now() - t0) / 1000).toFixed(2) + ':' + s); state = s }
-    var v = person.away() ? person.choice(c || up) : n && calm && person.moved(700) ? 'yes' : ''
+    var v = person.away() ? person.choice(c || up) : n && calm && spot(l, wid) === 0 && person.moved(700) ? 'yes' : ''
     if (v === 'yes') {
       moved = 1
-      if (person.away()) { if (front === wid) down(); person.bring() }
+      if (person.away()) { if (n) down(); person.bring() }
       break
     }
     if (v) { person.wait(); continue }
-    if (up) hide()
     if (c) back()
-    if (n) down()
+    if (n) { down(); tried = order }
+    if (up) hide()
     if (c || n) last = Date.now() - t0
     if (!c && !n && !up) calm = true
     person.wait()
@@ -539,7 +579,8 @@ function run(argv) {
   var stuck = !moved && person.away() && active()   // Chrome came in front after the last look
   if (stuck && person.moved(700)) { moved = 1; stuck = false }
   if (stuck) back()
-  return ['opened', wid, tab, (last / 1000).toFixed(2), napp, nwin, seen.join(','), was, nup, nhid, moved, stuck ? 1 : 0, person.pid, ((until - t0) / 1000).toFixed(1)].join(' ') + (why ? ' ' + why : '')
+  try { left = moved ? 0 : under(stack(), wid).filter(function (o) { return !o.kit }).length } catch (e) {}   // its real place
+  return ['opened', wid, tab, (last / 1000).toFixed(2), napp, nwin, seen.join(','), was, nup, nhid, moved, stuck ? 1 : 0, person.pid, ((until - t0) / 1000).toFixed(1), left].join(' ') + (why ? ' ' + why : '')
 }
 JXA
   )
@@ -557,20 +598,21 @@ JXA
     none)   note+="; the app in front could not be read, so none was put back ($why)" ;;
   esac
   case $p[8] in
-    own)    note+="; put the new window behind the Chrome window that was in front $p[6] time(s)" ;;
-    kit)    note+="; put the new window behind the Claude window that was in front $p[6] time(s)" ;;
+    own)    note+="; put the new window behind all Chrome windows $p[6] time(s)" ;;
+    kit)    note+="; put the new window behind all Chrome windows $p[6] time(s), a Claude window was in front" ;;
     none)   note+="; no Chrome window showed before" ;;
-    unread) note+="; the front Chrome window could not be read, so none was raised (${p[15,-1]})" ;;
+    unread) note+="; the front Chrome window could not be read, so none was raised (${p[16,-1]})" ;;
   esac
-  (( p[9] )) && note+="; raised that window $p[9] time(s), as the new one did not go down"
+  (( p[15] )) && note+="; it is still over $p[15] of the person's windows (Chrome has a question on the screen, or they are in another Space)"
+  (( p[9] )) && note+="; raised the Chrome window that was in front $p[9] time(s), as the new one did not go down"
   (( p[10] )) && note+="; Chrome was hidden before, so it was hidden again $p[10] time(s)"
   note+="; looked until $p[14] s:"
   for s in ${(s:,:)p[7]}; do
     case ${s#*:} in
-      CW) note+=" at ${s%%:*} s Chrome and the new window were in front," ;;
+      CW) note+=" at ${s%%:*} s Chrome was in front and the new window was over another one," ;;
       C-) note+=" at ${s%%:*} s Chrome was in front," ;;
-      -W) note+=" at ${s%%:*} s the new window was in front of the other Chrome windows," ;;
-      *)  note+=" at ${s%%:*} s neither was in front," ;;
+      -W) note+=" at ${s%%:*} s the new window was over another Chrome window," ;;
+      *)  note+=" at ${s%%:*} s all was in its place," ;;
     esac
   done
   note=${note%,}
@@ -660,7 +702,8 @@ function run(argv) {
   // tab's address when it was given back. Still as it was left: "ok" (and for take it moves off another window's
   // place), or it closes and this prints "closed". With another tab, more tabs, or a page in it, somebody used it:
   // the person opened something there. Then it is theirs: its name is taken off, it stays open with its pages,
-  // and this prints "used". "gone" when it was closed by hand, "front" when the person has it in front.
+  // and this prints "used". "gone" when it was closed by hand, "front" when the person has it in front. One that is
+  // given out starts behind all the person's windows, as a new one does.
   if (op === 'take' || op === 'drop') {
     if (!alive(wid)) return 'gone'
     var sw = win(wid), st = tabIds(sw), now = st.length === 1 ? address(sw, st[0]) : ''
@@ -671,6 +714,7 @@ function run(argv) {
     if (inFront(wid)) return 'front'
     if (op === 'drop') { closeWin(wid); return 'closed' }
     place(wid, named().filter(function (i) { return i !== String(wid) }))
+    try { behind(wid) } catch (e) {}
     return 'ok'
   }
   // The tab by its id, never by its place in the window: tabs open and close at the same moment, so the place a
