@@ -384,7 +384,7 @@ function run(argv) {
     if (chrome) { if (f && f === b && late(b) && active(b)) send(PID, 300); return }
     if (home > 0) {
       var has = on.some(function (o) { return o.kCGWindowOwnerPID === home })
-      if (active(PID) || has && f === PID) { send(home, shown === last ? 300 : 0); shown = now }
+      if (active(PID) || has && f === PID) { send(home, shown === last && came !== now ? 100 : 0); shown = now }   // again at once when Chrome was over it first, and is active now
       else if (has && b !== home && now - at > 300 && (late(b) || !seen)) send(home, 300)
     }
     shows = on.some(function (o) { return o.kCGWindowOwnerPID === PID }) ? shows || now : 0
@@ -502,16 +502,18 @@ JXA
   # adds about 0.1 s in front (71 ms for one, 169 for two, 326 for four), so one window is made at a time.
   : > "$keep/hold"
   out=$({ print -r -- "$person_lib"; cat <<'JXA' } | jxa "$keep" "$hidden" 2>&1
+ObjC.import('AppKit')
 ObjC.import('CoreGraphics')
 function run(argv) {
   PID = Number(argv[0])
   NAME = argv[1]
   KEEP = argv[2]
   var started = argv[3] === '1', moved = 0
-  function numbers() { return ObjC.deepUnwrap(ObjC.castRefToObject($.CGWindowListCopyWindowInfo(17, 0))).map(function (o) { return o.kCGWindowNumber }) }
+  function windows() { return ObjC.deepUnwrap(ObjC.castRefToObject($.CGWindowListCopyWindowInfo(17, 0))).filter(function (o) { return o.kCGWindowLayer === 0 }) }
+  function inFront() { var l = windows(); return $.NSRunningApplication.runningApplicationWithProcessIdentifier(PID).active === true || l.length > 0 && l[0].kCGWindowOwnerPID === PID }
   // The Chrome window in front: the first in Chrome's order, which is the order on the screen (tested). When it cannot be
   // read, no window is raised.
-  var own = null, ours = [], was = 'none', why = '', old = numbers()
+  var own = null, ours = [], was = 'none', why = '', old = windows().map(function (o) { return o.kCGWindowNumber })
   try {
     ours = named()
     var l0 = started ? [] : stack()
@@ -534,6 +536,9 @@ function run(argv) {
   }
   try {
     wid = String(again(function () { return get(prop('ID  ', w)) }))
+    // First the app that they are in goes back (keep_person). While Chrome is in front, a window that goes down makes Chrome
+    // raise its next one, over the windows of other apps (seen in a test).
+    for (var k = 0; k < 40 && person().at !== -1 && inFront(); k++) delay(0.01)
     // Chrome restores its windows in an order of its own, so an old Claude window can be over the person's
     if (started) ours.forEach(function (i) { try { behind(i) } catch (e) {} })
     // A hidden Chrome is hidden again only after the new window went down: its windows keep that order for when they show

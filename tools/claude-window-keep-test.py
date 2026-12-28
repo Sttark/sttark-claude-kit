@@ -13,8 +13,9 @@ effect between a click on a window and its app coming up keeps that app down, as
 
 Each case goes through many times of the act and many delays. At the end the app in front must be the one that the person
 went to last.
+It does each fifth run, or all of them with --all (4 minutes on a GitHub runner).
 Prints each case with its number of runs; exits 1 if any fails.
-Run: python3 tools/claude-window-keep-test.py"""
+Run: python3 tools/claude-window-keep-test.py [--all]"""
 import json, os, re, subprocess, sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -98,13 +99,13 @@ function tabTo(p, slow) {
   later(180, function () { W.cmd = false; later(slow, function () { comes(p) }) })
 }
 
-function cases(part, parts) {
+function cases(part, parts, step) {
   var out = [], S = [20, 150, 600, 1400]
   // act: what happens; want: the app that must be in front at the end; hid: must Chrome be hidden at the end
   function test(name, go) {
     var n = 0, bad = [], k = 0, skipped = 0
     go(function (o, act, want, hid) {
-      if (k++ % parts !== part) return
+      if (k++ % step || (k - 1) / step % parts !== part) return
       o.pointer = k % 3 === 0   // macOS draws the pointer as a window of its own at times
       o.cancels = k % 2 === 0
       world(o); act()
@@ -144,7 +145,7 @@ function cases(part, parts) {
   }) }) }) }) }
 
   test('nobody does anything: the app stays in front', function (one) {
-    each([0, 200, 700, 1300], function (more) { each([20, 500, 900], function (put) { one({order: RUNS.order(), slowPut: put, how: 'again after ' + more + ', put after ' + put}, function () { making(more) }, TE) }) })
+    each([0, 200, 400, 700, 1000, 1300], function (more) { each([20, 200, 500, 700, 900], function (put) { one({order: RUNS.order(), slowPut: put, how: 'again after ' + more + ', put after ' + put}, function () { making(more) }, TE) }) })
   })
   test('Command-Tab to Chrome: Chrome stays', function (one) { sweep(true, function (t, slow, o) { one(o, function () { making(); at(t, function () { tabTo(CH, slow) }) }, CH) }) })
   test('a click on Chrome in the Dock: Chrome stays', function (one) { sweep(false, function (t, slow, o) { one(o, function () { making(); at(t, function () { clickDock(CH, slow) }) }, CH) }) })
@@ -162,7 +163,7 @@ function cases(part, parts) {
   })
   // they are in Chrome
   function inChrome(o) { o.order = [[CH, 13], [TE, 11], [FI, 12]]; o.front = CH; return o }
-  test('they are in Chrome, and nobody does anything: Chrome stays', function (one) { each([0, 300, 900], function (more) { one(inChrome({how: 'again after ' + more}), function () { making(more) }, CH) }) })
+  test('they are in Chrome, and nobody does anything: Chrome stays', function (one) { each([0, 100, 200, 300, 500, 700, 900, 1200, 1500, 1800], function (more) { one(inChrome({how: 'again after ' + more}), function () { making(more) }, CH) }) })
   test('they are in Chrome, and go to another app with Command-Tab: it stays, also when Chrome comes in front after it', function (one) {
     sweep(true, function (t, slow, o) { one(inChrome(o), function () { making(); at(t, function () { tabTo(FI, slow) }); at(t + slow + 700, function () { raise(CH) }) }, FI) })
   })
@@ -186,9 +187,10 @@ function cases(part, parts) {
 '''
 script = 'function KEEPRUN(argv) {%s' % KEEP.split('function run(argv) {', 1)[1]
 script = KEEP.split('function run(argv) {', 1)[0] + script + MODEL
-script = 'var ALL = (function () { var PID = 0\n' + script + '\nreturn cases })()\nfunction run(a) { return ALL(Number(a[0]), Number(a[1])) }'
+script = 'var ALL = (function () { var PID = 0\n' + script + '\nreturn cases })()\nfunction run(a) { return ALL(Number(a[0]), Number(a[1]), Number(a[2])) }'
+STEP = 1 if '--all' in sys.argv else 5   # 5: no other pattern of the runs repeats with it
 PARTS = min(4, os.cpu_count() or 1)   # at the same time, each with its share of the runs
-jobs = [subprocess.Popen(['/usr/bin/osascript', '-l', 'JavaScript', '-', str(k), str(PARTS)], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) for k in range(PARTS)]
+jobs = [subprocess.Popen(['/usr/bin/osascript', '-l', 'JavaScript', '-', str(k), str(PARTS), str(STEP)], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) for k in range(PARTS)]
 for j in jobs:
     j.stdin.write(script)
     j.stdin.close()
