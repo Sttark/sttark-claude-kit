@@ -6,7 +6,7 @@ and it can try each order and delay of events, which a real screen gives only no
 
 The model: a click on a window brings its app to the front after a delay, and Command-Tab does so after Command is up.
 "activate" and "hide" work after a delay too, so one that was sent before the person did something can still come after it.
-Chrome comes in front by itself when a window is made, and again later. The process can stand still for up to 1.5 s, at any
+Chrome comes in front by itself when a window is made, and again later. The process can stand still for up to 1.4 s, at any
 time, and sees nothing meanwhile; a key that goes down and up in that time is not seen, so no press of a key falls in one.
 
 Each case goes through many times of the act and many delays. At the end the app in front must be the one that the person
