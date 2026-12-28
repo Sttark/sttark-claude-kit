@@ -1522,25 +1522,8 @@ def small_command(x):
     return 'claude-send --live "%s" %s "<what is live, with the link>"' % (x['name'], x['lead'])
 
 
-def person_said(d, sw):
-    """The words of one conversation entry that the person typed as a prompt, else None (same-work.py person_text(),
-    `sw`). A prompt typed while a turn runs is an attachment of type queued_command, with the time it was typed; Claude
-    Code saves a claude-send and a task's end the same way, with another `origin` or `commandMode`."""
-    a = d.get('attachment') if d.get('type') == 'attachment' else None
-    if isinstance(a, dict):
-        if a.get('type') != 'queued_command' or a.get('commandMode') not in (None, 'prompt'):
-            return None
-        d = {'type': 'user', 'isMeta': a.get('isMeta'), 'isSidechain': d.get('isSidechain'), 'origin': a.get('origin'),
-             'message': {'content': a.get('prompt')}}
-    if isinstance(d.get('origin'), dict) and d['origin'].get('kind') not in (None, 'human'):
-        return None
-    text = sw.person_text(d)
-    return None if text is None or text.startswith('[Request interrupted') else text
-
-
 def prompt_at(tp):
     """The time of the person's last typed prompt in the conversation `tp`, or 0."""
-    sw = load('same-work')
     for size in (4 * 1024 * 1024, 64 * 1024 * 1024):  # a long turn can put the prompt far from the end
         for line in reversed(e.tail_bytes(tp, size).split(b'\n') if tp else []):
             if b'"tool_use_id"' in line or not (b'"user"' in line or b'"queued_command"' in line):
@@ -1549,7 +1532,7 @@ def prompt_at(tp):
                 d = json.loads(line)
             except ValueError:
                 continue
-            if isinstance(d, dict) and person_said(d, sw) is not None and e.iso_time(d.get('timestamp')):
+            if isinstance(d, dict) and e.person_said(d) is not None and e.iso_time(d.get('timestamp')):
                 return e.iso_time(d['timestamp'])
         if not tp or not os.path.isfile(tp) or os.path.getsize(tp) <= size:
             break

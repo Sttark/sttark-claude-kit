@@ -140,9 +140,8 @@ def by_person(prompt):
 
 
 def typed_before(path):
-    """How many prompts the person typed in this conversation until now (builder.py person_said())."""
-    bh, n = builder_module(), 0
-    sw = bh.load('same-work')
+    """How many prompts the person typed in this conversation until now (effort-hook.py person_said())."""
+    n = 0
     try:
         for line in open(path or '', errors='replace'):
             if '"tool_use_id"' not in line and ('"user"' in line or '"queued_command"' in line):
@@ -150,7 +149,7 @@ def typed_before(path):
                     d = json.loads(line)
                 except ValueError:
                     continue
-                n += isinstance(d, dict) and bh.person_said(d, sw) is not None
+                n += isinstance(d, dict) and effort.person_said(d) is not None
     except OSError:
         pass
     return n

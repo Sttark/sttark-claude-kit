@@ -63,7 +63,7 @@ TIMEOUT = 20        # seconds the Haiku call may take; the hook's own limit is 3
 FRESH = 900         # the Claude app's list counts while it is this new, as for the Kit window
 MAX_OPEN = 25       # open sessions compared at most, the most recent first
 KEEP = 7 * 86400    # records, prompts and a prompt that waits are kept this long
-KIT_MARK = '[Sttark Claude Kit]'
+KIT_MARK = e.KIT_MARK
 HEADER = 'Same work'
 KEEP_LABEL = 'Keep here'
 SEND_WORDS = 'The Kit sends your prompt to that session, as if you typed it there.'
@@ -133,24 +133,6 @@ def is_user_line(raw):
     return b'"type":"user"' in raw or b'"type": "user"' in raw
 
 
-def person_text(d):
-    """The words of one transcript entry when the person sent it as a prompt, else None: a tool result, Claude Code's
-    own notes, a compact summary, an agent's line, a command's output, a task notice and the Kit's own prompts are not
-    the person's. A prompt with only a picture is '' (it counts as a prompt)."""
-    if d.get('type') != 'user' or d.get('isMeta') or d.get('isSidechain') or d.get('isCompactSummary') \
-            or d.get('toolUseResult') is not None:
-        return None
-    c = (d.get('message') or {}).get('content')
-    if isinstance(c, list) and any(isinstance(b, dict) and b.get('type') == 'tool_result' for b in c):
-        return None
-    t = e.clean(e.text_of(c))
-    if t.startswith(('<', KIT_MARK)):
-        return None
-    if not t and not (isinstance(c, list) and any(isinstance(b, dict) and b.get('type') != 'text' for b in c)):
-        return None
-    return t
-
-
 def attached(d):
     """Whether a saved prompt came with a picture or a file."""
     c = (d.get('message') or {}).get('content')
@@ -181,7 +163,7 @@ def first_look(tp, prompt):
                     d = json.loads(raw)
                 except ValueError:
                     continue
-                t = person_text(d)
+                t = e.person_text(d)
                 if t is None:
                     continue
                 if t == mine and not same:
@@ -205,7 +187,7 @@ def prompts_in(data):
             d = json.loads(raw)
         except ValueError:
             continue
-        t = person_text(d)
+        t = e.person_text(d)
         if t:
             out.append(t)
     return out

@@ -549,6 +549,9 @@ import Foundation
         let eh = Events.kitLine(now + " keep   cse_01AAAtest1 xhigh (2.0s) max - not set now: the Kit's copy has not answered the prompt the Kit typed in. A change now makes this Mac's server take control of the session | <task-notification>", names)
         check(eh?.text == "Effort stays at Extra" && eh?.detail == ["It needs Max, but the Kit did not set it now. The Kit's copy has not answered the prompt the Kit typed in. A change now makes this Mac's server take control of the session."],
               "an effort change not sent while the Kit's copy answers a prompt it typed in")
+        let er = Events.kitLine(now + " keep   cse_01AAAtest1 xhigh (1.6s) medium - not set now: a turn still runs, and a message that arrives in it can only raise the level. A check at 10, 25 or 50 steps can lower it. Why medium: A short opinion | Is a price on that page a good idea?", names)
+        check(er?.text == "Effort stays at Extra" && er?.detail.first == "It needs Medium, but the Kit did not set it now. A turn still runs, and a message that arrives in it can only raise the level. A check at 10, 25 or 50 steps can lower it. Why medium: A short opinion.",
+              "a lower level not set while a turn runs")
         check(![hw, hd, hs, pl, pa, pi, pw, pf].contains { ($0?.text ?? "").contains("cse_") || ($0?.detail ?? []).joined().contains("cse_") },
               "no session id in the new rows")
 

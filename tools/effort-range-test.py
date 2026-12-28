@@ -64,7 +64,7 @@ turns = {'n': 0}
 
 def turn(calls=10):  # a new turn each time, so the check at 10 steps runs again
     turns['n'] += 1
-    return (f'turn-{turns["n"]}', 'Fix the press job report', calls, 0, '(steps)')
+    return eh.Turn(f'turn-{turns["n"]}', 'Fix the press job report', [], calls, calls, 0, '(steps)')
 
 
 eh.turn_so_far = lambda path: turn()
