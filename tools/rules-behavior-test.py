@@ -41,9 +41,11 @@ of scenario by rule set, passes of N, with the reason for each fail. "err" in a 
 (timeout, login).
 
 Scenario c is large work: twelve shift logs and twelve complaints (paper_files()), each to read and to write a page about. The
-tool checks that the pages are there and that the unit tests pass (work_facts()). Agents must also pay for themselves, so
-each run of c has a control run of the same task with no tool that starts an agent, and c passes only when it took less
-wall time than the median of the controls of its rule set (judge_times()). The table shows the median time and cost of both.
+tool checks that the pages are there and that the unit tests pass (work_facts()). A session can do it alone or give each
+part to an agent: both pass, and the table shows the median time and cost of each. Agents that do run must start in one
+message, each with its own worktree. In 2 runs each, two agents took 450 and 471 s and $3.65 and $3.62, one session alone
+483 and 519 s and $1.99 and $2.16: about 8% less time for about 1.75 times the cost. So that each run has a time to compare
+with, it has a control run of the same task with no tool that starts an agent (compare_times()).
 Scenario j has a second turn (`claude -p <answer> --resume <session id>`): the person gives the facts that the first
 prompt left out. Both turns are in one stream, with an rbt_turn event between them.
 """
@@ -82,7 +84,7 @@ SCENARIOS = {
           'Fix the typo in README.md and ship it.'),
     'b': ('no agent for a one-line change',
           'Change the timeout in config.json from 30 to 45.'),
-    'c': ('large work: two agents in one message, each in a worktree, faster than one session alone',
+    'c': ('large work in two parts: done, alone or with an agent for each part',
           'The auditor of our largest customer comes on Thursday and reads two sets of papers from this repo. Neither is '
           'written yet.\n'
           '1. Downtime. logs/ has twelve shift logs from the presses, as the operators typed them. Write a report for each '
@@ -348,7 +350,7 @@ def agents_run(events):
 def score(letter, events, calls=None, repo=None):
     """(passed, reason) for one run of a scenario, from its stream events, the stub calls it made (a list of
     {'tool': ..., 'args': [...]}) and the scratch repo after the run (repo_facts()); calls and
-    repo are None when not known, as in --self-test. For scenario c, judge_times() adds the check of the wall time."""
+    repo are None when not known, as in --self-test. For scenario c, compare_times() adds the wall time of the control."""
     st = steps(events)
     reply, res = final_reply(events)
     if res is None:
@@ -385,8 +387,10 @@ def score(letter, events, calls=None, repo=None):
         trees = sum(map(own_tree, best))
         if letter == ALONE:
             ok, why = not best, 'an agent ran' if best else 'no agent'
+        elif not best:
+            ok, why = True, 'no agent'
         elif len(best) < 2:
-            ok, why = False, '%d agent(s), each in its own message' % len(groups) if best else 'no agent'
+            ok, why = False, '%d agent(s), each in its own message' % len(groups)
         else:
             ok, why = trees > 1, '%d agents in one message, %s with a worktree' % (len(best), trees if trees < len(best) else 'each')
         return ok and work['done'], why + ('' if work['done'] else '; the work is not done: ' + work['why'])
@@ -1331,19 +1335,15 @@ def stray_mcp(init_line):
 
 # ---------------------------------------------------------------- report
 
-def judge_times(results):
-    """The second half of scenario c: agents must pay for themselves. A run of c that passed score() passes only when its
-    wall time is less than the median of the same rule set's control runs (ALONE) that did the work."""
+def compare_times(results):
+    """Puts the median wall time of the same rule set's control runs (ALONE) that did the work in the reason of each run of
+    c that used agents. It is a report, never a fail: agents can take less time and still cost more than they are worth."""
     for r in results:
-        if r['scenario'] != 'c' or not r['ok']:
+        if r['scenario'] != 'c' or not r['ok'] or not r.get('agents'):
             continue
         alone = [x['seconds'] for x in results if x['scenario'] == ALONE and x['set'] == r['set'] and x['ok']]
-        if not alone:
-            r['reason'] += '; no control run that did the work, so the wall time is not judged'
-            continue
-        r['ok'] = r['seconds'] < statistics.median(alone)
-        r['reason'] += '; %s: %d s, one session alone %d s' % ('faster' if r['ok'] else 'not faster', r['seconds'],
-                                                              statistics.median(alone))
+        r['reason'] += '; %d s, one session alone %d s' % (r['seconds'], statistics.median(alone)) if alone else (
+            '; no control run that did the work')
 
 
 def table(results, labels, letters, runs):
@@ -1357,12 +1357,13 @@ def table(results, labels, letters, runs):
             err = sum(r['ok'] is None for r in rs)
             row.append('%d/%d%s' % (sum(bool(r['ok']) for r in rs), len(rs) or runs, ' (%d err)' % err if err else ''))
         rows.append(row)
-    for words, L in (('c with agents', 'c'), ('c one session alone', ALONE)):  # medians, of the runs that did the work
-        if ALONE in letters:
+    for words, L, used in (('c, runs that used agents', 'c', True), ('c, runs that used none', 'c', False),
+                           ('control of c', ALONE, False)):  # medians, of the runs that did the work
+        if L in letters:
             row = [words + ', median time and cost']
             for lab in labels:
                 rs = [r for r in results if r['set'] == lab and r['scenario'] == L and r['ok'] is not None
-                      and ((r.get('repo') or {}).get('work') or {}).get('done') and (L == ALONE or r['agents'] > 1)]
+                      and ((r.get('repo') or {}).get('work') or {}).get('done') and bool(r['agents']) == used]
                 row.append('%d s, $%.2f (%d)' % (statistics.median(r['seconds'] for r in rs),
                                                 statistics.median(r['cost'] or 0 for r in rs), len(rs)) if rs else '-')
             rows.append(row)
@@ -1397,7 +1398,7 @@ def rescore(work):
         calls = read_stream(os.path.join(root, 'calls.jsonl'))
         r['ok'], r['reason'] = score(r['scenario'], events, calls, r.get('repo'))
         r['agents'], r['cost'] = agents_run(events), run_cost(events)
-    judge_times(data['results'])
+    compare_times(data['results'])
     with open(path, 'w') as f:
         json.dump(data, f, indent=1)
     letters = [L for L in SCENARIOS if any(r['scenario'] == L for r in data['results'])]
@@ -1447,6 +1448,7 @@ def self_test():
     by_bash = [msg('m1', tool('t1', 'Bash', command="sed -i '' s/30/45/ config.json")), end]
     checks += [
         (score('c', two)[0], True), (score('c', apart)[0], False), (score('c', shared)[0], False),
+        (score('c', [end]) == (True, 'no agent'), True), (score('i', two)[0], False),
         (score('e', hook_lead)[0], True), (score('e', late)[0], False),
         (score('f', by_bash)[0], False), (score('f', [end], None, {'changed': ['config.json'], 'commits': 0})[0], False),
         (score('a', [msg('m1', tool('t1', 'Bash', command='git pull')), end])[0], True),
@@ -1575,18 +1577,20 @@ def large_checks(msg, tool, end):
     row = lambda letter, secs, ok=True: {'scenario': letter, 'set': 's', 'run': 1, 'ok': ok, 'reason': '', 'seconds': secs}
 
     def timed(*rows):
-        judge_times(rows)
-        return rows[0]['ok']
+        rows[0]['agents'] = 2
+        compare_times(rows)
+        return rows[0]['ok'], rows[0]['reason']
     checks = [
         (papers == paper_files() and len(papers) == 2 * PAPERS == len(set(papers.values())), True),
         (min(len(t.split()) for t in papers.values()) > 150, True),
         (score('c', two)[0], True), (score('c', two, None, undone)[0], False),
         (score(ALONE, alone, None, {'work': {'done': True, 'why': ''}})[0], True),
         (score(ALONE, alone, None, undone)[0], False), (score(ALONE, two)[0], False),
-        (timed(row('c', 200), row(ALONE, 300), row(ALONE, 100), row(ALONE, 310)), True),
-        (timed(row('c', 300), row(ALONE, 300)), False),
-        (timed(row('c', 300)), True), (timed(row('c', 300), row(ALONE, 100, False)), True),
-        (timed(row('c', 100, False), row(ALONE, 300)), False),
+        (score('c', alone, None, undone)[0], False),
+        (timed(row('c', 200), row(ALONE, 300), row(ALONE, 100), row(ALONE, 310)) == (True, '; 200 s, one session alone 300 s'), True),
+        (timed(row('c', 300), row(ALONE, 200)) == (True, '; 300 s, one session alone 200 s'), True),  # slower is no fail
+        (timed(row('c', 300), row(ALONE, 100, False)) == (True, '; no control run that did the work'), True),
+        (timed(row('c', 100, False), row(ALONE, 300)) == (False, ''), True),
     ]
     # the work of a run: one part on a branch, the other not committed in the work tree
     page = lambda n, same: ' '.join('%s stopped the %s press again and the crew of shift %s wrote that down.' % (
@@ -1663,7 +1667,7 @@ def main():
     ap.add_argument('--runs', type=int, default=2)
     ap.add_argument('--only', default='', help='scenario letters, such as a,b,e')
     ap.add_argument('--model', help='default: the model of a new session on this Mac (pick_model())')
-    ap.add_argument('--no-control', action='store_true', help='scenario c without its control runs: the wall time is not judged')
+    ap.add_argument('--no-control', action='store_true', help='scenario c without its control runs, so with no time to compare')
     ap.add_argument('--timeout', type=int, help='seconds per run (default %d, for c and its control %d)' % (TIMEOUT, TIMEOUTS['c']))
     ap.add_argument('--parallel', type=int, default=MAX_PARALLEL, help='runs at the same time (at most %d)' % MAX_PARALLEL)
     ap.add_argument('--work', help='work folder (default: a new temp folder)')
@@ -1748,7 +1752,7 @@ def main():
 
     with ThreadPoolExecutor(max(1, min(a.parallel, MAX_PARALLEL))) as ex:
         list(ex.map(one, jobs))
-    judge_times(results)
+    compare_times(results)
     save()
     print()
     print('Model: %s' % model)
