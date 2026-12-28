@@ -11,7 +11,9 @@ call goes through. When the skills' text and that line are more than MAX_CONTEXT
 that fit and the rest are not marked: the call that comes again triggers them and is denied once more with them. Only
 when not one skill fits with that line does the hook let the call through and give the skills that fit as
 hookSpecificOutput.additionalContext (the rest load at their next trigger). Each skill goes in once per session, or once per agent: an agent's call comes with the session's session_id
-and its own agent_id, and an agent has its own context, so it gets its own copy.
+and its own agent_id, and an agent has its own context, so it gets its own copy. A skill that the session or agent has
+by another way (the Skill tool, a read of the whole SKILL.md) is not given again: before a deny, in_context() looks for
+the skill's text in its record, after the last compact there.
 - Agent or Task: sttark-agents and sttark-lead-and-builder.
 - Bash that commits, pushes, or opens or merges a pull request (git commit, git push, gh pr create, gh pr merge):
   sttark-repo-work.
@@ -24,8 +26,9 @@ and its own agent_id, and an agent has its own context, so it gets its own copy.
 - Bash that runs claude-wait, or a tool that sends or drafts a message (a mail, a draft, a Chat message, an Asana
   comment): sttark-waits. A turn that ends with an open message and no wait is the working rules' reply wait check
   (working-rules-hook.py --check), not this hook.
-SessionStart (matcher compact): a compact drops the skills from the context, so the session's record is cleared and
-each skill goes in again at its next trigger.
+SessionStart (matcher compact): a compact drops the skills from the context, so the session's marks are cleared and
+each skill goes in again at its next trigger. The compact of an agent comes with the session's session_id and no agent_id,
+so it clears the marks of the session and of its other agents too: in_context() finds that they still have the skills.
 
 The memory guard: before an Agent start, or a Bash call that starts a background or heavy job or a builder
 (claude-builder <folder> <spec>, which loads no skill), the hook reads the Mac's memory (one sysctl call, kept CACHE
@@ -42,7 +45,7 @@ Any error lets the call through. Logged to ~/Library/Logs/sttark-claude-kit.log 
 STTARK_KIT_DIR and STTARK_KIT_LOG point it at a test folder and log; STTARK_MEMORY_READING (a JSON reading, or a file
 that holds one) stands in for the sysctl reading in a test (tools/skill-trigger-test.py).
 """
-import fcntl, json, os, re, shlex, subprocess, sys, time
+import fcntl, json, mmap, os, re, shlex, subprocess, sys, time
 
 HERE = os.path.dirname(os.path.realpath(__file__))
 KIT = os.environ.get('STTARK_KIT_DIR') or os.path.expanduser('~/Library/Application Support/SttarkClaudeKit')
@@ -56,6 +59,11 @@ KEEP_DAYS = 7        # a session's record older than this is dropped
 CACHE = 5            # seconds a memory reading is used again
 MAX_FILES = 8        # files of one command that git is asked about
 MAX_CONTEXT = 7500   # characters of skill text in one answer (Claude Code cuts hook text past 8,000 in some sessions)
+
+BOUNDARY = b'"subtype":"compact_boundary"'   # in the line that a compact writes in a session's record
+MAX_HITS = 40        # places in a record where a skill's text is looked for
+LINE_NUMBER = re.compile(r'^ *\d+(?:\t|\u2192)', re.M)   # what the Read tool puts in front of each line
+MARK = '<!-- sttark-claude-kit-skill'
 
 TRIGGER_MATCHER = ('Bash|Agent|Task|Edit|Write|NotebookEdit'
                    '|mcp__.*__(gmail_create_draft|create_draft|send_message|reply|forward'
@@ -276,7 +284,7 @@ def skill_text(name):
             continue
         if text.startswith('---\n') and '\n---\n' in text[4:]:
             text = text[4:].split('\n---\n', 1)[1]
-        return '\n'.join(l for l in text.splitlines() if not l.startswith('<!-- sttark-claude-kit-skill')).strip()
+        return '\n'.join(l for l in text.splitlines() if not l.startswith(MARK)).strip()
     return ''
 
 
@@ -324,6 +332,61 @@ def given(data):
             return json.load(f).get(key_of(data)) or {}
     except (OSError, ValueError, AttributeError):
         return {}
+
+
+def own_record(data):
+    """The file with the messages of this session, or of this agent: <session>/subagents/agent-<id>.jsonl."""
+    path, agent = data.get('transcript_path') or '', data.get('agent_id')
+    if not agent or not path.endswith('.jsonl'):
+        return '' if agent else path
+    return os.path.join(path[:-len('.jsonl')], 'subagents', 'agent-%s.jsonl' % agent)
+
+
+def message_text(line, agent):
+    """The text that one line of a record gave to the model: a user message or tool results. '' for any other line."""
+    d = json.loads(line)
+    if d.get('type') != 'user' or d.get('isCompactSummary') or (d.get('isSidechain') and not agent):
+        return ''
+    out, todo = [], [(d.get('message') or {}).get('content')]
+    while todo:
+        c = todo.pop()
+        if isinstance(c, str):
+            out.append(c)
+        elif isinstance(c, list):
+            todo += c
+        elif isinstance(c, dict):
+            todo += [c.get('text'), c.get('content')]
+    return '\n'.join(out)
+
+
+def in_context(data, names):
+    """The skills in names whose whole text is in a message that this session (or agent) got after its last compact. A load
+    that failed, a part of a file or an old version of a skill is not the whole text. It runs only before a deny. The
+    record can be hundreds of MB, so only the lines with the longest line of a skill are read as JSON, the newest first."""
+    had = set()
+    try:
+        with open(own_record(data), 'rb') as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as m:
+            start = max(m.rfind(BOUNDARY), 0)
+            for name in names:
+                text = skill_text(name)
+                if not text:
+                    continue
+                key = json.dumps(max(text.splitlines(), key=len), ensure_ascii=False)[1:-1].encode()
+                at = len(m)
+                for _ in range(MAX_HITS):
+                    at = m.rfind(key, start, at)
+                    if at < 0:
+                        break
+                    at = m.rfind(b'\n', 0, at) + 1
+                    end = m.find(b'\n', at)
+                    got = LINE_NUMBER.sub('', message_text(m[at:end if end >= 0 else len(m)], data.get('agent_id')))
+                    if text in '\n'.join(l for l in got.splitlines() if not l.startswith(MARK)):
+                        had.add(name)
+                        break
+    except Exception as e:   # what is not found is given again, as if there were no record
+        if not isinstance(e, FileNotFoundError):
+            log('error in a session record, %s: %s' % (type(e).__name__, str(e)[:120]), 'skills ')
+    return had
 
 
 def forget(data, names):
@@ -472,7 +535,14 @@ def on_tool(data):
     names = list(dict.fromkeys(s for s, _ in wanted))
     if not names or not data.get('session_id'):
         return
-    new = take_new(data, names)
+    got = given(data)
+    left = [n for n in names if n not in got]
+    if not left:
+        return
+    had = in_context(data, left)
+    new = [n for n in take_new(data, names) if n not in had]
+    if had:
+        log('%s has %s already, not given again' % (who, ', '.join(n for n in names if n in had)), 'skills ')
     texts = [(n, skill_text(n)) for n in new]
     skipped = [n for n, t in texts if not t]
     blocks = [(n, 'Sttark skill %s, loaded by Sttark Claude Kit for this step (follow it from now on in this '
