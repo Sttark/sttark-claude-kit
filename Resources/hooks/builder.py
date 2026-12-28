@@ -460,9 +460,9 @@ def follow(lead, title, why):
     session and auto_names, and in the Claude app (the sessions API). A title on the server in the Kit's form, "<the
     lead's title, now or before> · <work>" (effort-hook.py builder_form()), counts as the Kit's, also when the lead or
     the person set it by hand: the record takes it first (adopt()). Left alone, but for lead_title: a builder with a
-    whole title from --title (no start), and one the person renamed (its title on the server is none that the Kit gave
-    it, effort-hook.py kit_titles(), and not in the Kit's form). Each is a line in the log. Returns [(cse, old title,
-    new title)]."""
+    whole title from --title (no start), and one with another title on the server, as after the person's rename (none
+    that the Kit gave it, effort-hook.py kit_titles(), and not in the Kit's form). Each is a line in the log, with whose
+    name it is (own_name()). Returns [(cse, old title, new title)]."""
     title = one_line(title, 200)
     if not lead or not title:
         return []
@@ -487,7 +487,9 @@ def follow(lead, title, why):
             if b.get('start') and not (server and server not in e.kit_titles(s, b['cse'])):
                 go.append(b)
             else:
-                kept.append((b['cse'], server or x.get('title') or b.get('title') or '', bool(b.get('start'))))
+                kept.append((b['cse'], server or x.get('title') or b.get('title') or '',
+                             'its whole title is from --title' if not b.get('start') else 'the person named it'
+                             if e.own_name(s, b['cse']) else 'its title is not from the Kit'))
                 taken_.add(kept[-1][1])
         for b in go:
             old, was = b.get('title') or '', b['start']
@@ -508,9 +510,8 @@ def follow(lead, title, why):
     for cse, old, server in took:
         log(f'follow {cse} takes "{server}" as its title from the Kit, not "{old}": it has the Kit\'s form, set by '
             f'hand')
-    for cse, t, has_start in kept:
-        log(f'follow {cse} keeps "{t}": ' + ('the person named it' if has_start else 'its whole title is from --title')
-            + f'; its lead {lead} is now "{title}" ({why})')
+    for cse, t, whose in kept:
+        log(f'follow {cse} keeps "{t}": {whose}; its lead {lead} is now "{title}" ({why})')
     for cse, old, new in out:
         try:
             api().rename(cse, new)

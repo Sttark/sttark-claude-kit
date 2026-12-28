@@ -1042,10 +1042,17 @@ try:
           got == 'Press 2 roll counts · Plate sizes' and asks[-1][0] == nh.BUILDER_RENAMER
           and 'Current name: Die lines' in asks[-1][1], (got, asks[-1:]))
 
-    NOW_TITLES[r3] = 'Label sizes, by hand'
-    eh.fetch_title(r3)  # the person renamed this builder in the Claude app, and the Kit read it
-    NOW_TITLES[LEAD] = 'Press 2 label stock'  # then the person renames the lead in the Claude app
-    eh.fetch_title(LEAD)
+    def person_renames(cse, name):  # in the Claude app: Claude Code writes who gave the name, and the Kit reads both
+        NOW_TITLES[cse] = name
+        with eh.state() as st:
+            tp = st['sessions'].setdefault(cse, {}).setdefault('transcript', os.path.join(T, cse + '.jsonl'))
+        os.makedirs(tp[:-len('.jsonl')], exist_ok=True)
+        with open(os.path.join(tp[:-len('.jsonl')], 'custom-title.json'), 'w') as f:
+            json.dump({'customTitle': name, 'by': 'remote', 'at': time.strftime('%Y-%m-%dT%H:%M:%S.000Z', time.gmtime())}, f)
+        eh.fetch_title(cse)
+
+    person_renames(r3, 'Label sizes, by hand')
+    person_renames(LEAD, 'Press 2 label stock')
     s = state()
     want = {r1: 'Press 2 label stock · Roll count', r2: 'Press 2 label stock · Plate sizes',
             r4: 'Press 2 label stock · Builder', r5: 'Press 2 label stock · Builder 2'}

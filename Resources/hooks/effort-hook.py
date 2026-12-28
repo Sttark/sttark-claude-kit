@@ -749,12 +749,13 @@ def fetch_title(sid):
                 s['sessions'].pop(sid, None)
         return
     with state() as s:
-        renamed = took_title(s, sid, d.get('title'))
+        renamed = took_title(s, sid, d.get('title'), d.get('connection_status') == 'connected')
         x = s['sessions'][sid]
         x['url'] = d.get('session_url') or x.get('url', '')
         x['title_at'] = time.time()
+        whose = renamed and renamed_by(s, sid)
     if renamed:
-        follow_lead(sid, renamed, 'the person renamed it in the Claude app')
+        follow_lead(sid, renamed, whose)
 
 
 def kit_titles(s, sid):
@@ -796,31 +797,126 @@ def builder_form(s, sid, title, leads=()):
     return None
 
 
-def took_title(s, sid, title):
-    """Under the state lock: `title` is session `sid`'s title on the server now (fetch_title(), track()). Kept as its
-    title, and as `server_title`, the last one read (the one before goes in `title_before`). Returns it when it is not
-    the last one read and not one the Kit gave the session (kit_titles(), a builder's title in the Kit's form,
-    builder_form(), or the "(old link)" of move()): the person renamed the session in the Claude app. Else ''. A
-    title the Kit set and the server does not show yet reads as no change, so it never counts."""
+def custom_title(transcript):
+    """(title, by, when) of the name that Claude Code keeps for a conversation, or ('', '', 0). It writes the name and
+    who gave it in custom-title.json, in the conversation's own folder: `remote` (renamed in the Claude app), `command`
+    (/rename), `hook` (a hook's sessionTitle, so the name hook's), `model` (the session named itself), `carried` (from
+    the conversation or the link before this one). The Claude app's automatic title and a title set through the
+    sessions API (--title, the Kit's own renames) never come here. With no such file (an older Claude Code), the last
+    custom-title line of the transcript, with `by` ''."""
+    if not (transcript or '').endswith('.jsonl'):
+        return '', '', 0
+    cid, folder = os.path.basename(transcript)[:-len('.jsonl')], os.path.dirname(transcript)
+    if os.path.basename(folder) == 'remote-control':  # <project>/<id>/remote-control/<id>.jsonl
+        folder = os.path.dirname(os.path.dirname(folder))
+    try:
+        with open(os.path.join(folder, cid, 'custom-title.json')) as f:
+            d = json.load(f)
+        if isinstance(d, dict) and str(d.get('customTitle') or '').strip():
+            return d['customTitle'].strip(), d.get('by') or '', iso_time(d.get('at')) or 0
+    except (OSError, ValueError):
+        pass
+    last = ''
+    try:
+        with open(transcript, errors='replace') as f:
+            for line in f:
+                if '"custom-title"' in line:
+                    try:
+                        d = json.loads(line)
+                    except ValueError:
+                        continue
+                    if d.get('type') == 'custom-title':
+                        last = str(d.get('customTitle') or '').strip() or last
+    except OSError:
+        pass
+    return last, '', 0
+
+
+TYPED_BY = ('remote', 'command')  # custom_title(): the person typed it, in the Claude app or with /rename
+NOT_TYPED_BY = ('hook', 'model')  # a hook's name, or the session's own
+TITLE_READS = 300  # seconds between two reads of a title, at most, for took_title() to know Claude Code ran all the time
+TITLE_NEW = 600  # seconds after the first read of a session's title in which a new title is the app's automatic one
+
+
+def possible_name(x):
+    """The title in the session's record `x` that the person possibly typed, with no word from Claude Code (took_title()),
+    while the server still shows it. In a record from before `title_read`, a title that changed once."""
+    now = x.get('server_title') or ''
+    maybe = x.get('possible_name') or (now if x.get('title_before') and not x.get('title_read') else '')
+    return maybe if maybe and maybe == now else ''
+
+
+def own_name(s, sid, transcript='', passed=''):
+    """The name that the person gave session `sid`, or possibly gave it, else '': the only name the Kit never changes.
+    This is the only place that decides it. `passed`: the name Claude Code gave the hook (session_title).
+    1. The person typed it when Claude Code says so (custom_title(), TYPED_BY). A name typed in the Claude app ends when
+    the server shows one of the Kit's at a later read: that one came after it.
+    2. A name with no sure source (an older Claude Code, `carried`) counts as the person's, but not when the Kit gave it
+    (kit_titles()) or it is the app's automatic title (`app_title`).
+    3. A title that changed on the server when Claude Code possibly did not run (possible_name()).
+    Never: the app's automatic title, a title from another session (claude-builder --title), and the Kit's own."""
+    x = (s.get('sessions') or {}).get(sid) or {}
+    kit = kit_titles(s, sid)
+    title, by, at = custom_title(transcript or x.get('transcript'))
+    title = title or (passed or '').strip()
+    server = x.get('server_title') or ''
+    if title and by in TYPED_BY:
+        later = by == 'remote' and server != title and server in kit and (x.get('title_read') or 0) > at + 60
+        return '' if later else title
+    if title and by not in NOT_TYPED_BY and title not in kit and title != x.get('app_title'):
+        return title
+    maybe = possible_name(x)
+    return '' if maybe in kit or (by in NOT_TYPED_BY and maybe == title) else maybe
+
+
+def took_title(s, sid, title, on=False):
+    """Under the state lock: `title` is session `sid`'s title on the server now (fetch_title(), track()), and `on` is
+    whether its Claude Code is connected. Kept as its title, and as `server_title`, the last one read (the one before
+    goes in `title_before`). Returns it when it is not the last one read and not one the Kit gave the session
+    (kit_titles(), a builder's title in the Kit's form, builder_form(), or the "(old link)" of move()): a new title, so
+    its builders follow. Else ''. A title the Kit set and the server does not show yet reads as no change.
+    Who gave it (renamed_by()): Claude Code records a name that the person types while it runs (custom_title()). So a new
+    title with no such record is the app's automatic one, which can come or change late (`app_title`), when Claude Code
+    was connected at this read and at the one just before, or the session is new (TITLE_NEW). Else the person possibly
+    typed it (`possible_name`)."""
     x = s['sessions'].setdefault(sid, {})
     title = (title or '').strip()
     x['title'] = title or x.get('title') or ''
     was = x.get('server_title')
     if not title:
         return ''
-    x['server_title'] = title
+    maybe = possible_name(x)  # before `title_read`: a record from before it
+    now = time.time()
+    if not was:
+        x['title_first'] = now
+    sure = (on and x.get('title_on') and now - (x.get('title_read') or 0) <= TITLE_READS
+            or now - (x.get('title_first') or 0) <= TITLE_NEW)
+    x.update(server_title=title, title_read=now, title_on=bool(on))
+    if title == was and title in (x.get('app_title'), x.get('possible_name')):
+        return ''  # nothing new, as at most reads
     if was and title != was:
         x['title_before'] = was
-    if (not was or title == was or title in kit_titles(s, sid) or title.endswith(' (old link)')
-            or builder_form(s, sid, title)):
-        return ''
-    return title
+    kits = title in kit_titles(s, sid) or title.endswith(' (old link)') or bool(builder_form(s, sid, title))
+    x.pop('possible_name', None)
+    if not kits and custom_title(x.get('transcript'))[0] != title:
+        x['possible_name' if was and (maybe if title == was else not sure) else 'app_title'] = title
+    return title if was and title != was and not kits else ''
+
+
+def renamed_by(s, sid):
+    """For the log: who gave session `sid` the new title that took_title() returned."""
+    x = (s.get('sessions') or {}).get(sid) or {}
+    if possible_name(x):
+        return 'its title in the Claude app changed; the person possibly renamed it'
+    if own_name(s, sid) == x.get('server_title'):
+        return 'the person renamed it in the Claude app'
+    return 'the Claude app gave it a new automatic title'
 
 
 def follow_lead(sid, title, why):
     """Session `sid` has the new title `title` (`why`, for the log): when it leads a builder that is not done, each of
     its builders takes the new title before its work (builder.py follow()). The name hook (name-hook.py push()) and a
-    rename by the person (took_title()) both come here. Never raises."""
+    new title in the Claude app (took_title()) both come here. Never raises."""
     if not any(b.get('lead') == sid and not b.get('done_at') for b in (peek().get('builders') or {}).values()):
         return
     try:
@@ -1722,10 +1818,11 @@ def track():
                 'archived': archived, 'unread': bool(d.get('unread')), 'seen': seen, 'needs': needs, 'why': why,
                 'judged': judged, 'last_event_at': last, 'checked': time.time()}
         with state() as s:
-            renamed = took_title(s, sid, info['title'])
+            renamed = took_title(s, sid, info['title'], d.get('connection_status') == 'connected')
+            whose = renamed and renamed_by(s, sid)
             s['sessions'][sid]['app'] = info
         if renamed:
-            follow_lead(sid, renamed, 'the person renamed it in the Claude app')
+            follow_lead(sid, renamed, whose)
         by_hand(sid, 'seen on the server', d)
     check_builders()
 
@@ -2419,7 +2516,7 @@ def move_routines(old, new):
 
 
 MOVED_DAYS = 30  # days the state file remembers that a link moved (`moved`), for records that name the old one
-SESSION_LINK_KEYS = ('app', 'url', 'proc', 'server_title', 'ids', 'sent_id', 'seen_id', 'checks')  # the old link's own
+SESSION_LINK_KEYS = ('app', 'url', 'proc', 'server_title', 'title_read', 'title_on', 'ids', 'sent_id', 'seen_id', 'checks')  # the old link's own
 PER_LINK = ('limit_modes', 'alerts', 'auto_names', 'name_prompts', 'work_wait', 'reach_sent', 'builders')
 
 
