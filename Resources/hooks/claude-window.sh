@@ -382,7 +382,7 @@ function run(argv) {
     if (dock(p, before)) return go('a click on the Dock', t)
     // Chrome came over their app by itself less than 0.25 s before: nobody can aim at it so soon, so they clicked what was there
     if (w && w.kCGWindowOwnerPID === PID && home !== CHROME && !going) {
-      var o = top(p, shot(t - 250))
+      var o = top(p, shots.reduce(function (a, b) { return Math.abs(b.at - t + 250) < Math.abs(a.at - t + 250) ? b : a }).all)   // the nearest look, as it can have stood still at that time
       if (o && o.kCGWindowOwnerPID !== PID) w = o
     }
     // A menu, a notice or a panel is above the apps' windows (its layer is not 0): a click there says nothing about the window

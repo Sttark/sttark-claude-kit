@@ -858,7 +858,7 @@ try:
         check('and it had restored its window', 'order' in [c[1] for c in chromes()] and len(kits()) == 1, chromes())
         hide(False)
         s = still()
-        check('and when the person shows Chrome, the new window is behind theirs', 'order' in s['windows'] and len(covers(s['windows'] + ['order'])) == 1 and not covers(s['windows']), s)
+        check('and when the person shows Chrome, the new window is behind theirs', 'order' in s['windows'] and len(covers(s['windows'] + ['order'])) == 1 and not covers(s['windows']), (s, said))
         up(kits()[0])   # Chrome restores this Claude window in front of the person's
 
         cw('go', PAGE, own=True)

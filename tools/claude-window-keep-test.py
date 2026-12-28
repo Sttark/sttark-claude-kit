@@ -53,7 +53,10 @@ function delay() {   // a turn takes 6 ms, and up to 30 ms when nothing happens 
   var ms = Math.max(6, Math.min(30, next + W.turn % 6))
   if (W.stalls.length && W.t - W.t0 >= W.stalls[0][0]) ms = W.stalls.shift()[1]
   W.turn++
+  var from = shown()
+  W.aim = null
   pass(ms)
+  if (ms > 250 && W.aim && sees(W.aim.x, W.aim.y, from) !== sees(W.aim.x, W.aim.y)) W.skip = 'unseen'
 }
 function win(p, num, box, layer) { return {kCGWindowOwnerPID: p, kCGWindowNumber: num, kCGWindowOwnerName: NAMES[p], kCGWindowLayer: layer || 0, kCGWindowBounds: {X: box[0], Y: box[1], Width: box[2], Height: box[3]}} }
 function windows() { return (W.pointer ? [win(5, 902, [W.at.x - 32, W.at.y - 32, 64, 64], 2147483630)] : []).concat(W.menu ? [win(4, 900, [0, 0, 1024, 24], 24)] : []).concat([win(3, 901, [0, 0, 1024, 768], 20)], shown().map(function (x) { return win(x[0], x[1], BOX[x[0]]) })) }
@@ -80,17 +83,17 @@ function start() { return W.front }
 // ---------- what the person does ----------
 // Two kinds of runs say nothing, and are only counted: an act that nobody does (they aim at a window that does not show there,
 // or go to Chrome while it is in front), and one that nobody can see (while the process stands still, the app that they went to
-// comes up and an "activate" from before covers it again).
+// comes up and an "activate" from before covers it again, or Chrome comes over a window at which they aim just then).
 var NOBODY = 'nobody does it'
 function press(x, y, then) {   // a click: down, and up 50 ms later. The app under it comes up after its delay
   input(function () { W.at = {x: x, y: y}; W.clicks++; W.down = true })
   then()
   later(50, function () { input(function () { W.down = false }) })
 }
-function sees(x, y) { return shown().filter(function (w) { var b = BOX[w[0]]; return x >= b[0] && x < b[0] + b[2] && y >= b[1] && y < b[1] + b[3] })[0][0] }
+function sees(x, y, l) { return (l || shown()).filter(function (w) { var b = BOX[w[0]]; return x >= b[0] && x < b[0] + b[2] && y >= b[1] && y < b[1] + b[3] })[0][0] }
 function clickOn(t, p, slow) {   // on a part of the window that Chrome never covers (free), or on one that it can cover. They aim 0.25 s before
-  var x = p === TE ? 400 : 60, y = p === TE ? 200 : W.free ? 680 : 560
-  at(t - 250, function () { W.at = {x: x, y: y}; if (sees(x, y) !== p) W.skip = NOBODY })
+  var x = p === TE ? 400 : p === CH && W.free ? 900 : 60, y = p === TE ? 200 : p === CH ? 300 : W.free ? 680 : 560
+  at(t - 250, function () { W.at = W.aim = {x: x, y: y}; if (sees(x, y) !== p) W.skip = NOBODY })
   at(t, function () { press(x, y, function () { W.coming = true; later(slow, function () { if (W.coming) raise(p); W.coming = false }) }) })
 }
 function clickDock(p, slow) { if (p === CH && W.front === CH && W.t - W.since >= 250) W.skip = NOBODY; press(50, 730, function () { later(slow, function () { comes(p) }) }) }
@@ -154,6 +157,10 @@ function cases(part, parts, step) {
   })
   test('Command-Tab to Chrome: Chrome stays', function (one) { sweep(function (t, slow, o) { one(o, function () { making(); at(t, function () { tabTo(CH, slow) }) }, CH) }) })
   test('a click on Chrome in the Dock: Chrome stays', function (one) { sweep(function (t, slow, o) { one(o, function () { making(); at(t, function () { clickDock(CH, slow) }) }, CH) }) })
+  test('a click on a window of Chrome: Chrome stays', function (one) {
+    sweep(function (t, slow, o) { each([true, false], function (free) { one({order: RUNS.order(), slowPut: o.slowPut, free: free, stalls: o.stalls.map(function (x) { return x.slice() }), how: o.how + (free ? '' : ', over Finder')},
+      function () { making(); clickOn(t, CH, slow) }, CH) }) })
+  })
   test('Command-Tab to another app: it stays', function (one) { sweep(function (t, slow, o) { one(o, function () { making(); at(t, function () { tabTo(FI, slow) }) }, FI) }) })
   test('a click on another app in the Dock: it stays', function (one) { sweep(function (t, slow, o) { one(o, function () { making(); at(t, function () { clickDock(FI, slow) }) }, FI) }) })
   test('a click on a window of another app: it stays, also when Chrome comes in front after it', function (one) {
