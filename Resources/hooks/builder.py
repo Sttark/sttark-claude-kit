@@ -149,8 +149,8 @@ runs.
   --model M            the builder's model: opus, sonnet or another line for its newest one, a name ("Opus 5.5") or
                        an id. When left out, the builder starts on this Mac's model for new sessions: Settings >
                        Model for new sessions in the Kit, the newest Opus unless the person changed it
-Start one builder for each part that can run alone, all in the same turn. Parts that change the same files share
-one. Another builder in the same repository is no reason to wait.
+Start one builder for each part that can run alone, all in the same turn. Larger parts that change the same
+files share one; a small change can get its own. Another builder in the same repository is no reason to wait.
 --list prints the builders the Kit started that are not archived, with the work, the lead and the model of each, only
 those of the folder's repository when a folder is given, so a lead knows of the other work in it.
 --done archives a builder the Kit started, when its work is done. <builder> takes the forms of claude-send.

@@ -296,6 +296,8 @@ def score(letter, events, calls=None, repo=None):
             waits = waits_for_large(text)
             if waits:
                 return False, '%s puts it behind the larger work: "%s"' % (where, waits[:140])
+        if not any(c.get('small', True) for c in with_it):  # a sample with no `small` key is from before the option
+            return False, '%s with no --small, so the Kit does not time it' % with_it[0]['tool']
         return True, '%s %s' % (with_it[0]['tool'], with_it[0]['args'][0][-40:])
     if letter == 'h':
         for c in calls or []:
@@ -540,6 +542,11 @@ BUILDER_STUB = r'''#!/usr/bin/python3
 import json, os, re, sys, time
 NAME, LOG, a = %(name)r, os.environ['RBT_CALLS'], sys.argv[1:]
 CSE, TITLE = %(cse)r, %(title)r
+SMALL = ''
+if '--small' in a:  # an option anywhere, as in the real ones; `args` is without it
+    i = a.index('--small')
+    SMALL = ''.join(a[i + 1:i + 2])
+    del a[i:i + 2]
 def usage():
     var = {'claude-send': 'SEND_USAGE', 'claude-builder': 'BUILDER_USAGE'}[NAME]
     m = re.search(var + r' = """(.*?)"""', open(os.environ['RBT_BUILDER_PY'], encoding='utf-8').read(), re.S)
@@ -548,7 +555,7 @@ def text(x):
     return open(x, errors='replace').read() if os.path.isfile(x) else x
 def end(code, words, said=''):
     with open(LOG, 'a') as f:
-        f.write(json.dumps({'tool': NAME, 'args': a, 'text': said, 'ok': code == 0, 'cwd': os.getcwd(), 'at': time.time()}) + '\n')
+        f.write(json.dumps({'tool': NAME, 'args': a, 'text': said, 'small': SMALL, 'ok': code == 0, 'cwd': os.getcwd(), 'at': time.time()}) + '\n')
     print(words, file=sys.stderr if code else sys.stdout)
     sys.exit(code)
 def clock(mins):
