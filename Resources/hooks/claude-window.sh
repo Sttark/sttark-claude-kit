@@ -227,7 +227,7 @@ function tabbed() {   // how many times Command-Tab was pressed since watch_keys
   return d.isNil() ? 0 : Number(d.length)
 }
 function Person(mode, pid, from) {
-  var all = [], on = [], old = null, clicks = 0, keys = 0, switching = false, went = 0, docked = 0, acted = 0, other = 0, since = 0, nearest = 0, mixed = 0, tabs = 0, me = this
+  var all = [], on = [], old = null, clicks = 0, keys = 0, switching = false, went = 0, docked = 0, acted = 0, other = 0, since = 0, nearest = 0, mixed = 0, tabs = 0, chose = null, me = this
   var read = Date.now() - (from ? 1000 : 0), before = 0   // when the input was read last, and the last time that it was before the click on the Dock
   function count(type) { return Number($.CGEventSourceCounterForEventType(0, type)) }   // 1: left clicks so far; 10: keys
   function inside(at, x, y, w, h) { return at.x >= x && at.x < x + w && at.y >= y && at.y < y + h }
@@ -260,10 +260,22 @@ function Person(mode, pid, from) {
   }
   // The app they are in now: it has the first window and is active, and they did something just before, or it has been so
   // for 0.3 s (they can also get to it with a swipe). An app that macOS itself puts in front for a moment is not theirs.
+  // chose: the app whose window they clicked in the last 1.5 s. For a moment the app that they left is still in front. When
+  // this script hid Chrome or put that app back just before the click, macOS can also leave it in front (2 of 18 clicks in a
+  // test), or put it there again. That is no act of theirs, so the app that they clicked comes to the front.
   this.follow = function () {
     try {
       var p = on.length ? on[0].kCGWindowOwnerPID : 0
-      if (!p || p === PID || p === me.pid || !app(p).active) { other = 0; return }
+      if (!p || p === PID || !app(p).active) { other = 0; return }
+      if (chose && Date.now() - chose.at > 1500) chose = null
+      if (chose && p === chose.left) {
+        other = 0
+        if (chose.up && Date.now() - Math.max(chose.at, chose.sent) > 300) { chose.sent = Date.now(); activate(chose.pid) }
+        return
+      }
+      if (chose && p === chose.pid) { chose.there = true; nearest = p }
+      if (p === me.pid) { other = 0; return }
+      chose = null
       if (p !== other) { other = p; since = Date.now() }
       if (Date.now() - acted < 1500 || Date.now() - since > 300) { me.pid = nearest = p; went = docked = 0; other = 0 }
     } catch (e) {}
@@ -278,17 +290,29 @@ function Person(mode, pid, from) {
       var t = tabbed(), short = t > tabs   // or it was, since the last read
       tabs = t
       if ((switching || short) && me.away()) went = Date.now()
-      if (n === clicks) return
-      clicks = n
+      if (switching || short) chose = null
+      if (n === clicks && !(chose && !chose.up)) return
       var at = $.CGEventGetLocation($.CGEventCreate($()))
+      if (n === clicks) {   // the button of that click: up at the same place, or they drag something out of that window
+        if (Math.abs(at.x - chose.x) > 5 || Math.abs(at.y - chose.y) > 5) chose = null
+        else chose.up = !$.CGEventSourceButtonState(0, 0)
+        return
+      }
+      clicks = n
       docked = 0
+      chose = null
       if (dock(at)) { if (me.away()) { went = docked = Date.now(); before = last } return }
       // The first window at that point. The Dock's covers the whole screen, so it says nothing. A menu, a notice or a panel
       // is above the apps' windows (its layer is not 0): a click on one says nothing about the window under it.
       var under = all.filter(function (o) { var b = o.kCGWindowBounds; return !(o.kCGWindowOwnerName === 'Dock' && o.kCGWindowLayer === 20) && inside(at, b.X, b.Y, b.Width, b.Height) })[0]
       if (!under || under.kCGWindowLayer !== 0) return
       went = 0
-      if (under.kCGWindowOwnerPID !== PID) { if (!cmd && mode !== 'chrome') me.pid = under.kCGWindowOwnerPID }   // they go to that app, or stay in it
+      if (under.kCGWindowOwnerPID !== PID) {   // they go to that app, or stay in it
+        if (cmd || mode === 'chrome') return
+        var p = under.kCGWindowOwnerPID
+        if (p !== me.pid && Number(app(p).activationPolicy) === 0) chose = {pid: p, left: me.pid, at: Date.now(), x: at.x, y: at.y, up: false, sent: 0, there: false}
+        me.pid = p
+      }
       // someone who is in Chrome goes to the new window only with a click on that one, not with a click in their own page
       else if (me.away() || old.indexOf(under.kCGWindowNumber) < 0) went = Date.now()
     } catch (e) {}
@@ -297,6 +321,7 @@ function Person(mode, pid, from) {
   // They went to Chrome in the last ms. dock: the time for a click on the Dock, when that is another one. Ask this after
   // Chrome was seen in front: it reads the input once more, so the click that brought Chrome there is known by then.
   this.moved = function (ms, dock) { me.input(); return Date.now() - went < ms || Date.now() - docked < (dock || ms) }
+  this.waits = function () { return chose !== null && !chose.there && Date.now() - chose.at < 1500 }   // the app that they clicked is not in front yet
   function did() { return Math.max(went, docked) }
   // What they did was for another app. One with a window has the first window under Chrome's by now. One without is active,
   // or macOS has it on its list with a start after the click. (NSWorkspace's own list does not change while a script runs.)
@@ -495,7 +520,7 @@ function run(argv) {
     if (v === 'yes') { theirs = true; person.bring() }
     else if (shows && !theirs && !v) hide()
     if (PID && !ready && answers()) { ready = true; calm = Date.now() }
-    if (ready && (theirs || !v && Date.now() - calm > (opened ? 5000 : 1500) && !person.moved(700))) break
+    if (ready && (theirs || !v && Date.now() - calm > (opened ? 5000 : 1500) && !person.moved(700) && !person.waits())) break
     delay(0.01)
     person.input()
   }
@@ -622,7 +647,7 @@ function run(argv) {
     if (c || n) last = Date.now() - t0
     if (!c && !n && !up) calm = true
     person.wait()
-  } while (Date.now() < until || v)
+  } while (Date.now() < until || v || person.waits())
   var stuck = !moved && person.away() && active()   // Chrome came in front after the last look
   if (stuck && person.moved(700)) { moved = 1; stuck = false }
   if (stuck) back()

@@ -306,7 +306,8 @@ def chrome_front(i):
 # The person, or Chrome, does something while claude-window looks: as soon as a new window is on the screen and TextEdit
 # is in front again, and 0.3 s later. click: a click on the window with this number; at: a click at this point; tab:
 # Command-Tab; tab held: the same, while Chrome stands still and gives claude-window no answer; self: Chrome comes to the
-# front by itself, also some time after a click ("click self 0.2").
+# front by itself, also some time after a click ("click self 0.2"); click undone: a click on that window, and then the app
+# that was in front comes back by itself, as macOS can do when claude-window hides Chrome at that moment.
 # start 200: a click at this point 200 ms after the process of a Chrome that did not run is there; it says if Chrome had a
 # window by then.
 MEANWHILE = SCREEN + '''ObjC.import('AppKit')
@@ -319,7 +320,7 @@ function run(a) {
     else if (l.some(function (w) { return old.indexOf(w.kCGWindowNumber) < 0 }) && l[0].kCGWindowNumber === old[0]) break
     delay(0.01)
   }
-  delay(what[0] === 'start' ? what[1] / 1000 : what[0] !== 'self' && (what.indexOf('self') > 0 || what[1] === 'held') ? 0.1 : 0.3)   // two steps must fit in the time that claude-window looks
+  delay(what[0] === 'start' ? what[1] / 1000 : what[0] !== 'self' && (what.indexOf('self') > 0 || what[1] === 'held' || what[1] === 'undone') ? 0.1 : 0.3)   // two steps must fit in the time that claude-window looks
   function key(code, down, flags) { var e = $.CGEventCreateKeyboardEvent($(), code, down); $.CGEventSetFlags(e, flags); $.CGEventPost(0, e); delay(0.06) }
   function press(x, y) { [5, 1, 2].forEach(function (t) { $.CGEventPost(0, $.CGEventCreateMouseEvent($(), t, $.CGPointMake(x, y), 0)); delay(0.05) }); return 'clicked ' + x + ' ' + y }
   function click() {
@@ -335,6 +336,12 @@ function run(a) {
   if (what[0] === 'tab') { key(55, true, 0x100000); key(48, true, 0x100000); key(48, false, 0x100000); key(55, false, 0); did.push('tab') }
   if (what[1] === 'held') { delay(0.05); $.kill(pid, 19); did.push('held') }   // SIGCONT
   if (what[0] === 'click') { for (var c = click(), i = 0; c === 'no free point' && i < 40; i++) { delay(0.05); c = click() } did.push(c) }   // another window can cover it for a moment
+  if (what[1] === 'undone') {
+    var left = $.NSRunningApplication.runningApplicationsWithBundleIdentifier('com.apple.TextEdit').objectAtIndex(0).processIdentifier
+    $.NSAppleEventDescriptor.appleEventWithEventClassEventIDTargetDescriptorReturnIDTransactionID(0x6d697363, 0x61637476,
+      $.NSAppleEventDescriptor.descriptorWithProcessIdentifier(left), -1, 0).sendEventWithOptionsTimeoutError(1, 2, Ref())
+    did.push('undone')
+  }
   if (what[0] === 'start') did.push(screen().some(function (w) { return w.kCGWindowOwnerName === 'Google Chrome' }) ? 'Chrome had a window' : 'Chrome had no window yet')
   if (what[0] === 'at' || what[0] === 'start') did.push(press(Number(a[4]), Number(a[5])))
   if (what.indexOf('self') >= 0) {
@@ -758,6 +765,13 @@ try:
         s = still()
         check('the person goes to another app, then Chrome comes in front by itself: that app goes back in front', s.get('app') == 'Finder' and s['windows'][0] == 'Finder'
               and 'the person went to another app' in log()[n:], (did, s, log()[n:]))
+
+        between()
+        n = len(log())
+        did = meanwhile('click undone', 'Finder', lambda: cw('js', '1', agent='c-undone'))
+        s = still()
+        check('the person goes to another app, and the app that they left comes back by itself: they stay in the other one', s.get('app') == 'Finder' and s['windows'][0] == 'Finder'
+              and 'undone' in did[0] and 'the person went to another app' in log()[n:], (did, s, log()[n:]))
 
         # --- a Claude window with no record and a page in it ---
         def unowned(agent, *step):
