@@ -1553,7 +1553,8 @@ def small_plan(name, lead, builder, rec):
     """What the Kit records of the small change `name` that session `lead` (session()) gives to the builder `builder`
     ('' before it started; `rec`: its record), before the message goes out. The same name from the same lead, while it
     is open, is the same change: it keeps the time of the person's prompt. With another builder it gets another
-    branch, as the first one may have made the branch. None with no lead session: nobody can see its status."""
+    branch, as the first one may have made the branch, and so does a name that was used before. None with no lead
+    session: nobody can see its status."""
     name = small_name(name)
     if not (lead or {}).get('cse'):
         log(f'small  "{name}" is not timed: no lead session')
@@ -1567,7 +1568,7 @@ def small_plan(name, lead, builder, rec):
     if old and not out['moved']:
         out['branch'] = old['branch']
     else:
-        used = {x['branch'] for x in xs} | {b for x in xs for b in x.get('was') or []}
+        used = {x.get('branch') for x in xs + small_closed()} | {b for x in xs for b in x.get('was') or []}
         out['branch'], n = 'small/' + out['slug'], 2
         while out['branch'] in used:
             out['branch'], n = 'small/%s-%d' % (out['slug'], n), n + 1
@@ -1809,8 +1810,8 @@ def small_end(x, live=0, link=''):
         if not (s.get('small') or {}).pop(x['id'], None):
             return False
         if live:
-            rec = {k: x.get(k) for k in ('name', 'repo', 'lead', 'builder', 'asked', 'sent', 'pr', 'url', 'pr_at',
-                                         'merged_at')}
+            rec = {k: x.get(k) for k in ('name', 'branch', 'repo', 'lead', 'builder', 'asked', 'sent', 'pr', 'url',
+                                         'pr_at', 'merged_at')}
             e.write_json(SMALL_FILE, [y for y in small_closed() if live - y['live'] < SMALL_KEEP] + [dict(rec, live=live)])
     log(f'small  "{x["name"]}" ' + (f'is live, {ago(x["asked"], live)} after the person\'s prompt'
                                     + (f', pull request #{x["pr"]}' if x.get('pr') else ', no pull request found')
@@ -1914,7 +1915,7 @@ def small_due(s, now):
         step = small_late(x, now)
         t = (x.get('told') or {}).get(step) or {}
         lead = (s.get('sessions') or {}).get(x['lead']) or {}
-        if step and not t.get('gone') and t.get('tries', 0) < SMALL_TRIES and not (lead.get('app') or {}).get('archived'):
+        if step and not t.get('sent') and t.get('tries', 0) < SMALL_TRIES and not (lead.get('app') or {}).get('archived'):
             out.append((x, step))
     return out
 
@@ -1946,10 +1947,10 @@ def small_check(now=None):
         with e.state() as st:
             rec = (st.get('small') or {}).get(x['id'])
             t = ((rec or {}).get('told') or {}).get(step) or {}
-            if not rec or rec['builder'] != x['builder'] or t.get('gone'):  # it ended or moved meanwhile
+            if not rec or rec['builder'] != x['builder'] or t.get('sent'):  # it ended or moved meanwhile
                 continue
             tries = t.get('tries', 0) + 1
-            rec.setdefault('told', {})[step] = {'at': now, 'tries': tries, 'gone': True}
+            rec.setdefault('told', {})[step] = {'at': now, 'tries': tries, 'sent': True}
         try:
             code, _, d = api().say(x['lead'], text)
             err = '' if 200 <= code < 300 else 'HTTP %d: %s' % (code, one_line(str(d.get('error') or d), 120))
@@ -1962,7 +1963,7 @@ def small_check(now=None):
             with e.state() as st:
                 t = (((st.get('small') or {}).get(x['id']) or {}).get('told') or {}).get(step)
                 if t:
-                    t['gone'] = False
+                    t['sent'] = False
             log(f'small  "{x["name"]}" is late, and its lead {x["lead"]} could not be told (try {tries} of '
                 f'{SMALL_TRIES}): {err}')
             continue

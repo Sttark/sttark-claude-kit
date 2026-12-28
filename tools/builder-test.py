@@ -1456,6 +1456,8 @@ try:
     check('--drop with a wrong name: exit 1, the open names and the command', code == 1 and 'Open: "Label blue", "Roll '
           'width". Run: claude-builder --drop "Label blue"' in err, err)
     out_of(b.send_main, ['--small', 'Not now', s2, 'x'])
+    check('a name that was used before gets a branch of its own', small()['Label blue']['branch'] == 'small/label-blue-2'
+          and small()['Roll width']['branch'] == 'small/roll-width', small())
     n = len(b.small_closed())
     code, out, err = out_of(b.builder_main, ['--drop', 'not NOW'])
     check('--drop takes it out, in no times', code == 0 and 'Dropped: "Not now"' in out and len(b.small_closed()) == n
@@ -1478,7 +1480,7 @@ try:
         idle_now(c, now - 20)
         EVENTS[c] = [ev(now + 5, {'type': 'result', 'subtype': 'success'}), said(now + 4, 'Read.')]
     edit('Label blue', asked=now - 720, sent=now - 700, last=now - 700, read=0)
-    gh_pr('small/label-blue', (40, now - 9000, {'state': 'MERGED'}), (43, now - 300, {'statusCheckRollup': [RUNS]}))
+    gh_pr(small()['Label blue']['branch'], (40, now - 9000, {'state': 'MERGED'}), (43, now - 300, {'statusCheckRollup': [RUNS]}))
     text = hook_text()
     check('a status line for each open one: its age, its builder, its pull request on the branch and its checks',
           f'- Small change open: "Label blue" 12 min since the prompt, builder "{NOW_TITLES[s1]}", pull request #43, '
@@ -1570,7 +1572,7 @@ try:
         return [p['body']['events'][0]['payload']['message']['content'] for p in posts(f'/{SL}/events')
                 if 'Small change late' in str(p['body'])]
 
-    os.remove(os.path.join(GHD, 'small', 'label-blue.json'))
+    os.remove(os.path.join(GHD, small()['Label blue']['branch'] + '.json'))
     out_of(b.builder_main, ['--live', 'Roll width'])
     edit('Label blue', asked=now - 1140, pr=0, read=0)
     n, k = len(gh_calls()), len(REQS)
