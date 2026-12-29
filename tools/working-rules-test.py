@@ -41,6 +41,7 @@ def load(path, name):
 
 
 w = load(HOOK, 'rules')
+cards = load(os.path.join(os.path.dirname(HOOK), 'cards.py'), 'cards')
 pieces = w.parts()
 check('the rules fit in the parts install-hooks.py adds (%d of %d)' % (len(pieces), w.PARTS), len(pieces) <= w.PARTS)
 check('each part is at most %d characters (%s)' % (w.SIZE, ', '.join(str(len(p)) for p in pieces)),
@@ -272,6 +273,10 @@ check('on: while "not now" questions are open and no card shows, the turn ends w
 check('the q ask: each "not now" question again on a card, one at a time, still with "Not now"; none open says so',
       all(t in w.Q_ASK for t in ('each open question marked "not now" again on a card with AskUserQuestion, one at a time',
                                  'still "Not now" last', 'When none is open, say so in one line')))
+check('on: news that closes a card is done first, then what is still open goes on one new card, also a single question; '
+      'the check knows the words that cards.py puts in the session', 'When news closes a card, do the news, then ask what is '
+      'still open on one new card, also a single question.' in w.MC_ON and w.CLOSED_BY_NEWS[0] in cards.NOTE
+      and w.CLOSED_BY_NEWS[0] in cards.BEFORE and w.CLOSED_BY_NEWS[1] in cards.NOTE_TYPED and w.CLOSED_BY_NEWS[1] in cards.BEHIND)
 check('the multiple choice text is short, as every prompt carries it (%d, q %d)' % (len(w.MC_ON), len(w.Q_ASK)),
       len(w.MC_ON) <= 1400 and len(w.Q_ASK) <= 300)
 check('no em-dash or person\'s name in the multiple choice text',

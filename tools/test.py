@@ -43,6 +43,7 @@ TESTS = {
     'archived-test.py': Test(17),
     'browser-guard-test.py': Test(58),
     'builder-test.py': Test(60),
+    'cards-test.py': Test(12),
     'checkin-test.py': Test(26),
     'checkin-timer-test.py': Test(33),
     'claude-window-front-test.py': Test(235),

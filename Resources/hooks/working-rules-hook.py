@@ -173,10 +173,10 @@ GO = 'Your last reply asked for a go it did not need. Do not ask for a go: do th
 # session asks the person its open questions on cards (AskUserQuestion). Only in a session a person talks to (person()),
 # after the rules. Off adds nothing: the questions stay in the 🔴 rows of the end table.
 NOT_NOW = 'not now'  # the mark of a 🔴 row that the person put off; the check does not count it
-MC_ON = ('- Questions: when a turn has more than one question or decision for the person, write the reply and the end '
+MC_ON = ('- Questions: when a turn has more than one question for the person, write the reply and the end '
          'table first. Then, as the last step of the turn, ask them all at once with AskUserQuestion (up to 4 in one '
-         'call; a question whose options depend on an earlier answer goes in a later call). Each question stands alone: '
-         'put in it the facts the person needs, as they often see only the card. Give 2 or 3 real options, your pick '
+         'call; one whose options depend on an earlier answer goes in a later call). Each question stands alone, '
+         'with the facts the person needs, as they often see only the card. Give 2 or 3 real options, your pick '
          'first with "(Recommended)", and last "Not now", always with the description "Keep it open and ask later" and no '
          'other meaning. Questions that someone else asks the person, such as in a reply you draft for them, are the '
          'person\'s decisions too: ask them on cards before you write the draft, not after. A question '
@@ -184,8 +184,10 @@ MC_ON = ('- Questions: when a turn has more than one question or decision for th
          'person says "interview me" or asks for the open questions, or the work cannot go on without it: then say in '
          'the question that it blocks the work. While such questions are open and no card shows in this turn, end the '
          'turn with one line after the table: "Type `q` to answer the N open questions." Not for a go on clear work that can be undone, a fact you can find, or '
-         'open design where you cannot list the answers (ask that in prose). Exactly one open question: in the table '
-         'only, no card.')
+         'open design (ask that in prose). Exactly one open question: in the table '
+         'only, no card. When news closes a card, do the news, then ask what is still open on one new card, also a '
+         'single question.')
+CLOSED_BY_NEWS = ('so the Kit closed this card ', 'The Kit closed your question card itself')  # cards.py
 Q_LINE = re.compile(r'Type `?q`? to answer the \d+ open questions?', re.I)
 Q_ASK = ('The person typed `q`: show each open question marked "not now" again on a card with AskUserQuestion, one at a '
          'time. Each question stands alone, with the facts the person needs in it, your pick first with '
@@ -195,6 +197,9 @@ MC_NOTE_Q = ('Your last reply had %d 🔴 rows marked "not now" and no `q` line.
 MC_NOTE = ('Your last reply had %d open 🔴 rows and asked no question with AskUserQuestion. When a turn has more than '
            'one question for the person, write the reply and the table, then ask them all at once with AskUserQuestion '
            'as the last step of the turn. Mark a row the person put off "not now".')
+MC_NOTE_NEWS = ('News closed your question card, and your last reply had %d open 🔴 rows and no new card. After the news, '
+                'ask what is still open on one new card with AskUserQuestion, also a single question. Mark a row the '
+                'person put off "not now".')
 
 NOTE = re.compile(r'<(system-reminder|command-[a-z-]+|local-command-[a-z-]+)>.*?</\1>', re.S)
 FENCE = re.compile(r'```.*?```', re.S)
@@ -371,8 +376,13 @@ def mc_part(data):
     return MC_ON + ('\n\n' + Q_ASK if (data.get('prompt') or '').strip().lower() == 'q' else '')
 
 
+NEWS_CLOSED = 'a card that news closed'
+
+
 def turn_tools(path):
-    """The names of the tools the session called itself since the person's last message. Subagent lines don't count."""
+    """The names of the tools the session called itself since the person's last message. Subagent lines don't count. A
+    question card that news closed (cards.py) does not count as asked: NEWS_CLOSED is in the set in its place, until the
+    session asks on a new one."""
     try:
         with open(path, 'rb') as f:
             f.seek(0, 2)
@@ -388,8 +398,11 @@ def turn_tools(path):
             continue
         if e.get('isSidechain'):
             continue
+        news = e.get('type') in ('user', 'attachment') and any(t in line for t in CLOSED_BY_NEWS)
         if is_person(e):
             names = set()
+        if news:
+            names = (names - {'AskUserQuestion'}) | {NEWS_CLOSED}
         elif e.get('type') == 'assistant':
             names |= {b.get('name') for b in (e.get('message') or {}).get('content') or []
                       if isinstance(b, dict) and b.get('type') == 'tool_use'}
@@ -399,7 +412,8 @@ def turn_tools(path):
 def mc_check(data):
     """No model call, while the switch is on, in a session a person talks to. A reply with 2 or more open 🔴 rows in its
     status table that asked nothing with AskUserQuestion since the person's last message, or with a row marked "not
-    now", no card in that turn and no `q` line, gets a note in front of the next prompt."""
+    now", no card in that turn and no `q` line, gets a note in front of the next prompt. So does one with a single open
+    row, when news closed a card in that turn and no new card came."""
     full = data.get('session_id') or ''
     tp = data.get('transcript_path') or ''
     if not full or not tp or not mc_on():
@@ -408,17 +422,21 @@ def mc_check(data):
     red = [l for l in reply.splitlines() if l.strip().startswith('|') and '🔴' in l]
     later = [l for l in red if NOT_NOW in l.lower()]
     rows = len(red) - len(later)
-    if rows < 2 and not later:
+    if not red:
+        return
+    tools = turn_tools(tp)
+    news = NEWS_CLOSED in tools
+    if rows < (1 if news else 2) and not later:
         return
     what = '%d open 🔴 rows, %d not now' % (rows, len(later))
     why = person(data)
     if why:
         return log('%s %s, not checked: %s' % (full[:8], what, why), 'mc     ')
-    if 'AskUserQuestion' in turn_tools(tp):
+    if 'AskUserQuestion' in tools:
         return log('%s ok: %s, asked on the card' % (full[:8], what), 'mc     ')
     miss = []
-    if rows >= 2:
-        miss.append(('no card', MC_NOTE % rows))
+    if rows >= (1 if news else 2):
+        miss.append(('no card', (MC_NOTE_NEWS if news else MC_NOTE) % rows))
     if later and not Q_LINE.search(reply):
         miss.append(('no q line', MC_NOTE_Q % len(later)))
     if not miss:

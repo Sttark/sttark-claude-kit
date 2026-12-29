@@ -87,6 +87,9 @@ json.dump({'builders': {'cse_01Builder': {'cse': 'cse_01Builder', 'lead': 'cse_0
 spec = importlib.util.spec_from_file_location('hook', HOOK)
 hook = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(hook)
+spec = importlib.util.spec_from_file_location('cards', os.path.join(os.path.dirname(HOOK), 'cards.py'))
+cards = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(cards)
 
 
 def icons(name, text, want):
@@ -144,6 +147,14 @@ mc('two red rows, asked on the card in the turn', two, '', before=ask)
 mc('a card in an earlier turn does not count', two, 'asked no question',
    before=ask + reply() + [person('and the cores?')])
 mc('one red row needs no card', one, '')
+closed = ask[:1] + [{'type': 'user', 'message': {'content': [{'type': 'tool_result', 'tool_use_id': 'q1', 'is_error': True,
+                                                              'content': cards.NOTE}]}}]
+typed = [person('[Sttark Claude Kit] A wait you handed to the Kit has ended.\n\n' + cards.NOTE_TYPED)]
+mc('news closed the card, and no new one', two, 'News closed your question card, and your last reply had 2 open', before=closed)
+mc('news closed the card, one question left and no new card', one, 'also a single question', before=closed)
+mc('news closed the card in the Kit\'s own copy, and no new one', one, 'News closed your question card', before=ask[:1] + typed)
+mc('news closed the card, then one new card', two, '', before=closed + ask)
+mc('news closed the card, and nothing is open now', head + '| 1 | Press for the roll job | ✅ Press 2 |', '', before=closed)
 later = '\n| 3 | Die order | 🔴 Needs you: Die A or Die B (not now) |'
 q2 = '\n\nType `q` to answer the 1 open questions.'
 mc('one open row and one not now, with the q line: no note', head + '| 1 | Press for the roll job | 🔴 Needs you: Press 2 '
@@ -162,7 +173,7 @@ open(os.path.join(d, 'multiple-choice.off'), 'w').close()
 mc('the switch off: no check', two + later, '')
 os.remove(os.path.join(d, 'multiple-choice.off'))
 log = open(d + '/log').read()
-ok = log.count('mc     ') == 10 and 'not checked: a builder' in log and 'not checked: a claude -p run' in log \
+ok = log.count('mc     ') == 14 and 'not checked: a builder' in log and 'not checked: a claude -p run' in log \
     and 'ok: 2 open 🔴 rows, 0 not now, asked on the card' in log and 'with the q line' in log
 fails += not ok
 print('ok   ' if ok else 'FAIL ', 'multiple choice: log lines start with mc, for each reply it checks')

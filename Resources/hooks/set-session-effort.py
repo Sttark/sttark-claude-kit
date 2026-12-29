@@ -103,14 +103,21 @@ def create(env, title, model=''):
     return code, ('cse_' + sid.split('_', 1)[1] if sid.startswith('session_') else sid), d
 
 
-def say(session, text):
-    """Post `text` to the session as a user message, as the Claude app does: (status, the message's uuid, the
-    answer). A message sent in a turn joins that turn; one sent while it is idle starts a turn."""
+def post(session, payloads):
+    """Post events to the session in one request, in this order, as the Claude app does: (status, the answer)."""
     cse = 'cse_' + session.split('_', 1)[1]
+    return call('POST', API + cse + '/events', {'events': [
+        {'payload': dict({'uuid': str(uuid.uuid4()), 'session_id': cse}, **p)} for p in payloads]})
+
+
+def say(session, text, after=()):
+    """Post `text` to the session as a user message, as the Claude app does: (status, the message's uuid, the
+    answer). A message sent in a turn joins that turn; one sent while it is idle starts a turn; one sent while a
+    question card shows waits behind the card. `after`: events that go right after it in the same request (cards.py: the
+    reply that closes the card, so the session's next step has the message too)."""
     mid = str(uuid.uuid4())
-    code, d = call('POST', API + cse + '/events', {'events': [{'payload': {
-        'uuid': mid, 'session_id': cse, 'type': 'user', 'parent_tool_use_id': None,
-        'message': {'role': 'user', 'content': text}}}]})
+    code, d = post(session, [{'uuid': mid, 'type': 'user', 'parent_tool_use_id': None,
+                              'message': {'role': 'user', 'content': text}}] + list(after))
     return code, mid, d
 
 

@@ -109,6 +109,7 @@ add(TP, entry(time.time() - 3000, 'user', 'Build the order page'), answer(time.t
 PROMPT = 'Why does the order page show no totals for the press 2 jobs? Check the last import.'
 
 eh = load('effort-hook')
+eh.cards().TAKES = eh.cards().READY = 0.3  # the stand-in claude takes no prompt, and it is ready at once
 wm = load('wait')
 wm.load = lambda name: eh if name == 'effort-hook' else load(name)
 STATUS = {'status': 'active', 'worker_status': 'idle', 'status_bucket': 'idle'}
@@ -164,7 +165,7 @@ def typed():
 
 
 def back(prompt, **w):
-    state(lambda s: s['keep']['alone'].pop(CSE, None))  # as if its last start was long ago (wait.py STARTING)
+    state(lambda s: (s['keep']['alone'].get(CSE) or {}).update(at=0))  # as if its last start was long ago (wait.py STARTING)
     return wm.bring_back(dict({'id': 'same-0a1b2c3d', 'cse': CSE, 'transcript': TP, 'cwd': FOLDER, 'title': TITLE,
                                'source': 'same work'}, **w), prompt)
 

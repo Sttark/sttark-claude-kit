@@ -40,7 +40,7 @@ Every decision is logged to ~/Library/Logs/sttark-claude-kit.log.
 STTARK_KIT_DIR and STTARK_KIT_LOG point it at a test folder and log. STTARK_EFFORT_DRY=1 sends no effort change
 to any session: --set still writes Manual and the level, and logs.
 """
-import calendar, fcntl, glob, importlib.util, json, os, re, shlex, shutil, signal, subprocess, sys, time, unicodedata, uuid
+import calendar, fcntl, functools, glob, importlib.util, json, os, re, shlex, shutil, signal, subprocess, sys, time, unicodedata, uuid
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 import kit_env  # no API key or auth token reaches a claude call (kit_env.py)
 from collections import namedtuple
@@ -799,6 +799,24 @@ def turn_runs(path, since=0):
 def sse():
     spec = importlib.util.spec_from_file_location(
         'sse', os.path.join(HERE, 'set-session-effort.py'))
+    m = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(m)
+    return m
+
+
+class Me(object):
+    """This file as cards.py takes it: a loader can run it with no name in sys.modules."""
+    def __getattr__(self, name):
+        try:
+            return globals()[name]
+        except KeyError:
+            raise AttributeError(name)
+
+
+@functools.lru_cache(maxsize=1)
+def cards():
+    """The question cards on the person's screens (cards.py)."""
+    spec = importlib.util.spec_from_file_location('cards', os.path.join(HERE, 'cards.py'))
     m = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(m)
     return m
@@ -3229,10 +3247,39 @@ def typed_edit(cse, edit):
                 pass
 
 
+def typed_in(w, cse, tp, prompt, now, level, reason, again):
+    """The Kit typed `prompt` into its own copy of a session (wait.py bring_back(), cards.py type_in()): it goes in
+    `typed` in the state file until the session answers it (confirm_typed()), with its text in typed/<id>.txt in the
+    Kit's folder. The prompts in `again` (typed in before, and lost: wait.py redeliver()) count one more try each; a
+    message that only types those in again (w['again']) adds no new one."""
+    url = w.get('session_url') or 'https://claude.ai/code/session_' + cse.split('_', 1)[-1]
+    source = w.get('source') or ('a wait' if w.get('kind') else 'the Kit')
+
+    def edit(rs):
+        for r in rs:
+            if r.get('id') in again:
+                r.update(at=now, tries=(r.get('tries') or 1) + 1, level=level, reason=reason)
+                for k in ('lost', 'taken', 'seen', 'waits_said', 'fail_said'):
+                    r.pop(k, None)
+        if not w.get('again'):
+            rid = uuid.uuid4().hex[:10]
+            folder = os.path.join(os.path.dirname(STATE), 'typed')
+            os.makedirs(folder, exist_ok=True)
+            path = os.path.join(folder, rid + '.txt')
+            with open(path, 'w') as f:
+                f.write(prompt)
+            rs.append({'id': rid, 'file': path, 'needle': needle_of(prompt), 'at': now, 'first_at': now, 'tries': 1,
+                       'source': source, 'title': w.get('title', ''), 'transcript': tp, 'cwd': w.get('cwd') or '',
+                       'level': level, 'reason': reason, 'url': url})
+        return rs
+    typed_edit(cse, edit)
+
+
 def typed_state(tp, rec, before=None):
     """Where a prompt the Kit typed in stands in the session's record, and when its line was written: ('answered' (its
-    turn ended), 'waiting' (it is in the record, or in Claude Code's queue, and its turn did not end) or 'missing', that
-    time or None). Only lines from when the Kit typed it count, and with `before` (when another copy took the session
+    turn ended), 'card' (its turn did not end, and it asked the person on a question card: the session did what the
+    prompt said, so the prompt never goes again), 'waiting' (it is in the record, or in Claude Code's queue, and its turn
+    did not end) or 'missing', that time or None). Only lines from when the Kit typed it count, and with `before` (when another copy took the session
     over) only lines from before then: what the Kit's copy wrote after that reached no one. Once a check saw its line
     (`seen` on the record, confirm_typed()), it counts as in the record, also when its turn wrote more than the last
     ENDS_TAIL read since then."""
@@ -3259,9 +3306,12 @@ def typed_state(tp, rec, before=None):
         elif typ == 'queue-operation':
             if found == 'missing' and needle in plain(str(x.get('content') or '')):
                 found = 'waiting'
-        elif found == 'waiting' and ((typ == 'assistant' and msg.get('stop_reason') in END_STOPS)
-                                     or (typ == 'system' and x.get('subtype') in TURN_ENDS)):
+        elif found in ('waiting', 'card') and ((typ == 'assistant' and msg.get('stop_reason') in END_STOPS)
+                                               or (typ == 'system' and x.get('subtype') in TURN_ENDS)):
             found = 'answered'
+        elif found == 'waiting' and typ == 'assistant' and isinstance(msg.get('content'), list) and any(
+                isinstance(b, dict) and b.get('type') == 'tool_use' and b.get('name') in cards().TOOLS for b in msg['content']):
+            found = 'card'
     return found, seen
 
 
@@ -3300,7 +3350,7 @@ def kit_copy_works(cse, a, cid, rows=None, now=None, only_ends=False):
                 out.append('its turn runs')
                 break
     for rec in typed_list(cse):
-        if not rec.get('lost') and now - rec.get('at', 0) < TYPED_START and typed_state(tp, rec)[0] != 'answered':
+        if not rec.get('lost') and now - rec.get('at', 0) < TYPED_START and typed_state(tp, rec)[0] in ('waiting', 'missing'):
             out.append('it has not answered the prompt the Kit typed in at %s' % hm(rec['at']))
             break
     try:
@@ -3326,7 +3376,7 @@ def confirm_typed(cse, title, tp):
         state_, at = typed_state(tp, r, r.get('taken'))
         if state_ == 'answered':
             done.append(r)
-        elif state_ == 'waiting' and at and not r.get('seen'):
+        elif state_ in ('waiting', 'card') and at and not r.get('seen'):
             seen[r['id']] = at
     if seen:
         typed_edit(cse, lambda rs: [dict(r, seen=seen[r['id']]) if r.get('id') in seen else r for r in rs])
@@ -3356,7 +3406,7 @@ def settle_typed(cse, title, tp, cid, rows, now=None):
     if len(pids) != 1 or copy_state(pids[0]) != ('idle', ''):
         return
     seen = {r['id']: typed_state(tp, r, r.get('taken'))[0] for r in old}
-    done = {r['id'] for r in old if seen[r['id']] == 'waiting'}
+    done = {r['id'] for r in old if seen[r['id']] in ('waiting', 'card')}
     if done:
         typed_edit(cse, lambda rs: [r for r in rs if r.get('id') not in done])
         for r in old:
@@ -3371,8 +3421,17 @@ def settle_typed(cse, title, tp, cid, rows, now=None):
 def lose_typed(cse, title, tp, why, only=None):
     """The Kit's copy of a session ended (`why`, a key of TYPED_WHY): each prompt the Kit typed into it that the
     session did not answer is lost, and wait.py redeliver() types it in again (or tells the person); one it answered
-    goes, as in confirm_typed(). `only`: the ids of the prompts it is about, else all."""
+    goes, as in confirm_typed(). So does one whose turn came to a question card: typed in again, it would only ask the
+    same card again (cards.py look() asks what is still open). `only`: the ids of the prompts it is about, else all."""
     confirm_typed(cse, title, tp)
+    carded = [r for r in typed_list(cse) if not r.get('lost') and (only is None or r.get('id') in only)
+              and typed_state(tp, r, r.get('taken'))[0] == 'card']
+    if carded:
+        gone_ = {r['id'] for r in carded}
+        typed_edit(cse, lambda rs: [r for r in rs if r.get('id') not in gone_])
+        for r in carded:
+            log(f'prompt in     {cse} "{title}" asked you on a question card for the prompt the Kit typed in at '
+                f'{hm(r["at"])} ({r.get("source") or "the Kit"}), so it does not go again')
     lost = [r for r in typed_list(cse) if not r.get('lost') and (only is None or r.get('id') in only)]
     if not lost:
         return
@@ -3897,6 +3956,8 @@ def keep(dry=False, server_down=False):
             if dry:
                 print(f'would hand over {sid} "{title}"' + (f' and quit {name}' if up else ''))
             else:
+                if up:
+                    cards().copy_ends(Me(), sid, a['transcript'], start)
                 work = end_kit_copy(sid, a, name) if up else None
                 waited = f' after it waited {max(1, round(now - since))} seconds' if hold else ''
                 log(f'{taken} {sid} "{title}" {where}' + (f'; quit its own copy ({name}){waited}' if up else ''))
@@ -3975,6 +4036,8 @@ def keep(dry=False, server_down=False):
             watch_question(sid, a, cid, name, title, rows, now)
         elif a.get('ask') and not dry:
             a.pop('ask')
+        if not up and not dry and now - a.get('at', 0) > 120:  # a question card that showed in the copy that stopped
+            cards().copy_ends(Me(), sid, a['transcript'])
         if not up and typed and not dry and now - min(r.get('at', 0) for r in typed) > 120:
             # its copy stopped (the Mac shut down, or it ended by itself) before it answered: the prompt goes again
             lose_typed(sid, title, a['transcript'], 'halt' if a.get('halted') else 'stopped')
@@ -4070,6 +4133,10 @@ def keep(dry=False, server_down=False):
                          **({'in_app': in_app} if in_app else {}), **({'empty': empty} if empty else {}),
                          **({'held': True} if held else {}), **({'short': short} if short else {})}
         lock.close()  # the Archived page's list, from the same read, after keep.lock is free: its first scan can take a while
+        try:  # one live question card for each session, and each answer reaches it (cards.py)
+            cards().look(Me(), chats, alone)
+        except Exception as e:
+            log(f'error  question cards: {e!r}'[:300])
         if short == 'fewer':  # a list with chats missing would take archived sessions off the page: it stays as it was
             return
         try:
@@ -4883,6 +4950,8 @@ def main():
             rules += take_stopped(sid, 'with its next prompt')
         if sid and pending_replied(sid):  # the person replied themselves where it watches: it hears once, no alert
             rules += take_replied(sid, 'with its next prompt')
+        if sid and ((peek().get('cards') or {}).get(sid) or {}).get('why'):  # the Kit closed its card for this prompt
+            rules += cards().take_why(Me(), sid)
         if rules:
             print(json.dumps({'hookSpecificOutput': {'hookEventName': 'UserPromptSubmit', 'additionalContext': '\n\n'.join(rules)}}))
     if event == 'PreToolUse':  # a subagent is about to start; any session, Remote Control or not
