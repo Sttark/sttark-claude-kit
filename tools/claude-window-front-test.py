@@ -770,7 +770,7 @@ try:
         chrome_front(named('P2'))
         cw('js', '1', agent='k1')
         kit, r = kits()[0], [int(x) for x in cw('raw', 'rect', kits()[0]).split()]
-        cw('raw', 'rect', kit, *[str(x + 60) for x in r])   # a part of it shows beside P2
+        cw('raw', 'rect', kit, *[str(x) for x in (r[0] + 60, r[1], r[2] + 60, r[3] - 60)])   # a part of it shows beside P2, above the Dock
         s, n, did = still(), len(log()), []
         num = s['numbers'][s['windows'].index('KIT:' + kit)]
         key_in('chrome://')
