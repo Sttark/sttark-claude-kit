@@ -774,7 +774,7 @@ try:
         s, n, did = still(), len(log()), []
         num = s['numbers'][s['windows'].index('KIT:' + kit)]
         key_in('chrome://')
-        t = threading.Thread(target=lambda: (until(lambda: glob.glob('/tmp/claude-window-keep.*/state')), time.sleep(1.5), did.append(click('click', num))))
+        t = threading.Thread(target=lambda: (until(lambda: glob.glob('/tmp/claude-window-keep.*/state')), time.sleep(1.5), did.append(click('at', num, r[2] + 35, r[1] + 300))))   # not at the edge of P2, which takes a click for a resize
         t.start()
         out = cw('go', PAGE, agent='k1', path=LONG)
         t.join()
