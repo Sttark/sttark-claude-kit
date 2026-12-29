@@ -367,20 +367,17 @@ def meanwhile(what, name, do, at=()):
     return p.communicate(timeout=30)[0].strip(), out
 
 
-def keys(code, secs):
-    """The person presses this key again and again. (the process)"""
-    return subprocess.Popen(['/usr/bin/osascript', '-l', 'JavaScript', '-e', '''ObjC.import('CoreGraphics')
-function run(a) { for (var t0 = Date.now(); Date.now() - t0 < a[1] * 1000;) [true, false].forEach(function (d) { $.CGEventPost(0, $.CGEventCreateKeyboardEvent($(), Number(a[0]), d)); delay(0.01) }) }''', str(code), str(secs)])
+def pages(url):
+    return [t['targetId'] for t in CONN.call('Target.getTargets')['targetInfos'] if t['type'] == 'page' and t['url'].startswith(url)]
 
 
 def key_in(url):
     """Each page whose address starts with this gets a key, as from a person; its window stays where it is."""
-    for t in CONN.call('Target.getTargets')['targetInfos']:
-        if t['type'] == 'page' and t['url'].startswith(url):
-            c = CDP(CONN.port, '/devtools/page/' + t['targetId'])
-            c.call('Input.dispatchKeyEvent', type='keyDown', text='a', key='a', code='KeyA')
-            c.call('Input.dispatchKeyEvent', type='keyUp', key='a', code='KeyA')
-            c.s.close()
+    for t in pages(url):
+        c = CDP(CONN.port, '/devtools/page/' + t)
+        c.call('Input.dispatchKeyEvent', type='keyDown', text='a', key='a', code='KeyA')
+        c.call('Input.dispatchKeyEvent', type='keyUp', key='a', code='KeyA')
+        c.s.close()
 
 
 def click(what, num, *at):
@@ -715,11 +712,11 @@ try:
         same('the switch goes off, every Claude window closes', lambda: cw('close-window'), lambda out, said: not kits())
 
         # --- a page that got a key: Chrome brings its window in front when it gets its address or opens a tab ---
-        def typed(*a, **k):   # Tab goes from the address bar of the new window, which has the keyboard for a moment, into its page
-            p = keys(48, 3)
-            time.sleep(0.3)
+        def typed(*a, **k):   # the new window has the keyboard for a moment, here for 2 s, and its page gets a key in that time
+            t = threading.Thread(target=lambda: (until(lambda: pages('chrome://')), time.sleep(1), key_in('chrome://')))
+            t.start()
             out = cw(*a, **k)
-            p.wait()
+            t.join()
             return out
         chrome_front(P2)
         same('the person types in P2 while a window is made: its page load leaves it behind', lambda: typed('go', PAGE, agent='k0', path=LATE),
@@ -773,7 +770,7 @@ try:
         chrome_front(named('P2'))
         cw('js', '1', agent='k1')
         kit, r = kits()[0], [int(x) for x in cw('raw', 'rect', kits()[0]).split()]
-        cw('raw', 'rect', kit, r[0] + 60, r[1] + 60, r[2] + 60, r[3] + 60)   # a part of it shows beside P2
+        cw('raw', 'rect', kit, *[str(x + 60) for x in r])   # a part of it shows beside P2
         s, n, did = still(), len(log()), []
         num = s['numbers'][s['windows'].index('KIT:' + kit)]
         key_in('chrome://')
