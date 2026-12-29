@@ -5,8 +5,9 @@
 # of its own, named "Claude", in your own profile. So sessions and agents that use the browser at the same time
 # never take each other's front tab, and never move, read or close each other's pages. Opening, switching and
 # closing tabs, and running JavaScript, leave Chrome behind whatever you're typing in; giving a tab its address by
-# script brings Chrome forward, so this never does. The one step that brings a window forward is making one. So a
-# window is made only when no spare one is there: a session or an agent that has finished gives its window back,
+# script brings Chrome forward, so this never does. A page that got a key or a click in the last 5 seconds can bring its
+# window forward too (steady(), below); then it goes back at once. The one other step that brings a window forward is
+# making one. So a window is made only when no spare one is there: a session or an agent that has finished gives its window back,
 # blank, and the next one that needs a window takes it. A spare window that nobody takes for 30 minutes closes.
 # When a window is made, the app you were in goes back in front at once, and the new window goes behind all your Chrome
 # windows, so every other window stays where it was (the new window is in front for about a tenth of a second; the log
@@ -198,6 +199,22 @@ function behind(id) {
     if (now && now.id === l[k].id && now.at === l[k].at) go(now.id, now.at)
     return
   }
+}
+// The same, for a window that came in front of `own`, the window that was Chrome's first (or null). When Chrome's list
+// cannot be read, index 3 puts the window in the second place. With index 1 a window goes in front of the other apps'
+// windows too, so only `own` gets that, and only when Chrome refused each place for the other one (the person is in a
+// window in full screen, whose toolbars have places too). True when `own` was raised.
+function lower(id, own) {
+  try { behind(id) } catch (e) { try { set(prop('pidx', win(id)), D.descriptorWithInt32(3)) } catch (x) {} }
+  try { if (own !== null && spot(stack(), id) === 0) { set(prop('pidx', win(own)), D.descriptorWithInt32(1)); return true } } catch (e) {}
+  return false
+}
+function tabOf(w, id) { return obj('CrTb', w, 'ID  ', D.descriptorWithInt32(Number(id))) }
+// Did this tab's page get a key or a click in the last 5 seconds? Chrome lets such a page do more, and it brings the page's
+// window to the front, over other apps too, when a script gives a blank tab an address or opens a tab (tested: each time;
+// never without a key or a click, nor 7 s after one, nor when a page that is not blank goes to another address).
+function used(tab) {
+  try { return val(send('CrSu', 'ExJa', {'----': tab, JvSc: str('!!(navigator.userActivation && navigator.userActivation.isActive)')})) === true } catch (e) { return false }
 }
 JXA
 )
@@ -469,6 +486,12 @@ JXA
   return 1
 }
 
+keep_ends() {  # the steps are done: keep_person ends when the person has been in one place for a moment
+  local t
+  : > "$keep/stop"
+  for t in {1..400}; do [[ -f $keep/end ]] && break; sleep 0.02; done
+}
+
 # For the scripts that talk to Chrome: where the person is, as keep_person says it. at: a process id, -1 (in Chrome) or 0
 # (not known yet).
 person_lib=$(cat <<'JXA'
@@ -572,15 +595,7 @@ function run(argv) {
   }
   function placed() { $.NSFileManager.defaultManager.removeItemAtPathError(KEEP + '/hold', $()) }   // from now on keep_person hides Chrome again, when it was hidden
   var w = make('cwin'), wid = null, tab = '', calm = false
-  // When Chrome's list cannot be read, index 3 puts the new window in the second place. With index 1 a window goes in front
-  // of the other apps' windows too, so only the one window that was in front gets that, and only when Chrome refused each
-  // place for the new one (the person is in a window in full screen, whose toolbars have places too).
-  function down() {
-    nwin++
-    try { behind(wid) } catch (e) { try { set(prop('pidx', win(wid)), D.descriptorWithInt32(3)) } catch (x) {} }
-    if (own === null) return
-    try { if (spot(stack(), wid) === 0) { set(prop('pidx', win(own)), D.descriptorWithInt32(1)); nup++ } } catch (e) {}
-  }
+  function down() { nwin++; if (lower(wid, own)) nup++ }
   try {
     wid = String(again(function () { return get(prop('ID  ', w)) }))
     // First the app that they are in goes back (keep_person). While Chrome is in front, a window that goes down makes Chrome
@@ -620,17 +635,23 @@ function run(argv) {
     delay(0.05)
   } while (Date.now() < until)
   try { left = moved ? 0 : under(stack(), wid).filter(function (o) { return !o.kit }).length } catch (e) {}   // its real place
-  return ['opened', wid, tab, last, nwin, seen.join(','), was, nup, moved, t0, ((until - t0) / 1000).toFixed(1), left].join(' ') + (why ? ' ' + why : '')
+  var typed = !moved && used(tabOf(win(wid), tab)) ? 1 : 0
+  return ['opened', wid, tab, last, nwin, seen.join(','), was, nup, moved, t0, ((until - t0) / 1000).toFixed(1), left, typed].join(' ') + (why ? ' ' + why : '')
 }
 JXA
   )
-  : > "$keep/stop"   # keep_person ends when the person has been in one place for a moment
-  for t in {1..400}; do [[ -f $keep/end ]] && break; sleep 0.02; done
+  keep_ends
   case $out in
     opened\ *) ;;
     *) log "Claude window: couldn't open: $out"; return 1 ;;
   esac
   p=(${=out})
+  # The person typed while the new window had the keyboard, and the page got a key: the first address would bring the window
+  # in front (used(), above). A new blank tab has had no key.
+  if (( p[13] )); then
+    s=$(chrome fresh "$p[2]" loaded 2>/dev/null)
+    [[ -n $s ]] && p[3]=${s%% *}
+  fi
   print -r -- "$p[2] ${CLAUDE_PID:-} $p[3]" > "$mywin"
   { IFS=$'\t' read -r first last puts hides shown stuck; read -r steps } < "$keep/end" 2>/dev/null
   t=$(( ${shown:-0} - p[10] ))   # when Chrome was in front of them last, in ms since the window was asked for
@@ -645,10 +666,11 @@ JXA
     own)    note+="; put the new window behind all Chrome windows $p[5] time(s)" ;;
     kit)    note+="; put the new window behind all Chrome windows $p[5] time(s), a Claude window was in front" ;;
     none)   note+="; no Chrome window showed before" ;;
-    unread) note+="; the front Chrome window could not be read, so none was raised (${p[13,-1]})" ;;
+    unread) note+="; the front Chrome window could not be read, so none was raised (${p[14,-1]})" ;;
   esac
   (( p[12] )) && note+="; it is still over $p[12] of the person's windows (Chrome has a question on the screen, or they are in another Space)"
   (( p[8] )) && note+="; raised the Chrome window that was in front $p[8] time(s), as the new one did not go down"
+  (( p[13] )) && note+="; its page got a key or a click meanwhile, so it got a new blank tab"
   (( ${hides:-0} )) && note+="; Chrome was hidden before, so it was hidden again $hides time(s)"
   note+="; looked until $p[11] s:"
   for s in ${(s:,:)p[6]}; do
@@ -679,7 +701,7 @@ fi
 
 chrome() {  # chrome <op> [window id] [tab id] [javascript]; never activates Chrome
   [[ -n $cpid ]] || chrome_running || { echo "NO_CHROME" >&2; return 1; }
-  jxa "$@" <<'JXA'
+  { print -r -- "$person_lib"; cat <<'JXA' } | jxa "$@"
 function run(argv) {
   PID = Number(argv[0])
   NAME = argv.splice(1, 1)[0]
@@ -732,13 +754,18 @@ function run(argv) {
   }
   // A window that is given back: as new. One new tab, and every tab it had closes, so the next session or agent
   // gets no page, no history and no stored state of the last one. Prints "<tab id> <its address>"; nothing when
-  // the window is gone.
+  // the window is gone. argv[3]: wait until the new tab has loaded Chrome's new-tab page, as that load can drop an address
+  // that is sent to it.
   if (op === 'fresh') {
     if (!alive(wid)) return ''
     var fw = win(wid), old = tabIds(fw)
     quietAll(wid)
     var nt = String(get(prop('ID  ', make('CrTb', fw))))
     old.forEach(function (x) { try { send('core', 'clos', {'----': tabOf(fw, x)}) } catch (e) {} })
+    for (var k = 0; argv[3] && k < 40; k++) {
+      try { if (/^chrome:.* complete$/.test(val(send('CrSu', 'ExJa', {'----': tabOf(fw, nt), JvSc: str("location.href + ' ' + document.readyState")})))) break } catch (e) {}
+      delay(0.05)
+    }
     return nt + ' ' + address(fw, nt)
   }
   // A spare window, before it is given out (take) or closed as unused (drop): argv[3] is its tab, argv[4] the
@@ -764,39 +791,84 @@ function run(argv) {
   // tab had in one Apple event can be another tab's place in the next. A record from before each session had its
   // own window has no window id: then the tab is looked for in every window with the Kit's name, and it stays
   // there with its page until its owner closes it.
-  var id = argv[3], w = null, ids = []
+  var id = argv[3], w = null, ids = [], at = ''
   var where = wid ? (alive(wid) ? [wid] : []) : named()
   if (/^[0-9]+$/.test(id)) where.forEach(function (i) {
     if (w) return
     var t = []; try { t = tabIds(win(i)) } catch (e) {}
-    if (t.indexOf(id) >= 0) { w = win(i); ids = t }
+    if (t.indexOf(id) >= 0) { w = win(i); ids = t; at = i }
   })
   var tab = w ? tabOf(w, id) : null
   if (op === 'close') {
     if (!w) return ''
     quiet(tab)
-    // the window's last tab stays, blank, so the window stays open until its owner gives it back
-    if (ids.length > 1) send('core', 'clos', {'----': tab})
-    else send('CrSu', 'ExJa', {'----': tab, JvSc: str("location.href = 'about:blank'")})
+    // the window keeps one tab, a new blank one, so it stays open until its owner gives it back
+    if (ids.length < 2) make('CrTb', w)
+    send('core', 'clos', {'----': tab})
     return ''
   }
   if (!w) throw new Error(wid && !where.length ? 'NO_CLAUDE_WINDOW' : 'NO_TAB')
   try {
     if (op === 'quiet') { quiet(tab); return '' }
     front(w, id)
-    return show(val(send('CrSu', 'ExJa', {'----': tab, JvSc: str(argv[4])})))
+    var code = function () { return show(val(send('CrSu', 'ExJa', {'----': tab, JvSc: str(argv[4])}))) }
+    if (argv[5] === 'ask' && used(tab) && !inFront(at)) throw new Error('PAGE_IN_USE')
+    if (!argv[5] || argv[5] === 'ask') return code()
+    KEEP = argv[5]
+    return steady(at, code)
   } catch (e) {
     var gone = false  // -1728: no such object. The tab was closed after the list was read.
     if (/\(-1728\)/.test(e.message)) try { gone = tabIds(w).indexOf(id) < 0 } catch (x) { gone = true }
     throw gone ? new Error('NO_TAB') : e
   }
 }
+// A script in a page that got a key or a click a moment ago (used(), above), while keep_person looks at what the person does.
+// When it brings the window over one that was in front of it, of Chrome or of another app, the window goes down again. When
+// the person clicked it, it stays. The raise comes about 0.02 s after the script (seen in macOS's log), so this looks until
+// 0.5 s after it, and after each time that the window went down. Writes in the file "raised": how often it went down, for how
+// many ms at most it was in front, and 1 when the person has it now.
+function steady(id, code) {
+  ObjC.import('AppKit')
+  ObjC.import('CoreGraphics')
+  function screen() { return ObjC.deepUnwrap(ObjC.castRefToObject($.CGWindowListCopyWindowInfo(17, 0))).filter(function (o) { return o.kCGWindowLayer === 0 }) }
+  function number(o) { return o.kCGWindowNumber }
+  function clicked() { return Number($.CGEventSourceCounterForEventType(0, 1)) }
+  function active() { return $.NSRunningApplication.runningApplicationWithProcessIdentifier(PID).active === true }
+  var own = null, was = screen().map(number), clicks = clicked(), click = 0, times = 0, ms = 0, theirs = 0
+  try { own = (stack()[0] || {id: null}).id } catch (e) {}
+  if (own === id) own = null
+  var from = Date.now(), out = code(), until = Date.now() + 500, s = person()
+  function raised() {
+    var l = screen(), k = l.findIndex(function (o) { return o.kCGWindowOwnerPID === PID })
+    if (k < 0) return false
+    var n = number(l[k]), place = was.indexOf(n)
+    if (!l.slice(k + 1).some(function (o) { var p = was.indexOf(number(o)); return p >= 0 && (place < 0 || p < place) }) || spot(stack(), id) !== 0) return false
+    if (Date.now() - click < 300 || s.busy) return false   // they did something just now: keep_person says in a moment what it was
+    theirs = s.at === -1 && s.win === n ? 1 : 0
+    return !theirs
+  }
+  do {
+    s = person()
+    if (clicked() !== clicks) { clicks = clicked(); click = Date.now() }
+    var up = false
+    try { up = raised() } catch (e) {}
+    if (up) {
+      // first the app that they are in goes back (keep_person), as in open_window
+      for (var k = 0; k < 40 && person().at !== -1 && active(); k++) delay(0.01)
+      lower(id, own)
+      if (!times++) ms = Date.now() - from
+      until = Date.now() + 500
+    }
+    delay(0.01)
+  } while (!theirs && times < 20 && (Date.now() < Math.max(until, click + 400) || s.busy && Date.now() < until + 3000))
+  $([times, ms, theirs].join(' ')).writeToFileAtomicallyEncodingError(KEEP + '/raised', true, 4, $())
+  return out
+}
 // Chrome is the app in front, and this is its front window. When Chrome does not say it, the answer is 'unknown', which
 // counts as in front: a later run can ask again.
 function inFront(i) {
   try { return get(prop('pisf', null)) === true && String(get(prop('ID  ', nth('cwin', null, 1)))) === String(i) } catch (e) { return 'unknown' }
 }
-function tabOf(w, id) { return obj('CrTb', w, 'ID  ', D.descriptorWithInt32(Number(id))) }
 function address(w, id) { try { return String(get(prop('URL ', tabOf(w, id))) || '') } catch (e) { return '' } }
 function blank(u) { return u === 'about:blank' || /^chrome:\/\/(newtab|new-tab-page)/.test(u) }
 // A page can ask "Leave site? Changes you made may not be saved" when its tab closes or goes to another address
@@ -919,7 +991,28 @@ give_back() {  # give_back <key>: that session or agent has finished with the br
   rm -f "$f"
 }
 
-js() {  # run JavaScript in this session's or agent's tab, getting it a tab first if it has none
+in_page() {  # in_page <window id> <tab id> <code> [ask]: run it. With "ask", the window stays where it is when the code brings it in front
+  local keep='' out rc last puts times ms theirs note
+  out=$(chrome js "$@" 2>&1); rc=$?
+  if (( rc )) && [[ $out == *PAGE_IN_USE* ]]; then
+    keep_person || { keep=''; log "Claude window: couldn't look at the screen, so a page that got a key or a click ran a script with nothing to put its window back"; }
+    out=$(chrome js "$1" "$2" "$3" $keep 2>&1); rc=$?
+    [[ -f $keep/raised ]] && read -r times ms theirs < "$keep/raised"
+    if (( ${times:-0} )); then
+      keep_ends
+      [[ -f $keep/end ]] && IFS=$'\t' read -r _ last puts _ < "$keep/end"
+      note="it was in front for at most $(printf %.2f $(( ms / 1000.0 ))) s; put it behind again $times time(s)"
+      (( ${puts:-0} )) && note+="; put ${last/#-1/Chrome} back in front $puts time(s)"
+      (( theirs )) && note+="; then the person went to it, so it stays in front"
+      log "Claude window: a script in its page brought it in front, as the page had just got a key or a click; $note"
+    fi
+    [[ -n $keep ]] && rm -rf "$keep"
+  fi
+  print -r -- "$out"
+  return $rc
+}
+
+js() {  # js <code> [ask]: run JavaScript in this session's or agent's tab, getting it a tab first if it has none
   local out rc tab wid
   if [[ ! -f $mine ]]; then
     ( get_tab ) || return 1
@@ -927,12 +1020,12 @@ js() {  # run JavaScript in this session's or agent's tab, getting it a tab firs
     [[ $cmd == go ]] || echo "This $owner had no tab, so it has a new, blank one. Open a page with: claude-window go <url>" >&2
   fi
   read -r tab _ wid < "$mine"
-  out=$(chrome js "${wid:-}" "$tab" "$1" 2>&1); rc=$?
+  out=$(in_page "${wid:-}" "$tab" "$@"); rc=$?
   if [[ $out == *NO_TAB* || $out == *NO_CLAUDE_WINDOW* ]]; then
     echo "This $owner's tab had been closed, so it has a new, blank one." >&2
     ( get_tab "$tab" ) || return 1
     read -r tab _ wid < "$mine"
-    out=$(chrome js "${wid:-}" "$tab" "$1" 2>&1); rc=$?
+    out=$(in_page "${wid:-}" "$tab" "$@"); rc=$?
   fi
   (( rc == 0 )) || { explain "$out"; return 1; }
   touch "$mine"; [[ -f $mywin ]] && touch "$mywin"
@@ -1031,12 +1124,13 @@ case $cmd in
     # when it reaches a page that is not blank, a blank tab is sent again (3 tries), and a tab that stays blank is
     # an error, never a blank page read as the asked one.
     blank='^(about:blank|chrome://(newtab|new-tab-page))'
-    moved=""
+    moved="" ask=""
+    [[ $old =~ $blank ]] && ask=ask   # only an address for a blank tab can bring its window in front
     for try in 1 2 3; do
       # No "Leave site?" dialog for the page it leaves: a page in which somebody really clicked or typed (only such
       # a page can ask) is emptied first, as before a close. Not when only the part after # changes: that leaves no
       # page.
-      js "(function (u) { try { var t = new URL(u, location.href); if (navigator.userActivation && navigator.userActivation.hasBeenActive && !(t.hash && t.href.split('#')[0] === location.href.split('#')[0])) { document.open(); document.close() } } catch (e) {} location.href = u })($url); 'ok'" >/dev/null || exit 1
+      js "(function (u) { try { var t = new URL(u, location.href); if (navigator.userActivation && navigator.userActivation.hasBeenActive && !(t.hash && t.href.split('#')[0] === location.href.split('#')[0])) { document.open(); document.close() } } catch (e) {} location.href = u })($url); 'ok'" $ask >/dev/null || exit 1
       [[ $2 =~ $blank ]] && { moved=1; sleep 0.5; break; }   # asked for a blank page: no move to look for
       for i in {1..40}; do now=$(js 'location.href' 2>/dev/null); [[ -n $now && $now != "$old" && ! $now =~ $blank ]] && { moved=1; break; }; sleep 0.25; done
       [[ -n $moved || ! $old =~ $blank ]] && break
@@ -1046,7 +1140,7 @@ case $cmd in
     js 'document.title + "\n" + location.href' ;;
   url)  js 'document.title + "\n" + location.href' ;;
   text) js "document.body ? document.body.innerText.slice(0, ${2:-20000}) : ''" ;;
-  js)   [[ -n ${2:-} ]] || { echo "usage: claude-window js '<code>'" >&2; exit 2; }; js "$2" ;;
+  js)   [[ -n ${2:-} ]] || { echo "usage: claude-window js '<code>'" >&2; exit 2; }; js "$2" ask ;;
   done)
     [[ -f $mine || -f $mywin ]] && ( give_back "$key" )
     echo "Closed this $owner's tab." ;;
