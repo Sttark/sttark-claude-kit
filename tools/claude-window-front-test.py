@@ -15,16 +15,18 @@ The cases: a window is made with another app in front, with Chrome in front, wit
 of P1, with JOB as Chrome's first window, with a Claude window in front and JOB behind it, with a question of Chrome on the
 screen, with every Chrome window minimized, with Chrome hidden (and then shown again), with no Chrome window;
 with no way to read the app in front, and with no way to read Chrome's front window;
-a window is taken (also one that is over a window of the person), used, given back, moved and closed; and a Claude window
-that is in front is not closed or given out.
+a window is taken (also one that is over a window of the person), used, given back, moved and closed; a page that got a
+key gets an address, opens a tab or closes, which makes Chrome bring its window in front (also a key that the person typed
+while the window was made); and a Claude window that is in front is not closed or given out.
 The second half runs as claude-window-person-test.py, on a runner of its own: the person goes to Chrome while
 claude-window still looks (they stay there) or to another app (that one goes back in front), or Chrome comes in front by
 itself (it does not stay); a window has no record (a blank one closes, one with a page is left to the person); and Chrome
 does not run (it starts hidden, and its restored windows stay hidden, but not when the person goes to it, also before
-its first window; when they show, no Claude window is over the person's).
+its first window; when they show, no Claude window is over the person's); and they click a Claude window just after its page
+brought it in front (it stays).
 Prints each case; exits 1 if any fails.
 Run: python3 tools/test.py claude-window-front-test (on a runner)"""
-import base64, functools, http.server, json, os, pwd, re, shutil, socket, struct, subprocess, sys, tempfile, threading, time
+import base64, functools, glob, http.server, json, os, pwd, re, shutil, socket, struct, subprocess, sys, tempfile, threading, time
 
 if not os.environ.get('GITHUB_ACTIONS'):
     print('skipped: it takes the screen, so it runs only on a GitHub runner')
@@ -105,7 +107,7 @@ PAGE = 'http://127.0.0.1:%d/order.html' % SITE.server_port
 class CDP(object):
     """Chrome's DevTools connection: a websocket, with only what this test needs."""
     def __init__(self, port, path):
-        self.s, self.n = socket.create_connection(('127.0.0.1', port), 20), 0
+        self.s, self.n, self.port = socket.create_connection(('127.0.0.1', port), 20), 0, port
         self.s.sendall(('GET %s HTTP/1.1\r\nHost: 127.0.0.1:%d\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n'
                         'Sec-WebSocket-Key: %s\r\nSec-WebSocket-Version: 13\r\n\r\n'
                         % (path, port, base64.b64encode(os.urandom(16)).decode())).encode())
@@ -365,6 +367,19 @@ def meanwhile(what, name, do, at=()):
     return p.communicate(timeout=30)[0].strip(), out
 
 
+def pages(url):
+    return [t['targetId'] for t in CONN.call('Target.getTargets')['targetInfos'] if t['type'] == 'page' and t['url'].startswith(url)]
+
+
+def key_in(url):
+    """Each page whose address starts with this gets a key, as from a person; its window stays where it is."""
+    for t in pages(url):
+        c = CDP(CONN.port, '/devtools/page/' + t)
+        c.call('Input.dispatchKeyEvent', type='keyDown', text='a', key='a', code='KeyA')
+        c.call('Input.dispatchKeyEvent', type='keyUp', key='a', code='KeyA')
+        c.s.close()
+
+
 def click(what, num, *at):
     """The same click, at once."""
     return sh('/usr/bin/osascript', '-l', 'JavaScript', '-e', MEANWHILE.replace('if (l.some', 'if (true || l.some').replace(': 0.3)', ': 0)'), what, str(num), '0', T + '/x', *[str(x) for x in at])
@@ -498,6 +513,8 @@ NO_WAY = stub('no-way', 'osascript', """sed 's/^function start(on) {.*/function 
 SLOW = stub('slow', 'osascript', """sed "s/var w = make('cwin'),/var g0 = get, bad = 2; var w = make('cwin'); get = function (s) { if (bad-- > 0) throw new Error('slow'); return g0(s) }; var/" | /usr/bin/osascript "$@"\n""")
 # A slow Mac: the new window goes down 2 seconds late
 LATE = stub('late', 'osascript', """sed 's/^    down()$/    delay(2); down()/' | /usr/bin/osascript "$@"\n""")
+# claude-window looks for 4 s after a page brought its window in front
+LONG = stub('long', 'osascript', """sed 's/Date.now() + 500$/Date.now() + 4000/; s/Date.now() + 500,/Date.now() + 4000,/' | /usr/bin/osascript "$@"\n""")
 # The person goes to the Finder after claude-window read the app in front, and before the script that makes the window
 GAP = stub('gap', 'osascript', '''s=$(cat)
 [[ $s == *"var w = make('cwin')"* ]] && { /usr/bin/open -a Finder; sleep 0.7 }
@@ -694,6 +711,32 @@ try:
             same('%s: cleanup closes a window with no record' % where, lambda: cw('cleanup'), lambda out, said: 'with no session' in said and kits() == k[2:])
         same('the switch goes off, every Claude window closes', lambda: cw('close-window'), lambda out, said: not kits())
 
+        # --- a page that got a key: Chrome brings its window in front when it gets its address or opens a tab ---
+        def typed(*a, **k):   # the new window has the keyboard for a moment, here for 2 s, and its page gets a key in that time
+            t = threading.Thread(target=lambda: (until(lambda: pages('chrome://')), time.sleep(1), key_in('chrome://')))
+            t.start()
+            out = cw(*a, **k)
+            t.join()
+            return out
+        chrome_front(P2)
+        same('the person types in P2 while a window is made: its page load leaves it behind', lambda: typed('go', PAGE, agent='k0', path=LATE),
+             lambda out, said: PAGE in out and 'so it got a new blank tab' in said)
+        cw('close-window')
+        for where in ('Chrome in front', 'another app in front'):
+            if where == 'Chrome in front':
+                chrome_front(P2)
+            else:
+                between()
+            cw('js', '1', agent='k1')
+            kit = 'KIT:' + kits()[0]
+            back = lambda out, said: 'put it behind again 1 time' in said and ('put com.apple.TextEdit back' in said) == (where != 'Chrome in front')
+            same('%s: go, the blank page got a key' % where, lambda: (key_in('chrome://'), cw('go', PAGE, agent='k1'))[1], lambda out, said: PAGE in out and back(out, said), moves=[kit])
+            same('%s: js opens a tab, the page got a key' % where, lambda: (key_in(PAGE), cw('js', "window.open('%s?2'); 7" % PAGE, agent='k1'))[1],
+                 lambda out, said: out == '7' and back(out, said), moves=[kit])
+            same('%s: js opens no tab, the page got a key' % where, lambda: (key_in(PAGE), cw('js', '7', agent='k1'))[1], lambda out, said: out == '7' and not said)
+            same('%s: done, the page got a key' % where, lambda: (key_in(PAGE), cw('done', agent='k1'))[1], lambda out, said: 'given back; 1 spare' in said)
+            cw('close-window')
+
         # --- no Chrome window shows ---
         between()
         for i in ids():
@@ -723,6 +766,22 @@ try:
         same('made, Chrome has no window', lambda: cw('js', '1', agent='n1'), opened('no Chrome window showed before'))
     else:
         make('P2', False)
+        # --- a page that got a key brings its window in front, it goes back, and then the person clicks it: it stays ---
+        chrome_front(named('P2'))
+        cw('js', '1', agent='k1')
+        kit, r = kits()[0], [int(x) for x in cw('raw', 'rect', kits()[0]).split()]
+        cw('raw', 'rect', kit, *[str(x) for x in (r[0] + 60, r[1], r[2] + 60, r[3] - 60)])   # a part of it shows beside P2, above the Dock
+        s, n, did = still(), len(log()), []
+        num = s['numbers'][s['windows'].index('KIT:' + kit)]
+        key_in('chrome://')
+        t = threading.Thread(target=lambda: (until(lambda: glob.glob('/tmp/claude-window-keep.*/state')), time.sleep(1.5), did.append(click('at', num, r[2] + 35, r[1] + 300))))   # not at the edge of P2, which takes a click for a resize
+        t.start()
+        out = cw('go', PAGE, agent='k1', path=LONG)
+        t.join()
+        s = still()
+        check('a page load brings its window in front, it goes back, and the person clicks it: it stays', s.get('app') == 'Google Chrome' and s['windows'][0] == 'KIT:' + kit and PAGE in out
+              and 'put it behind again 1 time' in log()[n:] and 'then the person went to it' in log()[n:], (did, s, out, log()[n:]))
+        cw('close-window')
         between()
         make('JOB', True, windowState='maximized')
         P1, P2, JOB = named('P1'), named('P2'), named('JOB')
