@@ -19,8 +19,9 @@ the session holds at the usage limit.
 PostToolUse (AskUserQuestion): the answer to that question. "Send to <name>": the Kit delivers the person's prompt to
 that session as if they typed it there: wait.py bring_back(), the start the waits use, which starts the session on its
 own link with the prompt as its first message, typed locally so Claude Code runs it as the person's own (a message
-posted through the server would be held). Claude then replies with one line and the session's link, and does nothing
-else. A session in a turn, or with agents still at work, gets it when they end: the prompt waits in the queue, which
+posted through the server would be held). When its question card shows, or it runs in the Kit's own copy, the prompt goes
+into that copy at once (wait.py in_place()). Claude then replies with one line and the session's link, and does nothing
+else. Else a session in a turn, or with agents still at work, gets it when they end: the prompt waits in the queue, which
 wait.py's minute check works off (deliver()). bring_back() keeps the prompt until the session answers it; when the copy
 that received it ends first (this Mac's server took the session over), the Kit types it in again, or tells the person with
 its text (effort-hook.py lose_typed(), wait.py redeliver()). "Keep here": the session goes on with the prompt, and is
@@ -545,7 +546,7 @@ def send_now(item):
         return 'sent', 'dry: nothing sent'
     w = {'id': item.get('wid') or 'same-' + item['from_sid'][:8], 'cse': t['cse'], 'transcript': t['transcript'],
          'cwd': t.get('folder') or '', 'title': t.get('title') or '', 'source': item.get('source') or 'same work',
-         'session_url': t.get('url') or ''}
+         'session_url': t.get('url') or '', 'person': True}
     try:
         ok = bring_back(w, prompt)
     except RuntimeError as x:

@@ -32,6 +32,8 @@ at a session's first prompt) and a PostToolUse entry for AskUserQuestion (the an
 The lead's builder status (builder.py --prompt-hook) goes in with the Sttark working rules, under their switch, as the
 sttark-lead-and-builder skill does: a UserPromptSubmit entry that adds the real state of each builder a session leads
 (claude-builder --status) to its prompts, and nothing in any other session.
+The question card hook (cards.py --before) also goes in with the effort hook, always: a PreToolUse entry for
+AskUserQuestion and ExitPlanMode, so no card opens while the Kit gives the session news.
 The check-in timer hook (checkin-timer.py) also goes in with the effort hook, always: a PostToolUse entry for Agent,
 Bash, CronCreate and CronDelete (it asks the session to set its own check-in timer when its work goes to the
 background, and records the timer), and a UserPromptSubmit entry (what runs, when the timer's check-in comes). It reads
@@ -422,6 +424,29 @@ def set_timer(hooks, on):
             hooks.pop(event, None)
 
 
+CARDS = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'cards.py')
+
+
+def is_cards(cmd):
+    return 'cards.py' in cmd
+
+
+def set_cards(hooks, on):
+    """One live question card: before a card shows, it waits while the Kit gives the session news, and the session reads
+    news that it has not read yet first (cards.py before())."""
+    groups = hooks.get('PreToolUse', [])
+    for g in groups:
+        g['hooks'] = [h for h in g.get('hooks', []) if not is_cards(h.get('command', ''))]
+    groups = [g for g in groups if g.get('hooks')]
+    if on:
+        groups.append({'matcher': 'AskUserQuestion|ExitPlanMode',
+                       'hooks': [{'type': 'command', 'command': f'"{CARDS}" --before', 'timeout': 60}]})
+    if groups:
+        hooks['PreToolUse'] = groups
+    else:
+        hooks.pop('PreToolUse', None)
+
+
 LEAD = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'builder.py')
 
 
@@ -683,6 +708,7 @@ def main():
                           'secret_scan': (git_hooks_path() or ('', False))[1],
                           'same_work': has(s, 'UserPromptSubmit', is_same) and has(s, 'PostToolUse', is_same),
                           'checkin_timer': has(s, 'UserPromptSubmit', is_timer) and has(s, 'PostToolUse', is_timer),
+                          'cards': has(s, 'PreToolUse', is_cards),
                           'lead_status': has(s, 'UserPromptSubmit', is_lead),
                           'remote_control_at_startup': s.get('remoteControlAtStartup'),
                           'no_archive': all(t in ((s.get('permissions') or {}).get('deny') or []) for t in NO_ARCHIVE)}))
@@ -787,6 +813,7 @@ def main():
     git_note = set_git_hooks(not remove)
     set_same(hooks, not remove)
     set_timer(hooks, not remove)
+    set_cards(hooks, not remove)
     set_lead(hooks, not remove and not os.path.exists(WORKING_OFF))
     set_links(not remove)
     set_working(hooks, not remove and not os.path.exists(WORKING_OFF))

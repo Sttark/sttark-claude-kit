@@ -18,6 +18,7 @@
 //   whats-new/secret-scan.png         a still: a clean push goes out, a push with a GitHub token is stopped, and the allow marker
 //   whats-new/own-writing-style.png a still: the same reply with Simplified Technical English on, and off in the person's style
 //   whats-new/multiple-choice-questions.png a still: two status rows that say on the card, and the card with its options and Not now
+//   whats-new/one-live-question-card.png a still: a card that closes for news, the news, and the one new card
 // Each also as <slug>-dark.gif, in the dark tokens, which the app shows in dark mode.
 // Run from the repo root:
 //   swiftc -o /tmp/pictures tools/whats-new-pictures.swift && /tmp/pictures [slug ...]   (slugs draw only those)
@@ -607,6 +608,49 @@ func multipleChoicePicture() -> NSBitmapImageRep {
     }
 }
 
+// MARK: one live question card
+
+/// A still: a card with two questions closes as news comes in, and one new card asks what is still open.
+func liveCardPicture() -> NSBitmapImageRep {
+    frame(280) {
+        let x: CGFloat = 16, w = W - 32
+        func arrow(_ from: CGFloat, _ to: CGFloat) {
+            C.gray.setStroke()
+            let p = NSBezierPath()
+            p.move(to: NSPoint(x: W / 2, y: from)); p.line(to: NSPoint(x: W / 2, y: to))
+            p.move(to: NSPoint(x: W / 2 - 4, y: to - 4)); p.line(to: NSPoint(x: W / 2, y: to)); p.line(to: NSPoint(x: W / 2 + 4, y: to - 4))
+            p.lineWidth = 1.5
+            p.stroke()
+        }
+        // the card that closes: gray words, and the word Closed
+        card(NSRect(x: x, y: 10, width: w, height: 58), radius: 8)
+        text("Which film?", x + 12, 18, size: 13, bold: true, color: C.steel)
+        text("PET or PP", x + 104, 18, size: 13, color: C.steel)
+        text("Which core?", x + 12, 41, size: 13, bold: true, color: C.steel)
+        text("3 inch or 1 inch", x + 104, 41, size: 13, color: C.steel)
+        text("Closed", x + w - 12 - width("Closed", size: 13, bold: true), 29, size: 13, bold: true, color: C.steel)
+        arrow(71, 81)
+        // the news
+        card(NSRect(x: x, y: 85, width: w, height: 32), fill: C.infoSoft, border: C.infoBorder)
+        text("News", x + 12, 92, size: 13, bold: true, color: C.infoText)
+        text("The core supplier has only 3 inch cores.", x + 54, 92, size: 13)
+        arrow(120, 130)
+        // the one new card, with what is still open
+        card(NSRect(x: x, y: 134, width: w, height: 136), radius: 8, lineWidth: 1.5)
+        text("Which film for the 5,000 roll job?", x + 12, 145, size: 13.5, bold: true)
+        chip("Live", right: x + w - 12, midY: 154, good: true)
+        for (i, label) in ["PET (Recommended)", "PP", "Not now"].enumerated() {
+            let r = NSRect(x: x + 12, y: 172 + CGFloat(i) * 31, width: w - 24, height: 27)
+            card(r, border: i == 0 ? C.infoBorder : nil)
+            C.gray.setStroke()
+            let ring = NSBezierPath(ovalIn: NSRect(x: r.minX + 11, y: r.minY + 7, width: 13, height: 13))
+            ring.lineWidth = 1.5
+            ring.stroke()
+            text(label, r.minX + 32, r.minY + 5, size: 13, bold: true)
+        }
+    }
+}
+
 // MARK: your own writing style
 
 /// A still: the same reply two times, first with the Simplified Technical English switch on, then with it off.
@@ -778,5 +822,6 @@ for dark in [false, true] {
     if wanted("check-ins-in-every-session") { png(chatTimerPicture(), to: "whats-new/check-ins-in-every-session" + (dark ? "-dark.png" : ".png")) }
     if wanted("secret-scan") { png(secretScanPicture(), to: "whats-new/secret-scan" + (dark ? "-dark.png" : ".png")) }
     if wanted("own-writing-style") { png(ownStylePicture(), to: "whats-new/own-writing-style" + (dark ? "-dark.png" : ".png")) }
+    if wanted("one-live-question-card") { png(liveCardPicture(), to: "whats-new/one-live-question-card" + (dark ? "-dark.png" : ".png")) }
     if wanted("multiple-choice-questions") { png(multipleChoicePicture(), to: "whats-new/multiple-choice-questions" + (dark ? "-dark.png" : ".png")) }
 }

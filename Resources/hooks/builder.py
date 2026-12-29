@@ -277,6 +277,27 @@ def sender_line(me):
     return '%s A message from a command on this Mac, not from a session or the person.' % MARK
 
 
+def into_copy(t, words):
+    """Give the message to the copy that runs session `t` now, when a question card shows in it (the card closes first,
+    so the session does the message at once: cards.py put_in()) or when it is a copy of the Kit's own (a message through
+    the API would make the server start another copy, which takes the session over). 'typed', the answer of the post
+    (code, message id, d), or None: then the message goes through the API as it is."""
+    tp = t.get('transcript') or ''
+    if not tp or not os.path.exists(tp):
+        return None
+    c = e.cards()
+    kind, _, _, waiting = c.live_copy(e, t['cse'], tp)
+    if not waiting and kind != 'kit':
+        return None
+    try:
+        got = c.put_in(e, t['cse'], tp, words, {'title': t['title'], 'source': 'a message', 'session_url': url_of(t['cse'])},
+                       others=True)
+    except Exception as x:
+        log(f'send   {t["cse"]} "{t["title"]}" could not take the message in its running copy: {x!r}'[:300])
+        return None
+    return got and ('typed' if got['how'] == 'typed' else (got['code'], got['mid'], got['d']))
+
+
 def send(who, text, me=None, wait=None, small=None):
     """Post `text` to session `who` as a new prompt, with the sender's line first: ('sent' | 'held', Claude Code's
     cause of a hold or '', the session). `small`: the name of a small change that the message gives to a builder: its
@@ -299,9 +320,10 @@ def send(who, text, me=None, wait=None, small=None):
                   % (name_of(t), 'the Kit' if rec.get('kit_done') else 'its lead'))
     sender = me.get('title') or me.get('cse') or 'a command'
     plan = small_plan(small, me, t['cse'], rec) if small is not None else None
+    words = sender_line(me) + ('\n' + small_head(plan) if plan else '') + '\n\n' + text.strip() + '\n'
     try:
-        code, mid, d = api().say(t['cse'], sender_line(me) + ('\n' + small_head(plan) if plan else '') + '\n\n'
-                                 + text.strip() + '\n')
+        got = into_copy(t, words)
+        code, mid, d = (200, '', {}) if got == 'typed' else got or api().say(t['cse'], words)
     except Exception as x:
         log(f'send   {t["cse"]} "{t["title"]}" could not get a message from {sender}: {x!r}'[:300])
         raise Bad('Claude could not be reached: %s' % one_line(str(x), 160))
@@ -315,7 +337,7 @@ def send(who, text, me=None, wait=None, small=None):
         drop_pending(t['cse'], 'it got a message from %s' % sender)
     cause = unsure = ''
     try:
-        cause = held(t['cse'], mid, SEND_WAIT if wait is None else wait)
+        cause = held(t['cse'], mid, SEND_WAIT if wait is None else wait) if mid else ''
     except Exception as x:
         unsure = f'; its events could not be read: {x!r}'[:200]
     if not cause:

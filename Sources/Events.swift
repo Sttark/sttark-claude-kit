@@ -505,17 +505,19 @@ enum Events {
             if words.count > 1 { who(words[1]) }
             named(rest)
             let (main, prompt) = rest.range(of: " | ").map { (String(rest[..<$0.lowerBound]), String(rest[$0.upperBound...])) } ?? (rest, "")
-            let source = main.range(of: #"\((same work|a wait|new messages|the Kit)\)"#, options: .regularExpression)
+            let source = main.range(of: #"\((same work|a wait|new messages|a message|the Kit)\)"#, options: .regularExpression)
                 .map { String(main[$0].dropFirst().dropLast()) } ?? "the Kit"
             e.kind = source == "same work" ? .same : source == "the Kit" ? .restart : .wait
             let from = ["same work": "a prompt you sent here from another session (Send to)", "a wait": "a wait that ended",
-                        "new messages": "new messages that came in"][source] ?? "the Kit's own message"
+                        "new messages": "new messages that came in", "a message": "a message from another session"][source]
+                ?? "the Kit's own message"
             let at = main.range(of: #"\d{1,2}:\d\d [AP]M"#, options: .regularExpression).map { String(main[$0]) }
             let tries = main.range(of: #"try \d of \d"#, options: .regularExpression).map { String(main[$0]) }
             func after(_ mark: String) -> String? { main.range(of: mark).map { String(main[$0.upperBound...]) } }
             switch String(first) {
             case "in":
-                e.text = tries == nil ? "Answered the prompt the Kit typed in" : "Answered the prompt the Kit typed in again"
+                e.text = main.contains("asked you on a question card") ? "Asked you on a question card for the prompt the Kit typed in"
+                    : tries == nil ? "Answered the prompt the Kit typed in" : "Answered the prompt the Kit typed in again"
                 e.routine = tries == nil
                 e.detail.append("The Kit typed it in" + (at.map { " at \($0)" } ?? "") + ", for \(from).")
             case "lost":
@@ -550,6 +552,44 @@ enum Events {
                 e.text = "Prompt: " + rest.prefix(160)
             }
             promptDetail(prompt)
+        case "card":   // question cards (cards.py): one closed for news, asked again, an answer passed on, the old ones closed
+            // "card   closed cse_… "Name" the Kit closed its question card, as news came in (a wait); …"
+            e.kind = .wait
+            if words.count > 1, first != "clean" { who(words[1]) }
+            named(rest)
+            switch String(first) {
+            case "closed":
+                if rest.contains("did not show") {
+                    e.routine = true
+                    e.text = "Read news before it asked you"
+                    e.detail.append("News came in just before its question card. The session reads the news first, then asks you once.")
+                } else {
+                    let source = rest.range(of: #"news came in \(([^)]*)\)"#, options: .regularExpression)
+                        .map { String(rest[$0].dropFirst("news came in (".count).dropLast()) } ?? ""
+                    let from = ["a wait": "A wait ended", "new messages": "New messages came in", "a message": "Another session sent it a message",
+                                "same work": "You sent it a prompt from another session",
+                                "it waited behind the card": "An agent, a background command or a message of the session waited"][source] ?? "News came in"
+                    e.text = "Closed a question card for news"
+                    e.detail.append(from + ". The session does that first, then asks what is still open on one new card.")
+                }
+            case "again":
+                e.text = "Asks you again on a new card"
+                e.detail.append("The copy of the session that showed its question card ended. You gave no answer, so the session asks again.")
+            case "answer":
+                e.text = "Got your answer to a question card"
+                e.detail.append(rest.contains("ended before its turn did") ? "The copy of the session that got your answer ended before its work did, so the Kit gave the answer again."
+                                : rest.contains("as its copy ended") ? "Your answer came as the copy of the session ended, so the Kit gave it to the session."
+                                : "You answered a card that had closed, so the Kit gave your answer to the session.")
+            case "clean":
+                let n = rest.range(of: #"closed \d+"#, options: .regularExpression).map { rest[$0].filter(\.isNumber) } ?? ""
+                e.text = "Closed old question cards"
+                e.detail.append("\(n) old card\(n == "1" ? "" : "s") still showed, and no session waited on \(n == "1" ? "it" : "them").")
+            default:
+                e.kind = .problem; e.level = .warn
+                e.text = rest.contains("did not press Enter") ? "A question card opened while the Kit typed"
+                    : rest.contains("did not close") ? "A question card did not close" : "Question card check failed"
+                if let q = quoted(rest), let r = rest.range(of: "\"\(q)\" ") { e.detail.append(sentence(rest[r.upperBound...])) }
+            }
         case "work":   // what runs in a session's copy when the Kit would end it (effort-hook.py running_work()): a
             // bring-back that waits for it (defer, done), work the Kit ended (kill) and the session told (told).
             // "work   kill cse_… "Name" handover: 1 agent (a1b2… "Build the page"); the session is told at its next prompt"

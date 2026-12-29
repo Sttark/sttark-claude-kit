@@ -539,6 +539,25 @@ import Foundation
         let p1 = Events.kitLine(now + " prompt in     cse_01AAAtest1 \"Press color\" answered the prompt the Kit typed in at 1:16 PM (a wait)", names)
         check(pi?.text == "Answered the prompt the Kit typed in again" && pi?.routine == false && p1?.routine == true && p1?.kind == .wait
               && p1?.text == "Answered the prompt the Kit typed in", "an answered prompt: a routine row, unless it went again")
+        let pc = Events.kitLine(now + " prompt in     cse_01AAAtest1 \"Press color\" asked you on a question card for the prompt the Kit typed in at 1:16 PM (a message), so it does not go again", names)
+        check(pc?.text == "Asked you on a question card for the prompt the Kit typed in" && pc?.detail == ["The Kit typed it in at 1:16 PM, for a message from another session."],
+              "a prompt whose turn asked on a card")
+        let c1 = Events.kitLine(now + " card   closed cse_01AAAtest1 \"Press color\" the Kit closed its question card, as news came in (a message); the session asks what is still open on one new card", names)
+        check(c1?.name == "Press color" && c1?.kind == .wait && c1?.level == .info && c1?.routine == false && c1?.text == "Closed a question card for news"
+              && c1?.detail == ["Another session sent it a message. The session does that first, then asks what is still open on one new card."], "a card that news closed")
+        let c2 = Events.kitLine(now + " card   closed cse_01AAAtest1 \"Press color\" the Kit closed its question card, as news came in (it waited behind the card); the session asks what is still open on one new card", names)
+        check(c2?.detail.first?.hasPrefix("An agent, a background command or a message of the session waited.") == true, "a card that the session's own news closed")
+        let c3 = Events.kitLine(now + " card   again cse_01AAAtest1 \"Press color\" the copy that showed its question card ended, so the session asks again on one new card", names)
+        check(c3?.text == "Asks you again on a new card" && c3?.name == "Press color", "a card whose copy ended")
+        let c4 = Events.kitLine(now + " card   answer cse_01AAAtest1 \"Press color\" the person answered an old card, so the Kit gave the answer to the session", names)
+        let c5 = Events.kitLine(now + " card   answer cse_01AAAtest1 \"Press color\" the person's answer came as its copy ended, so the Kit gave the answer to the session", names)
+        let c6 = Events.kitLine(now + " card   answer cse_01AAAtest1 \"Press color\" the copy that got the person's answer ended before its turn did, so the Kit gave the answer to the session", names)
+        check([c4, c5, c6].allSatisfy { $0?.text == "Got your answer to a question card" } && Set([c4, c5, c6].compactMap { $0?.detail.first }).count == 3
+              && c4?.detail == ["You answered a card that had closed, so the Kit gave your answer to the session."], "an answer that the Kit passed on, and why")
+        let c7 = Events.kitLine(now + " card   clean  the Kit closed 3 old question cards that no session waited on", names)
+        check(c7?.text == "Closed old question cards" && c7?.detail == ["3 old cards still showed, and no session waited on them."] && c7?.name == nil, "the old cards, once")
+        let c8 = Events.kitLine(now + " card   failed cse_01AAAtest1 \"Press color\" its question card did not close in the Kit's own copy", names)
+        check(c8?.kind == .problem && c8?.text == "A question card did not close" && c8?.detail == ["Its question card did not close in the Kit's own copy."], "a card that did not close")
         let pw = Events.kitLine(now + " prompt waits  cse_01AAAtest1 \"Press color\" the prompt the Kit typed in at 1:16 PM (new messages) goes again when its turn ends", names)
         check(pw?.text == "A prompt waits to go in again" && pw?.detail == ["It goes when the session's turn ends."] && pw?.kind == .wait, "a prompt that waits for the turn")
         let pf = Events.kitLine(now + " prompt failed cse_01AAAtest1 \"Press color\" the prompt the Kit typed in at 1:16 PM (same work) did not go in: the session did not answer it after 3 tries (this Mac's server took control of the session); the Kit sent you a message with its text | Why does the order page show no totals?", names)

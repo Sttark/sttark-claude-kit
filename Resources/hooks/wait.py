@@ -10,14 +10,16 @@ front of every prompt.
 
 Waits are "waits" in the shared state file, keyed by a short id, with the session's link (cse_...), its saved
 conversation and its folder, so they outlast archiving, a Mac restart and an app restart.
-Bringing a session back: the copy that runs it now, in the server or the Kit, is ended first with SIGKILL
-(effort-hook.py end_copy()), which leaves the session as it is: the Kit never archives one. Then it is started on its
-own the way the keep check starts an unarchived chat (effort-hook.py point_at and a kit- screen), with the prompt as
-its first message, typed locally so Claude Code runs it; a prompt posted through the server would be held. It is then
-one of the keep check's chats on their own (keep.alone). While its turn runs, or its agents, background commands or
-Monitors (they would end with that copy), the bring-back waits and tries again each minute; after HOLD_MAX it goes on,
-and its message tells the session what stopped. A session that can't come back (no link, or its conversation isn't on
-this Mac) gets the message straight from the Kit instead.
+Bringing a session back: when the server or the Kit runs it now, the prompt goes into that copy at once, and nothing in
+it ends (in_place(), cards.py put_in()): an open question card closes first, and the session asks again after the news.
+Else (it is archived or stopped, the Claude app runs it, or its copy can't take the prompt) it is started on its own the
+way the keep check starts an unarchived chat (effort-hook.py point_at and a kit- screen), with the prompt as its first
+message, typed locally so Claude Code runs it. A copy that still runs it is ended first with SIGKILL (effort-hook.py
+end_copy()), which leaves the session as it is: the Kit never archives one. It is then one of the keep check's chats on
+their own (keep.alone). While the turn of that copy runs, or its agents, background commands or Monitors (they would
+end with it), the bring-back waits and tries again each minute; after HOLD_MAX it goes on, and its message tells the
+session what stopped. A session that can't come back (no link, or its conversation isn't on this Mac) gets the message
+straight from the Kit instead.
 After the waits, each minute, the reply watch (watch.py) brings a session back when an answer comes from someone
 it contacted, also when it set no wait for it; a wait never ends on a message the watch already brought it for.
 An email reply wait never ends on the person's own message either: when the person replies in its thread themselves,
@@ -50,6 +52,7 @@ MAIL_EVERY = 300    # seconds between reads of a mailbox the Kit reads directly 
 STARTING = 120      # seconds after the Kit starts a session in which it is not started again: its first prompt runs
 STARTED_CHECK = 240  # seconds after a bring-back in which its first prompt should show in the conversation (a turn began)
 BACK_TRIES = 3      # brought back this many times with no turn started: then the Kit tells the person
+HELD_LOOK = 3       # seconds a bring-back looks whether Claude Code holds the message it posted
 HOLD_MAX = 7200     # seconds a bring-back waits at most for a session's agents, background commands and Monitors
                     # (DESIGN-DECISIONS.md): longer than 95% of background agents ran in one Mac's records
 
@@ -757,7 +760,7 @@ def busy(work=False):
 
 
 def hold_for_work(e, w, cse, tp):
-    """Before a bring-back ends the session's copy: the work that would end with it (effort-hook.py copy_work(): the
+    """Before a bring-back ends the session's copy, as that copy can't take the prompt: the work that would end with it (effort-hook.py copy_work(): the
     agents, background commands and Monitors of every copy that runs the session now). While some runs the bring-back
     waits: busy(work=True), so the next minute tries again, with a `work defer` line when the wait starts and when the
     work changes. After HOLD_MAX it goes on, and the work is returned: it ends with the copy, and the bring-back's
@@ -804,9 +807,11 @@ def end_in_app(e, cse, cid, w):
 
 
 def bring_back(w, prompt=None):
-    """Start the session in a Kit copy on its own link (unarchiving it when it is archived), with its whole
+    """Give the session `prompt` in the copy that runs it now ('posted' or 'typed': in_place()). When there is none that
+    can take it, start the session in a Kit copy on its own link (unarchiving it when it is archived), with its whole
     conversation and `prompt` as its first message; with no prompt it waits for the person. True when it started.
     The window's Archived page brings a session back with this too (archived.py --back), so there is one way to do it.
+    To start one:
     The Kit never archives a session (only the person does): a copy that runs it now, in the server or the Kit, is
     ended with end_copy(), which leaves the chat as it is. Not while a turn runs, or the session's agents, background
     commands or Monitors, which would end with it (hold_for_work()): RuntimeError('busy'), and the caller tries again.
@@ -823,8 +828,7 @@ def bring_back(w, prompt=None):
     if not cse or not tp or not os.path.exists(tp):
         return False
     cse, tp = e.moved_to(cse), e.copy_file(tp)
-    started = ((((peek().get('keep') or {}).get('alone') or {}).get(cse)) or {}).get('at', 0)
-    if 0 <= time.time() - started < STARTING:
+    if starts(e, cse, tp):
         raise busy()  # the Kit started it moments ago (a wait, the reply watch): its first prompt may not run yet
     d = e.sse().session(cse)
     cid = os.path.basename(tp)[:-len('.jsonl')]
@@ -833,6 +837,10 @@ def bring_back(w, prompt=None):
         raise RuntimeError('Claude gave no status for it')
     if e.app_turn(e.app_copies(cid)):
         raise busy()  # a turn runs in its copy in the Claude app
+    if prompt and d.get('status') == 'active':
+        how = in_place(e, w, cse, tp, prompt)
+        if how:
+            return how
     if d.get('status') == 'active':
         if d.get('worker_status') == 'running' or d.get('status_bucket') == 'working':
             raise busy()  # a turn runs now (ending its copy would end it); the next check tries again
@@ -845,19 +853,10 @@ def bring_back(w, prompt=None):
         if e.work_ids(work):
             ended, why = work, 'archived'
         end_in_app(e, cse, cid, w)
-    pending = e.pending_stopped(cse) if prompt else []  # work the Kit ended before (a handover): the session hears now
-    replied = [r for r in (e.pending_replied(cse) if prompt else []) if r not in prompt]  # the person's own replies
-    told = pending + replied + ([e.stopped_notice(ended, why, time.time(), '%d hours' % (HOLD_MAX // 3600))] if prompt and ended else [])
-    again = list(w.get('again') or [])  # redeliver(): the prompts this message types in again
-    if prompt:  # a prompt typed in before that had no answer goes with this one (redeliver() would send it next)
-        for r in [r for r in e.typed_list(cse) if r.get('lost') and r.get('id') not in again
-                  and (r.get('tries') or 1) < e.TYPED_TRIES and r['lost'].get('why') != 'archived']:
-            text = again_text(e, r)
-            if text:
-                told.append(text)
-                again.append(r['id'])
-    if told:
-        prompt = '\n\n'.join([prompt] + told)
+    pending, replied, again = [], [], list(w.get('again') or [])
+    if prompt:
+        prompt, pending, replied, again = with_told(e, w, cse, prompt, [e.stopped_notice(
+            ended, why, time.time(), '%d hours' % (HOLD_MAX // 3600))] if ended else [])
     level, reason = pick_level(e, cse, tp, prompt) if prompt else ('', '')
     with open(os.path.join(KIT, 'keep.lock'), 'w') as lock:  # the keep check starts chats too: one at a time
         fcntl.flock(lock, fcntl.LOCK_EX)
@@ -880,7 +879,7 @@ def bring_back(w, prompt=None):
             (s.get('work_wait') or {}).pop(cse, None)
         change(alone)
     if prompt:
-        typed_in(e, w, cse, tp, prompt, now, level, reason, again)
+        e.typed_in(w, cse, tp, prompt, now, level, reason, again)
     if ended:
         e.note_stopped(cse, w.get('title', ''), ended, why, in_message=bool(prompt))
     if pending:
@@ -888,6 +887,73 @@ def bring_back(w, prompt=None):
     if replied:
         e.take_replied(cse, "in the Kit's message", only=replied)
     return True
+
+
+def starts(e, cse, tp):
+    """Whether the Kit started the session moments ago (STARTING), and its first prompt is not in its record yet."""
+    at = ((((peek().get('keep') or {}).get('alone') or {}).get(cse)) or {}).get('at', 0)
+    if not 0 <= time.time() - at < STARTING:
+        return False
+    first = [r for r in e.typed_list(cse) if not r.get('lost')]
+    if not first:  # it has none, or the session answered it
+        return not e.cards().live_copy(e, cse, tp)[2]
+    return any(e.typed_state(tp, r)[0] == 'missing' for r in first)
+
+
+def with_told(e, w, cse, prompt, stopped=()):
+    """The prompt of a bring-back with what else the session hears now after it: (prompt, the notices of work the Kit
+    ended before, the person's own replies, the ids of the prompts typed in before that go with it). `stopped`: the
+    notice of the work that this bring-back ends."""
+    pending = e.pending_stopped(cse)  # work the Kit ended before (a handover): the session hears now
+    replied = [r for r in e.pending_replied(cse) if r not in prompt]  # the person's own replies
+    told, again = pending + replied + list(stopped), list(w.get('again') or [])  # redeliver(): the prompts typed in again
+    # a prompt typed in before that had no answer goes with this one (redeliver() would send it next)
+    for r in [r for r in e.typed_list(cse) if r.get('lost') and r.get('id') not in again
+              and (r.get('tries') or 1) < e.TYPED_TRIES and r['lost'].get('why') != 'archived']:
+        text = again_text(e, r)
+        if text:
+            told.append(text)
+            again.append(r['id'])
+    return '\n\n'.join([prompt] + told), pending, replied, again
+
+
+def in_place(e, w, cse, tp, prompt):
+    """bring_back() of a session that a copy runs now: the prompt goes into that copy (cards.py put_in()), so nothing in
+    it ends, and it waits for no turn and no agent. An open question card closes first, and the session asks what is
+    still open on one new card after the news. 'posted' (through Claude's sessions API, to the server's copy) or 'typed'
+    (into the Kit's own copy). None when no copy runs it, or the running one can't take it: bring_back() then starts a
+    copy of the Kit's. So does a prompt of the person's own from another session (`person` on `w`, same-work.py) with no
+    card on the screen in the server's copy: posted, Claude Code would take it as another session's."""
+    c = e.cards()
+    kind, _, _, waiting = c.live_copy(e, cse, tp)
+    if kind not in ('server', 'kit') or (w.get('person') and kind == 'server' and not waiting):
+        return None
+    if kind == 'kit' and any((r.get('lost') or {}).get('why') == 'missing' for r in e.typed_list(cse)):
+        return None  # this copy did not take the prompt that was typed in: it goes in a new one
+    text, pending, replied, again = with_told(e, w, cse, prompt)
+    got = c.put_in(e, cse, tp, text, dict(w, again=again if w.get('again') else [], source=w.get('source') or (
+        'a wait' if w.get('kind') else 'the Kit')))
+    if not got:
+        return None
+    if got['how'] == 'posted':
+        if not 200 <= got['code'] < 300:
+            raise RuntimeError('Claude refused the message (HTTP %d)' % got['code'])
+        try:
+            cause = load('builder').held(cse, got['mid'], HELD_LOOK)
+        except Exception:
+            cause = ''  # its events could not be read: the message went out
+        if cause:
+            log('%s Claude Code holds what the Kit posted to its session (%s), so the Kit types it into a copy of its own'
+                % (w.get('id', ''), cause))
+            return None
+    if again and (got['how'] == 'posted' or not w.get('again')):  # they went with this message
+        e.typed_edit(cse, lambda rs: [r for r in rs if r.get('id') not in again])
+    if pending:
+        e.take_stopped(cse, "in the Kit's message", only=pending)
+    if replied:
+        e.take_replied(cse, "in the Kit's message", only=replied)
+    change(lambda s: (s.get('work_wait') or {}).pop(cse, None))
+    return got['how']
 
 
 def pick_level(e, cse, tp, prompt):
@@ -924,34 +990,6 @@ def pick_level(e, cse, tp, prompt):
         return '', ''
     level, answer = e.ranged(level, answer, st, cse)  # into the session's range
     return level, answer.split(' - ', 1)[-1]
-
-
-def typed_in(e, w, cse, tp, prompt, now, level, reason, again):
-    """bring_back() typed `prompt` into its copy: it goes in `typed` in the state file until the session answers it
-    (effort-hook.py confirm_typed()), with its text in typed/<id>.txt in the Kit's folder. The prompts in `again`
-    (typed in before, and lost: redeliver()) count one more try each; a message that only types those in again
-    (w['again']) adds no new one."""
-    url = w.get('session_url') or 'https://claude.ai/code/session_' + cse.split('_', 1)[-1]
-    source = w.get('source') or ('a wait' if w.get('kind') else 'the Kit')
-
-    def edit(rs):
-        for r in rs:
-            if r.get('id') in again:
-                r.update(at=now, tries=(r.get('tries') or 1) + 1, level=level, reason=reason)
-                for k in ('lost', 'taken', 'seen', 'waits_said', 'fail_said'):
-                    r.pop(k, None)
-        if not w.get('again'):
-            rid = uuid.uuid4().hex[:10]
-            folder = os.path.join(KIT, 'typed')
-            os.makedirs(folder, exist_ok=True)
-            path = os.path.join(folder, rid + '.txt')
-            with open(path, 'w') as f:
-                f.write(prompt)
-            rs.append({'id': rid, 'file': path, 'needle': e.needle_of(prompt), 'at': now, 'first_at': now, 'tries': 1,
-                       'source': source, 'title': w.get('title', ''), 'transcript': tp, 'cwd': w.get('cwd') or '',
-                       'level': level, 'reason': reason, 'url': url})
-        return rs
-    e.typed_edit(cse, edit)
 
 
 def again_text(e, r):
@@ -1393,6 +1431,10 @@ def check(only=None, by=None):
             log('%s brought "%s" back on its own link with what happened' % (wid, w.get('title', '')))
             upd.update(stage='back', back_at=time.time(), what=what, late=late, back_found=w.get('found') or {},
                        back_found_ids=w.get('found_ids') or [])
+            if ok in ('posted', 'typed'):  # it went into the copy that runs the session (in_place())
+                upd['in_place'] = True
+            if ok == 'posted':  # Claude keeps it for the session until it reads it: it never needs to go again
+                upd['started'] = True
             change(save)
             result = 'brought'
             try:  # its thread, if it has one: a message the session keeps now is about it, and the person's reply counts

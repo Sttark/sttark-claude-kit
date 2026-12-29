@@ -2326,8 +2326,9 @@ def deliver_one(wm, cse, e, cache, now):
         own_done('would be noted for its next prompt (dry): ' + NO_SIGN if DRY else NOTED)
         e['pending'] = []
         return
-    # A wait brought it back moments ago: it reads its first prompt now, so these wait for that turn to end.
-    if any(w.get('cse') == cse and w.get('stage') == 'back' and time.time() - w.get('back_at', 0) < 180
+    # A wait started a copy of it moments ago: it reads its first prompt now, so these wait for that turn to end. News
+    # that went into the copy that ran (wait.py in_place()) does not hold these: they join its turn.
+    if any(w.get('cse') == cse and w.get('stage') == 'back' and not w.get('in_place') and time.time() - w.get('back_at', 0) < 180
            for w in (wm.peek().get('waits') or {}).values()):
         return
     note = own_note(tell, wm, wake=not others, cse=cse, e=e) if tell else ''
