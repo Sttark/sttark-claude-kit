@@ -382,7 +382,8 @@ NEWS_CLOSED = 'a card that news closed'
 def turn_tools(path):
     """The names of the tools the session called itself since the person's last message. Subagent lines don't count. A
     question card that news closed (cards.py) does not count as asked: NEWS_CLOSED is in the set in its place, until the
-    session asks on a new one."""
+    session asks on a new one. The Kit's words for that count only for a card of the session that got no answer: in the
+    card's own result, or, for the Kit's own copy, in a prompt or a hook's words after it. A command can print them too."""
     try:
         with open(path, 'rb') as f:
             f.seek(0, 2)
@@ -390,7 +391,7 @@ def turn_tools(path):
             lines = f.read().decode('utf-8', 'replace').splitlines()
     except (OSError, TypeError):
         return set()
-    names = set()
+    names, card = set(), ''  # `card`: the id of the newest question card, while it has no answer
     for line in lines:
         try:
             e = json.loads(line)
@@ -398,14 +399,23 @@ def turn_tools(path):
             continue
         if e.get('isSidechain'):
             continue
-        news = e.get('type') in ('user', 'attachment') and any(t in line for t in CLOSED_BY_NEWS)
+        said = (e.get('message') or {}).get('content') if e.get('type') == 'user' else None
+        results = [b for b in said if isinstance(b, dict) and b.get('type') == 'tool_result'] if isinstance(said, list) else []
+        mine = [b for b in results if card and b.get('tool_use_id') == card]
+        words = e.get('type') in ('user', 'attachment') and any(t in line for t in CLOSED_BY_NEWS)
+        news = bool(card) and words and (
+            bool(mine) if results else e.get('type') == 'user'
+            or (e.get('attachment') or {}).get('type') in ('queued_command', 'hook_additional_context'))
+        if news or any(not b.get('is_error') for b in mine):
+            card = ''
         if is_person(e):
             names = set()
         if news:
             names = (names - {'AskUserQuestion'}) | {NEWS_CLOSED}
         elif e.get('type') == 'assistant':
-            names |= {b.get('name') for b in (e.get('message') or {}).get('content') or []
-                      if isinstance(b, dict) and b.get('type') == 'tool_use'}
+            calls = [b for b in (e.get('message') or {}).get('content') or [] if isinstance(b, dict) and b.get('type') == 'tool_use']
+            names |= {b.get('name') for b in calls}
+            card = next((b.get('id') for b in reversed(calls) if b.get('name') == 'AskUserQuestion'), card)
     return names
 
 
