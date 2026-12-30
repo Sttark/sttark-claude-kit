@@ -153,6 +153,18 @@ typed = [person('[Sttark Claude Kit] A wait you handed to the Kit has ended.\n\n
 mc('news closed the card, and no new one', two, 'News closed your question card, and your last reply had 2 open', before=closed)
 mc('news closed the card, one question left and no new card', one, 'also a single question', before=closed)
 mc('news closed the card in the Kit\'s own copy, and no new one', one, 'News closed your question card', before=ask[:1] + typed)
+behind = [{'type': 'attachment', 'attachment': {'type': 'hook_additional_context', 'content': [cards.BEHIND]}}]
+rejected = [{'type': 'user', 'message': {'content': [{'type': 'tool_result', 'tool_use_id': 'q1', 'is_error': True,
+                                                      'content': 'The user doesn\'t want to proceed with this tool use.'}]}}]
+mc('news closed the card, and a hook said so', one, 'News closed your question card', before=ask[:1] + rejected + behind)
+printed = [{'type': 'assistant', 'message': {'content': [{'type': 'tool_use', 'id': 'b1', 'name': 'Bash',
+            'input': {'command': 'cat cards.py'}}]}},
+           {'type': 'user', 'message': {'content': [{'type': 'tool_result', 'tool_use_id': 'b1',
+                                                     'content': cards.NOTE + cards.NOTE_TYPED + cards.BEHIND}]}}]
+mc('a command printed the words, and no card showed', one, '', before=printed)
+mc('a command printed the words after an answered card', two, '', before=ask + printed)
+mc('a message has the words, and no card showed', one, '', before=typed)
+mc('news closed the card, then a command printed the words', one, 'News closed your question card', before=closed + printed)
 mc('news closed the card, then one new card', two, '', before=closed + ask)
 mc('news closed the card, and nothing is open now', head + '| 1 | Press for the roll job | ✅ Press 2 |', '', before=closed)
 later = '\n| 3 | Die order | 🔴 Needs you: Die A or Die B (not now) |'

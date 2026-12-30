@@ -5,7 +5,7 @@ old enough for news to close it here; cards-stay-test.py has the first 10 minute
 - news closes an older card in place, in both kinds of copy, and three messages at once give one new card;
 - the hook before a card waits while the Kit gives news, and stops a card that would show before the news was read;
 - news in the session's own queue (an agent or a background command that ended, a message) closes the card once;
-- an answer always arrives, once: in both kinds of copy, as the card closes, to an old card, and when its copy ends;
+- an answer always arrives, once, also when the copy has it but its record does not: in both kinds of copy, as the card closes, to an old card, and when its copy ends;
 - after each way a copy ends (a crash, a handover, a restart) the old card leaves the screens and one new card shows,
   but not for a question that the person answered with "Not now", nor in an archived session;
 - the old cards from before are closed once, only in sessions that the server runs, never the live one;
@@ -182,6 +182,43 @@ for kind in ('server', 'kit'):
     check('an answer to the old card (%s) goes to the session once, as the person\'s own' % kind,
           text.count('“Which film?” Answer: PP'.encode('ascii', 'backslashreplace').decode()) + text.count('“Which film?” Answer: PP') == 1
           and 'do not ask these questions again' in text, text[-600:])
+
+# --- an answer goes to the session one time -------------------------------------------------------------------------
+
+for kind in ('server', 'kit'):
+    s = sim(kind, FILM)
+    s.look()
+    card, n = s.card, len(s.posts) + len(s.keys)
+    s.card, s.waits = None, ''  # the copy has the answer and works on it (a hook runs), and its record has no result yet
+    s.event('client', {'type': 'control_response', 'response': {
+        'request_id': card['rid'], 'response': {'behavior': 'allow', 'updatedInput': {'answers': {'Which film?': 'PET'}}}}})
+    s.write_pid()
+    s.look()
+    early = len(s.posts) + len(s.keys) - n
+    s.line('user', [{'type': 'tool_result', 'tool_use_id': card['tool'], 'content': 'The answers: ...'}],
+           toolUseResult={'answers': {'Which film?': 'PET'}})
+    s.look()
+    check('an answer that the copy did not write in its record yet (%s): the Kit does not give it again' % kind,
+          not early and len(s.posts) + len(s.keys) == n and not c.memory(ME, s.cse).get('open'), (early, s.posts))
+s = sim('server', FILM)
+s.look()
+card = s.card
+s.pid, s.card, s.waits = next(PIDS), None, ''  # its next copy showed the card, and got the answer before the Kit looked
+s.write_pid()
+real = c.request_of
+
+
+def answered_now(e_, cse, tool):  # the result comes in while the Kit reads the session's events
+    s.answer(card['rid'], {'Which film?': 'PET'})
+    s.line('user', [{'type': 'tool_result', 'tool_use_id': card['tool'], 'content': 'The answers: ...'}],
+           toolUseResult={'answers': {'Which film?': 'PET'}})
+    return real(e_, cse, tool)
+
+
+c.request_of = answered_now
+s.look()
+c.request_of = real
+check('nor when the result comes in while the Kit looks', not s.posts and not c.memory(ME, s.cse).get('open'), s.posts)
 
 # --- each way that a copy ends --------------------------------------------------------------------------------------
 

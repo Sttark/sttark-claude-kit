@@ -729,7 +729,8 @@ def take_why(e, cse):
 
 
 def ended(e, cse, tp, card, w, server, rows):
-    """A card that showed at the last check, and no copy waits on it now. True when nothing is left to do for it.
+    """A card that showed at the last check, and no copy waits on it now. True when nothing is left to do for it. A copy
+    that got the answer stops waiting before its record has the result, so only another copy, or none, means an end.
     With no copy, a session that ran in the Kit's own goes on at once in the server's, when the server can run it
     (`server`): the Kit's words start that copy. A session that the server ran gets its card back by itself in the
     server's next copy, which keep() starts."""
@@ -737,12 +738,17 @@ def ended(e, cse, tp, card, w, server, rows):
     if now.get('tool') != card['tool'] or now.get('result') in ('answered', 'closed'):
         return True  # answered, or closed, in its own copy; or the session went on and asked another
     kind, pid, status, waiting = live_copy(e, cse, tp, rows)
+    if pid and pid == card.get('pid'):
+        return False  # the copy that asked still runs: it has the answer, and its record gets the result in a moment
     if kind == 'other' or time.time() - card['at'] > 7 * KEEP:
         return True  # the person has the session open in the Claude app or a terminal; or no copy came back in a week
     if (kind or card.get('kind') == 'server' or not server) and (
             not status or waiting or time.time() - (e.started([pid]).get(pid) or 0) < STARTED):
         return False  # no copy yet (keep() starts one), or one that starts: the server's copy can show the same card itself
     req = request_of(e, cse, card['tool'])
+    now = newest(e, tp) or {}
+    if now.get('tool') != card['tool'] or now.get('result') in ('answered', 'closed'):
+        return True  # the result came in while the events were read
     if not req and any(r.get('lost') for r in e.typed_list(cse)):
         return True  # the card never reached the person, and the prompt that led to it goes again
     if req and req['answers']:
