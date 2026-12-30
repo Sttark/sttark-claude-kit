@@ -861,8 +861,12 @@ check('--remove: no limit hooks and no links left', 'limit-hook.py' not in json.
 
 # ---- a test never touches the usage cache, and leaves nothing running ------------------------------------------------
 check('STTARK_LIMIT_TEST: no usage.json cache was read or written', not os.path.exists(os.path.join(KIT, 'usage.json')))
-time.sleep(1)
-leftover = subprocess.run(['pgrep', '-f', HOOK], capture_output=True, text=True).stdout.split()
+end = time.time() + 30  # a hook that ends now can take a while on a busy computer; one that never ends fails
+while True:
+    leftover = subprocess.run(['pgrep', '-f', HOOK], capture_output=True, text=True).stdout.split()
+    if not leftover or time.time() > end:
+        break
+    time.sleep(0.3)
 check('no hook process left running', not leftover, leftover)
 for pid in leftover:
     os.kill(int(pid), signal.SIGTERM)

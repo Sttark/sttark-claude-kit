@@ -11,7 +11,8 @@ front of every prompt.
 Waits are "waits" in the shared state file, keyed by a short id, with the session's link (cse_...), its saved
 conversation and its folder, so they outlast archiving, a Mac restart and an app restart.
 Bringing a session back: when the server or the Kit runs it now, the prompt goes into that copy at once, and nothing in
-it ends (in_place(), cards.py put_in()): an open question card closes first, and the session asks again after the news.
+it ends (in_place(), cards.py put_in()). An open question card stays for its first 10 minutes, and the news waits behind
+it; an older one closes first, and the session asks again after the news.
 Else (it is archived or stopped, the Claude app runs it, or its copy can't take the prompt) it is started on its own the
 way the keep check starts an unarchived chat (effort-hook.py point_at and a kit- screen), with the prompt as its first
 message, typed locally so Claude Code runs it. A copy that still runs it is ended first with SIGKILL (effort-hook.py
@@ -807,7 +808,7 @@ def end_in_app(e, cse, cid, w):
 
 
 def bring_back(w, prompt=None):
-    """Give the session `prompt` in the copy that runs it now ('posted' or 'typed': in_place()). When there is none that
+    """Give the session `prompt` in the copy that runs it now ('posted', 'typed' or 'held': in_place()). When there is none that
     can take it, start the session in a Kit copy on its own link (unarchiving it when it is archived), with its whole
     conversation and `prompt` as its first message; with no prompt it waits for the person. True when it started.
     The window's Archived page brings a session back with this too (archived.py --back), so there is one way to do it.
@@ -919,9 +920,11 @@ def with_told(e, w, cse, prompt, stopped=()):
 
 def in_place(e, w, cse, tp, prompt):
     """bring_back() of a session that a copy runs now: the prompt goes into that copy (cards.py put_in()), so nothing in
-    it ends, and it waits for no turn and no agent. An open question card closes first, and the session asks what is
-    still open on one new card after the news. 'posted' (through Claude's sessions API, to the server's copy) or 'typed'
-    (into the Kit's own copy). None when no copy runs it, or the running one can't take it: bring_back() then starts a
+    it ends, and it waits for no turn and no agent. An open question card stays for its first 10 minutes, and the news
+    waits behind it (`read_by` on `w`: when the session reads it at the latest); an older one closes first, and the
+    session asks what is still open on one new card after the news. 'posted' (through Claude's sessions API, to the
+    server's copy), 'typed' (into the Kit's own copy) or 'held' (the Kit keeps it and types it there when the card is
+    over, so nothing else sends it). RuntimeError('busy') for a prompt that redeliver() keeps until then. None when no copy runs it, or the running one can't take it: bring_back() then starts a
     copy of the Kit's. So does a prompt of the person's own from another session (`person` on `w`, same-work.py) with no
     card on the screen in the server's copy: posted, Claude Code would take it as another session's."""
     c = e.cards()
@@ -935,6 +938,10 @@ def in_place(e, w, cse, tp, prompt):
         'a wait' if w.get('kind') else 'the Kit')))
     if not got:
         return None
+    if got['how'] == 'busy':
+        raise busy()
+    if got.get('until'):
+        w['read_by'] = got['until']
     if got['how'] == 'posted':
         if not 200 <= got['code'] < 300:
             raise RuntimeError('Claude refused the message (HTTP %d)' % got['code'])
@@ -1340,7 +1347,7 @@ def check(only=None, by=None):
                 change(lambda s: (s.get('waits') or {}).get(wid, {}).update(started=True))
                 w['started'] = True
         if w.get('stage') == 'back':  # brought back: the session should have told the person
-            if now - w.get('back_at', 0) > FALLBACK:
+            if now - max(w.get('back_at', 0), w.get('read_by', 0)) > FALLBACK:
                 if not notified_since(w, w['back_at']) and not DRY:
                     res = fallback(w, w.get('what', ''), w.get('late', False))
                     log('%s %s "%s" sent no message after coming back; the Kit %s' % (wid, w.get('cse', '')[:12], w.get('title', ''), sent_words(res)))
@@ -1431,10 +1438,12 @@ def check(only=None, by=None):
             log('%s brought "%s" back on its own link with what happened' % (wid, w.get('title', '')))
             upd.update(stage='back', back_at=time.time(), what=what, late=late, back_found=w.get('found') or {},
                        back_found_ids=w.get('found_ids') or [])
-            if ok in ('posted', 'typed'):  # it went into the copy that runs the session (in_place())
+            if ok in ('posted', 'typed', 'held'):  # it went into the copy that runs the session (in_place())
                 upd['in_place'] = True
-            if ok == 'posted':  # Claude keeps it for the session until it reads it: it never needs to go again
+            if ok in ('posted', 'held'):  # Claude, or the Kit, keeps it for the session until it reads it: it never goes again
                 upd['started'] = True
+            if w.get('read_by'):  # it waits behind a question card until then at the latest
+                upd['read_by'] = w['read_by']
             change(save)
             result = 'brought'
             try:  # its thread, if it has one: a message the session keeps now is about it, and the person's reply counts

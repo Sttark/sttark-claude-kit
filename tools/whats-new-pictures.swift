@@ -18,6 +18,7 @@
 //   whats-new/secret-scan.png         a still: a clean push goes out, a push with a GitHub token is stopped, and the allow marker
 //   whats-new/own-writing-style.png a still: the same reply with Simplified Technical English on, and off in the person's style
 //   whats-new/multiple-choice-questions.png a still: two status rows that say on the card, and the card with its options and Not now
+//   whats-new/cards-stay-while-answering.png a still: a card that stays while news waits, and what ends the wait
 //   whats-new/one-live-question-card.png a still: a card that closes for news, the news, and the one new card
 // Each also as <slug>-dark.gif, in the dark tokens, which the app shows in dark mode.
 // Run from the repo root:
@@ -651,6 +652,38 @@ func liveCardPicture() -> NSBitmapImageRep {
     }
 }
 
+// MARK: question cards stay while you answer
+
+/// A still: a live card, the news that waits below it, and the two ways that the wait ends.
+func cardStaysPicture() -> NSBitmapImageRep {
+    frame(280) {
+        let x: CGFloat = 16, w = W - 32
+        card(NSRect(x: x, y: 10, width: w, height: 136), radius: 8, lineWidth: 1.5)
+        text("Which film for the 5,000 roll job?", x + 12, 21, size: 13.5, bold: true)
+        chip("Open", right: x + w - 12, midY: 30, good: true)
+        for (i, label) in ["PET (Recommended)", "PP", "Not now"].enumerated() {
+            let r = NSRect(x: x + 12, y: 48 + CGFloat(i) * 31, width: w - 24, height: 27)
+            card(r, border: i == 0 ? C.infoBorder : nil)
+            C.gray.setStroke()
+            let ring = NSBezierPath(ovalIn: NSRect(x: r.minX + 11, y: r.minY + 7, width: 13, height: 13))
+            ring.lineWidth = 1.5
+            ring.stroke()
+            text(label, r.minX + 32, r.minY + 5, size: 13, bold: true)
+        }
+        // the news waits
+        card(NSRect(x: x, y: 156, width: w, height: 32), fill: C.infoSoft, border: C.infoBorder)
+        text("News waits", x + 12, 163, size: 13, bold: true, color: C.infoText)
+        text("The core supplier has only 3 inch cores.", x + 94, 163, size: 13)
+        // what ends the wait
+        card(NSRect(x: x, y: 198, width: w, height: 72), radius: 8)
+        C.line.setFill(); NSRect(x: x + 1, y: 234, width: w - 2, height: 1).fill()
+        text("You answer", x + 12, 208, size: 13, bold: true)
+        text("The session reads the news", x + 186, 208, size: 13)
+        text("10 minutes, no answer", x + 12, 244, size: 13, bold: true)
+        text("The card closes for the news", x + 186, 244, size: 13)
+    }
+}
+
 // MARK: your own writing style
 
 /// A still: the same reply two times, first with the Simplified Technical English switch on, then with it off.
@@ -822,6 +855,7 @@ for dark in [false, true] {
     if wanted("check-ins-in-every-session") { png(chatTimerPicture(), to: "whats-new/check-ins-in-every-session" + (dark ? "-dark.png" : ".png")) }
     if wanted("secret-scan") { png(secretScanPicture(), to: "whats-new/secret-scan" + (dark ? "-dark.png" : ".png")) }
     if wanted("own-writing-style") { png(ownStylePicture(), to: "whats-new/own-writing-style" + (dark ? "-dark.png" : ".png")) }
+    if wanted("cards-stay-while-answering") { png(cardStaysPicture(), to: "whats-new/cards-stay-while-answering" + (dark ? "-dark.png" : ".png")) }
     if wanted("one-live-question-card") { png(liveCardPicture(), to: "whats-new/one-live-question-card" + (dark ? "-dark.png" : ".png")) }
     if wanted("multiple-choice-questions") { png(multipleChoicePicture(), to: "whats-new/multiple-choice-questions" + (dark ? "-dark.png" : ".png")) }
 }

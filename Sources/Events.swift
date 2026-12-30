@@ -552,23 +552,29 @@ enum Events {
                 e.text = "Prompt: " + rest.prefix(160)
             }
             promptDetail(prompt)
-        case "card":   // question cards (cards.py): one closed for news, asked again, an answer passed on, the old ones closed
+        case "card":   // question cards (cards.py): one that news waits behind, one closed for news, asked again, an answer passed on, the old ones closed
+            // "card   waits  cse_… "Name" news came in (a message) while its question card shows: … or at 1:26 PM at the latest"
             // "card   closed cse_… "Name" the Kit closed its question card, as news came in (a wait); …"
             e.kind = .wait
             if words.count > 1, first != "clean" { who(words[1]) }
             named(rest)
+            let source = rest.range(of: #"news came in \(([^)]*)\)"#, options: .regularExpression)
+                .map { String(rest[$0].dropFirst("news came in (".count).dropLast()) } ?? ""
+            let from = ["a wait": "A wait ended", "new messages": "New messages came in", "a message": "Another session sent it a message",
+                        "same work": "You sent it a prompt from another session",
+                        "it waited behind the card": "An agent, a background command or a message of the session waited"][source] ?? "News came in"
             switch String(first) {
+            case "waits":
+                e.text = "News waits while a question card shows"
+                let by = rest.range(of: #"or at .* at the latest"#, options: .regularExpression).map { String(rest[$0]) } ?? "or 10 minutes after the card came up"
+                e.detail.append((source == "it waited behind the card" ? "An agent, a background command or a message of the session waits" : from)
+                                + ". The card stays, so you can answer. The session reads the news when you answer, \(by).")
             case "closed":
                 if rest.contains("did not show") {
                     e.routine = true
                     e.text = "Read news before it asked you"
                     e.detail.append("News came in just before its question card. The session reads the news first, then asks you once.")
                 } else {
-                    let source = rest.range(of: #"news came in \(([^)]*)\)"#, options: .regularExpression)
-                        .map { String(rest[$0].dropFirst("news came in (".count).dropLast()) } ?? ""
-                    let from = ["a wait": "A wait ended", "new messages": "New messages came in", "a message": "Another session sent it a message",
-                                "same work": "You sent it a prompt from another session",
-                                "it waited behind the card": "An agent, a background command or a message of the session waited"][source] ?? "News came in"
                     e.text = "Closed a question card for news"
                     e.detail.append(from + ". The session does that first, then asks what is still open on one new card.")
                 }

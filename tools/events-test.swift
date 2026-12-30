@@ -547,6 +547,9 @@ import Foundation
               && c1?.detail == ["Another session sent it a message. The session does that first, then asks what is still open on one new card."], "a card that news closed")
         let c2 = Events.kitLine(now + " card   closed cse_01AAAtest1 \"Press color\" the Kit closed its question card, as news came in (it waited behind the card); the session asks what is still open on one new card", names)
         check(c2?.detail.first?.hasPrefix("An agent, a background command or a message of the session waited.") == true, "a card that the session's own news closed")
+        let c0 = Events.kitLine(now + " card   waits  cse_01AAAtest1 \"Press color\" news came in (a message) while its question card shows: the card stays, and the session reads the news when the person answers, or at 1:26 PM at the latest", names)
+        check(c0?.name == "Press color" && c0?.kind == .wait && c0?.level == .info && c0?.text == "News waits while a question card shows"
+              && c0?.detail == ["Another session sent it a message. The card stays, so you can answer. The session reads the news when you answer, or at 1:26 PM at the latest."], "news that waits behind a card")
         let c3 = Events.kitLine(now + " card   again cse_01AAAtest1 \"Press color\" the copy that showed its question card ended, so the session asks again on one new card", names)
         check(c3?.text == "Asks you again on a new card" && c3?.name == "Press color", "a card whose copy ended")
         let c4 = Events.kitLine(now + " card   answer cse_01AAAtest1 \"Press color\" the person answered an old card, so the Kit gave the answer to the session", names)

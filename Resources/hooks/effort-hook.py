@@ -2713,7 +2713,7 @@ def move_routines(old, new):
 
 MOVED_DAYS = 30  # days the state file remembers that a link moved (`moved`), for records that name the old one
 SESSION_LINK_KEYS = ('app', 'url', 'proc', 'server_title', 'title_read', 'title_on', 'ids', 'sent_id', 'seen_id', 'checks')  # the old link's own
-PER_LINK = ('limit_modes', 'alerts', 'auto_names', 'name_prompts', 'work_wait', 'reach_sent', 'builders')
+PER_LINK = ('limit_modes', 'alerts', 'auto_names', 'name_prompts', 'work_wait', 'reach_sent', 'builders', 'cards')
 
 
 def moved_to(cse, s=None):
