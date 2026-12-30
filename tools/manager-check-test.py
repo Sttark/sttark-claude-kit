@@ -185,7 +185,7 @@ open(os.path.join(d, 'multiple-choice.off'), 'w').close()
 mc('the switch off: no check', two + later, '')
 os.remove(os.path.join(d, 'multiple-choice.off'))
 log = open(d + '/log').read()
-ok = log.count('mc     ') == 14 and 'not checked: a builder' in log and 'not checked: a claude -p run' in log \
+ok = log.count('mc     ') == 17 and 'not checked: a builder' in log and 'not checked: a claude -p run' in log \
     and 'ok: 2 open 🔴 rows, 0 not now, asked on the card' in log and 'with the q line' in log
 fails += not ok
 print('ok   ' if ok else 'FAIL ', 'multiple choice: log lines start with mc, for each reply it checks')
