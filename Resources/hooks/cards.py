@@ -3,20 +3,30 @@
 is never lost. Used by wait.py bring_back(), builder.py claude-send and effort-hook.py keep(). No model call.
 
 - News for a session (a wait that ends, a reply, a message from another session) goes into the copy that runs it now
-  (put_in()), so that copy, its agents and its background commands go on. An open card closes first, with no answer: the
-  session does the news, then asks what is still open on one new card (the working rules, MC_ON). News that comes
-  while the session does earlier news joins that turn, so there is one new card, not one for each message.
+  (put_in()), so that copy, its agents and its background commands go on.
+- A card stays for GRACE seconds from when it came up, so news never takes it away while the person answers. News that
+  comes in that time waits behind it (`waits`), and the session reads it when the person answers. The server's copy (and
+  one in the Claude app or a terminal) gets the message at once, and Claude Code keeps it behind the card. For the Kit's
+  own copy, the Kit keeps the text: typed words would go into the card.
+- When GRACE is over with no answer, news closes the card, with no answer: news that waited (look()), or news that comes
+  then (put_in()). So a session never leaves others without an answer for long. The session does the news, then asks
+  what is still open on one new card, which gets its own GRACE (the working rules, MC_ON). News that comes while the
+  session does earlier news joins that turn, so there is one new card, not one for each message.
   - The server's copy: one request to Claude's sessions API with the message and a "no answer" reply to the card, in
     that order: the reply closes only that question, and the step after it reads the message. In the other order the
     session can ask again before it reads the news.
   - The Kit's own copy: Escape in its screen closes the card, and Claude Code takes it off all screens itself. Then the
     Kit types the message there. A request through the API would make the server start its own copy, which takes the
     session over.
+- Not news, so it waits for no card: a prompt that the person sent from another session (`person` on `w`), and the
+  person's own answer to an older card (give()).
 - before(), a hook that runs in the session before each card shows (cards.py --before): it waits while the Kit gives the
-  session news (hold()), so no card opens under words that the Kit types, which would be its answer. When the session
-  did not read that news yet, the card does not show: the session reads the news first, and asks once.
-- look(), from keep() every 15 seconds: news that waits behind an open card (behind(): an agent or a background command
-  of the session ended, or a message came through the API) closes the card. A card whose copy ended before its answer
+  session news (hold()), so no card opens under words that the Kit types, which would be its answer. It types in the news
+  that the Kit still keeps. When the session did not read its news yet, the card does not show: the session reads the
+  news first, and asks once.
+- look(), from keep() every 15 seconds: gives the news that the Kit keeps once no card holds it, and closes a card older
+  than GRACE that has news behind it (behind(): an agent or a background command of the session ended, or a message came
+  through the API). A card whose copy ended before its answer
   (ended(): a handover, a crash, a restart of the Mac) shows again on one new card. The server's own new copy of a
   session it ran shows the same card again by itself, so nothing is asked twice.
 - An answer that comes as a card closes, or to an old card that still shows on a screen, goes to the session as the
@@ -27,7 +37,8 @@ is never lost. Used by wait.py bring_back(), builder.py claude-send and effort-h
 
 In cards/<conversation id>.json in the Kit's folder, for each session (hold()): when its last card came up, and the news
 of the last minutes. State: `cards` in the state file, {cse: {open: {tool, at, pid, kind, questions}, closed: [{rid, tool, at, questions}],
-say: [{text, at}], why, read, took, cut}}, and `cards_cleaned`. Log lines start with "card". `e` is the caller's effort-hook.py.
+say: [{text, at}], waits: [{tool, until, at, needle, text, w}] (news behind the card `tool`; `text` and `w` only when the
+Kit still has to give it), why, read, took, cut}}, and `cards_cleaned`. Log lines start with "card". `e` is the caller's effort-hook.py.
 """
 import fcntl, glob, json, os, subprocess, sys, time
 from contextlib import contextmanager
@@ -35,6 +46,7 @@ from contextlib import contextmanager
 MARK = '[Sttark Claude Kit]'
 TOOLS = ('AskUserQuestion', 'ExitPlanMode')  # a question or a plan that waits on the person
 TAIL = 4 * 1024 * 1024   # bytes read back from the end of a record
+GRACE = 600              # seconds a card stays when news comes in: 89% of the answers came within 10 minutes
 EVENTS = 200             # a session's newest events read for a card
 KEEP = 86400             # seconds an old card's answer still goes to the session
 LATE = 120               # seconds after a card opens or closes in which each check reads the session's events
@@ -66,6 +78,7 @@ BEHIND = (MARK + ' ' + ITSELF % 'news of this session (an agent, a background co
           + ' If you did that news already, ask now.')
 BEFORE = (MARK + ' News came in at this moment, so the Kit closed this card before it showed. The person saw no card and gave '
           'no answer. ' + RULE + ' The news comes right after this. If you see none, ask again now.')
+BY_ITSELF = 'it waited behind the card'  # the source, in the log, of news that did not come through the Kit just now
 CLOSED = 'The Kit closed this card: no copy of the session waits on it any more.'
 
 
@@ -244,8 +257,8 @@ def copy_ends(e, cse, tp, taken=None):
 @contextmanager
 def hold(e, cid):
     """One change at a time to what one session shows, and its small record, to change: {asks: {at, tool} (the last card
-    that came up), news: [{at, needle, stops}] (what the Kit gave the session in the last minutes)}. A second Escape
-    would stop the turn that the news started."""
+    that came up), news: [{at, needle, stops, waited}] (what the Kit gave the session in the last minutes), cse (once the
+    Kit kept news for it)}. A second Escape would stop the turn that the news started."""
     folder = os.path.join(os.path.dirname(e.STATE), 'cards')
     os.makedirs(folder, exist_ok=True)
     with open(os.path.join(folder, cid + '.json'), 'a+') as f:
@@ -263,9 +276,14 @@ def hold(e, cid):
             json.dump(m, f)
 
 
-def news_came(m, needle):
-    now = time.time()
-    m['news'] = [n for n in m.get('news') or [] if now - n['at'] < FRESH] + [{'at': now, 'needle': needle}]
+def fresh(n):
+    """Whether a piece of news (hold()) can still keep a new card from showing: news that waited behind a card can."""
+    return time.time() - n['at'] < FRESH + (GRACE if n.get('waited') else 0)
+
+
+def news_came(m, needle, waited=False):
+    m['news'] = [n for n in m.get('news') or [] if fresh(n)] + [
+        dict({'at': time.time(), 'needle': needle}, **({'waited': True} if waited else {}))]
 
 
 def was_seen(e, path, n):
@@ -286,18 +304,23 @@ def was_seen(e, path, n):
 
 def before(e, data):
     """The hook before a card shows (PreToolUse, set_cards() in install-hooks.py). It waits while the Kit gives the session
-    news. Returns the words that stop the card when the session did not read that news yet, else None."""
+    news, and types in what the Kit kept behind the last card. Returns the words that stop the card when the session did
+    not read its news yet, else None."""
     tp = data.get('transcript_path') or ''
     if not tp or data.get('agent_id'):
         return None
     with hold(e, os.path.basename(tp)[:-len('.jsonl')]) as m:
-        now = time.time()
-        new = [n for n in m.get('news') or [] if now - n['at'] < FRESH and n.get('stops', 0) < STOPS and not was_seen(e, tp, n)]
+        cse = e.moved_to(m['cse']) if m.get('cse') else ''
+        if cse and kept(e, cse):
+            copy = live_copy(e, cse, tp)
+            if copy[2]:
+                pass_in(e, cse, tp, None, {}, copy, None, m)
+        new = [n for n in m.get('news') or [] if fresh(n) and n.get('stops', 0) < STOPS and not was_seen(e, tp, n)]
         for n in new:
             n['stops'] = n.get('stops', 0) + 1
         if new:
             return BEFORE
-        m['asks'] = {'at': now, 'tool': data.get('tool_use_id') or ''}
+        m['asks'] = {'at': time.time(), 'tool': data.get('tool_use_id') or ''}
     return None
 
 
@@ -323,29 +346,89 @@ def request_of(e, cse, tool):
     return next((r for r in requests(e.sse().events(cse, EVENTS)) if r['tool'] == tool), None)
 
 
-def put_in(e, cse, tp, text, w, others=False):
-    """Give the session `text` in the copy that runs it now, with no new copy; an open card closes first. Returns None
-    when this can't be done (no copy runs, or one that is not ready): the caller goes its other way. Else {how:
-    'posted' | 'typed', card (a card closed), and for a post: code, mid, d}. `w`: {title, source, session_url, cwd,
-    again}, as wait.py bring_back() has it. `others`: also a copy in the Claude app or a terminal, when it shows a card."""
+def put_in(e, cse, tp, text, w, others=False, at_once=False):
+    """Give the session `text` in the copy that runs it now, with no new copy, after the news that the Kit still keeps for
+    it (kept(); `text` None: only that). An open card older than GRACE closes first; a younger one stays, and the news
+    waits behind it, unless `at_once`. Returns None when this can't be done (no copy runs, or one that is not ready): the
+    caller goes its other way. Else {how, card (a card closed), until (when a card that stays closes at the latest, else
+    0)}, with how: 'posted' (with code, mid, d), 'typed', 'held' (the Kit keeps it and gives it later: nothing is left to
+    do for the caller), or 'busy' (a prompt that `typed` keeps already, `again` on `w`: it goes later). `w`: {title,
+    source, session_url, cwd, again, person}, as wait.py bring_back() has it. `others`: also a copy in the Claude app or a
+    terminal, when it shows a card."""
     with hold(e, cid_of(e, tp)) as m:
         comes_up(e, cse, tp, m)
         copy = live_copy(e, cse, tp)
-        kind, pid, status, waiting = copy
+        kind, _, status, waiting = copy
         if not status or (kind == 'other' and not (others and waiting)):
             return None
         card = open_card(e, cse, tp, copy=copy)
-        if kind == 'kit':
-            return type_in(e, cse, tp, text, w, copy, card, m)
-        req = request_of(e, cse, card['tool']) if card else None
-        code, mid, d = e.sse().say(cse, text, [no_answer(req['rid'], card['tool'], NOTE)] if req else [])
-        if 200 <= code < 300:
-            news_came(m, e.needle_of(text))
-        closed = bool(req) and 200 <= code < 300
-        if closed:
-            was_closed(e, cse, card, req['rid'])
-            log_closed(e, cse, w)
-        return {'how': 'posted', 'card': closed, 'code': code, 'mid': mid, 'd': d}
+        until = card['at'] + GRACE if card and not at_once and not w.get('person') else 0
+        if until <= time.time():
+            return pass_in(e, cse, tp, text, w, copy, card, m)
+        if kind != 'kit':
+            return pass_in(e, cse, tp, text, w, copy, card, m, until)
+        if not screen_of(e, cse, tp, copy, card):
+            return None
+        if w.get('again'):
+            return {'how': 'busy', 'card': False, 'until': until}
+        if text is not None:
+            m['cse'] = cse
+            wait_behind(e, cse, card['tool'], until, text, w, keep=True)
+        return {'how': 'held', 'card': False, 'until': until}
+
+
+def kept(e, cse):
+    """The news that the Kit still has to give a session, oldest first: it came while a card showed in the Kit's own copy."""
+    return [n for n in memory(e, cse).get('waits') or [] if n.get('text')]
+
+
+def wait_behind(e, cse, tool, until, text, w, keep=False):
+    """News waits behind the card `tool`: in `waits`, with its text when the Kit still has to give it (`keep`). One log
+    line for each card."""
+    first = not any(n['tool'] == tool for n in memory(e, cse).get('waits') or [])
+    new = {'tool': tool, 'until': until, 'at': time.time(), 'needle': e.needle_of(text)}
+    if keep:
+        new.update(text=text, w={k: w.get(k) or '' for k in ('title', 'source', 'session_url', 'cwd')})
+    remember(e, cse, lambda y: y.setdefault('waits', []).append(new))
+    if first:
+        e.log('card   waits  %s "%s" news came in (%s) while its question card shows: the card stays, and the session reads '
+              'the news when the person answers, or at %s at the latest' % (cse, w.get('title', ''), w.get('source') or 'the Kit',
+                                                                            e.hm(until)))
+
+
+def went(e, cse, n):
+    """One piece of the news that the Kit kept is with the session now."""
+    remember(e, cse, lambda y: y.__setitem__('waits', [x for x in y.get('waits') or [] if x != n]))
+
+
+def pass_in(e, cse, tp, text, w, copy, card, m, until=0):
+    """put_in(), in its hold(): the news that the Kit kept, then `text`, each as its own prompt and in that order, into
+    `copy` (one that no longer runs too: a post then starts the server's copy). `card` closes, once, unless it stays
+    `until` then. None when the Kit's own copy did not take it; what did not go stays kept."""
+    items = [(n['text'], dict(n['w']), n) for n in kept(e, cse)] + ([(text, w, None)] if text is not None else [])
+    got = {'how': 'held', 'card': False, 'until': until}  # nothing to give
+    req = request_of(e, cse, card['tool']) if card and items and copy[0] != 'kit' and not until else None
+    for i, (words, x, n) in enumerate(items):
+        if copy[0] == 'kit':
+            one = type_in(e, cse, tp, words, x, live_copy(e, cse, tp) if i else copy, None if i else card, m)
+            if not one:
+                return None
+            got = dict(one, card=bool(card), until=0)
+        else:
+            last = i == len(items) - 1  # the card closes when all of it is there
+            code, mid, d = e.sse().say(cse, words, [no_answer(req['rid'], card['tool'], NOTE)] if req and last else [])
+            got = {'how': 'posted', 'card': bool(req) and last and 200 <= code < 300, 'code': code, 'mid': mid, 'd': d, 'until': until}
+            if not 200 <= code < 300:
+                return got
+            news_came(m, e.needle_of(words), waited=bool(until))
+            if until:
+                wait_behind(e, cse, card['tool'], until, words, x)
+            if got['card']:
+                was_closed(e, cse, card, req['rid'])
+                log_closed(e, cse, x)
+        if n:
+            went(e, cse, n)
+    return got
 
 
 def log_closed(e, cse, w):
@@ -439,17 +522,18 @@ def type_in(e, cse, tp, text, w, copy, card, m):
 
 
 def give(e, cse, tp, text, w, server):
-    """The Kit's own words to a session about its cards: in the copy that runs it, else through the API, which starts
-    the server's copy. False when it can't go now: the server can't run the session (`server`), so keep() starts it on
-    its own first, or its copy is not ready."""
-    got = put_in(e, cse, tp, text, w, others=True)
+    """The Kit's own words to a session about its cards, after the news that the Kit keeps for it (`text` None: only that
+    news): in the copy that runs it, else through the API, which starts the server's copy. The words close a card at once:
+    they are the person's answer, or come when no card shows. False when it can't go now: the server can't run the
+    session (`server`), so keep() starts it on its own first, or its copy is not ready."""
+    got = put_in(e, cse, tp, text, w, others=True, at_once=text is not None)
     if got is None:
-        kind, _, status, _ = live_copy(e, cse, tp)
-        if kind == 'kit' or (kind and not status) or (not kind and not server):
-            return False
-        code, _, _ = e.sse().say(cse, text)
-        return 200 <= code < 300
-    return got['how'] == 'typed' or 200 <= got['code'] < 300
+        with hold(e, cid_of(e, tp)) as m:
+            copy = live_copy(e, cse, tp)
+            if copy[0] == 'kit' or (copy[0] and not copy[2]) or (not copy[0] and not server):
+                return False
+            got = pass_in(e, cse, tp, text, w, copy, None, m)
+    return got['how'] != 'posted' or 200 <= got['code'] < 300
 
 
 # --- the check every 15 seconds -------------------------------------------------------------------------------------
@@ -584,7 +668,7 @@ def close_for(e, cse, tp, card, w):
         now = open_card(e, cse, tp, copy=copy)
         if not now or now['tool'] != card['tool']:
             return
-        if copy[0] == 'server':
+        if copy[0] != 'kit':
             req = request_of(e, cse, card['tool'])
             if req and 200 <= e.sse().post(cse, [no_answer(req['rid'], card['tool'], NOTE)])[0] < 300:
                 was_closed(e, cse, card, req['rid'])
@@ -601,6 +685,35 @@ def close_for(e, cse, tp, card, w):
             time.sleep(0.3)
         if take_why(e, cse) and how == 'closed':  # no turn started: the news was not in the queue any more
             type_in(e, cse, tp, BEHIND, w, live_copy(e, cse, tp), None, m)
+
+
+def lose(e, cse, title, tp, why):
+    """News that the Kit kept can't go in any more (`why`, a key of TYPED_WHY): the Kit tells the person, with its text, as
+    for a prompt that it typed in (wait.py redeliver())."""
+    old = {x['id'] for x in e.typed_list(cse)}
+    for n in kept(e, cse):
+        e.typed_in(n['w'], cse, tp, n['text'], n['at'], '', '', [])
+        went(e, cse, n)
+    e.lose_typed(cse, title, tp, why, only={x['id'] for x in e.typed_list(cse)} - old)
+
+
+def news_behind(e, cse, tp, card, chat, m, w, server):
+    """look(), for the card that shows now (`card`, None with none) and the news that came while a card showed (`waits`).
+    News that the Kit keeps goes in once no card holds it. A card older than GRACE closes when news waits behind it."""
+    waits, tool = memory(e, cse).get('waits') or [], card['tool'] if card else ''
+    stays = bool(card) and card['at'] + GRACE > time.time()
+    if any(n['tool'] != tool and not n.get('text') for n in waits):  # that card is gone, so the session has the news
+        remember(e, cse, lambda y: y.__setitem__('waits', [n for n in y.get('waits') or [] if n['tool'] == tool or n.get('text')]))
+    here = [n for n in waits if n['tool'] == tool]
+    if any(n.get('text') for n in waits) and not (stays and card['kind'] == 'kit'):
+        give(e, cse, tp, None, w, server)
+    elif not card or (card['kind'] == 'other' and not here):
+        return
+    elif stays:  # seen once is enough: it can't be read before the card closes, and its event can be too old to find then
+        if not here and behind(e, cse, tp, card, chat, m):
+            wait_behind(e, cse, tool, card['at'] + GRACE, '', dict(w, source=BY_ITSELF))
+    elif (here and card['kind'] != 'kit') or behind(e, cse, tp, card, chat, m):  # the Kit's own copy: its queue says it
+        close_for(e, cse, tp, card, dict(w, source=BY_ITSELF))
 
 
 def why(e, cse, text):
@@ -718,6 +831,10 @@ def look(e, chats, alone):
         if not tp or not os.path.exists(tp):
             continue
         if chat.get('status') == 'archived':  # the person stopped it: nothing goes in, and it starts nothing
+            if kept(e, cse):
+                if cse in alone:  # keep() is not sure of it yet: the Claude app archives a session when it quits
+                    continue
+                lose(e, cse, x.get('title') or chat.get('title') or '', tp, 'archived')
             remember(e, cse, lambda y: y.clear())
             continue
         w = {'cse': cse, 'transcript': tp, 'cwd': '', 'title': x.get('title') or chat.get('title') or '', 'source': 'the Kit',
@@ -737,9 +854,9 @@ def look(e, chats, alone):
                     e.log('card   answer %s "%s" the copy that got the person\'s answer ended before its turn did, so the '
                           'Kit gave the answer to the session' % (cse, w['title']))
             answers(e, cse, tp, m, chat, w, server)
-            card = open_card(e, cse, tp) if card else None
-            if card and card['kind'] != 'other' and behind(e, cse, tp, card, chat, m):
-                close_for(e, cse, tp, card, dict(w, source='it waited behind the card'))
+            if any(time.time() - n['at'] > KEEP for n in kept(e, cse)):
+                lose(e, cse, w['title'], tp, 'stopped')
+            news_behind(e, cse, tp, open_card(e, cse, tp) if card else None, chat, m, w, server)
         except Exception as err:
             e.log(f'card   failed {cse} "{w["title"]}" the Kit could not look at its question card: {err!r}'[:300])
 

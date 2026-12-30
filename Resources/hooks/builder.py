@@ -51,9 +51,10 @@ plan, so it asks whether another part can start now.
 
 claude-send posts a message to another session through the API (say()), as the Claude app does: a session in a
 turn gets it in that turn, an idle one starts a turn. Its first line says which session sent it, so the receiver
-knows it is a peer session, not the person. Then it reads the session's events for SEND_WAIT seconds: when Claude
-Code holds the message (peer_message_hold, with its cause), it tells the caller and the person in one line, and
-keeps it in `held` in the state file for the sender's status.
+knows it is a peer session, not the person. When the session's question card came up less than 10 minutes ago, the card
+stays and the message waits behind it (cards.py put_in()): the caller hears until when at the latest. Then it reads
+the session's events for SEND_WAIT seconds: when Claude Code holds the message (peer_message_hold, with its cause), it
+tells the caller and the person in one line, and keeps it in `held` in the state file for the sender's status.
 
 A small change (words, a look, a control, one value, one clear fault) must be live in under 30 minutes from the
 person's prompt. --small on claude-send or claude-builder records it in `small` in the state file, after the message
@@ -178,7 +179,8 @@ SEND_USAGE = """usage: claude-send <session> <text-or-file>
 
 Sends a message to another Claude Code session as a new prompt, through Claude (Sttark Claude Kit). Its first
 line names this session, so the receiver knows the message is from a session, not from the person. A session
-in a turn gets it in that turn; an idle one starts a turn. Exits 1 when it cannot go, or when Claude Code
+in a turn gets it in that turn; an idle one starts a turn. One that shows the person a question card reads it when
+the person answers, or 10 minutes after the card came up at the latest. Exits 1 when it cannot go, or when Claude Code
 holds it, with the reason.
   <session>       a session id, a cse_ or session_ id, a unique start of one (6 or more characters), or a
                   session's full name
@@ -267,6 +269,12 @@ def held(cse, mid, wait):
         time.sleep(POLL)
 
 
+def behind_card(who, until):
+    """Why a message waits behind the question card of session `who` (cards.py)."""
+    return '%s has a question card open for the person. It reads the message when the person answers, or at %s at the latest.' % (
+        who, e.hm(until))
+
+
 # --- claude-send ---------------------------------------------------------------------------------------------------
 
 def sender_line(me):
@@ -278,10 +286,10 @@ def sender_line(me):
 
 
 def into_copy(t, words):
-    """Give the message to the copy that runs session `t` now, when a question card shows in it (the card closes first,
-    so the session does the message at once: cards.py put_in()) or when it is a copy of the Kit's own (a message through
-    the API would make the server start another copy, which takes the session over). 'typed', the answer of the post
-    (code, message id, d), or None: then the message goes through the API as it is."""
+    """Give the message to the copy that runs session `t` now, when a question card shows in it (cards.py put_in(): the
+    message waits behind a card of the last 10 minutes, and closes an older one) or when it is a copy of the Kit's own (a
+    message through the API would make the server start another copy, which takes the session over). What put_in() gives,
+    or None: then the message goes through the API as it is."""
     tp = t.get('transcript') or ''
     if not tp or not os.path.exists(tp):
         return None
@@ -290,17 +298,17 @@ def into_copy(t, words):
     if not waiting and kind != 'kit':
         return None
     try:
-        got = c.put_in(e, t['cse'], tp, words, {'title': t['title'], 'source': 'a message', 'session_url': url_of(t['cse'])},
+        return c.put_in(e, t['cse'], tp, words, {'title': t['title'], 'source': 'a message', 'session_url': url_of(t['cse'])},
                        others=True)
     except Exception as x:
         log(f'send   {t["cse"]} "{t["title"]}" could not take the message in its running copy: {x!r}'[:300])
         return None
-    return got and ('typed' if got['how'] == 'typed' else (got['code'], got['mid'], got['d']))
 
 
 def send(who, text, me=None, wait=None, small=None):
     """Post `text` to session `who` as a new prompt, with the sender's line first: ('sent' | 'held', Claude Code's
-    cause of a hold or '', the session). `small`: the name of a small change that the message gives to a builder: its
+    cause of a hold or '', the session, with `read_by` when the message waits behind its question card: when it reads the
+    message at the latest). `small`: the name of a small change that the message gives to a builder: its
     head goes after the sender's line, and it is recorded when the message went out. Raises Bad when it can't go."""
     if not text.strip():
         raise Bad('the message is empty')
@@ -323,7 +331,8 @@ def send(who, text, me=None, wait=None, small=None):
     words = sender_line(me) + ('\n' + small_head(plan) if plan else '') + '\n\n' + text.strip() + '\n'
     try:
         got = into_copy(t, words)
-        code, mid, d = (200, '', {}) if got == 'typed' else got or api().say(t['cse'], words)
+        code, mid, d = api().say(t['cse'], words) if not got else (
+            got['code'], got['mid'], got['d']) if got['how'] == 'posted' else (200, '', {})
     except Exception as x:
         log(f'send   {t["cse"]} "{t["title"]}" could not get a message from {sender}: {x!r}'[:300])
         raise Bad('Claude could not be reached: %s' % one_line(str(x), 160))
@@ -331,6 +340,8 @@ def send(who, text, me=None, wait=None, small=None):
         why = 'Claude refused the message (HTTP %d: %s)' % (code, one_line(str(d.get('error') or d), 160))
         log(f'send   {t["cse"]} "{t["title"]}" could not get a message from {sender}: {why}')
         raise Bad(why)
+    if got and got.get('until'):
+        t = dict(t, read_by=got['until'])
     if plan:  # also when Claude Code holds it: the person still waits
         small_save(plan, t['cse'], mid)
     if rec.get('done_pending'):  # a message is new work: its lead's next --done decides again
@@ -341,7 +352,8 @@ def send(who, text, me=None, wait=None, small=None):
     except Exception as x:
         unsure = f'; its events could not be read: {x!r}'[:200]
     if not cause:
-        log(f'send   {t["cse"]} "{t["title"]}" got a message from {sender}{unsure}')
+        log(f'send   {t["cse"]} "{t["title"]}" got a message from {sender}{unsure}'
+            + (f'; it waits behind its question card, until {e.hm(t["read_by"])} at the latest' if t.get('read_by') else ''))
         if plan:
             small_stop(plan['id'], me)
         return 'sent', '', t
@@ -404,6 +416,8 @@ def send_main(args):
     if res == 'held':
         print('claude-send: Claude Code holds the message to %s, so it does not get it now. Claude Code\'s reason: %s. '
               'The Kit told the person.' % (name_of(t), cause), file=sys.stderr)
+    elif t.get('read_by'):
+        print('Sent, and it waits: %s' % behind_card(name_of(t), t['read_by']))
     else:
         print('Sent: the message went to %s as a new prompt.' % name_of(t))
     if live is not None:
@@ -1058,7 +1072,8 @@ def sender_of(text):
 
 def message_waits(cse, f, r, s, now, events_of):
     """The messages to or from builder `cse` that wait, [(since, words)], oldest first: one to it that Claude Code holds
-    or held and did not deliver (peer_message_hold in its events, `f`), one it has not read UNREAD_AFTER on (and why),
+    or held and did not deliver (peer_message_hold in its events, `f`), one that waits behind its question card (`waits` in the state file,
+    cards.py), one it has not read UNREAD_AFTER on (and why),
     one from it that claude-send saw held (`held` in the state file) and that its target's events (`events_of(cse)`,
     None when they can't be read) still show held, and a prompt the Kit typed into it with no answer."""
     out, seen = [], set()
@@ -1072,6 +1087,12 @@ def message_waits(cse, f, r, s, now, events_of):
         seen.add(mid)
         hold(t0, state, cause, 'a message from %s to it' % sender_of(f['messages'].get(mid, (0, ''))[1]))
     u = f['unread']
+    for n in ((s.get('cards') or {}).get(cse) or {}).get('waits') or [] if r['waiting'] else []:
+        if n['needle']:  # not an agent or a command of its own
+            out.append((n['at'], 'a message from %s to it has no answer: %s' % (
+                sender_of(n['needle']), behind_card('it', n['until']).rstrip('.'))))
+            if u and e.needle_of(u[1]) == n['needle']:
+                u = None
     if u and u[2] not in seen and now - u[0] > UNREAD_AFTER:
         why = ('no Claude Code runs it now' if not r['pids'] else 'it waits on the person (%s)' % r['waiting']
                if r['waiting'] else 'its turn runs a step and has not read it yet' if r['status'] not in ('', 'idle')
